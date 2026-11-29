@@ -2,12 +2,17 @@
 // element, so tests can read the buffer back as the Rust struct and compare field by field.
 #include <Engine/Shaders/Generated/GpuTypes.hlsl>
 
-RWStructuredBuffer<LayoutProbe> probes : register(u0);
+ConstantBuffer<ProbeParams> params : register(b0);
 
 [numthreads(32, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
     uint i = id.x;
+    if (i >= params.count)
+    {
+        return;
+    }
+    RWStructuredBuffer<LayoutProbe> probes = ResourceDescriptorHeap[params.output];
     float f = float(i);
     LayoutProbe p;
     p.position = float3(f, f + 0.5, f + 0.25);

@@ -166,6 +166,53 @@ pub fn hlsl_header(structs: &[GpuStructInfo]) -> String {
     out
 }
 
+fn is_builtin(decl: &str) -> bool {
+    let ty = decl.split_whitespace().next().unwrap_or("");
+    ["float", "uint", "int"].iter().any(|base| {
+        ty.strip_prefix(base)
+            .is_some_and(|rest| matches!(rest, "" | "2" | "3" | "4" | "3x4" | "4x4"))
+    })
+}
+
+/// Checks that `T`'s structured-buffer layout is also valid HLSL constant-buffer layout of at
+/// most `max_size` bytes (root constants, `ConstantBuffer<T>`): no field larger than a 16-byte
+/// register or crossing a register boundary, and nested structs starting on a register.
+pub fn check_constant_buffer_layout<T: GpuStruct>(max_size: usize) -> Result<(), String> {
+    if T::SIZE > max_size {
+        return Err(format!(
+            "{} is {} bytes; constant data here is limited to {max_size}",
+            T::NAME,
+            T::SIZE
+        ));
+    }
+    for f in T::fields() {
+        if f.size > 16 {
+            return Err(format!(
+                "{}.{} ({} bytes) is larger than a 16-byte constant register",
+                T::NAME,
+                f.name,
+                f.size
+            ));
+        }
+        if f.offset / 16 != (f.offset + f.size - 1) / 16 {
+            return Err(format!(
+                "{}.{} (offset {}) crosses a 16-byte constant register boundary; reorder or pad",
+                T::NAME,
+                f.name,
+                f.offset
+            ));
+        }
+        if !is_builtin(&f.decl) && f.offset % 16 != 0 {
+            return Err(format!(
+                "{}.{}: nested structs must start on a 16-byte register in constant data",
+                T::NAME,
+                f.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The bytes of a slice of GPU structs (for uploads).
 pub fn bytes_of<T: GpuStruct>(values: &[T]) -> &[u8] {
     // SAFETY: `GpuStruct` types are padding-free plain 32-bit data (trait contract).
@@ -235,6 +282,33 @@ mod tests {
         let outer = header.find("struct Outer").unwrap();
         assert!(inner < outer);
         assert!(header.contains("    float3 a; // offset 0\n    uint b; // offset 12\n"));
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
+    #[repr(C)]
+    struct Straddles {
+        a: u32,
+        v: [f32; 4], // offset 4: crosses into the next register
+    }
+
+    #[test]
+    fn constant_buffer_layout_rules() {
+        assert_eq!(check_constant_buffer_layout::<Inner>(64), Ok(()));
+        assert!(
+            check_constant_buffer_layout::<Inner>(8)
+                .unwrap_err()
+                .contains("limited to 8")
+        );
+        assert!(
+            check_constant_buffer_layout::<Straddles>(64)
+                .unwrap_err()
+                .contains("crosses")
+        );
+        assert!(
+            check_constant_buffer_layout::<Outer>(128)
+                .unwrap_err()
+                .contains("larger")
+        );
     }
 
     #[test]

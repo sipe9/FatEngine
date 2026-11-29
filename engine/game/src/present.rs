@@ -98,6 +98,51 @@ impl Presenter {
         }
     }
 
+    /// Per-pass GPU timings for automation (`engine_stats.gpu_pass_ms`).
+    #[cfg_attr(
+        not(feature = "automation"),
+        allow(dead_code, reason = "automation only")
+    )]
+    pub(crate) fn gpu_timings(&self) -> serde_json::Value {
+        match self {
+            Presenter::Software => serde_json::Value::Null,
+            #[cfg(windows)]
+            Presenter::Gpu(p) => p
+                .gpu_timings()
+                .into_iter()
+                .map(|t| {
+                    (
+                        t.name.to_owned(),
+                        serde_json::json!({
+                            "last": t.last_ms,
+                            "median": t.median_ms,
+                            "p95": t.p95_ms,
+                            "samples": t.samples,
+                        }),
+                    )
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into(),
+        }
+    }
+
+    /// Keeps every GPU pass sample (perf reports).
+    pub(crate) fn record_gpu_samples(&mut self) {
+        #[cfg(windows)]
+        if let Presenter::Gpu(p) = self {
+            p.profiler_mut().record_all();
+        }
+    }
+
+    /// Every recorded GPU pass sample (empty without a GPU presenter).
+    pub(crate) fn gpu_samples(&mut self) -> std::collections::BTreeMap<&'static str, Vec<f64>> {
+        match self {
+            Presenter::Software => std::collections::BTreeMap::new(),
+            #[cfg(windows)]
+            Presenter::Gpu(p) => p.profiler_mut().recorded(),
+        }
+    }
+
     /// The last presented frame (GPU readback on the GPU path).
     pub(crate) fn capture(&mut self, surface: &mut dyn Surface) -> Option<Image> {
         match self {

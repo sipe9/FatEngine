@@ -89,6 +89,8 @@ def _agent_session(  # noqa: PLR0915 - a linear end-to-end scenario reads best i
             problems.append(f"GPU validation errors: {gpu_info.get('validation')}")
         if info.get("presenter") != "d3d12-offscreen":
             problems.append(f"screenshots are not GPU readbacks: presenter {info.get('presenter')}")
+        if "gpu self-test passed" not in agent.output():
+            problems.append("the startup GPU self-test did not pass on WARP")
 
         client.call_ok("sync_wait_frames", {"frames": 10})
         stats = client.call_ok("engine_stats").json()
@@ -98,6 +100,9 @@ def _agent_session(  # noqa: PLR0915 - a linear end-to-end scenario reads best i
         cpu_timing: dict[str, Any] = stats.get("frame_cpu_ms") or {}
         if not cpu_timing.get("p95", -1) >= 0:
             problems.append(f"engine_stats has no frame timing: {stats}")
+        gpu_passes: dict[str, Any] = stats.get("gpu_pass_ms") or {}
+        if "upload" not in gpu_passes:
+            problems.append(f"engine_stats has no GPU pass timings: {gpu_passes}")
 
         client.call_ok("sync_step_mode", {"enabled": True})
         client.call_ok("input_key", {"key": "W", "action": "down"})
@@ -669,9 +674,10 @@ def _shader_hot_reload(ctx: Context, report: Report, *, exe: Path, cwd: Path) ->
     needle = "params.base + id.x * params.stride);"
     problems: list[str] = []
     try:
+        # With a (WARP) GPU: reloaded libraries must also rebuild their pipelines.
         agent = runner.launch_agent(
             exe,
-            [*HEADLESS],
+            [*HEADLESS, "--gpu", "warp"],
             cwd=cwd,
             discovery_path=cwd / "hot-reload-agent.json",
             log_path=cwd / "hot-reload-agent.log",
@@ -691,6 +697,9 @@ def _shader_hot_reload(ctx: Context, report: Report, *, exe: Path, cwd: Path) ->
             problems.append(f"edit not reloaded: {_fill_library(client)}")
         elif _fill_library(client).get("digest") == before.get("digest"):
             problems.append("reloaded library has the old bytecode")
+        rebuilt = "pipelines rebuilt library=Engine/Shaders/Fill"
+        if not _wait_for(client, lambda: rebuilt in agent.output(), 30):
+            problems.append("the reloaded library's pipeline was not rebuilt")
 
         source.write_text(original + "\nflaot broken;\n")
         if not _wait_for(client, lambda: "shader hot reload failed" in agent.output(), 30):
@@ -725,6 +734,8 @@ def _window_run_problems(output: str) -> list[str]:
     problems += runner.gpu_problems(output)
     if 'presenter="d3d12-swapchain"' not in output:
         problems.append("frames were not presented through a D3D12 swapchain")
+    if "gpu self-test passed" not in output:
+        problems.append("the startup GPU self-test did not pass")
     return problems
 
 

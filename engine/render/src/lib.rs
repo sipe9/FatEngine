@@ -1,17 +1,33 @@
 //! FatEngine renderer ([renderer.md](../../../docs/features/renderer.md)).
 //!
-//! M2.2: [`GpuPresenter`] gets frames to the screen through D3D12: a flip-model swapchain for
-//! windows, or an offscreen target for headless GPU runs. Frames are read back from the GPU for
-//! screenshots. The 2D draw list is still rasterized on the CPU (GDI text) and uploaded; it
-//! moves to GPU drawing in M2.5, and the render graph / GPU scene arrive in M2.6–M2.7.
+//! - [`GpuPresenter`] (M2.2): frames to the screen through D3D12 (flip-model swapchain, or
+//!   offscreen for headless GPU runs), with GPU readback for screenshots. The 2D draw list is
+//!   still CPU-rasterized and uploaded until GPU 2D (M2.5).
+//! - [`PipelineCache`] (M2.4): compute pipelines from cooked shader libraries, rebuilt when a
+//!   library changes (shader hot reload).
+//! - [`GpuProfiler`] (M2.4): per-pass GPU timings from timestamp queries (also PIX events).
+//! - [`selftest`] (M2.4): the startup GPU self-test.
+//! - [`types`]: structs shared with shaders (`GpuStruct`).
+//!
+//! The render graph and GPU scene arrive in M2.6–M2.7.
 
 pub mod types;
 
 #[cfg(windows)]
+mod pipelines;
+#[cfg(windows)]
 mod present;
+#[cfg(windows)]
+mod profiler;
+#[cfg(windows)]
+pub mod selftest;
 
 #[cfg(windows)]
+pub use pipelines::{PipelineCache, PipelineError};
+#[cfg(windows)]
 pub use present::{GpuPresenter, PresentTarget, PresenterDesc};
+#[cfg(windows)]
+pub use profiler::{GpuProfiler, PassTiming};
 
 /// The RHI backend this build renders with (static dispatch, D-004).
 #[cfg(windows)]

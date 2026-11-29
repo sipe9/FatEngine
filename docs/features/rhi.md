@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: M2.1 device bring-up and M2.2 presentation done |
+| **Status** | In progress: M2.1 device, M2.2 presentation, M2.4 resources/bindless/pipelines done |
 | **Milestone** | M2 (D3D12) · M12 (Vulkan, Metal) |
 | **Crates** | `fe_rhi` (backend-neutral types), `fe_rhi_d3d12`, later `fe_rhi_vulkan`, `fe_rhi_metal`; tool `fe-gpu` (`tools/gpu`) |
 | **Depends on** | [Core](core.md), [Platform](platform.md) |
@@ -64,6 +64,22 @@
 - **Deferred destruction:** `retire(object)` records each queue's last signaled value; `collect_retired()` frees an object once all three queues have passed those values. `Device` waits for idle and frees everything on drop.
 - **ID3D12Device10 and Enhanced Barriers are required** at device creation (part of D-003; WARP has both).
 
+## Implemented (M2.4: resources, bindless, pipelines)
+- **Memory:** buffers and textures are placed resources suballocated by `gpu-allocator` (D-004), created with Enhanced Barrier initial layouts. `Device::memory_report()` reports allocated and reserved bytes (stats `rhi.gpu_memory_*`).
+- **Deferred destruction everywhere:** buffers, textures, descriptors and pipelines retire themselves on drop. They are released once every queue has passed the work submitted so far, including the work of command lists still being recorded (a queue with open lists waits for its next fence value). Dropping a resource mid-frame is therefore always safe; a GPU test drops a pipeline before its list is even submitted.
+- **Bindless:**
+  - one shader-visible resource heap (262,144 descriptors) and one sampler heap (2,048), indexed directly by shaders (SM 6.6 `ResourceDescriptorHeap[i]`);
+  - render target views in a CPU-only heap;
+  - views: raw/structured buffer SRV/UAV, texture SRV/UAV, TLAS, samplers, RTVs (`Descriptor::index()` is the shader index);
+  - freed indices return to the free list only after the GPU is done.
+- **Universal root signature:** 16 dwords of root constants at `b0` plus a root CBV at `b1`, with direct heap indexing. Every pipeline uses it. Graphics/compute command lists come with the heaps and root signature bound. `set_constants::<T: GpuStruct>` checks that `T` is also valid constant-buffer layout (no field crossing a 16-byte register, size ≤ 64).
+- **Pipelines:** compute pipelines, and graphics pipelines through one pipeline-state-stream path with either vertex + pixel shaders (vertex pulling, no input layouts) or amplification/mesh + pixel shaders. Configurable color targets, cull mode and opaque/alpha blending; depth arrives with the render graph.
+- **Barriers:** buffer barriers (`BufferAccess`: copy, shader read, UAV, indirect, acceleration structure read/write) and texture layouts `RenderTarget`, `ShaderResource` and `UnorderedAccess`. A barrier from `Undefined` discards, which initializes placed render targets.
+- **Commands:** dispatch, draw, mesh dispatch, `begin_render` (targets + clear + viewport/scissor), buffer region copies.
+- **Diagnostics:** PIX events (`begin_event`/`end_event`, also visible in DRED breadcrumbs). Timestamp query pools with resolve and readback, plus the queue timestamp frequency.
+- **Upload ring:** a persistently mapped ring with fence-tracked batches, aligned allocations that never straddle the end, and waits when full.
+- **Ray tracing:** triangle BLAS and TLAS sizing, builds and instance encoding. TLAS views for inline `RayQuery`.
+
 ## Networking & replication
 Not applicable: the RHI is presentation-only. A dedicated server runs with `--gpu none` (and later a server build that does not link a backend at all, M13).
 
@@ -80,10 +96,10 @@ Not applicable: the RHI is presentation-only. A dedicated server runs with `--gp
 1. ✅ Device/adapter selection, feature checks against D-003 (M2.1); ✅ swapchain, flip model, SDR (M2.2); HDR10 / scRGB later (M6, with tonemapping)
 2. ✅ Command lists, queues, fences, deferred destruction (M2.1–M2.2)
 3. ✅ Buffers, textures, upload/readback (M2.2); views, bindless heaps, upload rings (M2.4)
-4. Compute + graphics + mesh pipelines, PSO cache
+4. ✅ Compute + graphics + mesh pipelines (M2.4); on-disk PSO cache with pre-warming (M6)
 5. ✅ Enhanced barriers API, copy layouts (M2.2); more layouts with the render graph
-6. Queries/timestamps, PIX markers; ✅ DRED (M2.1)
-7. Ray tracing: AS build/update/compaction, ray queries
+6. ✅ Queries/timestamps, PIX markers (M2.4); ✅ DRED (M2.1)
+7. ✅ Ray tracing: AS build and ray queries (M2.4); update/compaction (M7)
 8. ✅ Headless device for tests: WARP (CI) and the real GPU (M2.1)
 
 ## Open questions

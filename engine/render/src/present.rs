@@ -16,6 +16,8 @@ use fe_platform::{DrawList, Image};
 use fe_rhi::{Format, MemoryKind, QueueKind, Result, RhiError, TextureLayout};
 use fe_rhi_d3d12::{Buffer, Device, Footprint, PresentStatus, Swapchain, SwapchainDesc, Texture};
 
+use crate::profiler::{GpuProfiler, PassTiming};
+
 /// Longest wait for a frame slot or a readback before the GPU counts as hung.
 const GPU_TIMEOUT_MS: u32 = 10_000;
 
@@ -94,6 +96,7 @@ pub struct GpuPresenter {
     vsync: bool,
     frames: u64,
     occluded: u64,
+    profiler: GpuProfiler,
 }
 
 impl GpuPresenter {
@@ -112,6 +115,7 @@ impl GpuPresenter {
             PresentTarget::Offscreen => None,
         };
         let targets = Targets::create(&device, width, height, desc.frames_in_flight.clamp(1, 3))?;
+        let profiler = GpuProfiler::new(&device, targets.slots.len(), 8)?;
         let canvas = Canvas::new(width, height).map_err(|e| RhiError::Api {
             call: "Canvas::new",
             code: 0,
@@ -126,6 +130,7 @@ impl GpuPresenter {
             vsync: desc.vsync,
             frames: 0,
             occluded: 0,
+            profiler,
         };
         tracing::info!(
             presenter = presenter.name(),
@@ -161,6 +166,16 @@ impl GpuPresenter {
     }
 
     /// Frames the window did not show (hidden, minimized, covered).
+    /// Per-pass GPU timings of recent frames (`upload`, `blit`).
+    pub fn gpu_timings(&self) -> Vec<PassTiming> {
+        self.profiler.timings()
+    }
+
+    /// The GPU pass profiler (e.g. to record every sample for a perf report).
+    pub fn profiler_mut(&mut self) -> &mut GpuProfiler {
+        &mut self.profiler
+    }
+
     pub fn occluded_frames(&self) -> u64 {
         self.occluded
     }
@@ -202,6 +217,7 @@ impl GpuPresenter {
         let fence = self.targets.slots[slot_index].fence;
         self.device
             .wait(QueueKind::Graphics, fence, GPU_TIMEOUT_MS)?;
+        self.profiler.begin_frame(slot_index);
 
         {
             fe_core::profile_scope!("cpu raster + upload");
@@ -222,16 +238,21 @@ impl GpuPresenter {
 
         let mut cmd = self.device.command_list(QueueKind::Graphics)?;
         let t = &mut self.targets;
+        self.profiler.begin(&mut cmd, "upload");
         cmd.texture_barrier(&t.frame, t.frame_layout, TextureLayout::CopyDest);
         cmd.copy_buffer_to_texture(&t.slots[slot_index].upload, &t.footprint, &t.frame);
         cmd.texture_barrier(&t.frame, TextureLayout::CopyDest, TextureLayout::CopySource);
+        self.profiler.end(&mut cmd);
         t.frame_layout = TextureLayout::CopySource;
         if let Some(swapchain) = &self.swapchain {
             let back = swapchain.current();
+            self.profiler.begin(&mut cmd, "blit");
             cmd.texture_barrier(back, TextureLayout::Present, TextureLayout::CopyDest);
             cmd.copy_texture(back, &t.frame);
             cmd.texture_barrier(back, TextureLayout::CopyDest, TextureLayout::Present);
+            self.profiler.end(&mut cmd);
         }
+        self.profiler.end_frame(&mut cmd);
         t.slots[slot_index].fence = self.device.submit(cmd)?;
 
         if let Some(swapchain) = &self.swapchain

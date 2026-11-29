@@ -6,7 +6,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from fetools import cargo, cook, doctor, gpu, lint, proc, project, shader, suites
+from fetools import cargo, cook, doctor, gpu, lint, perf, proc, project, shader, suites
 from fetools.buildcfg import BuildSpec, Config, Target, parse_config, parse_target
 from fetools.errors import FeError
 from fetools.paths import repo_root, target_root
@@ -40,6 +40,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("doctor", help="check toolchains and SDKs")
     sub.add_parser("setup", help="one-time setup: LFS hooks, pinned Rust, Python env")
+    perf_p = sub.add_parser("perf", help="performance runs and comparisons (TESTING.md gate)")
+    perf_sub = perf_p.add_subparsers(dest="perf_command", required=True)
+    perf_run = perf_sub.add_parser("run", help="package, run N times, write perf/results/*.json")
+    _add_project(perf_run)
+    perf_run.add_argument("--runs", type=int, default=3)
+    perf_run.add_argument("--frames", type=int, default=720)
+    perf_compare = perf_sub.add_parser(
+        "compare", help="compare two results (default: the two newest)"
+    )
+    perf_compare.add_argument("files", nargs="*", type=Path)
     shader_p = sub.add_parser(
         "shader", help="shader tools: gen-types [--check], compile <path> --entry --stage"
     )
@@ -139,6 +149,24 @@ def _test(root: Path, args: argparse.Namespace, report: Report) -> None:
             suites.replay_suite(ctx, report, [f.resolve() for f in files] if files else None)
 
 
+def _perf(root: Path, args: argparse.Namespace) -> int:
+    if args.perf_command == "run":
+        ctx = suites.Context(root, project.load(root, args.project))
+        staged, exe_name = suites.package_build(ctx, Config.DEVELOPMENT)
+        settings = perf.RunSettings(runs=args.runs, frames=args.frames)
+        perf.run(root, staged / exe_name, staged, settings)
+        return 0
+    files: list[Path] = list(args.files)
+    if not files:
+        available = sorted(perf.results_dir(root).glob("*.json"))
+        if len(available) < 2:
+            raise FeError("need two results in perf/results to compare")
+        files = available[-2:]
+    if len(files) != 2:
+        raise FeError("compare takes exactly two result files")
+    return perf.compare_files(files[0], files[1])
+
+
 def dispatch(args: argparse.Namespace) -> int:
     root = repo_root()
     command: str = args.command
@@ -146,6 +174,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return doctor.doctor(root)
     if command == "setup":
         return doctor.setup(root)
+    if command == "perf":
+        return _perf(root, args)
     if command == "shader":
         return shader.run(root, _game_args(args.shader_args))
     if command == "gpu":

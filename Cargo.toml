@@ -18,6 +18,7 @@ members = [
     "tools/cook",
     "tools/ddc",
     "tools/gpu",
+    "tools/gpu_tests",
     "tools/shader",
 ]
 exclude = ["projects"]
@@ -48,6 +49,9 @@ base64 = "0.22"
 blake3 = "1"
 crossbeam-deque = "0.8"
 getrandom = "0.4"
+# GPU heap suballocation (D-004). Resources are created by fe_rhi_d3d12 (placed, Enhanced
+# Barrier layouts); the allocator only hands out heap ranges.
+gpu-allocator = { version = "0.28", default-features = false, features = ["d3d12", "std"] }
 png = "0.18"
 proc-macro2 = "1"
 quote = "1"

@@ -1,41 +1,79 @@
-//! Buffers and textures (committed resources, Enhanced Barriers layouts).
+//! Buffers and textures: placed resources (gpu-allocator) with Enhanced Barrier layouts.
+//!
+//! Dropping a buffer or texture never frees memory the GPU may still use: the resource and its
+//! heap range are retired and released once every queue has passed the work submitted so far.
 
-use crate::util::{api, set_name};
-use fe_rhi::{Format, MemoryKind, Result, RhiError};
+use std::sync::Arc;
+
+use fe_rhi::{Format, MemoryKind, Result, TextureLayout, TextureUsage};
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_BARRIER_LAYOUT, D3D12_BARRIER_LAYOUT_COMMON, D3D12_BARRIER_LAYOUT_UNDEFINED,
-    D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE, D3D12_HEAP_TYPE_DEFAULT,
-    D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_TYPE_UPLOAD, D3D12_MIP_REGION,
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_RANGE, D3D12_RESOURCE_DESC1,
+    D3D12_BARRIER_LAYOUT_COMMON, D3D12_BARRIER_LAYOUT_UNDEFINED,
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_RANGE, D3D12_RESOURCE_DESC,
     D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
-    D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_TEXTURE_LAYOUT_UNKNOWN, ID3D12Device10, ID3D12Resource,
+    D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
+    D3D12_RESOURCE_FLAGS, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_TEXTURE_LAYOUT_UNKNOWN,
+    ID3D12Device10, ID3D12Resource,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN,
-    DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_UINT,
+    DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
+
+use crate::device::Shared;
+use crate::memory::{Memory, Placed};
+use crate::util::{api, set_name};
 
 pub(crate) const fn dxgi_format(format: Format) -> DXGI_FORMAT {
     match format {
         Format::Bgra8Unorm => DXGI_FORMAT_B8G8R8A8_UNORM,
         Format::Rgba8Unorm => DXGI_FORMAT_R8G8B8A8_UNORM,
+        Format::R32Uint => DXGI_FORMAT_R32_UINT,
+        Format::R32Float => DXGI_FORMAT_R32_FLOAT,
+        Format::Rgba16Float => DXGI_FORMAT_R16G16B16A16_FLOAT,
+        Format::Rgba32Float => DXGI_FORMAT_R32G32B32A32_FLOAT,
     }
 }
 
-fn heap(kind: D3D12_HEAP_TYPE) -> D3D12_HEAP_PROPERTIES {
-    D3D12_HEAP_PROPERTIES {
-        Type: kind,
-        ..Default::default()
+/// A resource and its heap range, released when the retirement queue drops it.
+#[derive(Debug)]
+struct Owned {
+    placed: Option<Placed>,
+    memory: Arc<Memory>,
+    mapped: bool,
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if let Some(placed) = self.placed.take() {
+            if self.mapped {
+                let written = D3D12_RANGE { Begin: 0, End: 0 };
+                // SAFETY: mapped at creation; nothing reads the mapping any more.
+                unsafe { placed.raw().Unmap(0, Some(&raw const written)) };
+            }
+            self.memory.free(placed);
+        }
     }
+}
+
+/// What kind of buffer to create.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BufferKind {
+    Memory(MemoryKind),
+    /// GPU-local acceleration structure storage (results of BLAS/TLAS builds).
+    AccelerationStructure,
 }
 
 /// A buffer. Upload and readback buffers stay mapped for their whole life.
 #[derive(Debug)]
 pub struct Buffer {
     raw: ID3D12Resource,
+    owned: Option<Owned>,
+    shared: Arc<Shared>,
     size: u64,
     memory: MemoryKind,
+    gpu_address: u64,
     /// CPU address of the mapping (null for GPU-local buffers).
     mapped: *mut u8,
 }
@@ -48,13 +86,26 @@ unsafe impl Sync for Buffer {}
 
 impl Buffer {
     pub(crate) fn create(
-        device: &ID3D12Device10,
+        shared: &Arc<Shared>,
+        memory: &Arc<Memory>,
         size: u64,
-        memory: MemoryKind,
+        kind: BufferKind,
         name: &str,
     ) -> Result<Buffer> {
         let size = size.max(1);
-        let desc = D3D12_RESOURCE_DESC1 {
+        let (memory_kind, flags) = match kind {
+            // GPU-local buffers are writable from shaders (UAV).
+            BufferKind::Memory(MemoryKind::Gpu) => {
+                (MemoryKind::Gpu, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+            }
+            BufferKind::Memory(m) => (m, D3D12_RESOURCE_FLAG_NONE),
+            BufferKind::AccelerationStructure => (
+                MemoryKind::Gpu,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+                    | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
+            ),
+        };
+        let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
             Alignment: 0,
             Width: size,
@@ -67,37 +118,39 @@ impl Buffer {
                 Quality: 0,
             },
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            // GPU-local buffers are writable from shaders (UAV); views come with M2.4.
-            Flags: if memory == MemoryKind::Gpu {
-                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
-            } else {
-                D3D12_RESOURCE_FLAG_NONE
-            },
-            SamplerFeedbackMipRegion: D3D12_MIP_REGION::default(),
+            Flags: flags,
         };
-        let heap_type = match memory {
-            MemoryKind::Gpu => D3D12_HEAP_TYPE_DEFAULT,
-            MemoryKind::Upload => D3D12_HEAP_TYPE_UPLOAD,
-            MemoryKind::Readback => D3D12_HEAP_TYPE_READBACK,
-        };
-        let raw = create_committed(device, heap_type, &desc, D3D12_BARRIER_LAYOUT_UNDEFINED)?;
+        let placed = memory.create(&desc, memory_kind, D3D12_BARRIER_LAYOUT_UNDEFINED, name)?;
+        let raw = placed.raw().clone();
         set_name(&raw, name);
-        let mapped = if memory == MemoryKind::Gpu {
+        let mapped: *mut u8 = if memory_kind == MemoryKind::Gpu {
             std::ptr::null_mut()
         } else {
             let mut ptr = std::ptr::null_mut();
             // Upload: the CPU reads nothing (empty read range). Readback: everything.
             let read = D3D12_RANGE { Begin: 0, End: 0 };
-            let read_range = (memory == MemoryKind::Upload).then_some(&raw const read);
-            // SAFETY: a CPU-visible buffer; `ptr` receives the mapping, unmapped in Drop.
-            unsafe { raw.Map(0, read_range, Some(&mut ptr)) }
-                .map_err(api("ID3D12Resource::Map"))?;
+            let read_range = (memory_kind == MemoryKind::Upload).then_some(&raw const read);
+            // SAFETY: a CPU-visible buffer; `ptr` receives the mapping, unmapped when retired.
+            let result = unsafe { raw.Map(0, read_range, Some(&mut ptr)) };
+            if let Err(e) = result {
+                memory.free(placed);
+                return Err(api("ID3D12Resource::Map")(e));
+            }
             ptr.cast()
         };
+        // SAFETY: plain query on a buffer resource.
+        let gpu_address = unsafe { raw.GetGPUVirtualAddress() };
         Ok(Buffer {
             raw,
+            owned: Some(Owned {
+                placed: Some(placed),
+                memory: Arc::clone(memory),
+                mapped: !mapped.is_null(),
+            }),
+            shared: Arc::clone(shared),
             size,
-            memory,
+            memory: memory_kind,
+            gpu_address,
             mapped,
         })
     }
@@ -114,10 +167,9 @@ impl Buffer {
         self.memory
     }
 
-    /// GPU virtual address (root descriptors, indirect arguments).
+    /// GPU virtual address (root descriptors, indirect arguments, acceleration structures).
     pub fn gpu_address(&self) -> u64 {
-        // SAFETY: plain query on a buffer resource.
-        unsafe { self.raw.GetGPUVirtualAddress() }
+        self.gpu_address
     }
 
     /// The mapped bytes of an upload buffer, for writing. Do not write while the GPU may still
@@ -145,10 +197,8 @@ impl Buffer {
 
 impl Drop for Buffer {
     fn drop(&mut self) {
-        if !self.mapped.is_null() {
-            let written = D3D12_RANGE { Begin: 0, End: 0 };
-            // SAFETY: mapped in `create`; nothing uses the mapping after this.
-            unsafe { self.raw.Unmap(0, Some(&raw const written)) };
+        if let Some(owned) = self.owned.take() {
+            self.shared.retire(owned);
         }
     }
 }
@@ -157,24 +207,38 @@ impl Drop for Buffer {
 #[derive(Debug)]
 pub struct Texture {
     raw: ID3D12Resource,
+    /// `None` for textures the engine does not own (swapchain images): released immediately.
+    owned: Option<(Owned, Arc<Shared>)>,
     width: u32,
     height: u32,
     format: Format,
+    usage: TextureUsage,
+    initial_layout: TextureLayout,
 }
 
 impl Texture {
     pub(crate) fn create_2d(
-        device: &ID3D12Device10,
+        shared: &Arc<Shared>,
+        memory: &Arc<Memory>,
         width: u32,
         height: u32,
         format: Format,
+        usage: TextureUsage,
         name: &str,
     ) -> Result<Texture> {
-        let desc = D3D12_RESOURCE_DESC1 {
+        let (width, height) = (width.max(1), height.max(1));
+        let mut flags = D3D12_RESOURCE_FLAGS(0);
+        if usage.render_target {
+            flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        }
+        if usage.storage {
+            flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        }
+        let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Alignment: 0,
-            Width: u64::from(width.max(1)),
-            Height: height.max(1),
+            Width: u64::from(width),
+            Height: height,
             DepthOrArraySize: 1,
             MipLevels: 1,
             Format: dxgi_format(format),
@@ -183,31 +247,49 @@ impl Texture {
                 Quality: 0,
             },
             Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
-            Flags: D3D12_RESOURCE_FLAG_NONE,
-            SamplerFeedbackMipRegion: D3D12_MIP_REGION::default(),
+            Flags: flags,
         };
-        let raw = create_committed(
-            device,
-            D3D12_HEAP_TYPE_DEFAULT,
-            &desc,
-            D3D12_BARRIER_LAYOUT_COMMON,
-        )?;
+        // Placed render-target / UAV textures must be initialized by a discarding barrier
+        // before first use, so they start undefined; copy/sample-only textures start common.
+        let (layout, initial_layout) = if usage.render_target || usage.storage {
+            (D3D12_BARRIER_LAYOUT_UNDEFINED, TextureLayout::Undefined)
+        } else {
+            (D3D12_BARRIER_LAYOUT_COMMON, TextureLayout::Present)
+        };
+        let placed = memory.create(&desc, MemoryKind::Gpu, layout, name)?;
+        let raw = placed.raw().clone();
         set_name(&raw, name);
         Ok(Texture {
             raw,
-            width: width.max(1),
-            height: height.max(1),
-            format,
-        })
-    }
-
-    /// Wraps an existing resource (swapchain images).
-    pub(crate) fn wrap(raw: ID3D12Resource, width: u32, height: u32, format: Format) -> Texture {
-        Texture {
-            raw,
+            owned: Some((
+                Owned {
+                    placed: Some(placed),
+                    memory: Arc::clone(memory),
+                    mapped: false,
+                },
+                Arc::clone(shared),
+            )),
             width,
             height,
             format,
+            usage,
+            initial_layout,
+        })
+    }
+
+    /// Wraps a resource the engine does not own (swapchain images).
+    pub(crate) fn wrap(raw: ID3D12Resource, width: u32, height: u32, format: Format) -> Texture {
+        Texture {
+            raw,
+            owned: None,
+            width,
+            height,
+            format,
+            usage: TextureUsage {
+                render_target: true,
+                ..TextureUsage::default()
+            },
+            initial_layout: TextureLayout::Present,
         }
     }
 
@@ -221,6 +303,24 @@ impl Texture {
 
     pub fn format(&self) -> Format {
         self.format
+    }
+
+    pub fn usage(&self) -> TextureUsage {
+        self.usage
+    }
+
+    /// Layout of a new texture: `Undefined` for render-target/storage textures (the first
+    /// barrier discards), `Present` (common) otherwise.
+    pub fn initial_layout(&self) -> TextureLayout {
+        self.initial_layout
+    }
+}
+
+impl Drop for Texture {
+    fn drop(&mut self) {
+        if let Some((owned, shared)) = self.owned.take() {
+            shared.retire(owned);
+        }
     }
 }
 
@@ -264,32 +364,4 @@ pub(crate) fn footprint(device: &ID3D12Device10, texture: &Texture) -> Footprint
         row_bytes: row_bytes as u32,
         total_bytes: total,
     }
-}
-
-fn create_committed(
-    device: &ID3D12Device10,
-    heap_type: D3D12_HEAP_TYPE,
-    desc: &D3D12_RESOURCE_DESC1,
-    layout: D3D12_BARRIER_LAYOUT,
-) -> Result<ID3D12Resource> {
-    let mut resource: Option<ID3D12Resource> = None;
-    // SAFETY: valid heap properties and descriptor; out-parameter resource.
-    unsafe {
-        device.CreateCommittedResource3(
-            &heap(heap_type),
-            D3D12_HEAP_FLAG_NONE,
-            desc,
-            layout,
-            None,
-            None,
-            None,
-            &mut resource,
-        )
-    }
-    .map_err(api("ID3D12Device10::CreateCommittedResource3"))?;
-    resource.ok_or_else(|| RhiError::Api {
-        call: "ID3D12Device10::CreateCommittedResource3",
-        code: 0,
-        message: "no resource returned".to_owned(),
-    })
 }

@@ -38,7 +38,11 @@
 - **Runtime:** both run modes load every shader library at startup (`shader library loaded name=… entries=… digest=…`), and MCP `engine_info.shaders` lists them with digest and generation. Pipelines are created from them in M2.4.
 - **Hot reload (editor builds):** sources under the project's `Content/` and the engine content are polled every 250 ms. On a change, libraries are recooked (unchanged entries come from the DDC) and those with a new digest are swapped in with `generation + 1`. A broken edit logs the compiler diagnostics and keeps the previous version. Pipeline rebuilds will key on the generation (M2.4).
 - **`GpuStruct`:** `#[derive(GpuStruct)]` on `#[repr(C)]` structs checks at **compile time** that every field sits where HLSL's structured-buffer layout puts it (4-byte aligned 32-bit scalars, vectors, `float3x4`, `float4x4`, nested structs, no padding). It also provides `bytes_of`/`from_bytes` and the HLSL declaration. `fe-shader gen-types` writes all registered types (`fe_render::types::gpu_types()`) into `engine/content/Shaders/Generated/GpuTypes.hlsl`, and `fe lint` fails when it is stale. A GPU test fills a `RWStructuredBuffer<LayoutProbe>` in HLSL and reads it back as the Rust struct.
-- **Engine shaders so far:** `Engine/Shaders/Fill` (compute; `FILL_SQUARES` permutation; first GPU dispatch for M2.4) and `Engine/Shaders/Test/LayoutProbe`.
+- **Engine shaders so far:**
+  - `Engine/Shaders/Fill` (compute, `FILL_SQUARES` permutation; the startup GPU self-test);
+  - test shaders `Engine/Shaders/Test/LayoutProbe`, `Triangle` (vertex + mesh + pixel), `RayQueryProbe` and `Atomics64`.
+
+  Since M2.4 all of them are **bindless**: root constants (`ConstantBuffer<T> : register(b0)`, a `GpuStruct`) carry descriptor indices, and resources come from `ResourceDescriptorHeap[i]`.
 - **Tools:** `fe shader gen-types [--check]`, `fe shader compile <path> --entry --stage [--define]`, a DXC line in `fe doctor`.
 
 ## Work breakdown

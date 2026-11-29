@@ -23,6 +23,7 @@ mod content;
 mod data;
 mod gpu;
 mod input;
+mod perf;
 mod present;
 pub mod replay;
 mod run_mode;
@@ -299,6 +300,7 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
         (args.record.is_some(), "--record"),
         (args.replay.is_some(), "--replay"),
         (args.gpu_debug.is_some(), "--gpu-debug"),
+        (args.perf_report.is_some(), "--perf-report"),
     ] {
         if requested && !(BUILD.dev_tools || BUILD.automation) {
             eprintln!(
@@ -616,6 +618,42 @@ struct Services<'a> {
     presenter: present::Presenter,
     shaders: shaders::Shaders,
     content: &'a Content,
+    /// Compute pipelines from shader libraries (GPU runs).
+    #[cfg(windows)]
+    pipelines: Option<fe_render::PipelineCache>,
+    /// `--perf-report` samples.
+    perf: Option<perf::PerfRecorder>,
+}
+
+impl Services<'_> {
+    /// Hot reload changed libraries: rebuild (or drop) the pipelines built from them.
+    fn apply_shader_changes(&mut self, changes: Vec<shaders::ShaderChange>) {
+        #[cfg(windows)]
+        if let Some(cache) = &mut self.pipelines {
+            for change in changes {
+                match change {
+                    shaders::ShaderChange::Reloaded(name) => {
+                        let Some(library) = self.shaders.get(&name) else {
+                            continue;
+                        };
+                        match cache.refresh(&name, library) {
+                            Ok(0) => {}
+                            Ok(count) => {
+                                tracing::info!(library = %name, count, "pipelines rebuilt");
+                            }
+                            Err(e) => tracing::error!(
+                                library = %name,
+                                "pipeline rebuild failed, keeping the previous pipelines: {e}"
+                            ),
+                        }
+                    }
+                    shaders::ShaderChange::Removed(name) => cache.forget(&name),
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = changes;
+    }
 }
 
 /// What automation sees of the running loop (built fresh at each automation point).
@@ -664,6 +702,7 @@ impl<G: Game> fe_automation::FrameAccess for LoopAccess<'_, G> {
             "frame_interval_ms": FrameTimes::summarize(&times.intervals_us),
             "frame_cpu_ms": FrameTimes::summarize(&times.cpu_us),
             "counters": counters,
+            "gpu_pass_ms": self.presenter.gpu_timings(),
             "profiling": fe_core::profile::ENABLED,
         })
     }
@@ -761,7 +800,38 @@ pub fn run_in_mode<G: Game>(
         presenter,
         shaders,
         content: &content,
+        #[cfg(windows)]
+        pipelines: None,
+        perf: args
+            .perf_report
+            .as_ref()
+            .map(|_| perf::PerfRecorder::default()),
     };
+    if services.perf.is_some() {
+        services.presenter.record_gpu_samples();
+    }
+    #[cfg(windows)]
+    if let Some(gpu) = gpu.as_ref() {
+        let mut cache = fe_render::PipelineCache::new(std::sync::Arc::clone(gpu.device()));
+        match services.shaders.get(fe_render::selftest::SELF_TEST_LIBRARY) {
+            Some(library) => {
+                let values = fe_render::selftest::run(gpu.device(), &mut cache, library)
+                    .map_err(|e| RunError::Gpu(format!("GPU self-test failed: {e}")))?;
+                tracing::info!(
+                    shader = fe_render::selftest::SELF_TEST_LIBRARY,
+                    values,
+                    "gpu self-test passed"
+                );
+            }
+            // Cooked projects always contain engine content (smoke tests assert the pass);
+            // minimal test fixtures may not.
+            None => tracing::warn!(
+                shader = fe_render::selftest::SELF_TEST_LIBRARY,
+                "gpu self-test skipped: shader not in the content"
+            ),
+        }
+        services.pipelines = Some(cache);
+    }
 
     game.init(&InitContext {
         mode,
@@ -801,6 +871,32 @@ pub fn run_in_mode<G: Game>(
         .screenshot_on_exit
         .as_ref()
         .map(|path| save_screenshot(&mut services.presenter, surface.as_mut(), path));
+    if let (Some(path), Some(recorder)) = (&args.perf_report, &services.perf) {
+        let (width, height) = surface.client_size();
+        let context = serde_json::json!({
+            "engine": env!("CARGO_PKG_VERSION"),
+            "project": project.name,
+            "mode": mode.as_str(),
+            "build": BUILD.to_string(),
+            "map": map_name,
+            "presenter": services.presenter.name(),
+            "width": width,
+            "height": height,
+            "window": format!("{:?}", args.window).to_lowercase(),
+            "headless": args.headless,
+            "ticks": summary.ticks,
+            "tick_rate_hz": step.rate_hz(),
+            "logical_cpus": std::thread::available_parallelism().map_or(0, std::num::NonZero::get),
+        });
+        let report = recorder.report(
+            context,
+            gpu.as_ref().map(gpu::Gpu::report),
+            &services.presenter.gpu_samples(),
+        );
+        perf::write(path, &report)
+            .map_err(|e| RunError::Environment(format!("cannot write {}: {e}", path.display())))?;
+        tracing::info!(path = %path.display(), "perf report written");
+    }
     drop(services); // the presenter waits for its frames before the GPU shuts down
     if let Some(gpu) = gpu {
         gpu.shutdown().map_err(RunError::Gpu)?;
@@ -894,7 +990,8 @@ fn main_loop<G: Game>(
             if let Some(gamepads) = &mut gamepads {
                 gamepads.poll(queue);
             }
-            services.shaders.poll_hot_reload(services.content);
+            let changes = services.shaders.poll_hot_reload(services.content);
+            services.apply_shader_changes(changes);
         }
 
         #[cfg(feature = "automation")]
@@ -1004,6 +1101,9 @@ fn main_loop<G: Game>(
             needs_present = false;
             let now = Instant::now();
             frame_times.record(frame_start, now);
+            if let Some(perf) = &mut services.perf {
+                perf.record(frame_start, now);
+            }
             fe_core::stat_set!("frame.cpu_us", (now - frame_start).as_micros() as i64);
             fe_core::stat_set!("present.draw_cmds", draw.cmds.len() as i64);
             fe_core::profile_plot!("ticks per frame", f64::from(ran));

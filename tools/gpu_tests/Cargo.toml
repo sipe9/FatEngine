@@ -1,0 +1,22 @@
+[package]
+name = "fe_gpu_tests"
+description = "GPU functional tests: engine shaders (compiled with fe_shader) driven through the RHI on WARP or hardware (TESTING.md: RHI, shader pipeline)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+fe_asset.workspace = true
+fe_core.workspace = true
+fe_platform.workspace = true
+fe_gpu_types.workspace = true
+fe_render.workspace = true
+fe_rhi.workspace = true
+fe_shader.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+fe_rhi_d3d12.workspace = true
+
+[lints]
+workspace = true

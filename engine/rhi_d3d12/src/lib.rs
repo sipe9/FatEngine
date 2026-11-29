@@ -14,15 +14,32 @@
 mod caps;
 mod command;
 mod debug;
+mod descriptors;
 mod device;
+mod memory;
+mod pipeline;
+mod query;
+mod raytracing;
 mod resource;
 mod swapchain;
+mod upload;
 mod util;
 
-pub use command::CommandList;
+pub use command::{CommandList, ConstantsError};
+pub use descriptors::{
+    Descriptor, DescriptorUsage, RESOURCE_DESCRIPTORS, RenderTargetView, SAMPLER_DESCRIPTORS,
+};
 pub use device::{Adapter, Device, Instance, Queue};
+pub use memory::MemoryReport;
+pub use pipeline::{
+    ComputePipeline, GraphicsPipeline, GraphicsPipelineDesc, GraphicsShaders, MAX_COLOR_TARGETS,
+    ROOT_CONSTANT_DWORDS,
+};
+pub use query::TimestampPool;
+pub use raytracing::{AccelerationStructureSizes, BlasTriangles, TlasInstance};
 pub use resource::{Buffer, Footprint, Texture};
 pub use swapchain::{PresentStatus, Swapchain, SwapchainDesc};
+pub use upload::{UploadRing, UploadSlice};
 
 /// Backend name for logs and reports.
 pub const BACKEND: &str = "d3d12";

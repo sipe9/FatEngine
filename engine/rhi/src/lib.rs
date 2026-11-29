@@ -333,14 +333,72 @@ pub enum Format {
     /// 8-bit BGRA, values already sRGB-encoded (swapchains, the CPU canvas).
     Bgra8Unorm,
     Rgba8Unorm,
+    R32Uint,
+    R32Float,
+    Rgba16Float,
+    Rgba32Float,
 }
 
 impl Format {
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
-            Format::Bgra8Unorm | Format::Rgba8Unorm => 4,
+            Format::Bgra8Unorm | Format::Rgba8Unorm | Format::R32Uint | Format::R32Float => 4,
+            Format::Rgba16Float => 8,
+            Format::Rgba32Float => 16,
         }
     }
+}
+
+/// What a texture can be used for besides copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct TextureUsage {
+    /// Read in shaders through a bindless SRV.
+    pub sampled: bool,
+    /// Written in shaders through a bindless UAV.
+    pub storage: bool,
+    /// Rendered to by graphics pipelines.
+    pub render_target: bool,
+}
+
+/// How a buffer is viewed by shaders (bindless descriptors).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BufferView {
+    /// `ByteAddressBuffer` / `RWByteAddressBuffer`.
+    Raw,
+    /// `StructuredBuffer<T>` / `RWStructuredBuffer<T>` with `stride`-byte elements.
+    Structured { stride: u32 },
+}
+
+/// Texture filtering of a sampler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Filter {
+    Point,
+    Linear,
+}
+
+/// Texture addressing of a sampler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AddressMode {
+    Wrap,
+    Clamp,
+}
+
+/// Face culling of a graphics pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CullMode {
+    #[default]
+    None,
+    Back,
+    Front,
+}
+
+/// Color blending of a graphics pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BlendMode {
+    #[default]
+    Opaque,
+    /// Straight alpha: `src * a + dst * (1 - a)`.
+    Alpha,
 }
 
 /// Where a buffer lives.
@@ -359,12 +417,37 @@ pub enum MemoryKind {
 /// before and after (D3D12 Enhanced Barriers / Vulkan sync2). Grows with the render graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextureLayout {
-    /// Contents do not matter (first use, or being overwritten entirely).
+    /// Contents do not matter (first use, or being overwritten entirely). A barrier from here
+    /// discards the previous contents.
     Undefined,
     /// Common / present: no GPU access in flight (swapchain images between frames).
     Present,
     CopySource,
     CopyDest,
+    RenderTarget,
+    /// Read in shaders (SRV).
+    ShaderResource,
+    /// Read/written in shaders (UAV).
+    UnorderedAccess,
+}
+
+/// How a buffer is being accessed, which decides the synchronization of buffer barriers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BufferAccess {
+    /// No GPU access in flight.
+    None,
+    CopySource,
+    CopyDest,
+    /// Read in shaders (SRV, constant data).
+    ShaderRead,
+    /// Read/written in shaders (UAV).
+    UnorderedAccess,
+    /// Indirect draw/dispatch arguments.
+    IndirectArgument,
+    /// Written by acceleration structure builds (results and scratch).
+    AccelerationStructureWrite,
+    /// Read by acceleration structure builds (BLAS → TLAS) and ray queries.
+    AccelerationStructureRead,
 }
 
 /// Command queue type.

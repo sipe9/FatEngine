@@ -1,12 +1,13 @@
 //! Instance (factory + process-wide setup), adapter enumeration, device and queues.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use fe_rhi::{
     AdapterInfo, AdapterKind, AdapterSelect, Baseline, Capabilities, DebugLevel, Format,
-    InstanceDesc, MemoryKind, QueueKind, RemovedReport, Result, RhiError, Unmet, ValidationCounts,
-    Vendor,
+    InstanceDesc, MemoryKind, QueueKind, RemovedReport, Result, RhiError, TextureUsage, Unmet,
+    ValidationCounts, Vendor,
 };
 use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
@@ -15,7 +16,7 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_COMMAND_LIST_TYPE_COPY, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC,
     D3D12_COMMAND_QUEUE_FLAG_NONE, D3D12_FENCE_FLAG_NONE, D3D12CreateDevice,
     ID3D12CommandAllocator, ID3D12CommandList, ID3D12CommandQueue, ID3D12Device, ID3D12Device4,
-    ID3D12Device5, ID3D12Device10, ID3D12Fence, ID3D12GraphicsCommandList7,
+    ID3D12Device5, ID3D12Device10, ID3D12Fence, ID3D12GraphicsCommandList7, ID3D12RootSignature,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_ADAPTER_FLAG3_SOFTWARE, DXGI_CREATE_FACTORY_DEBUG,
@@ -28,7 +29,10 @@ use windows::core::{Interface, PCWSTR};
 use crate::caps::query_capabilities;
 use crate::command::CommandList;
 use crate::debug::{Counters, MessageSink, enable_dred, enable_validation, removed_report};
-use crate::resource::{Buffer, Footprint, Texture, footprint};
+use crate::descriptors::Descriptors;
+use crate::memory::{Memory, MemoryReport};
+use crate::pipeline::universal_root_signature;
+use crate::resource::{Buffer, BufferKind, Footprint, Texture, footprint};
 use crate::swapchain::{Swapchain, SwapchainDesc};
 use crate::util::{api, from_wide_buf, set_name};
 
@@ -361,14 +365,112 @@ impl Queue {
     }
 }
 
+/// State shared by the device and every object that defers its destruction (buffers,
+/// textures, descriptors, pipelines): the queues and the retirement queue.
+#[derive(Debug)]
+pub(crate) struct Shared {
+    pub(crate) queues: [Queue; 3],
+    retired: Mutex<VecDeque<Retired>>,
+    /// Command lists being recorded per queue (not yet submitted or dropped).
+    open: [AtomicU32; 3],
+}
+
+/// Counts a command list as open on its queue until submitted or dropped.
+#[derive(Debug)]
+pub(crate) struct OpenList {
+    shared: Arc<Shared>,
+    queue: usize,
+}
+
+impl OpenList {
+    pub(crate) fn new(shared: &Arc<Shared>, kind: QueueKind) -> OpenList {
+        let queue = queue_index(kind);
+        shared.open[queue].fetch_add(1, Ordering::SeqCst);
+        OpenList {
+            shared: Arc::clone(shared),
+            queue,
+        }
+    }
+}
+
+impl Drop for OpenList {
+    fn drop(&mut self) {
+        self.shared.open[self.queue].fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Shared {
+    /// Keeps `object` alive until every queue has passed the work submitted so far, and the
+    /// work of any command list still being recorded (which may reference the object): on a
+    /// queue with open lists that is the next fence value or later.
+    pub(crate) fn retire(&self, object: impl Send + 'static) {
+        let fence = |i: usize| {
+            let signaled = self.queues[i].last_signaled();
+            if self.open[i].load(Ordering::SeqCst) > 0 {
+                signaled + 1
+            } else {
+                signaled
+            }
+        };
+        let fences = [fence(0), fence(1), fence(2)];
+        self.retired
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(Retired {
+                fences,
+                object: Box::new(object),
+            });
+    }
+
+    /// Drops retired objects the GPU is done with; returns how many are still pending.
+    pub(crate) fn collect(&self) -> usize {
+        let completed = [
+            self.queues[0].completed(),
+            self.queues[1].completed(),
+            self.queues[2].completed(),
+        ];
+        let ready: Vec<Retired> = {
+            let mut retired = self.retired.lock().unwrap_or_else(|e| e.into_inner());
+            let mut ready = Vec::new();
+            while retired.front().is_some_and(|r| {
+                r.fences
+                    .iter()
+                    .zip(completed)
+                    .all(|(f, c)| c >= *f && c != u64::MAX)
+            }) {
+                ready.extend(retired.pop_front());
+            }
+            ready
+        };
+        // Dropped outside the lock: dropping may retire more objects (nested resources).
+        drop(ready);
+        let pending = self.retired.lock().unwrap_or_else(|e| e.into_inner()).len();
+        fe_core::stat_set!("rhi.retired_pending", pending as i64);
+        pending
+    }
+
+    /// Drops everything retired (the GPU must be idle).
+    fn clear(&self) {
+        let all: Vec<Retired> = self
+            .retired
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect();
+        drop(all);
+    }
+}
+
 /// A D3D12 device with graphics, compute and copy queues.
 #[derive(Debug)]
 pub struct Device {
-    // Field order is drop order: retired objects and pools go first, the device last.
-    retired: Mutex<VecDeque<Retired>>,
+    // Field order is drop order: pools, heaps and the root signature go first, the device last.
     pools: [Mutex<VecDeque<Pooled>>; 3],
+    pub(crate) descriptors: Descriptors,
+    pub(crate) root: ID3D12RootSignature,
+    pub(crate) memory: Arc<Memory>,
+    pub(crate) shared: Arc<Shared>,
     messages: Option<MessageSink>,
-    queues: [Queue; 3],
     counters: Arc<Counters>,
     info: AdapterInfo,
     caps: Capabilities,
@@ -377,8 +479,8 @@ pub struct Device {
     dred: bool,
     adapter: IDXGIAdapter4,
     factory: IDXGIFactory6,
-    raw10: ID3D12Device10,
-    raw: ID3D12Device,
+    pub(crate) raw10: ID3D12Device10,
+    pub(crate) raw: ID3D12Device,
 }
 
 /// An allocator + list pair waiting for its fence before reuse.
@@ -469,6 +571,14 @@ impl Device {
             Queue::new(&raw, QueueKind::Compute)?,
             Queue::new(&raw, QueueKind::Copy)?,
         ];
+        let shared = Arc::new(Shared {
+            queues,
+            retired: Mutex::new(VecDeque::new()),
+            open: Default::default(),
+        });
+        let memory = Arc::new(Memory::new(&raw10)?);
+        let descriptors = Descriptors::new(&raw)?;
+        let root = universal_root_signature(&raw)?;
         if !unmet.is_empty() {
             let list: Vec<String> = unmet.iter().map(ToString::to_string).collect();
             tracing::warn!(
@@ -478,10 +588,12 @@ impl Device {
             );
         }
         Ok(Device {
-            retired: Mutex::new(VecDeque::new()),
             pools: Default::default(),
+            descriptors,
+            root,
+            memory,
+            shared,
             messages,
-            queues,
             counters,
             info,
             caps,
@@ -523,7 +635,7 @@ impl Device {
     }
 
     pub fn queue(&self, kind: QueueKind) -> &Queue {
-        &self.queues[queue_index(kind)]
+        &self.shared.queues[queue_index(kind)]
     }
 
     /// A command list ready for recording on `kind`'s queue. Allocators are pooled and reused
@@ -566,11 +678,27 @@ impl Device {
         };
         // SAFETY: the list is closed and the allocator is reset (or new).
         unsafe { list.Reset(&allocator, None) }.map_err(api("ID3D12GraphicsCommandList::Reset"))?;
-        Ok(CommandList {
+        if kind != QueueKind::Copy {
+            let heaps = [
+                Some(self.descriptors.resources.heap().clone()),
+                Some(self.descriptors.samplers.heap().clone()),
+            ];
+            // SAFETY: recording list; shader-visible heaps and the universal root signature.
+            // Heaps are set before the root signature, as direct heap indexing requires.
+            unsafe {
+                list.SetDescriptorHeaps(&heaps);
+                list.SetComputeRootSignature(&self.root);
+                if kind == QueueKind::Graphics {
+                    list.SetGraphicsRootSignature(&self.root);
+                }
+            }
+        }
+        Ok(CommandList::new(
             kind,
             allocator,
             list,
-        })
+            OpenList::new(&self.shared, kind),
+        ))
     }
 
     /// Allocator/list pairs pooled for `kind` (diagnostics and tests).
@@ -583,23 +711,35 @@ impl Device {
 
     /// Closes and executes `list`; returns the fence value on its queue that marks its end.
     pub fn submit(&self, list: CommandList) -> Result<u64> {
+        let (kind, allocator, list, open) = list.into_parts();
         // SAFETY: a recording list.
-        let closed = unsafe { list.list.Close() };
+        let closed = unsafe { list.Close() };
         self.removal_aware(closed.map_err(api("ID3D12GraphicsCommandList::Close")))?;
-        let value = self.removal_aware(self.queue(list.kind).execute(&list.list))?;
-        self.pools[queue_index(list.kind)]
+        let value = self.removal_aware(self.queue(kind).execute(&list))?;
+        // Closed only after the signal value exists: objects retired meanwhile wait for it.
+        drop(open);
+        self.pools[queue_index(kind)]
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push_back(Pooled {
                 fence: value,
-                allocator: list.allocator,
-                list: list.list,
+                allocator,
+                list,
             });
+        self.collect_retired();
         Ok(value)
     }
 
+    /// A buffer in `memory`. GPU-local buffers can be written by shaders (UAV). Dropping it
+    /// defers the release until the GPU is done with it.
     pub fn create_buffer(&self, size: u64, memory: MemoryKind, name: &str) -> Result<Buffer> {
-        self.removal_aware(Buffer::create(&self.raw10, size, memory, name))
+        self.removal_aware(Buffer::create(
+            &self.shared,
+            &self.memory,
+            size,
+            BufferKind::Memory(memory),
+            name,
+        ))
     }
 
     /// A 2D texture usable as a copy source and destination, starting in `Present`/common
@@ -611,7 +751,33 @@ impl Device {
         format: Format,
         name: &str,
     ) -> Result<Texture> {
-        self.removal_aware(Texture::create_2d(&self.raw10, width, height, format, name))
+        self.create_texture(width, height, format, TextureUsage::default(), name)
+    }
+
+    /// A 2D texture with `usage` (render target / storage textures start `Undefined`; see
+    /// [`Texture::initial_layout`]).
+    pub fn create_texture(
+        &self,
+        width: u32,
+        height: u32,
+        format: Format,
+        usage: TextureUsage,
+        name: &str,
+    ) -> Result<Texture> {
+        self.removal_aware(Texture::create_2d(
+            &self.shared,
+            &self.memory,
+            width,
+            height,
+            format,
+            usage,
+            name,
+        ))
+    }
+
+    /// GPU memory in use by buffers and textures.
+    pub fn memory_report(&self) -> MemoryReport {
+        self.memory.report()
     }
 
     /// How `texture`'s pixels are laid out in a buffer for copies.
@@ -625,40 +791,19 @@ impl Device {
     }
 
     /// Keeps `object` alive until the GPU has finished all work submitted so far (deferred
-    /// destruction). Freed by [`Device::collect_retired`].
+    /// destruction). Buffers, textures, descriptors and pipelines do this themselves on drop.
     pub fn retire(&self, object: impl Send + 'static) {
-        let fences = [
-            self.queues[0].last_signaled(),
-            self.queues[1].last_signaled(),
-            self.queues[2].last_signaled(),
-        ];
-        self.retired
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push_back(Retired {
-                fences,
-                object: Box::new(object),
-            });
+        self.shared.retire(object);
     }
 
-    /// Frees retired objects the GPU is done with; returns how many are still pending.
+    /// Frees retired objects the GPU is done with; returns how many are still pending. Runs on
+    /// every submit; call it explicitly to release memory sooner.
     pub fn collect_retired(&self) -> usize {
-        let completed = [
-            self.queues[0].completed(),
-            self.queues[1].completed(),
-            self.queues[2].completed(),
-        ];
-        let mut retired = self.retired.lock().unwrap_or_else(|e| e.into_inner());
-        while retired.front().is_some_and(|r| {
-            r.fences
-                .iter()
-                .zip(completed)
-                .all(|(f, c)| c >= *f && c != u64::MAX)
-        }) {
-            drop(retired.pop_front());
-        }
-        fe_core::stat_set!("rhi.retired_pending", retired.len() as i64);
-        retired.len()
+        let pending = self.shared.collect();
+        let report = self.memory.report();
+        fe_core::stat_set!("rhi.gpu_memory_allocated", report.allocated as i64);
+        fe_core::stat_set!("rhi.gpu_memory_reserved", report.reserved as i64);
+        pending
     }
 
     pub fn raw(&self) -> &ID3D12Device {
@@ -733,7 +878,7 @@ impl Device {
 
     /// Waits until every queue has finished all submitted work.
     pub fn wait_idle(&self, timeout_ms: u32) -> Result<()> {
-        for queue in &self.queues {
+        for queue in &self.shared.queues {
             let value = self.removal_aware(queue.signal())?;
             self.wait(queue.kind, value, timeout_ms)?;
         }
@@ -781,9 +926,6 @@ impl Drop for Device {
         if let Err(e) = self.wait_idle(10_000) {
             tracing::warn!("GPU did not go idle before device shutdown: {e}");
         }
-        self.retired
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        self.shared.clear();
     }
 }

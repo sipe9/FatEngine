@@ -162,12 +162,23 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 - ✅ Device removal: `RemoveDevice` → removal report with the reason, `check()`/waits return `DeviceRemoved`, fences report `u64::MAX` (own test binary). [M2.1]
 - ✅ Smoke: windowed runs bring up the GPU (`gpu ready`) and shut down with zero validation errors; headless runs create no GPU unless asked; an invalid adapter fails with exit code 5; MCP `engine_info` reports the device. CI runs all of this on WARP (`FE_GPU=warp`), and `fe test` turns on the debug layer (`FE_GPU_DEBUG=layer`). [M2.1]
 - GPU functional: buffer/texture create, upload and readback round trip for all supported formats. [M2]
-- GPU functional: compute dispatch correctness (prefix sum, reduction), bindless indexing (random descriptor indices), root constants. [M2]
+- ✅ GPU functional (`tools/gpu_tests`, WARP, validation on, zero errors):
+  - bindless compute through the universal root signature: `Fill` in both permutations, with a sentinel check for writes past the end;
+  - `GpuStruct` layout parity via a structured UAV;
+  - root constants rejected when a struct has constant-buffer hazards;
+  - dependent dispatches with UAV barriers. [M2.4]
+- GPU functional: compute dispatch correctness (prefix sum, reduction) and random descriptor indices. [M2.6]
 - GPU functional: barrier correctness tests (write → read hazards across queues: graphics/compute/copy). Validation layer must report zero errors. [M2]
-- GPU functional: mesh shader pipeline draws a known pattern (checked against a golden image). [M2]
-- GPU functional: 64-bit atomic `InterlockedMax` correctness under contention. [M2]
-- GPU functional: ray query against a known BLAS/TLAS returns the expected hits. AS compaction and update work correctly. [M2]
-- Stress: create/destroy 100k resources across frames, and check that deferred destruction does not leak (GPU memory stats return to baseline). [M2]
+- ✅ GPU functional: the reference triangle through vertex shading and through mesh shading covers exactly the pixels a CPU edge-function rasterizer predicts, and the two images are identical. [M2.4]
+- ✅ GPU functional: 64-bit `InterlockedMax64` and `InterlockedAdd` are exact under contention (4,096 threads, one address). [M2.4]
+- ✅ GPU functional: BLAS/TLAS built on the GPU; a 16×16 ray query grid hits exactly the triangle's half (InstanceID checked) and misses the rest. [M2.4] AS compaction and update. [M7]
+- ✅ Lifetime:
+  - 1,000 buffers created and dropped across 20 frames, while in use, return GPU memory exactly to baseline;
+  - descriptors return to their heap after the GPU is done, and freed indices are reused;
+  - a pipeline dropped before its list is submitted stays alive until the GPU finishes;
+  - the upload ring wraps, waits for fences and never reuses unread memory;
+  - timestamps bracket GPU work. [M2.4]
+- Stress at scale: 100k resources across frames. [M2.7]
 - Device removal: injected TDR/removal produces DRED breadcrumbs and a clean error report. [M2]
 
 ## Shader pipeline
@@ -184,6 +195,7 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 - Integration: the PSO pre-warm list covers 100% of the PSOs created during the automated playthrough (no runtime PSO creation hitches). [M6]
 
 ## Renderer
+- ✅ GPU functional: the startup self-test passes and rejects a wrong shader; the pipeline cache reuses pipelines for an unchanged library and rebuilds them for a changed one; the presenter reports per-pass GPU timings (`upload`). Smoke: windowed and agent (WARP) runs log `gpu self-test passed`; `engine_stats.gpu_pass_ms` is reported; editor hot reload with a WARP GPU logs `pipelines rebuilt` for the edited library. [M2.4]
 - Unit (mock backend): render graph compilation (pass ordering, culling of unused passes, barrier generation, transient aliasing never overlaps live resources, checked by proptest on random graphs). [M2]
 - GPU functional: GPU scene delta upload is consistent with a CPU mirror after random add/remove/update sequences. [M2]
 - GPU functional: instance culling matches a CPU reference (frustum). HZB occlusion has no false negatives (an object is visible in the reference render ⇒ it is drawn). [M2]
@@ -207,7 +219,7 @@ Reproducible by construction: every input that affects timing is fixed and recor
 |---|---|
 | **Reference hardware** | NVIDIA GeForce RTX 5060 Ti (16 GB) on Windows 11 (build 26200). Driver version, CPU model and OS build are written into every result file; results from other machines are never compared with the reference |
 | **Where it runs** | `fe perf run` on the reference workstation until a self-hosted GPU runner joins (planned with M2.7, runs on milestone tags). Hosted CI runs on WARP: functional checks only, never performance gates |
-| **Build** | `development` configuration, standalone packaged build, `--vsync off`, borderless 1920×1080, `--gpu-debug off`, Tracy off |
+| **Build** | `development` configuration, standalone packaged build, `--vsync off`, a windowed 1920×1080 client area (physical pixels; borderless would follow the monitor's resolution), `--gpu-debug off`, Tracy off. The actual rendered size is recorded, and results with different sizes are never compared |
 | **Scene** | `Instances100k` SampleGame map family: the same mesh set and a fixed placement seed at **N = 1,000 / 10,000 / 100,000** instances (1,000,000 recorded as a stretch data point) |
 | **Camera** | a fixed scripted flight path driven by a committed `.fereplay` (600 ticks at 60 Hz). The first 120 presented frames are warm-up and discarded |
 | **Statistics** | CPU frame time (`frame.cpu_us`, main thread): median and p95 over the path. GPU: total frame time and the median of every render graph pass from timestamp queries. Three runs per N, and the median of the three medians is reported |

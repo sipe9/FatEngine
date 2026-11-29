@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph); M2.1–M2.3 done, M2.4 (resources, bindless, pipelines) next
+**Current phase:** M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph); M2.1–M2.4 done, M2.5 (GPU 2D + text) next
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0 and M1 are complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
@@ -125,7 +125,7 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 | M2.1 | RHI device bring-up: `fe_rhi` (backend-neutral types) + `fe_rhi_d3d12`. Adapter selection (`--gpu auto\|<index>\|warp`), D-003 capability check (FL 12_2, SM 6.6, mesh shaders, DXR 1.1, 64-bit atomics, bindless tier 3, enhanced barriers), clear error + exit 5 when unmet. Debug layer / GPU-based validation / DRED, validation messages into the log, device-removed report into the crash context. Graphics/compute/copy queues + timeline fences. `fe-gpu info` + `fe doctor` GPU report; GPU in `engine_info`. Tests on WARP (CI) and the hardware adapter (local) | ✅ |
 | M2.2 | Swapchain present: flip model, frames in flight, resize, vsync / tearing, command lists, deferred destruction. Presenting moves from GDI to D3D12. Screenshots via GPU readback (MCP `screenshot` unchanged) | ✅ |
 | M2.3 | Shader pipeline: confirm D-005 (Slang vs DXC), `fe_shader` compiler wrapper, `GpuStruct` derive + layout parity tests, DDC shader cache, cooked shader library, hot reload. D-005 decided: HLSL + DXC until M12 | ✅ |
-| M2.4 | Resources + pipelines: GPU allocator, buffers / textures / views, bindless heaps, upload ring, graphics / compute / mesh PSOs, enhanced barriers, timestamps, PIX markers, ray query smoke test. **Perf baseline:** `fe perf` harness (fixed camera path, results JSON with CPU frame times + per-pass GPU timestamps) and a first measurement on the reference GPU (TESTING.md → Performance gate) | ⬜ |
+| M2.4 | Resources + pipelines: GPU allocator, buffers / textures / views, bindless heaps, upload ring, graphics / compute / mesh PSOs, enhanced barriers, timestamps, PIX markers, ray query smoke test. **Perf baseline:** `fe perf` harness (fixed camera path, results JSON with CPU frame times + per-pass GPU timestamps) and a first measurement on the reference GPU (TESTING.md → Performance gate) | ✅ |
 | M2.5 | GPU 2D + text overlay: the `DrawList` rendered on the GPU (GDI presenter retired) | ⬜ |
 | M2.6 | Render graph: passes, automatic barriers, transient aliasing, culling (mock-backend proptests, then D3D12) | ⬜ |
 | M2.7 | GPU scene + GPU culling + indirect / mesh shader draws: `Instances100k` SampleGame map, per-pass GPU timings, CPU cost flat in instance count, gated by the reproducible performance gate (TESTING.md → Performance gate; reference GPU, not hosted WARP CI) | ⬜ |
@@ -151,6 +151,15 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M2.4 done: resources, bindless and pipelines.
+  - **RHI:**
+    - `gpu-allocator` placed resources, and deferred destruction for every resource type, including objects dropped while their command list is still recording (found by a GPU test: the first version freed such a pipeline too early);
+    - bindless resource and sampler heaps with views, and the universal root signature with `GpuStruct` root constants checked for constant-buffer layout;
+    - compute, vertex and mesh pipelines; buffer barriers and more texture layouts;
+    - PIX events, timestamp queries, the upload ring, and BLAS/TLAS for inline ray queries.
+  - **Renderer:** pipeline cache with hot-reload rebuilds, GPU pass profiler, and a startup GPU self-test in both run modes.
+  - **Tests:** the new `tools/gpu_tests` crate (15 tests on WARP covering compute, vertex vs mesh images, ray queries, atomics, lifetime and renderer services).
+  - **Perf:** `--perf-report` and `fe perf run/compare`, with the first baseline on the RTX 5060 Ti at a windowed 1920×1080 client area. Borderless would follow the monitor (4K here), so perf runs are windowed.
 - **2026-11-29**: Independent review ([REVIEW.md](REVIEW.md)): all findings accepted and fixed.
   - **Cooker output ownership:** the cooker no longer deletes its output directory on first or forced cooks. An output directory must not overlap the inputs. A ledger (`.fecook`) records what the cooker wrote, and only those files are ever pruned. Unowned non-empty directories are refused, and staging copies only manifest-listed files.
   - **`GpuType` is an `unsafe trait`:** readback validity is part of an audited contract, with a compile-fail doctest.

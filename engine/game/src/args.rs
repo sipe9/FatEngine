@@ -40,6 +40,8 @@ Options:
                         .fereplay file (dev/automation builds only).
   --replay <FILE>       Replay a .fereplay recording instead of live input and verify its
                         checkpoints; exit code 8 on divergence (dev/automation builds only).
+  --perf-report <FILE>  Write CPU frame times and per-pass GPU timings (after a warm-up) as
+                        JSON at exit (dev/automation builds; used by `fe perf`).
   --crash-dir <DIR>     Crash report directory (default: %LOCALAPPDATA%/FatEngine/<project>/Crashes).
   --crash-test <KIND>   Crash on purpose after the first frame: panic, access-violation or
                         stack-overflow (dev/automation builds only; tests the crash handler).
@@ -69,6 +71,7 @@ pub struct LaunchArgs {
     /// `observe` or `interact`; validated when the server starts.
     pub agent_tier: String,
     pub crash_dir: Option<PathBuf>,
+    pub perf_report: Option<PathBuf>,
     pub crash_test: Option<CrashTest>,
     pub record: Option<PathBuf>,
     pub replay: Option<PathBuf>,
@@ -94,6 +97,7 @@ impl Default for LaunchArgs {
             agent_file: None,
             agent_tier: "interact".to_owned(),
             crash_dir: None,
+            perf_report: None,
             crash_test: None,
             record: None,
             replay: None,
@@ -208,6 +212,9 @@ where
             "--record" => parsed.record = Some(PathBuf::from(value_for("--record")?)),
             "--replay" => parsed.replay = Some(PathBuf::from(value_for("--replay")?)),
             "--crash-dir" => parsed.crash_dir = Some(PathBuf::from(value_for("--crash-dir")?)),
+            "--perf-report" => {
+                parsed.perf_report = Some(PathBuf::from(value_for("--perf-report")?));
+            }
             "--crash-test" => {
                 let value = value_for("--crash-test")?;
                 parsed.crash_test =

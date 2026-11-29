@@ -4,14 +4,45 @@
 
 use fe_gpu_types::{GpuStruct, GpuStructInfo, info};
 
-/// Parameters of `Engine/Shaders/Fill` (root constants): writes `base + i * stride` (or
-/// `base + i * i * stride` with `FILL_SQUARES`) for `i < count`.
+/// Root constants of `Engine/Shaders/Fill`: writes `base + i * stride` (or
+/// `base + i * i * stride` with `FILL_SQUARES`) for `i < count` into the raw buffer at bindless
+/// descriptor `output`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
 #[repr(C)]
 pub struct FillParams {
+    pub output: u32,
     pub count: u32,
     pub base: u32,
     pub stride: u32,
+}
+
+/// Root constants of `Engine/Shaders/Test/LayoutProbe`: `count` probes into the structured
+/// buffer at bindless descriptor `output`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
+#[repr(C)]
+pub struct ProbeParams {
+    pub output: u32,
+    pub count: u32,
+}
+
+/// Root constants of `Engine/Shaders/Test/RayQueryProbe`: a `width × height` ray grid against
+/// the TLAS at descriptor `tlas`, results into the raw buffer at descriptor `output`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
+#[repr(C)]
+pub struct RayQueryParams {
+    pub tlas: u32,
+    pub output: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Root constants of `Engine/Shaders/Test/Atomics64`: `count` threads contend on the raw buffer
+/// at descriptor `output` (u64 max at byte 0, u32 count at byte 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
+#[repr(C)]
+pub struct AtomicsParams {
+    pub output: u32,
+    pub count: u32,
 }
 
 /// Layout parity probe: vectors, a matrix and scalars in the order that breaks naive packing
@@ -51,5 +82,11 @@ impl LayoutProbe {
 
 /// Every GPU-shared struct, dependencies first (header generation order).
 pub fn gpu_types() -> Vec<GpuStructInfo> {
-    vec![info::<FillParams>(), info::<LayoutProbe>()]
+    vec![
+        info::<FillParams>(),
+        info::<ProbeParams>(),
+        info::<RayQueryParams>(),
+        info::<AtomicsParams>(),
+        info::<LayoutProbe>(),
+    ]
 }

@@ -2,12 +2,36 @@
 // Do not edit: change the Rust struct and regenerate (`fe shader gen-types`).
 #pragma once
 
-// 12 bytes
+// 16 bytes
 struct FillParams
 {
-    uint count; // offset 0
-    uint base; // offset 4
-    uint stride; // offset 8
+    uint output; // offset 0
+    uint count; // offset 4
+    uint base; // offset 8
+    uint stride; // offset 12
+};
+
+// 8 bytes
+struct ProbeParams
+{
+    uint output; // offset 0
+    uint count; // offset 4
+};
+
+// 16 bytes
+struct RayQueryParams
+{
+    uint tlas; // offset 0
+    uint output; // offset 4
+    uint width; // offset 8
+    uint height; // offset 12
+};
+
+// 8 bytes
+struct AtomicsParams
+{
+    uint output; // offset 0
+    uint count; // offset 4
 };
 
 // 104 bytes

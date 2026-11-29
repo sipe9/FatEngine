@@ -25,6 +25,13 @@ struct Loaded {
     generation: u32,
 }
 
+/// What hot reload changed (pipelines built from these libraries must follow).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ShaderChange {
+    Reloaded(String),
+    Removed(String),
+}
+
 /// Source file fingerprint: (path, modified time, length) of every watched file.
 type Fingerprint = Vec<(PathBuf, Option<SystemTime>, u64)>;
 
@@ -111,6 +118,10 @@ impl Shaders {
         })
     }
 
+    pub(crate) fn get(&self, name: &str) -> Option<&ShaderLibrary> {
+        self.libraries.get(name).map(|l| &l.library)
+    }
+
     /// Libraries for automation (`engine_info.shaders`).
     #[cfg_attr(
         not(feature = "automation"),
@@ -133,18 +144,19 @@ impl Shaders {
     /// Editor builds: if shader sources changed, recook every library (only changed entry
     /// points recompile, the rest come from the DDC) and swap in those whose bytecode changed.
     /// A failing shader keeps its previous version and logs the compiler's diagnostics.
-    pub(crate) fn poll_hot_reload(&mut self, content: &Content) {
+    pub(crate) fn poll_hot_reload(&mut self, content: &Content) -> Vec<ShaderChange> {
+        let mut changes = Vec::new();
         let Some(watch) = &mut self.hot_reload else {
-            return;
+            return changes;
         };
         let now = Instant::now();
         if now < watch.next_poll {
-            return;
+            return changes;
         }
         watch.next_poll = now + POLL_INTERVAL;
         let current = fingerprint(&watch.dirs);
         if current == watch.fingerprint {
-            return;
+            return changes;
         }
         watch.fingerprint = current;
         fe_core::profile_scope!("shader hot reload");
@@ -153,7 +165,7 @@ impl Shaders {
             Ok(names) => names,
             Err(e) => {
                 tracing::error!("shader hot reload: cannot list shader libraries: {e}");
-                return;
+                return changes;
             }
         };
         // Libraries whose asset is gone (listing succeeded, so this is a real deletion).
@@ -167,6 +179,7 @@ impl Shaders {
             self.libraries.remove(&name);
             self.reloads += 1;
             tracing::info!(name = %name, "shader library removed");
+            changes.push(ShaderChange::Removed(name));
         }
         for name in names {
             match content.load_shader_library(&name) {
@@ -177,6 +190,7 @@ impl Shaders {
                         loaded.library = library;
                         loaded.generation += 1;
                         self.reloads += 1;
+                        changes.push(ShaderChange::Reloaded(name.clone()));
                         fe_core::stat_add!("shader.reloads", 1);
                         tracing::info!(
                             name = %name,
@@ -205,6 +219,7 @@ impl Shaders {
             ms = started.elapsed().as_millis() as u64,
             "shader hot reload pass"
         );
+        changes
     }
 }
 
