@@ -21,6 +21,7 @@ members = [
     "tools/gpu",
     "tools/gpu_tests",
     "tools/shader",
+    "tools/ui_spike",
 ]
 exclude = ["projects"]
 

@@ -1,0 +1,33 @@
+[package]
+name = "fe_ui_spike"
+description = "D-018 editor UI host spike: engine viewports composited under a WebView2 UI with DirectComposition, with automated latency, resize, overlap and pacing measurements."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fe-ui-spike"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+fe_asset.workspace = true
+fe_cook.workspace = true
+fe_core.workspace = true
+fe_math.workspace = true
+fe_platform.workspace = true
+fe_render.workspace = true
+fe_rhi.workspace = true
+fe_rhi_d3d12.workspace = true
+fe_shader.workspace = true
+serde_json.workspace = true
+webview2-com = "0.39"
+windows = { workspace = true, features = [
+    "Win32_Graphics_DirectComposition",
+    "Win32_System_Com",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+windows-core = "0.62"
+
+[lints]
+workspace = true

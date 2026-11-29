@@ -790,6 +790,11 @@ impl Device {
         self.removal_aware(Swapchain::create(self, hwnd, desc))
     }
 
+    /// A swapchain for composition (DirectComposition visual content; editor viewports).
+    pub fn create_composition_swapchain(&self, desc: SwapchainDesc) -> Result<Swapchain> {
+        self.removal_aware(Swapchain::create_for_composition(self, desc))
+    }
+
     /// Keeps `object` alive until the GPU has finished all work submitted so far (deferred
     /// destruction). Buffers, textures, descriptors and pipelines do this themselves on drop.
     pub fn retire(&self, object: impl Send + 'static) {

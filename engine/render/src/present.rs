@@ -43,6 +43,9 @@ pub enum PresentTarget {
     Window { hwnd: isize },
     /// No window: render offscreen only (headless runs with a GPU).
     Offscreen,
+    /// A swapchain for composition: the caller puts [`GpuPresenter::swapchain`] into a
+    /// DirectComposition visual (editor viewports under a web UI, D-018).
+    Composition,
 }
 
 /// Presenter settings.
@@ -108,6 +111,8 @@ pub struct GpuPresenter {
     transients: TransientPool,
     /// The 3D scene renderer (needs `Engine/Shaders/Scene`; see [`GpuPresenter::enable_scene`]).
     scene: Option<SceneRenderer>,
+    /// The swapchain is for composition (no window of its own).
+    composition: bool,
 }
 
 impl GpuPresenter {
@@ -129,6 +134,14 @@ impl GpuPresenter {
                     buffers: 3,
                 },
             )?),
+            PresentTarget::Composition => {
+                Some(device.create_composition_swapchain(SwapchainDesc {
+                    width,
+                    height,
+                    format: FRAME_FORMAT,
+                    buffers: 3,
+                })?)
+            }
             PresentTarget::Offscreen => None,
         };
         let targets = Targets::create(&device, width, height)?;
@@ -148,6 +161,7 @@ impl GpuPresenter {
             profiler,
             transients: TransientPool::new(),
             scene: None,
+            composition: desc.target == PresentTarget::Composition,
         };
         tracing::info!(
             presenter = presenter.name(),
@@ -166,11 +180,16 @@ impl GpuPresenter {
 
     /// `d3d12-swapchain` or `d3d12-offscreen`.
     pub fn name(&self) -> &'static str {
-        if self.swapchain.is_some() {
-            "d3d12-swapchain"
-        } else {
-            "d3d12-offscreen"
+        match (&self.swapchain, self.composition) {
+            (Some(_), true) => "d3d12-composition",
+            (Some(_), false) => "d3d12-swapchain",
+            (None, _) => "d3d12-offscreen",
         }
+    }
+
+    /// The swapchain (window or composition target), if any.
+    pub fn swapchain(&self) -> Option<&Swapchain> {
+        self.swapchain.as_ref()
     }
 
     pub fn size(&self) -> (u32, u32) {

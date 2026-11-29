@@ -1,4 +1,5 @@
-//! Flip-model swapchain for a Win32 window.
+//! Flip-model swapchains: for a Win32 window, or for composition (a DirectComposition visual's
+//! content, e.g. editor viewports under a web UI; D-018).
 
 use fe_rhi::{Format, Result, RhiError};
 use windows::Win32::Foundation::{DXGI_STATUS_OCCLUDED, HWND};
@@ -44,6 +45,11 @@ pub struct Swapchain {
     desc: SwapchainDesc,
     flags: DXGI_SWAP_CHAIN_FLAG,
     tearing: bool,
+    /// Frame-latency waitable (composition swapchains), as a raw handle.
+    waitable: Option<isize>,
+    /// Set by a resize: `ResizeBuffers` leaves the waitable unsignaled for the next frame, so
+    /// that frame does not wait.
+    skip_wait: std::cell::Cell<bool>,
 }
 
 fn tearing_supported(device: &Device) -> bool {
@@ -116,7 +122,91 @@ impl Swapchain {
             desc,
             flags,
             tearing,
+            waitable: None,
+            skip_wait: std::cell::Cell::new(false),
         })
+    }
+
+    /// A swapchain for composition: not bound to a window; the caller sets [`Swapchain::raw`]
+    /// as the content of a DirectComposition visual. No tearing (composition presents).
+    pub(crate) fn create_for_composition(
+        device: &Device,
+        desc: SwapchainDesc,
+    ) -> Result<Swapchain> {
+        // A frame-latency waitable lets a low-latency loop start each frame when a buffer is free.
+        let flags =
+            windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        let dxgi_desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: desc.width.max(1),
+            Height: desc.height.max(1),
+            Format: dxgi_format(desc.format),
+            Stereo: BOOL(0),
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: desc.buffers.clamp(2, 4),
+            Scaling: windows::Win32::Graphics::Dxgi::DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+            Flags: flags.0 as u32,
+        };
+        let queue = device.queue(fe_rhi::QueueKind::Graphics).raw();
+        // SAFETY: valid factory and queue; the descriptor outlives the call.
+        let swapchain = unsafe {
+            device
+                .factory()
+                .CreateSwapChainForComposition(queue, &dxgi_desc, None)
+        }
+        .map_err(api("IDXGIFactory2::CreateSwapChainForComposition"))?;
+        let raw: IDXGISwapChain4 = swapchain.cast().map_err(api("cast IDXGISwapChain4"))?;
+        // SAFETY: valid swapchain created with the waitable flag.
+        unsafe { raw.SetMaximumFrameLatency(1) }
+            .map_err(api("IDXGISwapChain2::SetMaximumFrameLatency"))?;
+        // SAFETY: as above; the handle lives as long as the swapchain.
+        let waitable = unsafe { raw.GetFrameLatencyWaitableObject() };
+        let desc = SwapchainDesc {
+            width: dxgi_desc.Width,
+            height: dxgi_desc.Height,
+            buffers: dxgi_desc.BufferCount,
+            ..desc
+        };
+        let buffers = fetch_buffers(&raw, &desc)?;
+        Ok(Swapchain {
+            raw,
+            buffers,
+            desc,
+            flags,
+            tearing: false,
+            waitable: Some(waitable.0 as isize),
+            skip_wait: std::cell::Cell::new(false),
+        })
+    }
+
+    /// Composition swapchains: waits (up to `timeout_ms`) until a back buffer may be rendered
+    /// (frame latency 1). `false` on timeout. Window swapchains return at once.
+    pub fn wait_for_frame(&self, timeout_ms: u32) -> bool {
+        let Some(handle) = self.waitable else {
+            return true;
+        };
+        if self.skip_wait.replace(false) {
+            return true;
+        }
+        // SAFETY: the waitable handle belongs to this live swapchain.
+        let r = unsafe {
+            windows::Win32::System::Threading::WaitForSingleObjectEx(
+                windows::Win32::Foundation::HANDLE(handle as *mut core::ffi::c_void),
+                timeout_ms,
+                true,
+            )
+        };
+        r == windows::Win32::Foundation::WAIT_OBJECT_0
+    }
+
+    /// The DXGI swapchain (for a composition visual's content).
+    pub fn raw(&self) -> &IDXGISwapChain4 {
+        &self.raw
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -181,6 +271,7 @@ impl Swapchain {
         self.desc.width = width;
         self.desc.height = height;
         self.buffers = fetch_buffers(&self.raw, &self.desc)?;
+        self.skip_wait.set(self.waitable.is_some());
         Ok(())
     }
 }
@@ -195,4 +286,18 @@ fn fetch_buffers(raw: &IDXGISwapChain4, desc: &SwapchainDesc) -> Result<Vec<Text
         })
         .collect::<Result<Vec<_>>>()
         .map_err(|e: RhiError| e)
+}
+
+impl Drop for Swapchain {
+    fn drop(&mut self) {
+        if let Some(handle) = self.waitable.take() {
+            // SAFETY: the waitable handle was returned by GetFrameLatencyWaitableObject and is
+            // closed exactly once.
+            let _ = unsafe {
+                windows::Win32::Foundation::CloseHandle(windows::Win32::Foundation::HANDLE(
+                    handle as *mut core::ffi::c_void,
+                ))
+            };
+        }
+    }
 }

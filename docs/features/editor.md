@@ -83,7 +83,7 @@
 7. **Hot reload** sends cooked changes from the editor to a running game (PC first, consoles later) for fast iteration.
 
 ## Work breakdown
-0. **UI host spike (D-018), in M2–M3:** compare WebView2 composition mode with CEF off-screen rendering; two viewports + overlapping popups + latency check
+0. ✅ **UI host spike (D-018), M2.9:** WebView2 composition prototyped and measured, CEF assessed; recommendation (a) with host-routed viewport input ([spikes/d018-ui-host.md](../spikes/d018-ui-host.md))
 1. App shell: UI host, docking layout, panels, settings, theming, command palette
 2. Editor model: documents, commands, transactions, undo/redo (heavily tested) + IPC + TS codegen
 3. Viewport with the runtime renderer + compositing + camera + selection + gizmos
@@ -96,5 +96,5 @@
 10. Terrain tools, data tables, source control integration
 
 ## Open questions
-- D-018: WebView2 composition mode or CEF off-screen rendering?
+- D-018: WebView2 composition mode or CEF off-screen rendering? Spike done (M2.9): (a) recommended on Win64, CEF the fallback for macOS/Linux; awaiting acceptance.
 - Should each editor document (material editor, etc.) run in-process, or should some tools be separate processes for crash isolation? Leaning towards in-process for v1, with very strict autosave. Note that the browser engine already runs the UI in its own process, so a UI crash can be recovered by reloading it without losing editor state.

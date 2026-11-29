@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph); M2.1–M2.8 done, M2.9 (D-018 UI host spike) next
+**Current phase:** M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph); M2 done (M2.1–M2.9); M3 (asset pipeline v1) next
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0 and M1 are complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
@@ -20,7 +20,7 @@ Milestones are mostly sequential, but some can overlap: tooling and asset pipeli
 |---|---|---|---|---|
 | M0 | Bootstrap | Repo, docs, decisions, Cargo workspace, Python tools skeleton, SampleGame skeleton, CI | `fe build` (editor + standalone targets) + `fe test` in CI on Windows; dependency firewall check | ✅ |
 | M1 | Foundation | [Core](features/core.md), [Platform (Win64)](features/platform.md), [Python tooling](features/python-tooling.md), [Build targets & run modes](features/build-targets.md), [Agent control (MCP)](features/agent-control-mcp.md) | `Boot`: window, input, jobs, Tracy, logging, crash dumps. Runs as editor-standalone **and** a staged packaged build; an agent drives it over MCP (inject input → screenshot) | ✅ |
-| M2 | Rendering bring-up | [RHI](features/rhi.md) (D3D12), [Shader pipeline](features/shader-pipeline.md), [Renderer](features/renderer.md) (render graph, GPU scene) | `Instances100k`: GPU-culled, bindless rendering of 100k instanced meshes. Also the D-018 UI host spike starts | 🟨 |
+| M2 | Rendering bring-up | [RHI](features/rhi.md) (D3D12), [Shader pipeline](features/shader-pipeline.md), [Renderer](features/renderer.md) (render graph, GPU scene) | `Instances100k`: GPU-culled, bindless rendering of 100k instanced meshes. Also the D-018 UI host spike starts | ✅ |
 | M3 | Asset pipeline v1 | [Asset pipeline](features/asset-pipeline.md), [Runtime I/O](features/runtime-io-and-packaging.md) | `ImportedScene`: glTF → intermediate → cooked on demand (editor-standalone) and packaged in `.fpak` (packaged), with parity between the two | ⬜ |
 | M4 | Virtual geometry v1 | [Virtual geometry](features/virtual-geometry.md) | `VGeoField`: cluster-LOD DAG, GPU culling, HW + SW raster, page streaming | ⬜ |
 | M5 | Virtual texturing v1 | [Virtual texturing](features/virtual-texturing.md) | `VTGallery`: feedback-driven streamed VT, no visible holes | ⬜ |
@@ -59,7 +59,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
 | World streaming & large worlds | [world-streaming.md](features/world-streaming.md) | M8 | ⬜ |
 | Terrain | [terrain.md](features/terrain.md) | M8 | ⬜ |
-| Editor (web UI over Rust core) | [editor.md](features/editor.md) | M9 (UI host spike M2–M3) | ⬜ |
+| Editor (web UI over Rust core) | [editor.md](features/editor.md) | M9 (UI host spike done in M2.9) | 🟨 |
 | Gameplay framework (ECS, scripting) | [gameplay-framework.md](features/gameplay-framework.md) | M8 / M10 | ⬜ |
 | Physics | [physics.md](features/physics.md) | M10 | ⬜ |
 | Animation | [animation.md](features/animation.md) | M10 | ⬜ |
@@ -132,7 +132,7 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 | M2.6 | Render graph: passes, automatic barriers, transient aliasing, culling (mock-backend proptests, then D3D12). Includes the native GPU capture manifest + MCP `gpu_capture` (D-025) | ✅ |
 | M2.7 | GPU scene + GPU culling + indirect / mesh shader draws: `Instances100k` SampleGame map, per-pass GPU timings, CPU cost flat in instance count, gated by the reproducible performance gate (TESTING.md → Performance gate; reference GPU, not hosted WARP CI) | ✅ |
 | M2.8 | Image compare harness (D-024 groundwork): RGBA32F readback, EXR, `fetools.golden` (FLIP + relMSE, HTML diff, thresholds), first golden tests | ✅ |
-| M2.9 | D-018 editor UI host spike (WebView2 composition vs CEF) | ⬜ |
+| M2.9 | D-018 editor UI host spike (WebView2 composition vs CEF) | ✅ |
 
 ## Top risks
 
@@ -153,6 +153,16 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M2.9 done: the D-018 editor UI host spike, and with it **M2**.
+  - **Prototype:** `tools/ui_spike` (`fe-ui-spike`) composites two engine viewports (composition swapchains) under a transparent WebView2 composition UI with DirectComposition. The UI has docking splitters and tabs, a menu over a viewport, and a native select.
+  - **Measured** (RTX 5060 Ti, 4K 120 Hz monitor):
+    - popup overlap passes;
+    - 925 resizes in 6 s at frame p99 13 ms, with no errors;
+    - viewport input latency is 1 frame when the host routes it, and 2 frames through the web UI;
+    - 4K full screen holds 120 Hz with large headroom.
+  - **CEF assessed:** its runtime is 412 MB unpacked.
+  - **Recommendation:** D-018 (a) on Win64 with host-routed viewport input; CEF as the macOS/Linux fallback. Awaiting acceptance. See [spikes/d018-ui-host.md](spikes/d018-ui-host.md).
+  - **RHI:** composition swapchains with a frame-latency waitable, and `PresentTarget::Composition`. The spike found that a waitable is unsignaled after `ResizeBuffers` or while its viewport presents nothing; both are handled.
 - **2026-11-29**: M2.8 done: the image compare harness (D-024 groundwork).
   - **Linear HDR:** the scene renders into an `Rgba16Float` scene color, resolved to the frame, and native captures export float textures as EXR.
   - **New flag and module:** `--gpu-capture-on-exit` and `fe_platform::exr`.

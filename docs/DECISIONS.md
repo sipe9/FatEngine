@@ -144,11 +144,20 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
 - **Why:** only PIX keeps up with every D3D12 feature D-003 relies on (DXR, mesh shaders, Enhanced Barriers). RenderDoc has the best scripting API and is the Vulkan standard. The native layer makes common questions cheap and tool-independent, and names everything for the external tools.
 - **Schedule:** native layer with the render graph (M2.6); PIX/RenderDoc automation before M6 (lighting and GI debugging need it); RenderDoc/Vulkan with M12.
 
-## D-018: Editor UI host / viewport compositing — **Open** (spike in M2–M3)
+## D-018: Editor UI host / viewport compositing — **Recommended: (a) WebView2 composition on Win64** (M2.9 spike; awaiting acceptance)
 - Options:
   - (a) **WebView2 in composition mode** (Win64). Engine swapchains and the web UI are composited as DirectComposition visuals, so web popups can overlap viewports. Lightweight, since it uses the system WebView2. macOS and Linux need a separate host (WKWebView / WebKitGTK), which means different browser engines.
   - (b) **CEF off-screen rendering** with accelerated shared textures. The engine composites the UI texture itself. The Chromium engine is identical on every desktop platform and there are no overlap problems, but the editor gets ~150 MB larger and input forwarding is more complex.
 - **Spike:** a docking UI with two 3D viewports, a dropdown overlapping a viewport, a resize stress test, input latency of ≤ 1 frame, and 4K at 144 Hz. Done early so the editor schedule is not at risk.
+- **Spike result (M2.9, [spikes/d018-ui-host.md](spikes/d018-ui-host.md)):** (a) was prototyped on the real stack (`tools/ui_spike`) and met every criterion it could measure.
+  - Web popups overlap viewports (verified in a capture of the composited window).
+  - 925 window resizes in 6 s ran without errors (frame p99 13 ms).
+  - Input latency is 1 frame when the host routes viewport input. Routed through the web UI it is 2 frames, so the host must route it.
+  - 4K full screen holds the monitor's 120 Hz with large headroom.
+- **(b) was assessed on measured facts:**
+  - CEF's runtime is 412 MB unpacked, versus nothing extra for WebView2, which ships with Windows 11.
+  - OSR needs full input translation and shared-texture compositing.
+- **CEF stays the fallback for macOS and Linux (M12)**, where WebView2 does not exist. The host design (the UI reports rectangles, the host routes viewport input) works with either.
 
 ## D-008: Intermediate asset format — **Accepted** (2026-11-29): JSON text + binary sidecars
 - Each asset is a **JSON text file** with a stable GUID, plus optional **binary sidecar** files for bulk data (vertices, pixels).

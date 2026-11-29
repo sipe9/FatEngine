@@ -1,0 +1,127 @@
+{
+  "adapter": "NVIDIA GeForce RTX 5060 Ti",
+  "frame_wait_timeouts": 0,
+  "frames": 2824,
+  "input_latency_direct_ms": {
+    "max": 8.9631,
+    "median": 8.379100000000001,
+    "p95": 8.815800000000001,
+    "p99": 8.9185,
+    "samples": 60
+  },
+  "input_latency_ms": {
+    "max": 17.9253,
+    "median": 16.6943,
+    "p95": 17.071099999999998,
+    "p99": 17.335,
+    "samples": 60
+  },
+  "instances_per_viewport": 10000,
+  "monitor": {
+    "height": 2160,
+    "name": "\\\\.\\DISPLAY1",
+    "refresh_hz": 120,
+    "width": 3840
+  },
+  "native_pacing": {
+    "client": [
+      3840,
+      2160
+    ],
+    "cpu_ms_per_frame": {
+      "max": 13.7155,
+      "median": 8.346900000000002,
+      "p95": 9.0993,
+      "p99": 9.3176,
+      "samples": 962
+    },
+    "fps_median": 119.65157461472194,
+    "frames": 962,
+    "gpu_ms_per_viewport": [
+      0.318656,
+      0.25628799999999996
+    ],
+    "interval_ms": {
+      "max": 9.4942,
+      "median": 8.3576,
+      "p95": 9.104,
+      "p99": 9.279900000000001,
+      "samples": 840
+    },
+    "keeps_refresh": true,
+    "monitor": [
+      3840,
+      2160
+    ],
+    "refresh_hz": 120,
+    "viewports": [
+      [
+        1382,
+        1696
+      ],
+      [
+        1382,
+        1696
+      ]
+    ]
+  },
+  "overlap": {
+    "capture": "d018-overlap.png",
+    "menu_overlaps_viewport": true,
+    "menu_pixel": [
+      44,
+      49,
+      56
+    ],
+    "menu_rect_px": [
+      185.890625,
+      80.0,
+      508.0,
+      384.0
+    ],
+    "pass": true,
+    "viewport0_rect_px": [
+      492.0,
+      80.0,
+      249,
+      366
+    ],
+    "viewport_pixel_beside_menu": [
+      150,
+      175,
+      202
+    ]
+  },
+  "pointerrawupdate": true,
+  "resize_stress": {
+    "frame_ms": {
+      "max": 223.8253,
+      "median": 6.6569,
+      "p95": 12.403300000000002,
+      "p99": 13.3675,
+      "samples": 926
+    },
+    "render_ms": {
+      "max": 221.7591,
+      "median": 5.8379,
+      "p95": 7.5208,
+      "p99": 8.6833,
+      "samples": 926
+    },
+    "seconds": 6,
+    "setwindowpos_ms": {
+      "max": 3.5968,
+      "median": 0.3988,
+      "p95": 1.4571,
+      "p99": 2.1754000000000002,
+      "samples": 925
+    },
+    "window_resizes": 925
+  },
+  "validation": {
+    "corruption": 0,
+    "errors": 0,
+    "warnings": 0
+  },
+  "webview2": "158.0.4370.45"
+}

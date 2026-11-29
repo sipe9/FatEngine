@@ -97,6 +97,10 @@
 - **Indirect draws:**
   - `Device::create_draw_signature(draw_constant)` creates an `ExecuteIndirect` layout of one root constant (written to the universal root signature's constants at a fixed dword) plus `D3D12_DRAW_ARGUMENTS`, 20 bytes per command.
   - `CommandList::draw_indirect(signature, max, args, offset, count)` executes it.
+- **Composition swapchains (M2.9, D-018 spike):** `Device::create_composition_swapchain` creates a swapchain for a DirectComposition visual's content (editor viewports under a web UI).
+  - It is created with a frame-latency waitable (latency 1), and `Swapchain::wait_for_frame` starts a frame when a buffer is free.
+  - The frame after a resize does not wait, because `ResizeBuffers` leaves the waitable unsignaled.
+  - `fe_render::PresentTarget::Composition` presents through it.
 - **Front faces are counter-clockwise** (right-handed, D-016). A GPU test caught the D3D default (clockwise) drawing inside faces.
 
 ## Networking & replication

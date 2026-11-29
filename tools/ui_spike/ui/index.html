@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FatEngine editor UI host spike</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header class="toolbar">
+    <span class="brand">FatEngine</span>
+    <div class="menu" id="view-menu">
+      <button class="menu-button" id="view-button" aria-haspopup="true" aria-expanded="false">View</button>
+      <div class="menu-list" id="view-list" hidden>
+        <button data-action="split">Two viewports</button>
+        <button data-action="single">One viewport</button>
+        <button data-action="swap">Swap viewports</button>
+        <hr>
+        <button data-action="reset">Reset layout</button>
+        <button data-action="close">Close menu</button>
+      </div>
+    </div>
+    <label class="field">Shading
+      <select id="shading">
+        <option>Lit</option>
+        <option>Unlit</option>
+        <option>Normals</option>
+        <option>Instance IDs</option>
+      </select>
+    </label>
+    <span class="spacer"></span>
+    <span class="hint">Drag in a viewport to orbit, wheel to zoom. Drag splitters and tabs to dock.</span>
+  </header>
+
+  <main class="dock" id="dock">
+    <section class="panel side" id="left-dock" data-dock="left">
+      <nav class="tabs"></nav>
+      <div class="panel-body"></div>
+    </section>
+    <div class="splitter v" data-split="left"></div>
+
+    <section class="viewports" id="viewports">
+      <div class="viewport" id="vp0" data-viewport="0"><span class="vp-label">Perspective</span></div>
+      <div class="splitter v" data-split="viewports"></div>
+      <div class="viewport" id="vp1" data-viewport="1"><span class="vp-label">Top</span></div>
+    </section>
+
+    <div class="splitter v" data-split="right"></div>
+    <section class="panel side" id="right-dock" data-dock="right">
+      <nav class="tabs"></nav>
+      <div class="panel-body"></div>
+    </section>
+  </main>
+
+  <div class="splitter h" data-split="bottom"></div>
+  <section class="panel bottom" id="bottom-dock" data-dock="bottom">
+    <nav class="tabs"></nav>
+    <div class="panel-body"></div>
+  </section>
+
+  <footer class="status" id="status">Waiting for the host</footer>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
