@@ -17,6 +17,8 @@ EXIT_OK = 0
 EXIT_USAGE = 2  # also "feature not in this build" (e.g. automation flags in shipping)
 EXIT_DATA = 3
 EXIT_CONFIG = 4
+EXIT_PLATFORM = 6
+EXIT_CRASH = 7  # a panic escaped the run; a crash report was written
 
 
 @dataclass(frozen=True)

@@ -401,8 +401,11 @@ dependencies = [
 name = "fe_platform"
 version = "0.1.0"
 dependencies = [
+ "fe_core",
  "png",
  "serde",
+ "serde_json",
+ "tracing",
  "windows",
 ]
 

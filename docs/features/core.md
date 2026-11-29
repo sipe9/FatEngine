@@ -52,6 +52,14 @@
 - `tracing` facade with categories and levels. Sinks: console, file, editor log panel, and an in-game overlay.
 - Asserts: `fe_assert!` (enabled in debug and development), `fe_verify!` (always evaluates its expression).
 - Crash handling: minidump writer plus a crash context (build ID, last log lines, GPU breadcrumbs).
+- **Implemented (M1.9, `fe_platform::crash`, installed by `fe_game` in every build including shipping):**
+  - Each report is a directory `<crash dir>/<app>-<unix time>-<pid>/` with `minidump.dmp` and `crash.json`. The JSON holds kind, message, the exception (code, name, address, thread) or the panic (message, location, thread, backtrace), engine version, build, context (project, mode, map) and the last 200 log lines.
+  - Default directory: `%LOCALAPPDATA%/FatEngine/<project>/Crashes`; override with `--crash-dir`.
+  - Native crashes: an unhandled-exception filter, plus a first vectored handler for stack overflow, wakes a pre-created writer thread. The writer calls `MiniDumpWriteDump` with the faulting thread's context on its own healthy stack, then the process exits with the exception code. Windows Error Reporting dialogs are suppressed.
+  - Panics: a hook records the details. A panic escaping `fe_game::run` becomes a report and exit code 7. Panics caught inside jobs don't produce reports.
+  - `--crash-test panic|access-violation|stack-overflow` (dev and automation builds) is exercised by `fe test smoke` in editor-standalone and packaged modes. Shipping rejects the flag.
+  - Not captured: `abort()` / `__fastfail`, which bypass every handler by design (use Windows Error Reporting LocalDumps).
+  - **Follow-ups:** GPU breadcrumbs (DRED, M2); shipping symbols (shipping builds have no debug info yet; emit PDBs into a symbol store so shipping dumps can be symbolized); out-of-process dump writing if in-process proves unreliable; crash upload service.
 
 ### Profiling
 - Tracy (`tracy-client`) CPU zones through a `profile_scope!` macro, which compiles to nothing when profiling is off.

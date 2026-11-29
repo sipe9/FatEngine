@@ -62,6 +62,8 @@ pub mod exit_code {
     pub const ENVIRONMENT: u8 = 5;
     /// The platform layer failed (e.g. the window could not be created).
     pub const PLATFORM: u8 = 6;
+    /// A panic escaped the run; a crash report was written.
+    pub const CRASH: u8 = 7;
 }
 
 /// Most ticks run back to back in one frame before the loop gives up catching up (a long stall
@@ -262,8 +264,16 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
             return ExitCode::from(exit_code::USAGE);
         }
     }
+    if args.crash_test.is_some() && !(BUILD.dev_tools || BUILD.automation) {
+        eprintln!(
+            "{}: --crash-test requires a dev or automation build",
+            project.name
+        );
+        return ExitCode::from(exit_code::USAGE);
+    }
 
     fe_core::log::init(args.log_filter.as_deref());
+    install_crash_handler(&project, &args);
     if fe_core::profile::init() {
         fe_core::profile::set_thread_name("main");
         tracing::info!("Tracy profiler client running (localhost; connect a Tracy 0.15 viewer)");
@@ -296,15 +306,23 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
     };
 
     let queue = EventQueue::new();
-    match run_in_mode(
-        game,
-        &project,
-        &args,
-        RunMode::current(),
-        &exe_dir,
-        &queue,
-        hooks,
-    ) {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_in_mode(
+            game,
+            &project,
+            &args,
+            RunMode::current(),
+            &exe_dir,
+            &queue,
+            hooks,
+        )
+    }));
+    let Ok(result) = outcome else {
+        // A panic escaped: that is a crash. The panic hook already captured the details.
+        fe_platform::crash::report_panic();
+        return ExitCode::from(exit_code::CRASH);
+    };
+    match result {
         Ok(summary) => {
             tracing::info!(
                 ticks = summary.ticks,
@@ -317,6 +335,25 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
             tracing::error!("{e}");
             ExitCode::from(e.exit_code())
         }
+    }
+}
+
+/// Installs crash reporting (all builds, shipping included) with the run's context.
+fn install_crash_handler(project: &ProjectInfo, args: &LaunchArgs) {
+    let dir = args
+        .crash_dir
+        .clone()
+        .unwrap_or_else(|| fe_platform::crash::default_dir(project.name));
+    match fe_platform::crash::install(fe_platform::crash::CrashConfig {
+        app: project.name.to_owned(),
+        dir,
+    }) {
+        Ok(()) => {
+            fe_platform::crash::set_context("project", project.name);
+            fe_platform::crash::set_context("mode", RunMode::current().as_str());
+            fe_platform::crash::set_context("build", BUILD.to_string());
+        }
+        Err(e) => tracing::warn!("crash reporting unavailable: {e}"),
     }
 }
 
@@ -571,6 +608,7 @@ pub fn run_in_mode<G: Game>(
     let content = Content::open(mode, &roots).map_err(RunError::Content)?;
     let map_name = content.startup_map().to_owned();
     let map = content.load_map(&map_name).map_err(RunError::Content)?;
+    fe_platform::crash::set_context("map", map_name.as_str());
     // Smoke tests compare this line across run modes (parity).
     tracing::info!(
         map = %map_name,
@@ -773,6 +811,9 @@ fn main_loop<G: Game>(
             fe_core::profile_plot!("ticks per frame", f64::from(ran));
             fe_core::stats::end_frame();
             fe_core::profile::frame_mark();
+            if let Some(kind) = args.crash_test {
+                fe_platform::crash::trigger_test_crash(kind);
+            }
         }
 
         if paused {

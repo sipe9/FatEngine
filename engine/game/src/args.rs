@@ -4,6 +4,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use fe_platform::WindowMode;
+use fe_platform::crash::CrashTest;
 
 /// Command-line usage text.
 pub const USAGE: &str = "\
@@ -25,6 +26,9 @@ Options:
   --agent-port <PORT>   Agent server port (default 0 = any free port).
   --agent-file <PATH>   Discovery file path (default: <temp>/FatEngine/agents/<project>-<pid>.json).
   --agent-tier <TIER>   observe or interact (default interact).
+  --crash-dir <DIR>     Crash report directory (default: %LOCALAPPDATA%/FatEngine/<project>/Crashes).
+  --crash-test <KIND>   Crash on purpose after the first frame: panic, access-violation or
+                        stack-overflow (dev/automation builds only; tests the crash handler).
   -h, --help            Show this help.";
 
 /// Parsed command line.
@@ -45,6 +49,8 @@ pub struct LaunchArgs {
     pub agent_file: Option<PathBuf>,
     /// `observe` or `interact`; validated when the server starts.
     pub agent_tier: String,
+    pub crash_dir: Option<PathBuf>,
+    pub crash_test: Option<CrashTest>,
     pub help: bool,
 }
 
@@ -63,6 +69,8 @@ impl Default for LaunchArgs {
             agent_port: 0,
             agent_file: None,
             agent_tier: "interact".to_owned(),
+            crash_dir: None,
+            crash_test: None,
             help: false,
         }
     }
@@ -141,6 +149,17 @@ where
             }
             "--agent-file" => parsed.agent_file = Some(PathBuf::from(value_for("--agent-file")?)),
             "--agent-tier" => parsed.agent_tier = value_for("--agent-tier")?,
+            "--crash-dir" => parsed.crash_dir = Some(PathBuf::from(value_for("--crash-dir")?)),
+            "--crash-test" => {
+                let value = value_for("--crash-test")?;
+                parsed.crash_test =
+                    Some(
+                        CrashTest::parse(&value).ok_or_else(|| ArgError::InvalidValue {
+                            flag: "--crash-test".to_owned(),
+                            value,
+                        })?,
+                    );
+            }
             "--screenshot-on-exit" => {
                 parsed.screenshot_on_exit = Some(PathBuf::from(value_for("--screenshot-on-exit")?));
             }

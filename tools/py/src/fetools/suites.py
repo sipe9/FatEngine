@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -254,6 +255,58 @@ def broker_suite(ctx: Context, report: Report) -> None:  # noqa: PLR0915 - linea
     )
 
 
+# Expected process exit codes per crash kind (Windows NTSTATUS for native crashes).
+CRASH_EXIT_CODES = {
+    "panic": runner.EXIT_CRASH,
+    "access-violation": 0xC0000005,
+    "stack-overflow": 0xC00000FD,
+}
+
+
+def _crash_report_problems(report_dir: Path, kind: str, mode: str) -> list[str]:
+    reports = [p for p in report_dir.iterdir() if p.is_dir()] if report_dir.is_dir() else []
+    if len(reports) != 1:
+        return [f"expected one crash report, found {len(reports)}"]
+    problems: list[str] = []
+    crash = json.loads((reports[0] / "crash.json").read_text(encoding="utf-8"))
+    expected_kind = "panic" if kind == "panic" else "exception"
+    if crash.get("format") != "fe.crash" or crash.get("kind") != expected_kind:
+        problems.append(f"crash.json kind {crash.get('kind')!r}, expected {expected_kind!r}")
+    context = crash.get("context", {})
+    if context.get("mode") != mode or context.get("map") != "Maps/Boot":
+        problems.append(f"crash context incomplete: {context}")
+    if not any("map loaded" in line for line in crash.get("recent_log", [])):
+        problems.append("crash report lacks the recent log")
+    if kind == "panic" and "deliberate panic" not in crash.get("panic", {}).get("message", ""):
+        problems.append("panic message missing")
+    if kind != "panic":
+        code = crash.get("exception", {}).get("code")
+        if code != f"0x{CRASH_EXIT_CODES[kind]:08X}":
+            problems.append(f"exception code {code}")
+    dump = reports[0] / "minidump.dmp"
+    if not dump.is_file() or dump.read_bytes()[:4] != b"MDMP":
+        problems.append(f"no valid minidump ({crash.get('minidump_error')})")
+    return problems
+
+
+def _crash_tests(
+    report: Report, label: str, *, exe: Path, cwd: Path, scratch: Path, mode: str
+) -> None:
+    """Deliberate crashes in child processes must each leave a complete crash report."""
+    for kind, exit_code in CRASH_EXIT_CODES.items():
+        crash_dir = scratch / f"crashes-{label.replace('/', '-')}-{kind}"
+        result = runner.run_game(
+            exe, [*HEADLESS, "--crash-dir", str(crash_dir), "--crash-test", kind], cwd=cwd
+        )
+        problems: list[str] = []
+        if result.returncode != exit_code:
+            problems.append(
+                f"exit code 0x{result.returncode & 0xFFFFFFFF:08X}, expected 0x{exit_code:08X}"
+            )
+        problems += _crash_report_problems(crash_dir, kind, mode)
+        report.add(f"crash: {label} {kind} writes a minidump + crash.json", problems)
+
+
 def _shot_args(path: Path) -> list[str]:
     return ["--screenshot-on-exit", str(path)]
 
@@ -404,6 +457,9 @@ def _smoke_editor_standalone(ctx: Context, report: Report) -> str | None:
         _agent_session(
             report, "editor-standalone", exe=exe, cwd=cwd, scratch=cwd, mode="editor-standalone"
         )
+        _crash_tests(
+            report, "editor-standalone", exe=exe, cwd=cwd, scratch=cwd, mode="editor-standalone"
+        )
     return signature
 
 
@@ -448,6 +504,13 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
             if shot.exists():
                 problems.append("shipping build wrote a screenshot")
             report.add(f"smoke: {label} has no automation (rejects --screenshot-on-exit)", problems)
+            result = runner.run_game(copy_exe, ["--frames", "1", "--crash-test", "panic"], cwd=copy)
+            report.add(
+                f"smoke: {label} rejects --crash-test",
+                runner.failure_problems(
+                    result, exit_code=runner.EXIT_USAGE, needle="requires a dev or automation build"
+                ),
+            )
             return signature
 
         shot = Path(scratch) / "packaged-headless.png"
@@ -466,6 +529,7 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
             report, label, exe=copy_exe, cwd=copy, scratch=Path(scratch), mode="packaged"
         )
         _agent_observe_tier(report, label, copy_exe, copy, Path(scratch))
+        _crash_tests(report, label, exe=copy_exe, cwd=copy, scratch=Path(scratch), mode="packaged")
 
         result = runner.run_game(
             copy_exe, ["--frames", "1", *HEADLESS, "--project", scratch], cwd=copy
