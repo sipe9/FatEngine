@@ -1,7 +1,7 @@
 # D-018 spike: editor UI host and viewport compositing (M2.9)
 
 **Question:** host the editor's web UI (D-007) with **(a) WebView2 in composition mode** or **(b) CEF off-screen rendering**?
-**Recommendation:** (a) on Win64, with viewport input routed by the host. Details and evidence below; D-018 records the decision.
+**Decision (accepted 2026-11-29):** (a) on Win64, with viewport input routed by the host. Details and evidence below; D-018 records the decision.
 
 ## What was built
 
@@ -64,7 +64,7 @@ A second prototype would have meant integrating CEF's multi-process runtime and 
   - CDP everywhere. CDP drives Playwright end-to-end tests (TESTING.md), and WebView2 supports it too.
 - **Where WebView2 has a cost:** the macOS and Linux editors (M12) would need WKWebView / WebKitGTK hosts, meaning different engines and no CDP on macOS. CEF stays the fallback for those platforms, and this spike's host design carries over: the UI reports rectangles, the host routes viewport input.
 
-## Follow-ups (if accepted)
+## Follow-ups
 
 - **The editor shell (M9) reuses this structure:** a DirectComposition tree, composition-swapchain viewports, host-side viewport input, and a UI ↔ host protocol for layout, popups, focus and commands over `postMessage`.
 - **Component libraries for the real UI:**

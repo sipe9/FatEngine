@@ -144,7 +144,7 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
 - **Why:** only PIX keeps up with every D3D12 feature D-003 relies on (DXR, mesh shaders, Enhanced Barriers). RenderDoc has the best scripting API and is the Vulkan standard. The native layer makes common questions cheap and tool-independent, and names everything for the external tools.
 - **Schedule:** native layer with the render graph (M2.6); PIX/RenderDoc automation before M6 (lighting and GI debugging need it); RenderDoc/Vulkan with M12.
 
-## D-018: Editor UI host / viewport compositing — **Recommended: (a) WebView2 composition on Win64** (M2.9 spike; awaiting acceptance)
+## D-018: Editor UI host / viewport compositing — **Accepted** (2026-11-29): (a) WebView2 composition on Win64, host-routed viewport input, CEF as the macOS/Linux fallback
 - Options:
   - (a) **WebView2 in composition mode** (Win64). Engine swapchains and the web UI are composited as DirectComposition visuals, so web popups can overlap viewports. Lightweight, since it uses the system WebView2. macOS and Linux need a separate host (WKWebView / WebKitGTK), which means different browser engines.
   - (b) **CEF off-screen rendering** with accelerated shared textures. The engine composites the UI texture itself. The Chromium engine is identical on every desktop platform and there are no overlap problems, but the editor gets ~150 MB larger and input forwarding is more complex.

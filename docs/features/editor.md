@@ -96,5 +96,5 @@
 10. Terrain tools, data tables, source control integration
 
 ## Open questions
-- D-018: WebView2 composition mode or CEF off-screen rendering? Spike done (M2.9): (a) recommended on Win64, CEF the fallback for macOS/Linux; awaiting acceptance.
+- D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.
 - Should each editor document (material editor, etc.) run in-process, or should some tools be separate processes for crash isolation? Leaning towards in-process for v1, with very strict autosave. Note that the browser engine already runs the UI in its own process, so a UI crash can be recovered by reloading it without losing editor state.

@@ -82,9 +82,9 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 - D-005: HLSL 2021 + DXC through M11; cross-platform shader language revisited at the start of M12
 - D-025: automated GPU frame capture: native manifest (render graph), PIX on D3D12, RenderDoc for Vulkan
 - D-024: rendering validated against ground truth: analytic → CPU reference → GPU reference path tracer → brute-force modes
+- D-018: editor UI host: WebView2 composition on Win64 with host-routed viewport input; CEF as the macOS/Linux fallback (M2.9 spike)
 
 **Still to resolve:**
-- D-018: editor UI host; spike in M2–M3
 - D-011: physics; before M10
 - D-013: designer scripting; before M10
 - Proposed defaults D-004, D-008, D-009, D-010, D-014–D-017: unless objected to, these are treated as accepted when the relevant work starts
@@ -141,7 +141,7 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 | Virtual geometry + VT + GI scope is very large | Schedule | Ship each in tiers (v1 = correct and simple, v2 = fast). Every milestone produces a working demo |
 | Rust on consoles requires custom targets and NDA SDK bindings | Platform reach | Keep platform code behind traits and console code in separate private repos. Prototype a console target early, once devkits are available |
 | Ray tracing against virtual geometry (RT needs real triangles) | GI quality | Coarse proxy meshes for the BLAS in v1. Evaluate cluster acceleration structures later |
-| Compositing the web UI with native engine viewports (popups over viewports, input latency, resize) | Editor quality | D-018 spike in M2–M3, well before editor work. Core stays authoritative, so the UI host can be swapped |
+| Compositing the web UI with native engine viewports (popups over viewports, input latency, resize) | Editor quality | Retired by the D-018 spike (M2.9): popups overlap viewports, 1-frame host-routed input, clean resize stress. Core stays authoritative, so the UI host can be swapped |
 | Git LFS repository growth with large art content | Clone times, storage cost | Per-role sparse checkout, LFS pruning policy. The source control interface leaves room to move to Perforce later |
 | Run-mode test matrix (editor-standalone × packaged × PIE) multiplies CI time | CI speed | Pre-merge runs only boot + smoke maps per mode. Full matrix runs nightly. Parity tests catch divergence cheaply |
 | MCP agent control becomes an attack surface | Security | Localhost + per-session token, permission tiers, compiled out of shipping (firewall-checked) |
@@ -161,7 +161,7 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
     - viewport input latency is 1 frame when the host routes it, and 2 frames through the web UI;
     - 4K full screen holds 120 Hz with large headroom.
   - **CEF assessed:** its runtime is 412 MB unpacked.
-  - **Recommendation:** D-018 (a) on Win64 with host-routed viewport input; CEF as the macOS/Linux fallback. Awaiting acceptance. See [spikes/d018-ui-host.md](spikes/d018-ui-host.md).
+  - **Decision D-018 accepted by the project owner:** (a) WebView2 composition on Win64 with host-routed viewport input; CEF as the macOS/Linux fallback. See [spikes/d018-ui-host.md](spikes/d018-ui-host.md).
   - **RHI:** composition swapchains with a frame-latency waitable, and `PresentTarget::Composition`. The spike found that a waitable is unsignaled after `ResizeBuffers` or while its viewport presents nothing; both are handled.
 - **2026-11-29**: M2.8 done: the image compare harness (D-024 groundwork).
   - **Linear HDR:** the scene renders into an `Rgba16Float` scene color, resolved to the frame, and native captures export float textures as EXR.
