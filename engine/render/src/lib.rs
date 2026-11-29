@@ -5,6 +5,8 @@
 //! screenshots. The 2D draw list is still rasterized on the CPU (GDI text) and uploaded; it
 //! moves to GPU drawing in M2.5, and the render graph / GPU scene arrive in M2.6–M2.7.
 
+pub mod types;
+
 #[cfg(windows)]
 mod present;
 

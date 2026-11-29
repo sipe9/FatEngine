@@ -4,7 +4,7 @@ import os
 import sys
 from pathlib import Path
 
-from fetools import cook, lfs, proc
+from fetools import cook, lfs, proc, shader
 from fetools.buildcfg import BuildSpec, Config, Target
 from fetools.paths import target_root
 from fetools.project import Project
@@ -88,5 +88,9 @@ def lint(root: Path, project: Project, report: Report) -> None:
     report.check(
         f"intermediate format: {project.name} files are canonical (D-008)",
         cook.check_format(root, project),
+    )
+    report.check(
+        "GPU types header is up to date (fe-shader gen-types --check)",
+        shader.gen_types_check(root),
     )
     report.add("git-lfs hygiene", lfs.check(root))

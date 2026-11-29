@@ -50,5 +50,5 @@ impl Processor for MapProcessor {
 
 /// The processors used by `fe-cook` and cook-on-the-fly.
 pub fn default_processors() -> Vec<&'static dyn Processor> {
-    vec![&MapProcessor]
+    vec![&MapProcessor, &crate::ShaderProcessor]
 }

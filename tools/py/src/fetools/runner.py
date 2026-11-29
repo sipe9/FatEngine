@@ -1,10 +1,11 @@
 """Launching game executables for tests and checking their outcome."""
 
+import os
 import re
 import shutil
 import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,6 +49,23 @@ def map_signature(output: str) -> str | None:
     """The fields of the game's 'map loaded' log line, used to compare run modes (parity)."""
     match = _MAP_LOADED.search(output)
     return match[1] if match else None
+
+
+_SHADER_LOADED = re.compile(r"shader library loaded name=(\S+) entries=(\d+) digest=(\S+)")
+
+
+def shader_signatures(output: str) -> list[str]:
+    """`name:entries:digest` of every shader library the game loaded (sorted)."""
+    return sorted(f"{m[1]}:{m[2]}:{m[3]}" for m in _SHADER_LOADED.finditer(output))
+
+
+def content_signature(output: str) -> str | None:
+    """Startup map plus every loaded shader library: equal across run modes when cook-on-the-fly
+    and the packaged cook produce the same content (parity)."""
+    map_sig = map_signature(output)
+    if map_sig is None:
+        return None
+    return f"{map_sig}; shaders: {', '.join(shader_signatures(output))}"
 
 
 def tree_bytes(root: Path) -> dict[str, bytes]:
@@ -106,12 +124,16 @@ def launch_agent(
     discovery_path: Path,
     log_path: Path,
     timeout: float = 60.0,
+    env_extra: Mapping[str, str] | None = None,
 ) -> AgentProcess:
     """Starts `exe` with the MCP agent server and waits for its discovery file."""
     cmd = [str(exe), *args, "--agent", "--agent-file", str(discovery_path)]
+    # A file left by an earlier run that died would be mistaken for the new instance's.
+    discovery_path.unlink(missing_ok=True)
     proc.echo(cmd)
     log = log_path.open("wb")
-    process = subprocess.Popen(cmd, cwd=cwd, stdout=log, stderr=subprocess.STDOUT)
+    env = {**os.environ, **env_extra} if env_extra else None
+    process = subprocess.Popen(cmd, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, env=env)
     log.close()  # the child keeps its own handle
     deadline = time.monotonic() + timeout
     while not discovery_path.is_file():

@@ -26,6 +26,7 @@ mod input;
 mod present;
 pub mod replay;
 mod run_mode;
+mod shaders;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -609,6 +610,14 @@ struct RunInfo<'a> {
     gpu: Option<&'a gpu::Gpu>,
 }
 
+/// What the main loop drives besides the game.
+#[derive(Debug)]
+struct Services<'a> {
+    presenter: present::Presenter,
+    shaders: shaders::Shaders,
+    content: &'a Content,
+}
+
 /// What automation sees of the running loop (built fresh at each automation point).
 #[cfg(feature = "automation")]
 struct LoopAccess<'a, G: Game> {
@@ -616,6 +625,7 @@ struct LoopAccess<'a, G: Game> {
     queue: &'a EventQueue,
     surface: &'a mut dyn Surface,
     presenter: &'a mut present::Presenter,
+    shaders: &'a shaders::Shaders,
     game: &'a G,
     info: &'a RunInfo<'a>,
     frame_times: &'a FrameTimes,
@@ -668,6 +678,7 @@ impl<G: Game> fe_automation::FrameAccess for LoopAccess<'_, G> {
             "tick": self.tick.0,
             "tick_rate_hz": self.info.step.rate_hz(),
             "presenter": self.presenter.name(),
+            "shaders": self.shaders.report(),
             "surface": {
                 "kind": self.surface.kind(),
                 "width": width,
@@ -744,7 +755,13 @@ pub fn run_in_mode<G: Game>(
         }
     };
 
-    let mut presenter = present::Presenter::create(gpu.as_ref(), surface.as_ref(), args)?;
+    let presenter = present::Presenter::create(gpu.as_ref(), surface.as_ref(), args)?;
+    let shaders = shaders::Shaders::load(&content).map_err(RunError::Content)?;
+    let mut services = Services {
+        presenter,
+        shaders,
+        content: &content,
+    };
 
     game.init(&InitContext {
         mode,
@@ -764,7 +781,7 @@ pub fn run_in_mode<G: Game>(
     let summary = main_loop(
         &mut game,
         surface.as_mut(),
-        &mut presenter,
+        &mut services,
         queue,
         args,
         &info,
@@ -783,8 +800,8 @@ pub fn run_in_mode<G: Game>(
     let screenshot = args
         .screenshot_on_exit
         .as_ref()
-        .map(|path| save_screenshot(&mut presenter, surface.as_mut(), path));
-    drop(presenter); // waits for its frames before the GPU shuts down
+        .map(|path| save_screenshot(&mut services.presenter, surface.as_mut(), path));
+    drop(services); // the presenter waits for its frames before the GPU shuts down
     if let Some(gpu) = gpu {
         gpu.shutdown().map_err(RunError::Gpu)?;
     }
@@ -844,7 +861,7 @@ fn create_surface(
 fn main_loop<G: Game>(
     game: &mut G,
     surface: &mut dyn Surface,
-    presenter: &mut present::Presenter,
+    services: &mut Services<'_>,
     queue: &EventQueue,
     args: &LaunchArgs,
     info: &RunInfo<'_>,
@@ -877,6 +894,7 @@ fn main_loop<G: Game>(
             if let Some(gamepads) = &mut gamepads {
                 gamepads.poll(queue);
             }
+            services.shaders.poll_hot_reload(services.content);
         }
 
         #[cfg(feature = "automation")]
@@ -886,7 +904,8 @@ fn main_loop<G: Game>(
                 tick,
                 queue,
                 surface: &mut *surface,
-                presenter: &mut *presenter,
+                presenter: &mut services.presenter,
+                shaders: &services.shaders,
                 game: &*game,
                 info,
                 frame_times: &frame_times,
@@ -980,7 +999,7 @@ fn main_loop<G: Game>(
                         draw: &mut draw,
                     },
                 );
-                presenter.present(surface, &draw)?;
+                services.presenter.present(surface, &draw)?;
             }
             needs_present = false;
             let now = Instant::now();

@@ -362,6 +362,8 @@ dependencies = [
  "blake3",
  "fe_asset",
  "fe_core",
+ "fe_ddc",
+ "fe_shader",
  "serde",
  "serde_json",
  "tempfile",
@@ -377,6 +379,14 @@ dependencies = [
  "tracing-subscriber",
  "tracy-client",
  "tracy-client-sys",
+]
+
+[[package]]
+name = "fe_ddc"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "tempfile",
 ]
 
 [[package]]
@@ -408,6 +418,22 @@ dependencies = [
  "fe_rhi",
  "fe_rhi_d3d12",
  "serde_json",
+]
+
+[[package]]
+name = "fe_gpu_types"
+version = "0.1.0"
+dependencies = [
+ "fe_gpu_types_derive",
+]
+
+[[package]]
+name = "fe_gpu_types_derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -446,6 +472,7 @@ name = "fe_render"
 version = "0.1.0"
 dependencies = [
  "fe_core",
+ "fe_gpu_types",
  "fe_platform",
  "fe_rhi",
  "fe_rhi_d3d12",
@@ -468,6 +495,20 @@ dependencies = [
  "fe_rhi",
  "serde_json",
  "tracing",
+ "windows",
+]
+
+[[package]]
+name = "fe_shader"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "fe_gpu_types",
+ "fe_render",
+ "fe_rhi",
+ "fe_rhi_d3d12",
+ "serde",
+ "tempfile",
  "windows",
 ]
 

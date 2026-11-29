@@ -1,0 +1,13 @@
+[package]
+name = "fe_gpu_types"
+description = "FatEngine GPU-shared types: #[derive(GpuStruct)] Rust structs with layouts checked against HLSL, and generated HLSL declarations."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+fe_gpu_types_derive.workspace = true
+
+[lints]
+workspace = true

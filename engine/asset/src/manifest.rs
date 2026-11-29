@@ -19,6 +19,7 @@ pub const FORMAT_VERSION: u32 = 1;
 #[serde(rename_all = "snake_case")]
 pub enum AssetKind {
     Map,
+    Shader,
 }
 
 /// One cooked asset.

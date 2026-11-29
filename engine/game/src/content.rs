@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use fe_asset::cooked::CookedError;
 use fe_asset::manifest::{AssetKind, ContentManifest, ManifestError};
 use fe_asset::map::{self, MapAsset};
+use fe_asset::shader::{self, ShaderLibrary};
 
 use crate::{DataRoots, RunMode};
 
@@ -125,6 +126,61 @@ impl Content {
             Content::OnTheFly { project_dir, .. } => {
                 fe_cook::cook_map_on_the_fly(project_dir, name).map_err(ContentError::Cook)
             }
+        }
+    }
+
+    /// Logical names of every shader library (engine content included), sorted.
+    pub fn shader_libraries(&self) -> Result<Vec<String>, ContentError> {
+        match self {
+            Content::Packaged { manifest, .. } => Ok(manifest
+                .assets
+                .iter()
+                .filter(|e| e.kind == AssetKind::Shader)
+                .map(|e| e.name.clone())
+                .collect()),
+            #[cfg(feature = "editor")]
+            Content::OnTheFly { project_dir, .. } => {
+                let engine = fe_cook::default_engine_content_dir();
+                Ok(fe_cook::list_assets(project_dir, Some(&engine))
+                    .map_err(ContentError::Cook)?
+                    .into_iter()
+                    .filter(|(_, kind)| *kind == AssetKind::Shader)
+                    .map(|(name, _)| name)
+                    .collect())
+            }
+        }
+    }
+
+    /// Loads a shader library by logical name (e.g. `Engine/Shaders/Fill`).
+    pub fn load_shader_library(&self, name: &str) -> Result<ShaderLibrary, ContentError> {
+        match self {
+            Content::Packaged { dir, manifest } => {
+                let entry = manifest
+                    .find(AssetKind::Shader, name)
+                    .ok_or_else(|| ContentError::NotInManifest(name.to_owned()))?;
+                let path = dir.join(&entry.file);
+                let bytes = std::fs::read(&path).map_err(|error| ContentError::Read {
+                    path: path.clone(),
+                    error,
+                })?;
+                shader::decode(&bytes).map_err(|error| ContentError::Cooked { path, error })
+            }
+            #[cfg(feature = "editor")]
+            Content::OnTheFly { project_dir, .. } => {
+                fe_cook::cook_shader_on_the_fly(project_dir, name).map_err(ContentError::Cook)
+            }
+        }
+    }
+
+    /// Directories whose shader sources hot reload watches (editor builds; empty otherwise).
+    pub fn shader_source_dirs(&self) -> Vec<PathBuf> {
+        match self {
+            Content::Packaged { .. } => Vec::new(),
+            #[cfg(feature = "editor")]
+            Content::OnTheFly { project_dir, .. } => vec![
+                project_dir.join("Content"),
+                fe_cook::default_engine_content_dir(),
+            ],
         }
     }
 }

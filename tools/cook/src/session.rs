@@ -48,6 +48,11 @@ pub trait Processor: Sync {
     ) -> Result<Vec<String>, CookError> {
         Ok(Vec::new())
     }
+    /// Identity of an external tool this processor runs (recorded with
+    /// [`CookContext::depend_on_tool`]); `None` if the tool is unknown or unavailable.
+    fn tool_version(&self, _tool: &str) -> Option<String> {
+        None
+    }
     /// Cooks the asset with logical name `name` (e.g. `Maps/Boot`). Declared dependencies are
     /// already cooked; their keys are available through [`CookContext::depend_on_asset`].
     fn cook(&self, ctx: &mut CookContext<'_>, name: &str) -> Result<CookedAsset, CookError>;
@@ -144,6 +149,7 @@ pub(crate) struct Session<'p> {
 impl<'p> Session<'p> {
     pub(crate) fn new(
         project_dir: &Path,
+        engine_content: Option<&Path>,
         platform: &str,
         config: &str,
         processors: &'p [&'p dyn Processor],
@@ -151,24 +157,38 @@ impl<'p> Session<'p> {
         sink: Sink,
     ) -> Result<Session<'p>, CookError> {
         let content_dir = project_dir.join("Content");
+        let reserved = content_dir.join(crate::ENGINE_MOUNT.trim_end_matches('/'));
+        if reserved.exists() {
+            return Err(CookError::invalid(
+                &reserved,
+                "Content/Engine is reserved for the engine content mount",
+            ));
+        }
+        let mut roots = vec![(content_dir, String::new())];
+        if let Some(engine) = engine_content {
+            roots.push((engine.to_path_buf(), crate::ENGINE_MOUNT.to_owned()));
+        }
         let mut sources = BTreeMap::new();
         for (index, processor) in processors.iter().enumerate() {
-            for path in crate::find_sources(&content_dir, processor.source_extension())? {
-                let name = crate::logical_name(&content_dir, &path)?;
-                if let Some(other) = sources.insert(name.clone(), index) {
-                    return Err(CookError::invalid(
-                        &path,
-                        format!(
-                            "logical name '{name}' is also used by a '{}' asset",
-                            processors[other].source_extension()
-                        ),
-                    ));
+            for (root, prefix) in &roots {
+                for path in crate::find_sources(root, processor.source_extension())? {
+                    let name = format!("{prefix}{}", crate::logical_name(root, &path)?);
+                    if let Some(other) = sources.insert(name.clone(), index) {
+                        return Err(CookError::invalid(
+                            &path,
+                            format!(
+                                "logical name '{name}' is also used by a '{}' asset",
+                                processors[other].source_extension()
+                            ),
+                        ));
+                    }
                 }
             }
         }
         Ok(Session {
             input: LocalInput {
                 project_dir: project_dir.to_path_buf(),
+                engine_content: engine_content.map(Path::to_path_buf),
             },
             platform: platform.to_owned(),
             config: config.to_owned(),
@@ -181,6 +201,13 @@ impl<'p> Session<'p> {
 
     pub(crate) fn source_names(&self) -> Vec<String> {
         self.sources.keys().cloned().collect()
+    }
+
+    pub(crate) fn source_kinds(&self) -> Vec<(String, AssetKind)> {
+        self.sources
+            .iter()
+            .map(|(name, &index)| (name.clone(), self.processors[index].kind()))
+            .collect()
     }
 
     fn context(&self) -> CookContext<'_> {
@@ -227,6 +254,9 @@ impl<'p> Session<'p> {
                             }) == Some(*hash)
                         }
                         Dependency::Asset { .. } => true,
+                        Dependency::Tool { name, version } => {
+                            processor.tool_version(name).as_deref() == Some(version.as_str())
+                        }
                     })
             });
             let (deps, files_unchanged) = match reusable_scan {
@@ -236,7 +266,7 @@ impl<'p> Session<'p> {
                         .iter()
                         .filter_map(|d| match d {
                             Dependency::Asset { name, .. } => Some(name.clone()),
-                            Dependency::File { .. } => None,
+                            Dependency::File { .. } | Dependency::Tool { .. } => None,
                         })
                         .collect(),
                     true,
@@ -351,7 +381,7 @@ impl<'p> Session<'p> {
         {
             let deps_unchanged = old.deps.iter().all(|d| match d {
                 Dependency::Asset { name, key } => dep_keys.get(name) == Some(key),
-                Dependency::File { .. } => true, // verified during planning
+                Dependency::File { .. } | Dependency::Tool { .. } => true, // checked in planning
             });
             if deps_unchanged && self.sink.hash_of(&old.output.file) == Some(old.output.hash) {
                 return Ok((old.clone(), Outcome::UpToDate));
@@ -446,19 +476,37 @@ pub trait InputSource: Sync {
     fn describe(&self, project_relative: &str) -> PathBuf;
 }
 
-/// Reads from a project directory on the local file system.
+/// Reads from a project directory on the local file system, plus the engine content mount
+/// (`Engine/...`) if one is configured.
 #[derive(Debug, Clone)]
 pub struct LocalInput {
     pub project_dir: PathBuf,
+    pub engine_content: Option<PathBuf>,
+}
+
+impl LocalInput {
+    fn resolve(&self, project_relative: &str) -> Option<PathBuf> {
+        match project_relative.strip_prefix(crate::ENGINE_MOUNT) {
+            Some(rest) => self.engine_content.as_ref().map(|dir| dir.join(rest)),
+            None => Some(self.project_dir.join(project_relative)),
+        }
+    }
 }
 
 impl InputSource for LocalInput {
     fn read(&self, project_relative: &str) -> std::io::Result<Vec<u8>> {
-        std::fs::read(self.project_dir.join(project_relative))
+        match self.resolve(project_relative) {
+            Some(path) => std::fs::read(path),
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no engine content mounted for this cook",
+            )),
+        }
     }
 
     fn describe(&self, project_relative: &str) -> PathBuf {
-        self.project_dir.join(project_relative)
+        self.resolve(project_relative)
+            .unwrap_or_else(|| PathBuf::from(project_relative))
     }
 }
 
@@ -520,6 +568,9 @@ pub fn execute_job(
             Dependency::Asset { name, key: k } => key
                 .field("asset", name.as_bytes())
                 .field("key", k.as_bytes()),
+            Dependency::Tool { name, version } => key
+                .field("tool", name.as_bytes())
+                .field("version", version.as_bytes()),
         };
     }
 
@@ -604,7 +655,15 @@ impl CookContext<'_> {
         processor: &dyn Processor,
         name: &str,
     ) -> Result<Vec<u8>, CookError> {
-        self.read_file(&format!("Content/{name}.{}", processor.source_extension()))
+        self.read_file(&crate::source_path(name, processor.source_extension()))
+    }
+
+    /// Records that cooking used external tool `name` at `version` (its identity string).
+    pub fn depend_on_tool(&mut self, name: &str, version: &str) {
+        self.deps.push(Dependency::Tool {
+            name: name.to_owned(),
+            version: version.to_owned(),
+        });
     }
 
     /// Uses declared dependency `name` while cooking and records it: any change to it (or to

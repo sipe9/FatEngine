@@ -18,6 +18,7 @@ pub mod map_source;
 pub mod processors;
 pub mod project;
 mod session;
+pub mod shader_source;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -25,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 use fe_asset::manifest::{self, AssetKind, ContentManifest, ManifestEntry};
 use fe_asset::map::{self, MapAsset};
+use fe_asset::shader::{self as shader_asset, ShaderLibrary};
 
 pub use db::CookDb;
 pub use error::CookError;
@@ -34,6 +36,7 @@ pub use session::{
     CookContext, CookJob, CookedAsset, InputSource, JobResult, LocalInput, Outcome, Processor,
     execute_job,
 };
+pub use shader_source::{SHADER_SOURCE_EXTENSION, ShaderProcessor, ShaderSource};
 
 use session::{Session, Sink};
 
@@ -42,6 +45,29 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Intermediate map file extension.
 pub const MAP_SOURCE_EXTENSION: &str = "fmap";
+
+/// Logical-name prefix of engine content (shaders now; engine assets later). Engine content is
+/// cooked into every project; `Content/Engine` is reserved in projects.
+pub const ENGINE_MOUNT: &str = "Engine/";
+
+/// The engine content directory: `FE_ENGINE_CONTENT_DIR` if set (tests, hot reload
+/// experiments), otherwise `engine/content` of the engine checkout this crate was built from.
+pub fn default_engine_content_dir() -> PathBuf {
+    std::env::var_os("FE_ENGINE_CONTENT_DIR").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/content"),
+        PathBuf::from,
+    )
+}
+
+/// Input path of asset `name`'s intermediate file: `Engine/...` assets come from the engine
+/// mount, everything else from the project's `Content/`.
+pub(crate) fn source_path(name: &str, extension: &str) -> String {
+    if name.starts_with(ENGINE_MOUNT) {
+        format!("{name}.{extension}")
+    } else {
+        format!("Content/{name}.{extension}")
+    }
+}
 
 /// What to cook and where.
 #[derive(Debug, Clone)]
@@ -56,6 +82,9 @@ pub struct CookRequest {
     pub force: bool,
     /// Worker threads; 0 = one per available core.
     pub jobs: usize,
+    /// Engine content cooked alongside the project ([`default_engine_content_dir`]); `None`
+    /// cooks project content only.
+    pub engine_content: Option<PathBuf>,
 }
 
 impl CookRequest {
@@ -69,6 +98,7 @@ impl CookRequest {
             config: config.to_owned(),
             force: false,
             jobs: 0,
+            engine_content: None,
         }
     }
 
@@ -132,6 +162,7 @@ pub fn cook_project_with(
 
     let session = Session::new(
         &request.project_dir,
+        request.engine_content.as_deref(),
         &request.platform,
         &request.config,
         processors,
@@ -215,6 +246,7 @@ pub fn cook_project_with(
 /// same processors and tracking as a project cook, and returns the cooked bytes.
 pub fn cook_in_memory(
     project_dir: &Path,
+    engine_content: Option<&Path>,
     name: &str,
     platform: &str,
     config: &str,
@@ -222,6 +254,7 @@ pub fn cook_in_memory(
     let processors = processors::default_processors();
     let session = Session::new(
         project_dir,
+        engine_content,
         platform,
         config,
         &processors,
@@ -236,21 +269,61 @@ pub fn cook_in_memory(
 /// Loads a map for editor-standalone: cooked on the fly, then decoded by the runtime decoder,
 /// so the runtime sees exactly what a packaged build would load.
 pub fn cook_map_on_the_fly(project_dir: &Path, name: &str) -> Result<MapAsset, CookError> {
-    let bytes = cook_in_memory(project_dir, name, "Win64", "editor")?;
+    let engine = default_engine_content_dir();
+    let bytes = cook_in_memory(project_dir, Some(&engine), name, "Win64", "editor")?;
     map::decode(&bytes).map_err(|e| CookError::invalid(project_dir, e.to_string()))
 }
 
-/// Intermediate files that are not in canonical form (D-008). With `fix`, rewrites them.
-pub fn check_format(project_dir: &Path, fix: bool) -> Result<Vec<PathBuf>, CookError> {
+/// Loads a shader library for editor builds: cooked on the fly (compiles go through the DDC,
+/// so only changed entry points recompile), then decoded like a packaged build would.
+pub fn cook_shader_on_the_fly(project_dir: &Path, name: &str) -> Result<ShaderLibrary, CookError> {
+    let engine = default_engine_content_dir();
+    let bytes = cook_in_memory(project_dir, Some(&engine), name, "Win64", "editor")?;
+    shader_asset::decode(&bytes).map_err(|e| CookError::invalid(project_dir, e.to_string()))
+}
+
+/// Every cookable asset of a project (plus engine content), by logical name, with its kind.
+pub fn list_assets(
+    project_dir: &Path,
+    engine_content: Option<&Path>,
+) -> Result<Vec<(String, AssetKind)>, CookError> {
+    let processors = processors::default_processors();
+    let session = Session::new(
+        project_dir,
+        engine_content,
+        "Win64",
+        "editor",
+        &processors,
+        None,
+        Sink::Memory(std::sync::Mutex::new(BTreeMap::new())),
+    )?;
+    Ok(session.source_kinds())
+}
+
+/// Intermediate files under `dirs` that are not in canonical form (D-008). With `fix`,
+/// rewrites them.
+pub fn check_format(dirs: &[&Path], fix: bool) -> Result<Vec<PathBuf>, CookError> {
     let mut non_canonical = Vec::new();
-    for path in find_sources(&project_dir.join("Content"), MAP_SOURCE_EXTENSION)? {
-        let text = fs::read_to_string(&path).map_err(|e| CookError::io(&path, e))?;
-        let canonical = MapSource::parse(&text, &path)?.to_canonical_json();
-        if text != canonical {
-            if fix {
-                fs::write(&path, &canonical).map_err(|e| CookError::io(&path, e))?;
+    for dir in dirs {
+        let maps = find_sources(dir, MAP_SOURCE_EXTENSION)?
+            .into_iter()
+            .map(|p| (p, true));
+        let shaders = find_sources(dir, SHADER_SOURCE_EXTENSION)?
+            .into_iter()
+            .map(|p| (p, false));
+        for (path, is_map) in maps.chain(shaders) {
+            let text = fs::read_to_string(&path).map_err(|e| CookError::io(&path, e))?;
+            let canonical = if is_map {
+                MapSource::parse(&text, &path)?.to_canonical_json()
+            } else {
+                ShaderSource::parse(&text, &path)?.to_canonical_json()
+            };
+            if text != canonical {
+                if fix {
+                    fs::write(&path, &canonical).map_err(|e| CookError::io(&path, e))?;
+                }
+                non_canonical.push(path);
             }
-            non_canonical.push(path);
         }
     }
     Ok(non_canonical)

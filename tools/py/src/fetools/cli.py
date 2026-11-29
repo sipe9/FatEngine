@@ -6,7 +6,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from fetools import cargo, cook, doctor, gpu, lint, proc, project, suites
+from fetools import cargo, cook, doctor, gpu, lint, proc, project, shader, suites
 from fetools.buildcfg import BuildSpec, Config, Target, parse_config, parse_target
 from fetools.errors import FeError
 from fetools.paths import repo_root, target_root
@@ -40,6 +40,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("doctor", help="check toolchains and SDKs")
     sub.add_parser("setup", help="one-time setup: LFS hooks, pinned Rust, Python env")
+    shader_p = sub.add_parser(
+        "shader", help="shader tools: gen-types [--check], compile <path> --entry --stage"
+    )
+    shader_p.add_argument("shader_args", nargs=argparse.REMAINDER, help="fe-shader arguments")
     gpu_p = sub.add_parser(
         "gpu", help="GPU adapters, capabilities and the D-003 hardware baseline verdict"
     )
@@ -142,6 +146,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return doctor.doctor(root)
     if command == "setup":
         return doctor.setup(root)
+    if command == "shader":
+        return shader.run(root, _game_args(args.shader_args))
     if command == "gpu":
         return gpu.report(root, _game_args(args.gpu_args))
     if command == "build":

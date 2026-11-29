@@ -159,6 +159,14 @@ impl CommandList {
         };
     }
 
+    /// Copies `size` bytes between buffers (offsets 0). Upload sources and readback
+    /// destinations need no barriers; GPU-local buffers must be synchronized by the caller.
+    pub fn copy_buffer(&mut self, dst: &Buffer, src: &Buffer, size: u64) {
+        debug_assert!(size <= dst.size() && size <= src.size());
+        // SAFETY: valid buffers, range within both (debug-checked).
+        unsafe { self.list.CopyBufferRegion(dst.raw(), 0, src.raw(), 0, size) };
+    }
+
     /// Copies a whole texture (same size and format) from `CopySource` to `CopyDest`.
     pub fn copy_texture(&mut self, dst: &Texture, src: &Texture) {
         debug_assert_eq!(dst.size(), src.size());

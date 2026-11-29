@@ -10,11 +10,15 @@ members = [
     "engine/rhi_d3d12",
     "engine/render",
     "engine/asset",
+    "engine/gpu_types",
+    "engine/gpu_types_derive",
     "engine/automation",
     "engine/mcp",
     "engine/game",
     "tools/cook",
+    "tools/ddc",
     "tools/gpu",
+    "tools/shader",
 ]
 exclude = ["projects"]
 
@@ -34,6 +38,10 @@ fe_asset = { path = "engine/asset" }
 fe_automation = { path = "engine/automation" }
 fe_mcp = { path = "engine/mcp" }
 fe_cook = { path = "tools/cook" }
+fe_ddc = { path = "tools/ddc" }
+fe_gpu_types = { path = "engine/gpu_types" }
+fe_gpu_types_derive = { path = "engine/gpu_types_derive" }
+fe_shader = { path = "tools/shader" }
 
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 base64 = "0.22"
@@ -41,6 +49,8 @@ blake3 = "1"
 crossbeam-deque = "0.8"
 getrandom = "0.4"
 png = "0.18"
+proc-macro2 = "1"
+quote = "1"
 rmcp = { version = "3.12", default-features = false, features = [
     "base64",
     "macros",
@@ -62,6 +72,7 @@ tracy-client-sys = { version = "0.31", default-features = false, features = ["on
 tokio-util = "0.7"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
+syn = { version = "2", default-features = false, features = ["derive", "parsing", "printing", "proc-macro"] }
 # float_roundtrip: f64 -> text -> f64 must be exact (replay checkpoints compare floats).
 serde_json = { version = "1", features = ["float_roundtrip"] }
 uuid = { version = "1", default-features = false, features = ["serde", "std"] }

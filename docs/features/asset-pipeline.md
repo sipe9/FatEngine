@@ -80,6 +80,7 @@
 - **Cycles** between assets are detected and reported as errors.
 - **Cook DB** (`<out>.cookdb.json`): see D-022. `fe-cook cook --force` ignores it and cooks everything.
 - **Report:** every cook lists the assets it **cooked**, found **up to date** and **removed**. Tests assert on this list.
+- **Implemented (M2.3):** the local DDC tier (`fe_ddc`: content-addressed, atomic writes, integrity-checked), used for compiled shaders. Engine content is mounted into every cook as `Engine/...`, and external tools are cook dependencies (`Tool { name, version }`).
 - **Later steps:** a shared DDC keyed by the cook key (M3) and an mtime/size fast path ahead of hashing for very large projects.
 
 ### Parallel and distributed cooking (D-023)

@@ -171,6 +171,12 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 - Device removal: injected TDR/removal produces DRED breadcrumbs and a clean error report. [M2]
 
 ## Shader pipeline
+- ✅ Unit: include resolution (relative, rooted, nested, cycles, inactive `#if` blocks, escaping/absolute/macro includes rejected with file:line); diagnostics parsing and sandbox path mapping; signed-container validation; cache key covers compiler, every include, defines, entry, stage. [M2.3]
+- ✅ Integration (real DXC): deterministic signed DXIL; include and define changes change the output; compile errors point at the logical file and line; warnings are errors; every D-003 feature compiles (bindless SM 6.6, 64-bit atomics, mesh shader, ray query). [M2.3]
+- ✅ GPU functional (WARP, validation on): the cooked engine `Fill` shader runs in both permutations with exact results; **GpuStruct layout parity**: `LayoutProbe` written by HLSL reads back field-for-field as the Rust struct. [M2.3]
+- ✅ Cook: shader libraries contain every entry × permutation; the cook DB tracks the `.fshader`, the HLSL and every include plus the compiler version; editing an include recooks only that shader; serial and parallel shader cooks are byte-identical; permutation budgets and compile errors fail the cook with clear messages; the engine mount cooks `Engine/Shaders/*`, cook-on-the-fly equals packaged bytes, and `Content/Engine` is reserved. [M2.3]
+- ✅ DDC: store/get by bucket and key, corrupt entries are removed and missed, concurrent writers of one key agree and leave no temp files. [M2.3]
+- ✅ Smoke: both run modes load every engine shader library, and the parity check includes the library digests (cook-on-the-fly vs packaged bytecode). Editor **hot reload** end to end: an edited engine shader reloads (new digest, generation 1); a broken edit is reported and keeps generation 1; the fix reloads to the original digest (generation 2). `fe lint` fails on a stale generated GPU types header. [M2.3]
 - Unit: `GpuStruct` layout parity. Generated shader struct sizes and offsets match Rust (`static_assert` in shader + Rust test) for every shared struct. [M2]
 - Unit: cache key stability (the same inputs give the same key; changing any include, define or compiler version changes the key). [M2]
 - Integration: compile all shaders for all targets in CI. Warnings are errors. The permutation count stays within budget. [M2]

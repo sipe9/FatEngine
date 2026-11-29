@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import tempfile
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -576,7 +579,95 @@ def smoke(ctx: Context, report: Report, mode: Mode) -> None:
         elif editor_sig != packaged_sig:
             problems.append(f"editor-standalone: {editor_sig}")
             problems.append(f"packaged:          {packaged_sig}")
-        report.add("smoke: parity: editor-standalone and packaged load the same map", problems)
+        report.add(
+            "smoke: parity: editor-standalone and packaged load the same map and shader bytecode",
+            problems,
+        )
+
+
+REQUIRED_SHADERS = ("Engine/Shaders/Fill", "Engine/Shaders/Test/LayoutProbe")
+
+
+def _shader_problems(output: str) -> list[str]:
+    """Every engine shader library must load at startup."""
+    loaded = {s.split(":")[0] for s in runner.shader_signatures(output)}
+    missing = [name for name in REQUIRED_SHADERS if name not in loaded]
+    return [f"shader libraries not loaded: {missing}"] if missing else []
+
+
+def _fill_library(client: mcpclient.McpClient) -> dict[str, Any]:
+    info = client.call_ok("engine_info").json()
+    libraries: list[dict[str, Any]] = info.get("shaders", {}).get("libraries", [])
+    for library in libraries:
+        if library.get("name") == "Engine/Shaders/Fill":
+            return library
+    raise FeError(f"Engine/Shaders/Fill missing from engine_info: {info.get('shaders')}")
+
+
+def _wait_for(client: mcpclient.McpClient, done: Callable[[], bool], seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if done():
+            return True
+        client.call_ok("sync_wait_frames", {"frames": 5})
+    return done()
+
+
+def _shader_hot_reload(ctx: Context, report: Report, *, exe: Path, cwd: Path) -> None:
+    """Editor builds recompile edited shaders while running, keep the old version when an edit
+    does not compile, and pick up the fix (engine content copied to a scratch dir)."""
+    label = "shaders: editor-standalone hot reloads edited shaders and survives broken ones"
+    engine = cwd / "engine-content"
+    shutil.copytree(ctx.root / "engine" / "content", engine)
+    source = engine / "Shaders" / "Fill.hlsl"
+    original = source.read_text(encoding="utf-8")
+    needle = "params.base + id.x * params.stride);"
+    problems: list[str] = []
+    try:
+        agent = runner.launch_agent(
+            exe,
+            [*HEADLESS],
+            cwd=cwd,
+            discovery_path=cwd / "hot-reload-agent.json",
+            log_path=cwd / "hot-reload-agent.log",
+            env_extra={"FE_ENGINE_CONTENT_DIR": str(engine)},
+        )
+    except FeError as e:
+        report.add(label, [str(e)])
+        return
+    try:
+        client = mcpclient.connect(agent.discovery)
+        before = _fill_library(client)
+        if before.get("generation") != 0:
+            problems.append(f"unexpected initial state: {before}")
+
+        source.write_text(original.replace(needle, "params.base + id.x * params.stride * 2u);"))
+        if not _wait_for(client, lambda: _fill_library(client).get("generation") == 1, 30):
+            problems.append(f"edit not reloaded: {_fill_library(client)}")
+        elif _fill_library(client).get("digest") == before.get("digest"):
+            problems.append("reloaded library has the old bytecode")
+
+        source.write_text(original + "\nflaot broken;\n")
+        if not _wait_for(client, lambda: "shader hot reload failed" in agent.output(), 30):
+            problems.append("a broken shader edit was not reported")
+        if _fill_library(client).get("generation") != 1:
+            problems.append("a broken edit replaced the working library")
+
+        source.write_text(original)
+        if not _wait_for(client, lambda: _fill_library(client).get("generation") == 2, 30):
+            problems.append(f"fixed shader not reloaded: {_fill_library(client)}")
+        elif _fill_library(client).get("digest") != before.get("digest"):
+            problems.append("restored source does not give the original bytecode")
+
+        client.call_ok("app_quit")
+        result = agent.wait(30)
+        if result.returncode != 0:
+            problems.append(f"exit code {result.returncode} after hot reload")
+    except FeError as e:
+        problems.append(str(e))
+    finally:
+        agent.kill()
+    report.add(label, problems)
 
 
 def _window_run_problems(output: str) -> list[str]:
@@ -606,9 +697,10 @@ def _smoke_editor_standalone(ctx: Context, report: Report) -> str | None:
             problems.append("run mode is not editor-standalone")
         if "cook-on-the-fly linked" not in result.output:
             problems.append("cooker not linked in the editor build")
-        signature = runner.map_signature(result.output)
+        signature = runner.content_signature(result.output)
         if signature is None:
             problems.append("startup map not loaded (no 'map loaded' line)")
+        problems += _shader_problems(result.output)
         problems += _window_run_problems(result.output)
         report.add(
             "smoke: editor-standalone opens a window, presents through the GPU swapchain, cooks "
@@ -637,6 +729,7 @@ def _smoke_editor_standalone(ctx: Context, report: Report) -> str | None:
         _agent_session(
             report, "editor-standalone", exe=exe, cwd=cwd, scratch=cwd, mode="editor-standalone"
         )
+        _shader_hot_reload(ctx, report, exe=exe, cwd=cwd)
         _crash_tests(
             report, "editor-standalone", exe=exe, cwd=cwd, scratch=cwd, mode="editor-standalone"
         )
@@ -666,9 +759,10 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
         if expect_logs:
             if 'mode="packaged"' not in result.output:
                 problems.append("run mode is not packaged")
-            signature = runner.map_signature(result.output)
+            signature = runner.content_signature(result.output)
             if signature is None:
                 problems.append("startup map not loaded (no 'map loaded' line)")
+            problems += _shader_problems(result.output)
             problems += _window_run_problems(result.output)
         if "cook-on-the-fly" in result.output:
             problems.append("packaged build reports the cooker")
@@ -743,6 +837,11 @@ def cook_suite(ctx: Context, report: Report) -> None:
         report.add(
             "cook: forced cook cooks every asset",
             [] if first.counts[0] > 0 and first.counts[1] == 0 else [f"counts {first.counts}"],
+        )
+        shaders = [out / "Engine" / "Shaders" / "Fill.cshader"]
+        report.add(
+            "cook: engine shaders are compiled into the project's cooked content",
+            [f"missing {p}" for p in shaders if not p.is_file()],
         )
         second = cook.cook(ctx.root, ctx.project, spec, out_dir=out)
         report.add(

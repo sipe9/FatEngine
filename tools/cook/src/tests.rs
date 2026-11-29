@@ -455,6 +455,7 @@ fn job_execution_is_self_contained() {
     };
     let input = LocalInput {
         project_dir: fx.project(),
+        engine_content: None,
     };
     let result = execute_job(&job, &[&MapProcessor], &input).expect("job");
     let db = CookDb::load(&db::default_path(&fx.dir.path().join("out")))
@@ -492,13 +493,195 @@ fn missing_startup_map_fails() {
 #[test]
 fn format_check_detects_and_fixes() {
     let fx = Fixture::new();
-    let project = fx.project();
-    assert!(check_format(&project, false).expect("check").is_empty());
+    let content = fx.project().join("Content");
+    let project: &[&Path] = &[&content];
+    assert!(check_format(project, false).expect("check").is_empty());
     fx.write(
         "Content/Maps/Boot.fmap",
         &map_json(2, "Boot", 0.25).replace('\n', "\r\n"),
     );
-    assert_eq!(check_format(&project, false).expect("check").len(), 1);
-    assert_eq!(check_format(&project, true).expect("fix").len(), 1);
-    assert!(check_format(&project, false).expect("check").is_empty());
+    assert_eq!(check_format(project, false).expect("check").len(), 1);
+    assert_eq!(check_format(project, true).expect("fix").len(), 1);
+    assert!(check_format(project, false).expect("check").is_empty());
+}
+
+// --- Shaders (M2.3) -----------------------------------------------------------------------
+
+const SHADER_HLSL: &str = "#include \"Inc/Value.hlsl\"\n\
+RWByteAddressBuffer o : register(u0);\n\
+[numthreads(1, 1, 1)] void main() { o.Store(0, VALUE + FLAG); }\n";
+
+fn shader_json(guid: u128, name: &str, features: &[&str], budget: u32) -> String {
+    ShaderSource {
+        format: shader_source::FORMAT.to_owned(),
+        schema_version: shader_source::SCHEMA_VERSION,
+        guid: Guid::from_u128(guid),
+        name: name.to_owned(),
+        notes: None,
+        source: format!("{name}.hlsl"),
+        features: features.iter().map(|f| (*f).to_owned()).collect(),
+        max_permutations: budget,
+        entries: vec![shader_source::EntrySource {
+            name: "main".to_owned(),
+            function: "main".to_owned(),
+            stage: fe_shader::Stage::Compute,
+        }],
+    }
+    .to_canonical_json()
+}
+
+impl Fixture {
+    fn with_shader(self) -> Fixture {
+        self.write(
+            "Content/Shaders/Fill.fshader",
+            &shader_json(50, "Fill", &["FLAG"], 2),
+        );
+        self.write("Content/Shaders/Fill.hlsl", SHADER_HLSL);
+        self.write("Content/Shaders/Inc/Value.hlsl", "#define VALUE 3\n");
+        self
+    }
+
+    fn cook_all(&self, out: &str) -> Result<CookReport, CookError> {
+        cook_project(&self.request(out))
+    }
+}
+
+#[test]
+fn shaders_cook_into_libraries_with_every_permutation() {
+    let fx = Fixture::new().with_shader();
+    let report = fx.cook_all("out").expect("cook");
+    let entry = report
+        .manifest
+        .find(AssetKind::Shader, "Shaders/Fill")
+        .expect("shader in manifest");
+    let bytes = fs::read(fx.dir.path().join("out").join(&entry.file)).expect("cooked file");
+    let library = shader_asset::decode(&bytes).expect("decodes");
+    assert_eq!(library.features, ["FLAG"]);
+    let perms: Vec<u32> = library.entries.iter().map(|e| e.permutation).collect();
+    assert_eq!(perms, [0, 1]);
+    assert!(
+        library
+            .entries
+            .iter()
+            .all(|e| e.bytecode.starts_with(b"DXBC"))
+    );
+    assert_ne!(library.entries[0].bytecode, library.entries[1].bytecode);
+
+    let db = CookDb::load(&db::default_path(&fx.dir.path().join("out")))
+        .expect("db")
+        .expect("present");
+    let deps = &db.assets["Shaders/Fill"].deps;
+    for file in [
+        "Content/Shaders/Fill.fshader",
+        "Content/Shaders/Fill.hlsl",
+        "Content/Shaders/Inc/Value.hlsl",
+    ] {
+        assert!(
+            deps.iter()
+                .any(|d| matches!(d, db::Dependency::File { path, .. } if path == file)),
+            "{file} not tracked: {deps:?}"
+        );
+    }
+    assert!(
+        deps.iter()
+            .any(|d| matches!(d, db::Dependency::Tool { name, .. } if name == "dxc")),
+        "compiler version not tracked"
+    );
+}
+
+#[test]
+fn changing_an_include_recooks_only_its_shader() {
+    let fx = Fixture::new().with_shader();
+    fx.cook_all("out").expect("cook");
+    let unchanged = fx.cook_all("out").expect("recook");
+    assert!(unchanged.cooked.is_empty(), "{:?}", unchanged.cooked);
+    fx.write("Content/Shaders/Inc/Value.hlsl", "#define VALUE 4\n");
+    let changed = fx.cook_all("out").expect("recook");
+    assert_eq!(changed.cooked, ["Shaders/Fill"]);
+}
+
+#[test]
+fn shader_cooks_are_deterministic_across_worker_counts() {
+    let fx = Fixture::new().with_shader();
+    fx.write(
+        "Content/Shaders/Other.fshader",
+        &shader_json(51, "Other", &[], 1),
+    );
+    fx.write(
+        "Content/Shaders/Other.hlsl",
+        &SHADER_HLSL.replace("FLAG", "1"),
+    );
+    let mut serial = fx.request("serial");
+    serial.jobs = 1;
+    cook_project(&serial).expect("serial");
+    fx.cook_all("parallel").expect("parallel");
+    assert_eq!(
+        tree(&fx.dir.path().join("serial")),
+        tree(&fx.dir.path().join("parallel"))
+    );
+}
+
+#[test]
+fn permutation_budgets_and_compile_errors_fail_the_cook_clearly() {
+    let fx = Fixture::new().with_shader();
+    fx.write(
+        "Content/Shaders/Fill.fshader",
+        &shader_json(50, "Fill", &["FLAG", "MORE"], 2),
+    );
+    let err = fx.cook_all("out").expect_err("over budget");
+    assert!(err.to_string().contains("over the budget of 2"), "{err}");
+
+    let fx = Fixture::new().with_shader();
+    fx.write(
+        "Content/Shaders/Inc/Value.hlsl",
+        "#define VALUE 3\nflaot broken;\n",
+    );
+    let err = fx.cook_all("out").expect_err("compile error");
+    assert!(
+        err.to_string()
+            .contains("Content/Shaders/Inc/Value.hlsl:2:"),
+        "{err}"
+    );
+}
+
+#[test]
+fn engine_content_is_mounted_cooked_and_reserved() {
+    let fx = Fixture::new();
+    let engine = fx.dir.path().join("engine-content");
+    fs::create_dir_all(engine.join("Shaders/Inc")).expect("dirs");
+    fs::write(
+        engine.join("Shaders/Eng.fshader"),
+        shader_json(60, "Eng", &[], 1),
+    )
+    .expect("w");
+    fs::write(
+        engine.join("Shaders/Eng.hlsl"),
+        SHADER_HLSL.replace("FLAG", "0"),
+    )
+    .expect("w");
+    fs::write(engine.join("Shaders/Inc/Value.hlsl"), "#define VALUE 9\n").expect("w");
+    let mut request = fx.request("out");
+    request.engine_content = Some(engine.clone());
+    let report = cook_project(&request).expect("cook");
+    let entry = report
+        .manifest
+        .find(AssetKind::Shader, "Engine/Shaders/Eng")
+        .expect("engine shader in manifest");
+    assert_eq!(entry.file, "Engine/Shaders/Eng.cshader");
+    let cooked = fs::read(fx.dir.path().join("out").join(&entry.file)).expect("cooked");
+    let fly = cook_in_memory(
+        &fx.project(),
+        Some(&engine),
+        "Engine/Shaders/Eng",
+        "Win64",
+        "test",
+    )
+    .expect("on the fly");
+    assert_eq!(fly, cooked, "cook-on-the-fly must equal the packaged bytes");
+    let kinds = list_assets(&fx.project(), Some(&engine)).expect("list");
+    assert!(kinds.contains(&("Engine/Shaders/Eng".to_owned(), AssetKind::Shader)));
+
+    fx.write("Content/Engine/Shaders/X.fshader", "{}");
+    let err = cook_project(&request).expect_err("reserved");
+    assert!(err.to_string().contains("reserved"), "{err}");
 }

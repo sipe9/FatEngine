@@ -34,6 +34,7 @@
   - `fe ddc stats|prune`: derived data cache maintenance
   - `fe doctor`: checks the toolchain, SDKs, GPU features and drivers (GPU via `fe-gpu`, from M2.1)
   - `fe gpu [-- --json|--gpu <adapter>|--gpu-debug <level>]`: every adapter with its capabilities and the D-003 verdict (M2.1)
+  - `fe shader gen-types [--check]` / `fe shader compile <path> --entry <fn> --stage <stage>`: GPU-shared struct header and ad-hoc compiles (M2.3)
 - **PyO3 bindings (`fe_py`):** expose the asset database (query, import, edit intermediate assets), the cooker API and the reflection-based property access. The editor embeds the same API for its scripting console (see [editor.md](editor.md)).
 - **DCC integration:** a Blender add-on (Python) for one-click export/import into the intermediate format with correct units and axes. Maya and Houdini later.
 - **Test content generator:** procedural scene generation (instanced geometry fields, texture-heavy scenes, large terrains) for tests and benchmarks, so tests do not depend on licensed content.

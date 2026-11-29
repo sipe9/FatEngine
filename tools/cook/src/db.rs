@@ -22,6 +22,9 @@ pub enum Dependency {
     /// Another asset, by logical name and its cook key (changes when anything it depends on
     /// changes, so invalidation is transitive).
     Asset { name: String, key: ContentHash },
+    /// An external tool the processor ran (e.g. the shader compiler), by identity string. A
+    /// different installed version recooks the asset.
+    Tool { name: String, version: String },
 }
 
 /// The cooked output file of an asset.

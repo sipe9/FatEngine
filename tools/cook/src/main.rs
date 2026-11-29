@@ -35,6 +35,7 @@ struct Options {
     jobs: usize,
     force: bool,
     check: bool,
+    engine_content: Option<PathBuf>,
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -55,6 +56,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
                     .map_err(|_| format!("invalid --jobs '{text}'"))?;
             }
             "--force" => opts.force = true,
+            "--engine-content" => opts.engine_content = Some(PathBuf::from(value()?)),
             "--check" => opts.check = true,
             _ => return Err(format!("unknown argument '{arg}'")),
         }
@@ -86,6 +88,11 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             }
             request.force = opts.force;
             request.jobs = opts.jobs;
+            request.engine_content = Some(
+                opts.engine_content
+                    .clone()
+                    .unwrap_or_else(fe_cook::default_engine_content_dir),
+            );
             match fe_cook::cook_project(&request) {
                 Ok(report) => {
                     if let Some(reason) = &report.full_cook_reason {
@@ -114,7 +121,16 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                 }
             }
         }
-        "format" => match fe_cook::check_format(&project, !opts.check) {
+        "format" => match fe_cook::check_format(
+            &[
+                &project.join("Content"),
+                &opts
+                    .engine_content
+                    .clone()
+                    .unwrap_or_else(fe_cook::default_engine_content_dir),
+            ],
+            !opts.check,
+        ) {
             Ok(files) => {
                 let verb = if opts.check {
                     "not canonical"

@@ -28,7 +28,9 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
 - Use `gpu-allocator` for memory suballocation and the `windows` crate for D3D12.
 - **Dispatch (M2.1):** static, one backend per build. `fe_rhi` holds the backend-neutral types (adapters, capabilities, baseline, errors); `fe_rhi_d3d12` is the D3D12 backend. The renderer selects the backend with a `cfg`-gated type alias, so there are no trait objects on hot paths. A `dyn` test wrapper is added only if a mock backend needs it (render graph tests, M2.6).
 
-## D-005: Shader language — **Proposed: Slang**, with HLSL compatibility as a fallback
+## D-005: Shader language — **Interim (M2.3): HLSL 2021 + DXC**; Slang still proposed, evaluation pending
+- **M2.3 status:** engine shaders are HLSL 2021 at SM 6.6, compiled to signed DXIL by DXC from the Windows SDK (1.8.2502 here). DXC handles everything D-003 needs: SM 6.6 bindless (`ResourceDescriptorHeap`), 64-bit atomics, mesh shaders and inline ray queries, in 15–30 ms per entry point. Sources avoid Slang-incompatible constructs.
+- **Slang evaluation is blocked on approval:** running the downloaded Slang toolchain (v2026.23) needs the project owner's go-ahead. Slang also emits DXIL through DXC's `dxcompiler.dll`/`dxil.dll`, so the DXC pipeline stays either way. Adopting Slang would add a `slangc` backend to `fe_shader` (same sandbox, includes, DDC and cook keys) and matters most for SPIR-V/Metal output in M12.
 - Slang compiles to DXIL, SPIR-V and Metal, has modules and generics, and accepts most HLSL.
 - Fallback: if Slang proves unsuitable, plain HLSL with DXC (+ metal-shaderconverter). Shader sources avoid Slang-only features in hot paths until the choice is confirmed in M2.
 

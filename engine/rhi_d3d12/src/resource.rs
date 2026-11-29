@@ -7,7 +7,8 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE, D3D12_HEAP_TYPE_DEFAULT,
     D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_TYPE_UPLOAD, D3D12_MIP_REGION,
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_RANGE, D3D12_RESOURCE_DESC1,
-    D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_NONE,
+    D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
     D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_TEXTURE_LAYOUT_UNKNOWN, ID3D12Device10, ID3D12Resource,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -66,7 +67,12 @@ impl Buffer {
                 Quality: 0,
             },
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            Flags: D3D12_RESOURCE_FLAG_NONE,
+            // GPU-local buffers are writable from shaders (UAV); views come with M2.4.
+            Flags: if memory == MemoryKind::Gpu {
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+            } else {
+                D3D12_RESOURCE_FLAG_NONE
+            },
             SamplerFeedbackMipRegion: D3D12_MIP_REGION::default(),
         };
         let heap_type = match memory {
@@ -106,6 +112,12 @@ impl Buffer {
 
     pub fn memory(&self) -> MemoryKind {
         self.memory
+    }
+
+    /// GPU virtual address (root descriptors, indirect arguments).
+    pub fn gpu_address(&self) -> u64 {
+        // SAFETY: plain query on a buffer resource.
+        unsafe { self.raw.GetGPUVirtualAddress() }
     }
 
     /// The mapped bytes of an upload buffer, for writing. Do not write while the GPU may still

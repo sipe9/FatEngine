@@ -8,5 +8,6 @@ pub mod cooked;
 pub mod guid;
 pub mod manifest;
 pub mod map;
+pub mod shader;
 
 pub use guid::Guid;

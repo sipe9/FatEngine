@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from fetools import gpu, proc
+from fetools import gpu, proc, shader
 from fetools.tomlutil import table
 
 
@@ -96,6 +96,7 @@ def checks(root: Path) -> list[Check]:
         table += [
             ("MSVC C++ build tools", True, _msvc),
             ("Windows SDK", True, _windows_sdk),
+            ("DXC shader compiler (D-005)", True, shader.doctor_check),
         ]
     results: list[Check] = []
     for name, required, fn in table:
