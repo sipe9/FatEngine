@@ -21,6 +21,11 @@ impl Guid {
     pub const fn is_nil(&self) -> bool {
         self.0.is_nil()
     }
+
+    /// A version-4 (random) GUID from 16 random bytes (the version and variant bits are set).
+    pub fn from_random_bytes(bytes: [u8; 16]) -> Guid {
+        Guid(uuid::Builder::from_random_bytes(bytes).into_uuid())
+    }
 }
 
 impl fmt::Display for Guid {
@@ -54,5 +59,8 @@ mod tests {
         assert_eq!(guid.to_string(), text);
         assert!(!guid.is_nil());
         assert!(Guid::NIL.is_nil());
+        let random = Guid::from_random_bytes([0; 16]);
+        assert!(!random.is_nil());
+        assert_eq!(random.to_string().as_bytes()[14], b'4');
     }
 }

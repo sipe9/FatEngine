@@ -261,7 +261,16 @@ Reproducible by construction: every input that affects timing is fixed and recor
 
 ## Asset pipeline
 - ✅ Unit: GUID stability, reference resolution, registry incremental update after file add/move/delete/rename (only changed files are re-read), duplicate/nil GUID and invalid-header problems, content hashes never taken for references, bulk sidecar verification (hash mismatch, Git LFS pointer, missing). Cooker: GUID references resolve and survive renames (referrers recook under the new name, then nothing), unknown references and duplicate GUIDs fail the cook, sidecars are tracked and verified. [M3.1]
-- Unit: importers (glTF conformance sample models; FBX via ufbx samples) produce expected vertex counts, materials, hierarchy and unit/axis conversion. [M3]
+- ✅ Unit (M3.2): importers produce the expected vertex counts, submeshes, materials, hierarchy and unit/axis conversion.
+  - **OBJ + MTL:** fan triangulation, relative indices, MTL options and file names with spaces, roughness from `Ns`.
+  - **glTF:** data-URI buffers and images; a `.glb` with images in buffer views; percent-encoded URIs.
+  - **Images.**
+  - **Texture binding:** discovery ranks and scopes, and MTL maps win over discovery.
+  - **Reimport:** GUIDs, settings, edited materials and texture settings are kept; renamed slots are remapped and stale assets removed; up-to-date detection, `--reset-materials` and dry runs work.
+  - **Safety:** imports never overwrite files they do not own.
+  - **Determinism:** identical bytes on reimport.
+  - **Valid output:** the registry reports no problems for imported content, and the files are in canonical form.
+- Unit: glTF conformance sample models; FBX via ufbx samples. [M3.9]
 - **Cook determinism:** cook the test project twice (also on different machines in nightly runs). Outputs must be byte-identical. [M3]
 - **Incremental correctness (D-022):** [M1]
   - A no-change re-cook cooks nothing.

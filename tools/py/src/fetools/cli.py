@@ -6,7 +6,7 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from fetools import cargo, cook, doctor, gpu, lint, perf, proc, project, shader, suites
+from fetools import cargo, cook, doctor, gpu, importer, lint, perf, proc, project, shader, suites
 from fetools.buildcfg import BuildSpec, Config, Target, parse_config, parse_target
 from fetools.errors import FeError
 from fetools.paths import repo_root, target_root
@@ -47,6 +47,14 @@ def _add_content_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> 
     )
     assets_p.add_argument("--json", action="store_true", help="machine-readable output")
     _add_project(assets_p)
+
+    import_p = add_parser(
+        "import",
+        help="import OBJ/glTF/images into Content: fe import SOURCE --as NAME (fe import help)",
+        description=importer.USAGE,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    import_p.add_argument("import_args", nargs=argparse.REMAINDER, help="fe-import arguments")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -264,6 +272,8 @@ def dispatch(args: argparse.Namespace) -> int:
         )
         print(result.out_dir)
         return 0
+    if command == "import":
+        return importer.run(root, list(args.import_args), DEFAULT_PROJECT)
     if command == "assets":
         return cook.registry(root, project.load(root, args.project), json_output=args.json)
     if command == "package":

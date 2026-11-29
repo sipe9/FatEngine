@@ -16,6 +16,7 @@ pub mod db;
 mod error;
 pub mod font_source;
 pub mod hash;
+pub mod imported;
 pub mod map_source;
 mod output;
 pub mod processors;
@@ -321,7 +322,7 @@ pub fn list_assets(
 }
 
 /// The asset registry of a project: its `Content/` and, if given, the engine content mount,
-/// for every intermediate type the default processors handle.
+/// for every intermediate type the default processors handle and every imported format.
 pub fn project_registry(project_dir: &Path, engine_content: Option<&Path>) -> registry::Registry {
     let mut mounts = vec![registry::Mount {
         prefix: String::new(),
@@ -334,7 +335,12 @@ pub fn project_registry(project_dir: &Path, engine_content: Option<&Path>) -> re
         });
     }
     let processors = processors::default_processors();
-    let extensions: Vec<&str> = processors.iter().map(|p| p.source_extension()).collect();
+    let mut extensions: Vec<&str> = processors.iter().map(|p| p.source_extension()).collect();
+    for extension in imported::EXTENSIONS {
+        if !extensions.contains(&extension) {
+            extensions.push(extension);
+        }
+    }
     registry::Registry::scan(mounts, &extensions)
 }
 
@@ -361,15 +367,33 @@ pub fn check_format(dirs: &[&Path], fix: bool) -> Result<Vec<PathBuf>, CookError
             } else {
                 ShaderSource::parse(&text, &path)?.to_canonical_json()
             };
-            if text != canonical {
-                if fix {
-                    fs::write(&path, &canonical).map_err(|e| CookError::io(&path, e))?;
-                }
-                non_canonical.push(path);
+            check_canonical(&path, &text, &canonical, fix, &mut non_canonical)?;
+        }
+        for extension in imported::EXTENSIONS {
+            for path in find_sources(dir, extension)? {
+                let text = fs::read_to_string(&path).map_err(|e| CookError::io(&path, e))?;
+                let canonical = imported::canonicalize(extension, &text, &path)?;
+                check_canonical(&path, &text, &canonical, fix, &mut non_canonical)?;
             }
         }
     }
     Ok(non_canonical)
+}
+
+fn check_canonical(
+    path: &Path,
+    text: &str,
+    canonical: &str,
+    fix: bool,
+    non_canonical: &mut Vec<PathBuf>,
+) -> Result<(), CookError> {
+    if text != canonical {
+        if fix {
+            fs::write(path, canonical).map_err(|e| CookError::io(path, e))?;
+        }
+        non_canonical.push(path.to_path_buf());
+    }
+    Ok(())
 }
 
 /// All files with `extension` under `dir`, sorted for deterministic cooking.

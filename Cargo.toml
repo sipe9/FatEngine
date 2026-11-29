@@ -20,6 +20,7 @@ members = [
     "tools/ddc",
     "tools/gpu",
     "tools/gpu_tests",
+    "tools/import",
     "tools/shader",
     "tools/ui_spike",
 ]
@@ -53,6 +54,11 @@ blake3 = "1"
 crossbeam-deque = "0.8"
 fontdue = "0.9"
 getrandom = "0.4"
+# glTF 2.0 import (fe_import): parsing and accessor reading only; buffers and images are
+# resolved by the importer.
+gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
+# Image import (fe_import: headers) and texture processing (M3.3: decoding).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga"] }
 # Math for presentation and rendering (fe_math re-exports it; D-014: f64 world types later).
 glam = { version = "0.30", default-features = false, features = ["std"] }
 # GPU heap suballocation (D-004). Resources are created by fe_rhi_d3d12 (placed, Enhanced

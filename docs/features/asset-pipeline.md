@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: incremental/parallel cooking and local DDC (M1–M2), asset model and registry (M3.1) |
+| **Status** | In progress: incremental/parallel cooking and local DDC (M1–M2), asset model and registry (M3.1), importers (M3.2) |
 | **Milestone** | M3 (v1), extended by every content feature |
 | **Crates** | `fe_import`, `fe_cook`, `fe_ddc`, `fe_asset` (shared asset model), `fe_py` (scripting) |
 | **Depends on** | [Core](core.md) (reflection/serialization), [Python tooling](python-tooling.md) |
@@ -26,7 +26,7 @@
   ```
   Content/Props/Rock01.fmesh          # text: GUID, import settings, material slots, refs
   Content/Props/Rock01.fmesh.bulk     # binary: imported vertex/index data (content hash in meta)
-  Content/Props/Rock01.source.json    # optional: source file path + hash for reimport
+  Content/Props/Rock01.fimport        # import record: source path, settings, input hashes, GUIDs
   ```
 - References are `AssetRef<T>(GUID)`. Paths exist only for display and organization, so renaming or moving an asset never breaks a reference.
 - **Asset registry:** an index of GUID → path, type, dependencies and tags. It is rebuilt incrementally by a file watcher and queried by the editor and the cooker.
@@ -47,6 +47,50 @@
 - **Tools:**
   - `fe-cook registry [--json]` and `fe assets [--json]` list assets, references and problems.
   - `fe lint` (part of `fe ci`) fails on any registry problem.
+
+### Implemented (M3.2: importers)
+- **`fe_import`** (tool crate, never in packaged builds) has an `Importer` trait and three importers:
+  - **OBJ + MTL**, a parser of our own:
+    - Polygons are fan-triangulated, `v/vt/vn` corners are welded, and negative indices and `v x y z r g b` colors are supported.
+    - There is one submesh per `usemtl`, and `v` is flipped.
+  - **glTF 2.0** (`.gltf` with external or data-URI buffers, `.glb`) via the `gltf` crate (parsing only):
+    - Meshes, triangle primitives as submeshes, metallic-roughness materials and textures, and the default scene's node hierarchy.
+    - Skins and animations are skipped with a warning.
+  - **Images** (PNG, JPEG, TGA) via the `image` crate (headers only; decoding comes with the texture processor, M3.3).
+- **Intermediate formats** (`fe_cook::imported`, canonical JSON, checked by `fe-cook format` and the registry):
+  - `.fmesh` plus a `.bulk` sidecar: tightly packed attribute streams and `u32` indices, 16-byte aligned, plus submeshes with material `AssetRef`s and bounds.
+  - `.fmat`: metallic-roughness factors and texture slots `base_color`, `normal`, `metallic_roughness`, `roughness`, `metallic`, `occlusion`, `emissive`, `specular` and `height`.
+  - `.ftex`: image info and cook settings (usage, sRGB, mips, normal green direction). The **source image itself** is the sidecar (`*.ftex.png`).
+  - `.fscene`: nodes with a parent, TRS transform and optional mesh reference.
+- **Conventions (D-016):** importers convert into right-handed, Y up, metres, −Z forward, counter-clockwise, with texture coordinates from the top left.
+  - Settings name the source's `up` and `forward` axes and its `scale` (metres per unit).
+  - The conversion is always a proper rotation, so winding never flips. Node transforms are conjugated, so the hierarchy converts consistently.
+  - Defaults: OBJ is Y up, −Z forward. glTF is Y up and +Z forward (its assets face +Z, so they turn to face −Z).
+- **Texture binding:**
+  1. Explicit settings (`--texture [MATERIAL:]SLOT=FILE`).
+  2. The source file (MTL `map_*`, `norm`, `bump`; glTF material textures).
+  3. **Discovery by file name** for slots still empty (OBJ default, off for glTF). The last `_` part names the role, e.g. `rock_albedo.png` or `rock_normal.png`.
+     - A file named after a material applies to that material only.
+     - Among alternatives, `albedo` beats `basecolor`, which beats `color`, which beats `diffuse`, with a warning.
+     - Variants such as `_normal_flipped` are never guessed.
+  - The report notes the images nobody uses.
+  - MTL factors whose texture is bound are set to 1, because MTL files often carry a placeholder `Kd 0.8`.
+- **Import record** (`<name>.fimport`) holds:
+  - the source path, relative to the record (absolute if the two share nothing above the drive root);
+  - the importer and its version;
+  - the settings;
+  - every input file's hash;
+  - every written asset's GUID and files, keyed by a source name (`mesh/…`, `material/<slot>`, `texture/…`, `scene`).
+- **Reimport:**
+  - It keeps the GUIDs and the settings (command-line options change the stored ones), texture settings, and **existing material files**: materials are the user's after the first import, and `--reset-materials` rewrites them.
+  - Slots are remapped by name; assets the source no longer has are deleted.
+  - An import never overwrites a file it does not own.
+  - Output is deterministic: the same inputs and record give byte-identical files, and unchanged files are not rewritten.
+- **Tools:**
+  - `fe import SOURCE --as NAME [--up/--forward/--scale/--normals/--texture/--reset-materials/--dry-run]`;
+  - `fe import reimport [NAME…] [--force]`, which reimports records whose inputs or importer changed;
+  - `fe import list`.
+- Not yet: the FBX importer (ufbx) and the USD importer (M3.9). Glob-style discovery rules per project could follow if naming conventions vary.
 
 ### Import
 - Importers are plugins: `Importer { extensions, import(source, settings) -> IntermediateAsset }`.
@@ -126,7 +170,7 @@
 
 ## Work breakdown
 1. ✅ Asset model, GUIDs, intermediate serialization, registry (M3.1; file-watcher driving is the editor's, M9)
-2. Importer framework + glTF + image importers
+2. ✅ Importer framework + OBJ/MTL, glTF and image importers (M3.2)
 3. Cook graph + DDC (local) + deterministic output
 4. Mesh and texture processors (simple path before virtual geometry / VT exist)
 5. Shared DDC + CI DDC warming

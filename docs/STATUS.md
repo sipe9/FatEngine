@@ -141,7 +141,7 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 | Step | Work | Status |
 |---|---|---|
 | M3.1 | Asset model + registry: typed GUID references (`AssetRef<T>`), a common intermediate header, the asset registry (GUID → path, kind, references; incremental add/move/delete/rename; duplicate-GUID and unresolved-reference errors), GUID references resolved in the cooker, hash-checked bulk sidecars with LFS-pointer detection | ✅ |
-| M3.2 | Importers: importer framework, glTF 2.0 and image importers producing intermediate meshes, materials, textures and scenes; stable GUIDs and kept settings on reimport; unit and axis conversion (D-016) | ⬜ |
+| M3.2 | Importers: importer framework, OBJ/MTL, glTF 2.0 and image importers producing intermediate meshes, materials, textures and scenes; stable GUIDs and kept settings on reimport; unit and axis conversion (D-016) | ✅ |
 | M3.3 | Processors: mesh, texture (mips, BC encoding, DDC-cached), material and scene; deterministic output | ⬜ |
 | M3.4 | Renderer: indexed meshes from assets in the GPU scene, bindless material textures, simple shading | ⬜ |
 | M3.5 | Runtime loading (`fe_io`): async handles on the job system, the loose cooked loader, cook-on-the-fly in editor-standalone | ⬜ |
@@ -170,6 +170,16 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M3.2 done: importers.
+  - **`fe_import`:** OBJ + MTL, glTF 2.0 / GLB and PNG/JPEG/TGA importers.
+  - **Intermediates:** `.fmesh` + bulk, `.fmat`, `.ftex` (the source image is the sidecar) and `.fscene`.
+  - **Conventions:** axis and unit conversion into D-016.
+  - **Textures:** bound by name where the source names none.
+  - **Records and reimport:** `.fimport` records keep GUIDs, settings and edited materials across reimports.
+  - **Tools:** `fe import`.
+  - **Tried on the two test models in `workfiles/`:** both import in under 0.2 s. The registry reports no problems.
+    - **Helmet:** 23k triangles, 4 materials, 4K maps.
+    - **Suit:** its MTL names a missing `Y:\` path, reported; the 5 PBR maps were found by name.
 - **2026-11-29**: M3 plan added (M3.1–M3.10). M3.1 done: the asset model and registry.
   - **References:** `AssetRef<T>` references assets by GUID.
   - **Registry:** an incremental registry of every intermediate asset, with generic reference discovery and problems collected for duplicate or nil GUIDs, dangling references and bad sidecars.
