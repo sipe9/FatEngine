@@ -1,0 +1,70 @@
+{
+  "format": "fe.perf.result",
+  "version": 1,
+  "date": "2026-11-29T16:44:23+00:00",
+  "commit": "947b8da",
+  "machine": {
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 5060 Ti",
+      "driver": "32.0.16.1714"
+    },
+    "cpu": "Intel64 Family 6 Model 198 Stepping 2, GenuineIntel",
+    "os": "Windows-11-10.0.26200-SP0",
+    "logical_cpus": 24
+  },
+  "settings": {
+    "runs": 3,
+    "frames": 720,
+    "requested_size": [
+      1920,
+      1080
+    ],
+    "actual_size": [
+      1920,
+      1080
+    ],
+    "warmup_frames": 120
+  },
+  "metrics": {
+    "cpu_frame_ms.median": 1.0637999999999999,
+    "cpu_frame_ms.p95": 2.4673,
+    "frame_interval_ms.median": 16.703699999999998,
+    "frame_interval_ms.p95": 17.9584,
+    "gpu_pass_ms.blit.median": 0.0216,
+    "gpu_pass_ms.blit.p95": 0.023584,
+    "gpu_pass_ms.overlay.median": 0.041664,
+    "gpu_pass_ms.overlay.p95": 0.043712
+  },
+  "runs": [
+    {
+      "cpu_frame_ms.median": 1.0949,
+      "cpu_frame_ms.p95": 2.5477999999999996,
+      "frame_interval_ms.median": 16.6802,
+      "frame_interval_ms.p95": 18.256700000000002,
+      "gpu_pass_ms.blit.median": 0.01936,
+      "gpu_pass_ms.blit.p95": 0.023584,
+      "gpu_pass_ms.overlay.median": 0.040992,
+      "gpu_pass_ms.overlay.p95": 0.07936
+    },
+    {
+      "cpu_frame_ms.median": 1.0637999999999999,
+      "cpu_frame_ms.p95": 2.4543999999999997,
+      "frame_interval_ms.median": 16.7056,
+      "frame_interval_ms.p95": 17.9584,
+      "gpu_pass_ms.blit.median": 0.022048,
+      "gpu_pass_ms.blit.p95": 0.02368,
+      "gpu_pass_ms.overlay.median": 0.041728,
+      "gpu_pass_ms.overlay.p95": 0.043712
+    },
+    {
+      "cpu_frame_ms.median": 0.8214,
+      "cpu_frame_ms.p95": 2.4673,
+      "frame_interval_ms.median": 16.703699999999998,
+      "frame_interval_ms.p95": 17.8521,
+      "gpu_pass_ms.blit.median": 0.0216,
+      "gpu_pass_ms.blit.p95": 0.0232,
+      "gpu_pass_ms.overlay.median": 0.041664,
+      "gpu_pass_ms.overlay.p95": 0.043008
+    }
+  ]
+}
