@@ -101,7 +101,7 @@ def _agent_session(  # noqa: PLR0915 - a linear end-to-end scenario reads best i
         if not cpu_timing.get("p95", -1) >= 0:
             problems.append(f"engine_stats has no frame timing: {stats}")
         gpu_passes: dict[str, Any] = stats.get("gpu_pass_ms") or {}
-        if "upload" not in gpu_passes:
+        if "overlay" not in gpu_passes:
             problems.append(f"engine_stats has no GPU pass timings: {gpu_passes}")
 
         client.call_ok("sync_step_mode", {"enabled": True})
@@ -602,7 +602,11 @@ def smoke(ctx: Context, report: Report, mode: Mode) -> None:
         )
 
 
-REQUIRED_SHADERS = ("Engine/Shaders/Fill", "Engine/Shaders/Test/LayoutProbe")
+REQUIRED_SHADERS = (
+    "Engine/Shaders/Fill",
+    "Engine/Shaders/Overlay",
+    "Engine/Shaders/Test/LayoutProbe",
+)
 
 
 def _shader_problems(output: str) -> list[str]:
@@ -896,9 +900,13 @@ def cook_suite(ctx: Context, report: Report) -> None:
             "cook: forced cook cooks every asset",
             [] if first.counts[0] > 0 and first.counts[1] == 0 else [f"counts {first.counts}"],
         )
-        shaders = [out / "Engine" / "Shaders" / "Fill.cshader"]
+        shaders = [
+            out / "Engine" / "Shaders" / "Fill.cshader",
+            out / "Engine" / "Shaders" / "Overlay.cshader",
+            out / "Engine" / "Fonts" / "Mono.cfont",
+        ]
         report.add(
-            "cook: engine shaders are compiled into the project's cooked content",
+            "cook: engine shaders and fonts are cooked into the project's content",
             [f"missing {p}" for p in shaders if not p.is_file()],
         )
         second = cook.cook(ctx.root, ctx.project, spec, out_dir=out)

@@ -26,10 +26,13 @@ fn vsync(args: &LaunchArgs) -> bool {
 }
 
 impl Presenter {
+    /// The GPU presenter needs the overlay shader library and font (engine content); without
+    /// a GPU, or if they are missing (minimal test content), the software presenter is used.
     pub(crate) fn create(
         gpu: Option<&Gpu>,
         surface: &dyn Surface,
         args: &LaunchArgs,
+        overlay: Option<(&fe_asset::shader::ShaderLibrary, fe_asset::font::FontAsset)>,
     ) -> Result<Presenter, RunError> {
         let Some(gpu) = gpu else {
             tracing::info!(presenter = "software", "presenter ready");
@@ -37,6 +40,13 @@ impl Presenter {
         };
         #[cfg(windows)]
         {
+            let Some((library, font)) = overlay else {
+                tracing::warn!(
+                    "overlay shader or font not in the content; using the software presenter"
+                );
+                tracing::info!(presenter = "software", "presenter ready");
+                return Ok(Presenter::Software);
+            };
             let target = match surface.raw_handle() {
                 fe_platform::RawSurfaceHandle::Win32 { hwnd, .. } => {
                     fe_render::PresentTarget::Window { hwnd }
@@ -53,13 +63,15 @@ impl Presenter {
                     vsync: vsync(args),
                     frames_in_flight: 2,
                 },
+                library,
+                font,
             )
             .map_err(|e| RunError::Gpu(e.to_string()))?;
             Ok(Presenter::Gpu(Box::new(presenter)))
         }
         #[cfg(not(windows))]
         {
-            let _ = (gpu, surface, args);
+            let _ = (gpu, surface, args, overlay);
             Err(RunError::Gpu(
                 "no GPU presenter on this platform yet".to_owned(),
             ))
@@ -96,6 +108,27 @@ impl Presenter {
                 RunError::Gpu(e.to_string())
             }),
         }
+    }
+
+    /// Rebuilds the overlay pipeline after `Engine/Shaders/Overlay` was hot reloaded.
+    #[cfg_attr(not(windows), allow(dead_code, reason = "GPU presenter only"))]
+    pub(crate) fn reload_overlay(&mut self, library: &fe_asset::shader::ShaderLibrary) {
+        #[cfg(windows)]
+        if let Presenter::Gpu(p) = self {
+            match p.reload_overlay(library) {
+                Ok(true) => tracing::info!(
+                    library = fe_render::overlay::OVERLAY_LIBRARY,
+                    count = 1,
+                    "pipelines rebuilt"
+                ),
+                Ok(false) => {}
+                Err(e) => tracing::error!(
+                    "overlay pipeline rebuild failed, keeping the previous pipeline: {e}"
+                ),
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = library;
     }
 
     /// Per-pass GPU timings for automation (`engine_stats.gpu_pass_ms`).

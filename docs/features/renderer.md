@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4) |
+| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5) |
 | **Milestone** | M2 (graph, GPU scene) · M6 (materials, post, upscaling) |
 | **Crates** | `fe_render` |
 | **Depends on** | [RHI](rhi.md), [Shader pipeline](shader-pipeline.md) |
@@ -22,6 +22,20 @@
 - **Resize** follows the surface's client size: the presenter waits for the GPU, resizes the swapchain, and retires the old frame texture and upload buffers through deferred destruction. Minimized windows (size 0) skip frames.
 - **Vsync:** `--vsync on|off`. The default is on for visible windows and off for hidden windows and headless runs. Without vsync, frames tear where the display allows it.
 - `engine_info.presenter` reports `d3d12-swapchain`, `d3d12-offscreen` or `software`. Stats: `render.frames`, `render.occluded`, `render.upload_bytes`, `rhi.retired_pending`.
+
+## Implemented (M2.5: GPU 2D overlay and text)
+- **`overlay::OverlayRenderer`:** draws the frame's `DrawList` on the GPU.
+  - Clears, rectangles and text become `OverlayInstance` quads (64 bytes, `GpuStruct`) in the upload ring, read through a bindless structured buffer.
+  - One instanced draw of `Engine/Shaders/Overlay` renders them, with alpha blending in draw-list order.
+  - The shader writes sRGB-encoded values into the BGRA8 frame texture, blending in gamma space like the CPU canvas it replaces. Solid shapes match the CPU canvas within one sRGB step (tested).
+  - Every frame starts with a full-screen background quad instead of a render-target clear.
+- **Text:**
+  - The cooked font `Engine/Fonts/Mono` (JetBrains Mono, OFL) is a signed-distance-field atlas baked at 48 px with a 6 px spread, so one atlas serves any size crisply.
+  - The pixel shader antialiases with screen-space derivatives.
+  - Layout puts the baseline at `y + ascent × scale` (like the GDI text it replaces); missing characters draw as `?`.
+- **The GPU presenter no longer uses the CPU canvas.** The frame texture is a render target, and the profiler times `overlay` and `blit`. The CPU/GDI canvas remains only for the software presenter (`--gpu none`, headless without a GPU).
+- **Shader hot reload** of `Engine/Shaders/Overlay` rebuilds the overlay pipeline (log `pipelines rebuilt`). Missing overlay assets (minimal test content) fall back to the software presenter.
+- **Perf** (RTX 5060 Ti, 1920×1080): see the M2.5 change log entry in STATUS.md.
 
 ## Implemented (M2.4)
 - **`PipelineCache`:** compute pipelines keyed by (library, entry, permutation), validated against the library digest. On shader hot reload, `refresh` rebuilds a library's pipelines (log `pipelines rebuilt library=… count=…`) and old ones are released after the GPU is done. A failed rebuild keeps the previous pipelines.

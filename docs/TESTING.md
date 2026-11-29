@@ -196,6 +196,12 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 
 ## Renderer
 - ✅ GPU functional: the startup self-test passes and rejects a wrong shader; the pipeline cache reuses pipelines for an unchanged library and rebuilds them for a changed one; the presenter reports per-pass GPU timings (`upload`). Smoke: windowed and agent (WARP) runs log `gpu self-test passed`; `engine_stats.gpu_pass_ms` is reported; editor hot reload with a WARP GPU logs `pipelines rebuilt` for the edited library. [M2.4]
+- ✅ Fonts (cook): every requested character is baked, the monospace advances are equal, strokes are inside the distance field, the atlas is deterministic, the EDT matches brute force, and invalid descriptors or fonts are rejected. [M2.5]
+- ✅ GPU functional (overlay, WARP):
+  - solid shapes rendered by the GPU overlay match the CPU canvas within one sRGB step, across resizes, offscreen and through a hidden-window swapchain;
+  - text is inked only inside its layout box (font metrics), spaces stay empty, and rendering is deterministic;
+  - frames in flight reuse command lists;
+  - `overlay` and `blit` are timed. [M2.5]
 - Unit (mock backend): render graph compilation (pass ordering, culling of unused passes, barrier generation, transient aliasing never overlaps live resources, checked by proptest on random graphs). [M2]
 - GPU functional: GPU scene delta upload is consistent with a CPU mirror after random add/remove/update sequences. [M2]
 - GPU functional: instance culling matches a CPU reference (frustum). HZB occlusion has no false negatives (an object is visible in the reference render ⇒ it is drawn). [M2]

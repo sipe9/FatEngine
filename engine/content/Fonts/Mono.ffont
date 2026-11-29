@@ -1,0 +1,12 @@
+{
+  "format": "fe.font",
+  "schema_version": 1,
+  "guid": "9464b2e0-b3b7-4066-8d41-d1d9ecb8df59",
+  "name": "Mono",
+  "notes": "JetBrains Mono Regular (SIL OFL 1.1, see JetBrainsMono-OFL.txt): the engine overlay and debug text font.",
+  "source": "JetBrainsMono-Regular.ttf",
+  "raster_size": 48,
+  "sdf_spread": 6,
+  "characters": "ascii",
+  "extra_characters": "·±°×…—"
+}

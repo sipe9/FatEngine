@@ -333,6 +333,7 @@ pub enum Format {
     /// 8-bit BGRA, values already sRGB-encoded (swapchains, the CPU canvas).
     Bgra8Unorm,
     Rgba8Unorm,
+    R8Unorm,
     R32Uint,
     R32Float,
     Rgba16Float,
@@ -343,6 +344,7 @@ impl Format {
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
             Format::Bgra8Unorm | Format::Rgba8Unorm | Format::R32Uint | Format::R32Float => 4,
+            Format::R8Unorm => 1,
             Format::Rgba16Float => 8,
             Format::Rgba32Float => 16,
         }

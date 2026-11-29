@@ -1,25 +1,31 @@
-//! GPU presentation: draw list → frame texture → swapchain (or offscreen) → screen.
+//! GPU presentation: draw list → frame texture (GPU overlay) → swapchain (or offscreen).
 //!
 //! Per frame (one graphics command list):
 //! 1. Wait until this frame-in-flight slot's previous use has finished on the GPU.
-//! 2. Rasterize the draw list on the CPU canvas and write it into the slot's upload buffer.
-//! 3. Copy it into the persistent **frame texture** (`CopyDest`, then `CopySource`).
-//! 4. Window: copy the frame texture into the current back buffer and present.
+//! 2. Render the draw list into the persistent **frame texture** with the GPU overlay (M2.5;
+//!    until then the draw list was rasterized on the CPU and uploaded).
+//! 3. Window: copy the frame texture into the current back buffer and present.
 //!
 //! The frame texture outlives the present, so [`GpuPresenter::capture`] reads back exactly
 //! what the GPU produced (with `FLIP_DISCARD`, a presented back buffer may not be read).
 
 use std::sync::Arc;
 
-use fe_platform::canvas::Canvas;
+use fe_asset::font::FontAsset;
+use fe_asset::shader::ShaderLibrary;
 use fe_platform::{DrawList, Image};
-use fe_rhi::{Format, MemoryKind, QueueKind, Result, RhiError, TextureLayout};
-use fe_rhi_d3d12::{Buffer, Device, Footprint, PresentStatus, Swapchain, SwapchainDesc, Texture};
+use fe_rhi::{Format, MemoryKind, QueueKind, Result, TextureLayout, TextureUsage};
+use fe_rhi_d3d12::{
+    Buffer, Device, Footprint, PresentStatus, RenderTargetView, Swapchain, SwapchainDesc, Texture,
+};
 
+use crate::overlay::OverlayRenderer;
 use crate::profiler::{GpuProfiler, PassTiming};
 
 /// Longest wait for a frame slot or a readback before the GPU counts as hung.
 const GPU_TIMEOUT_MS: u32 = 10_000;
+/// Format of the frame texture and swapchain (values are sRGB-encoded).
+const FRAME_FORMAT: Format = Format::Bgra8Unorm;
 
 /// Where frames go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,57 +48,50 @@ pub struct PresenterDesc {
     pub frames_in_flight: u32,
 }
 
-#[derive(Debug)]
-struct Slot {
-    upload: Buffer,
-    /// Graphics fence value of the last frame that used this slot.
-    fence: u64,
-}
-
 /// Size-dependent GPU resources, recreated on resize.
 #[derive(Debug)]
 struct Targets {
     frame: Texture,
+    frame_rtv: RenderTargetView,
     frame_layout: TextureLayout,
     footprint: Footprint,
-    slots: Vec<Slot>,
     readback: Option<Buffer>,
 }
 
 impl Targets {
-    fn create(device: &Device, width: u32, height: u32, slots: u32) -> Result<Targets> {
-        let frame = device.create_texture_2d(width, height, Format::Bgra8Unorm, "fe.frame")?;
+    fn create(device: &Device, width: u32, height: u32) -> Result<Targets> {
+        let frame = device.create_texture(
+            width,
+            height,
+            FRAME_FORMAT,
+            TextureUsage {
+                render_target: true,
+                ..TextureUsage::default()
+            },
+            "fe.frame",
+        )?;
+        let frame_rtv = device.create_render_target_view(&frame)?;
         let footprint = device.footprint(&frame);
-        let slots = (0..slots)
-            .map(|i| {
-                Ok(Slot {
-                    upload: device.create_buffer(
-                        footprint.total_bytes,
-                        MemoryKind::Upload,
-                        &format!("fe.frame.upload[{i}]"),
-                    )?,
-                    fence: 0,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
         Ok(Targets {
+            frame_layout: frame.initial_layout(),
             frame,
-            frame_layout: TextureLayout::Present,
+            frame_rtv,
             footprint,
-            slots,
             readback: None,
         })
     }
 }
 
-/// Presents draw lists through the GPU. Main-thread only (the CPU canvas uses GDI).
+/// Presents draw lists through the GPU.
 #[derive(Debug)]
 pub struct GpuPresenter {
     device: Arc<Device>,
     swapchain: Option<Swapchain>,
     targets: Targets,
+    overlay: OverlayRenderer,
+    /// Graphics fence of the last frame that used each frame-in-flight slot.
+    slots: Vec<u64>,
     size: (u32, u32),
-    canvas: Canvas,
     vsync: bool,
     frames: u64,
     occluded: u64,
@@ -100,7 +99,13 @@ pub struct GpuPresenter {
 }
 
 impl GpuPresenter {
-    pub fn new(device: Arc<Device>, desc: PresenterDesc) -> Result<GpuPresenter> {
+    /// `overlay_library` is `Engine/Shaders/Overlay`, `font` the overlay text font.
+    pub fn new(
+        device: Arc<Device>,
+        desc: PresenterDesc,
+        overlay_library: &ShaderLibrary,
+        font: FontAsset,
+    ) -> Result<GpuPresenter> {
         let (width, height) = (desc.width.max(1), desc.height.max(1));
         let swapchain = match desc.target {
             PresentTarget::Window { hwnd } => Some(device.create_swapchain(
@@ -108,25 +113,23 @@ impl GpuPresenter {
                 SwapchainDesc {
                     width,
                     height,
-                    format: Format::Bgra8Unorm,
+                    format: FRAME_FORMAT,
                     buffers: 3,
                 },
             )?),
             PresentTarget::Offscreen => None,
         };
-        let targets = Targets::create(&device, width, height, desc.frames_in_flight.clamp(1, 3))?;
-        let profiler = GpuProfiler::new(&device, targets.slots.len(), 8)?;
-        let canvas = Canvas::new(width, height).map_err(|e| RhiError::Api {
-            call: "Canvas::new",
-            code: 0,
-            message: e.to_string(),
-        })?;
+        let targets = Targets::create(&device, width, height)?;
+        let slots = vec![0; desc.frames_in_flight.clamp(1, 3) as usize];
+        let profiler = GpuProfiler::new(&device, slots.len(), 8)?;
+        let overlay = OverlayRenderer::new(&device, overlay_library, font, FRAME_FORMAT)?;
         let presenter = GpuPresenter {
             device,
             swapchain,
             targets,
+            overlay,
+            slots,
             size: (width, height),
-            canvas,
             vsync: desc.vsync,
             frames: 0,
             occluded: 0,
@@ -137,7 +140,7 @@ impl GpuPresenter {
             width,
             height,
             vsync = desc.vsync,
-            frames_in_flight = presenter.targets.slots.len(),
+            frames_in_flight = presenter.slots.len(),
             tearing = presenter
                 .swapchain
                 .as_ref()
@@ -165,8 +168,7 @@ impl GpuPresenter {
         self.frames
     }
 
-    /// Frames the window did not show (hidden, minimized, covered).
-    /// Per-pass GPU timings of recent frames (`upload`, `blit`).
+    /// Per-pass GPU timings of recent frames (`overlay`, `blit`).
     pub fn gpu_timings(&self) -> Vec<PassTiming> {
         self.profiler.timings()
     }
@@ -176,8 +178,15 @@ impl GpuPresenter {
         &mut self.profiler
     }
 
+    /// Frames the window did not show (hidden, minimized, covered).
     pub fn occluded_frames(&self) -> u64 {
         self.occluded
+    }
+
+    /// Rebuilds the overlay pipeline from a reloaded `Engine/Shaders/Overlay`; `Ok(false)` if
+    /// unchanged. On error the previous pipeline stays.
+    pub fn reload_overlay(&mut self, library: &ShaderLibrary) -> Result<bool> {
+        self.overlay.reload(&self.device, library)
     }
 
     fn resize(&mut self, width: u32, height: u32) -> Result<()> {
@@ -185,19 +194,8 @@ impl GpuPresenter {
         if let Some(swapchain) = &mut self.swapchain {
             swapchain.resize(&self.device, width, height)?;
         }
-        let slots = self.targets.slots.len() as u32;
-        let old = std::mem::replace(
-            &mut self.targets,
-            Targets::create(&self.device, width, height, slots)?,
-        );
-        self.device.retire(old);
-        self.canvas
-            .resize(width, height)
-            .map_err(|e| RhiError::Api {
-                call: "Canvas::resize",
-                code: 0,
-                message: e.to_string(),
-            })?;
+        // The old frame texture is released once the GPU is done (deferred destruction).
+        self.targets = Targets::create(&self.device, width, height)?;
         self.size = (width, height);
         tracing::debug!(width, height, "presenter resized");
         Ok(())
@@ -213,35 +211,22 @@ impl GpuPresenter {
         if size != self.size {
             self.resize(size.0, size.1)?;
         }
-        let slot_index = (self.frames % self.targets.slots.len() as u64) as usize;
-        let fence = self.targets.slots[slot_index].fence;
+        let slot = (self.frames % self.slots.len() as u64) as usize;
         self.device
-            .wait(QueueKind::Graphics, fence, GPU_TIMEOUT_MS)?;
-        self.profiler.begin_frame(slot_index);
-
-        {
-            fe_core::profile_scope!("cpu raster + upload");
-            self.canvas.render(list);
-            let pixels = self.canvas.pixels_bgra();
-            let fp = self.targets.footprint;
-            let upload = self.targets.slots[slot_index].upload.upload_mut();
-            let row_bytes = fp.row_bytes as usize;
-            for (y, row) in pixels.chunks_exact(self.size.0 as usize).enumerate() {
-                let at = y * fp.row_pitch as usize;
-                let dst = &mut upload[at..at + row_bytes];
-                for (d, px) in dst.as_chunks_mut::<4>().0.iter_mut().zip(row) {
-                    *d = px.to_le_bytes();
-                }
-            }
-            fe_core::stat_set!("render.upload_bytes", fp.total_bytes as i64);
-        }
+            .wait(QueueKind::Graphics, self.slots[slot], GPU_TIMEOUT_MS)?;
+        self.profiler.begin_frame(slot);
 
         let mut cmd = self.device.command_list(QueueKind::Graphics)?;
         let t = &mut self.targets;
-        self.profiler.begin(&mut cmd, "upload");
-        cmd.texture_barrier(&t.frame, t.frame_layout, TextureLayout::CopyDest);
-        cmd.copy_buffer_to_texture(&t.slots[slot_index].upload, &t.footprint, &t.frame);
-        cmd.texture_barrier(&t.frame, TextureLayout::CopyDest, TextureLayout::CopySource);
+        self.profiler.begin(&mut cmd, "overlay");
+        cmd.texture_barrier(&t.frame, t.frame_layout, TextureLayout::RenderTarget);
+        self.overlay
+            .record(&self.device, &mut cmd, list, &t.frame_rtv)?;
+        cmd.texture_barrier(
+            &t.frame,
+            TextureLayout::RenderTarget,
+            TextureLayout::CopySource,
+        );
         self.profiler.end(&mut cmd);
         t.frame_layout = TextureLayout::CopySource;
         if let Some(swapchain) = &self.swapchain {
@@ -253,7 +238,9 @@ impl GpuPresenter {
             self.profiler.end(&mut cmd);
         }
         self.profiler.end_frame(&mut cmd);
-        t.slots[slot_index].fence = self.device.submit(cmd)?;
+        let fence = self.device.submit(cmd)?;
+        self.slots[slot] = fence;
+        self.overlay.submitted(fence);
 
         if let Some(swapchain) = &self.swapchain
             && swapchain.present(&self.device, self.vsync)? == PresentStatus::Occluded

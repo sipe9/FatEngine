@@ -1,8 +1,8 @@
 //! FatEngine renderer ([renderer.md](../../../docs/features/renderer.md)).
 //!
 //! - [`GpuPresenter`] (M2.2): frames to the screen through D3D12 (flip-model swapchain, or
-//!   offscreen for headless GPU runs), with GPU readback for screenshots. The 2D draw list is
-//!   still CPU-rasterized and uploaded until GPU 2D (M2.5).
+//!   offscreen for headless GPU runs), with GPU readback for screenshots.
+//! - [`overlay`] (M2.5): the 2D draw list (rectangles, distance-field text) on the GPU.
 //! - [`PipelineCache`] (M2.4): compute pipelines from cooked shader libraries, rebuilt when a
 //!   library changes (shader hot reload).
 //! - [`GpuProfiler`] (M2.4): per-pass GPU timings from timestamp queries (also PIX events).
@@ -13,6 +13,8 @@
 
 pub mod types;
 
+#[cfg(windows)]
+pub mod overlay;
 #[cfg(windows)]
 mod pipelines;
 #[cfg(windows)]

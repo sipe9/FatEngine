@@ -636,6 +636,9 @@ impl Services<'_> {
                         let Some(library) = self.shaders.get(&name) else {
                             continue;
                         };
+                        if name == fe_render::overlay::OVERLAY_LIBRARY {
+                            self.presenter.reload_overlay(library);
+                        }
                         match cache.refresh(&name, library) {
                             Ok(0) => {}
                             Ok(count) => {
@@ -794,8 +797,17 @@ pub fn run_in_mode<G: Game>(
         }
     };
 
-    let presenter = present::Presenter::create(gpu.as_ref(), surface.as_ref(), args)?;
     let shaders = shaders::Shaders::load(&content).map_err(RunError::Content)?;
+    let overlay = overlay_resources(&content, &shaders, gpu.is_some())?;
+    let presenter = present::Presenter::create(
+        gpu.as_ref(),
+        surface.as_ref(),
+        args,
+        overlay
+            .as_ref()
+            .map(|(library, font)| (*library, font.clone())),
+    )?;
+    drop(overlay);
     let mut services = Services {
         presenter,
         shaders,
@@ -904,6 +916,48 @@ pub fn run_in_mode<G: Game>(
     replay_result?;
     screenshot.transpose()?;
     Ok(summary)
+}
+
+/// The overlay shader library and font for the GPU presenter (`None` without a GPU, or when
+/// minimal test content lacks the engine assets).
+#[cfg(windows)]
+fn overlay_resources<'s>(
+    content: &Content,
+    shaders: &'s shaders::Shaders,
+    gpu: bool,
+) -> Result<
+    Option<(
+        &'s fe_asset::shader::ShaderLibrary,
+        fe_asset::font::FontAsset,
+    )>,
+    RunError,
+> {
+    if !gpu {
+        return Ok(None);
+    }
+    let Some(library) = shaders.get(fe_render::overlay::OVERLAY_LIBRARY) else {
+        return Ok(None);
+    };
+    match content.load_font(fe_render::overlay::OVERLAY_FONT) {
+        Ok(font) => Ok(Some((library, font))),
+        Err(ContentError::NotInManifest(_)) => Ok(None),
+        Err(e) => Err(RunError::Content(e)),
+    }
+}
+
+#[cfg(not(windows))]
+fn overlay_resources<'s>(
+    _content: &Content,
+    _shaders: &'s shaders::Shaders,
+    _gpu: bool,
+) -> Result<
+    Option<(
+        &'s fe_asset::shader::ShaderLibrary,
+        fe_asset::font::FontAsset,
+    )>,
+    RunError,
+> {
+    Ok(None)
 }
 
 fn save_screenshot(

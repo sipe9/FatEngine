@@ -13,6 +13,7 @@
 
 pub mod db;
 mod error;
+pub mod font_source;
 pub mod hash;
 pub mod map_source;
 mod output;
@@ -25,12 +26,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use fe_asset::font::{self as font_asset, FontAsset};
 use fe_asset::manifest::{self, AssetKind, ContentManifest, ManifestEntry};
 use fe_asset::map::{self, MapAsset};
 use fe_asset::shader::{self as shader_asset, ShaderLibrary};
 
 pub use db::CookDb;
 pub use error::CookError;
+pub use font_source::{FONT_SOURCE_EXTENSION, FontProcessor, FontSource};
 pub use map_source::MapSource;
 pub use output::LEDGER_FILE;
 pub use project::ProjectFile;
@@ -290,6 +293,13 @@ pub fn cook_shader_on_the_fly(project_dir: &Path, name: &str) -> Result<ShaderLi
     shader_asset::decode(&bytes).map_err(|e| CookError::invalid(project_dir, e.to_string()))
 }
 
+/// Loads a font for editor builds: cooked on the fly, then decoded like a packaged build would.
+pub fn cook_font_on_the_fly(project_dir: &Path, name: &str) -> Result<FontAsset, CookError> {
+    let engine = default_engine_content_dir();
+    let bytes = cook_in_memory(project_dir, Some(&engine), name, "Win64", "editor")?;
+    font_asset::decode(&bytes).map_err(|e| CookError::invalid(project_dir, e.to_string()))
+}
+
 /// Every cookable asset of a project (plus engine content), by logical name, with its kind.
 pub fn list_assets(
     project_dir: &Path,
@@ -319,10 +329,15 @@ pub fn check_format(dirs: &[&Path], fix: bool) -> Result<Vec<PathBuf>, CookError
         let shaders = find_sources(dir, SHADER_SOURCE_EXTENSION)?
             .into_iter()
             .map(|p| (p, false));
-        for (path, is_map) in maps.chain(shaders) {
+        let fonts = find_sources(dir, FONT_SOURCE_EXTENSION)?
+            .into_iter()
+            .map(|p| (p, false));
+        for (path, is_map) in maps.chain(shaders).chain(fonts) {
             let text = fs::read_to_string(&path).map_err(|e| CookError::io(&path, e))?;
             let canonical = if is_map {
                 MapSource::parse(&text, &path)?.to_canonical_json()
+            } else if path.extension().is_some_and(|e| e == FONT_SOURCE_EXTENSION) {
+                FontSource::parse(&text, &path)?.to_canonical_json()
             } else {
                 ShaderSource::parse(&text, &path)?.to_canonical_json()
             };

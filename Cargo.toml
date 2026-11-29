@@ -48,6 +48,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 base64 = "0.22"
 blake3 = "1"
 crossbeam-deque = "0.8"
+fontdue = "0.9"
 getrandom = "0.4"
 # GPU heap suballocation (D-004). Resources are created by fe_rhi_d3d12 (placed, Enhanced
 # Barrier layouts); the allocator only hands out heap ranges.

@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Direct3D12::{
     ID3D12Device10, ID3D12Resource,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
     DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_UINT,
     DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
@@ -29,6 +29,7 @@ pub(crate) const fn dxgi_format(format: Format) -> DXGI_FORMAT {
     match format {
         Format::Bgra8Unorm => DXGI_FORMAT_B8G8R8A8_UNORM,
         Format::Rgba8Unorm => DXGI_FORMAT_R8G8B8A8_UNORM,
+        Format::R8Unorm => DXGI_FORMAT_R8_UNORM,
         Format::R32Uint => DXGI_FORMAT_R32_UINT,
         Format::R32Float => DXGI_FORMAT_R32_FLOAT,
         Format::Rgba16Float => DXGI_FORMAT_R16G16B16A16_FLOAT,

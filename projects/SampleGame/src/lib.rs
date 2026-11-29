@@ -183,7 +183,7 @@ impl Game for SampleGame {
 
     fn present(&self, ctx: &mut PresentContext<'_>) {
         let scale = ctx.scale.max(1.0);
-        let text_size = (18.0 * scale) as u32;
+        let text_size = (16.0 * scale) as u32;
         let line = (text_size as f32 * 1.45) as i32;
         let margin = (16.0 * scale) as i32;
         let (width, _) = ctx.size;

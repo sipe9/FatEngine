@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dev-dependencies]
 fe_asset.workspace = true
+fe_cook.workspace = true
 fe_core.workspace = true
 fe_platform.workspace = true
 fe_gpu_types.workspace = true

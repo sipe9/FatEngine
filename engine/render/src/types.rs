@@ -45,6 +45,37 @@ pub struct AtomicsParams {
     pub count: u32,
 }
 
+/// One overlay quad (`Engine/Shaders/Overlay`): a solid rectangle (`kind` 0) or a glyph from
+/// the font's distance-field atlas (`kind` 1). 64 bytes so ring allocations stay aligned.
+#[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
+#[repr(C)]
+pub struct OverlayInstance {
+    /// `[x0, y0, x1, y1]` in pixels (top-left origin).
+    pub rect: [f32; 4],
+    /// Atlas coordinates `[u0, v0, u1, v1]` (glyphs only).
+    pub uv: [f32; 4],
+    /// Linear RGB + alpha.
+    pub color: [f32; 4],
+    pub kind: u32,
+    pub reserved: [u32; 3],
+}
+
+/// Root constants of `Engine/Shaders/Overlay`.
+#[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
+#[repr(C)]
+pub struct OverlayParams {
+    /// Structured buffer of `OverlayInstance`s (bindless).
+    pub instances: u32,
+    /// Index of this draw's first instance in that buffer.
+    pub first: u32,
+    /// Font atlas texture (bindless) and its sampler.
+    pub atlas: u32,
+    pub sampler: u32,
+    /// Render target size in pixels.
+    pub viewport: [f32; 2],
+    pub reserved: [f32; 2],
+}
+
 /// Layout parity probe: vectors, a matrix and scalars in the order that breaks naive packing
 /// (`float3` followed by `uint`, `float2` before a matrix). `Engine/Shaders/Test/LayoutProbe`
 /// fills these on the GPU and tests read them back as this Rust struct.
@@ -87,6 +118,8 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<ProbeParams>(),
         info::<RayQueryParams>(),
         info::<AtomicsParams>(),
+        info::<OverlayInstance>(),
+        info::<OverlayParams>(),
         info::<LayoutProbe>(),
     ]
 }

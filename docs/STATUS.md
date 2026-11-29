@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph); M2.1–M2.4 done, M2.5 (GPU 2D + text) next
+**Current phase:** M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph); M2.1–M2.5 done, M2.6 (render graph) next
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0 and M1 are complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
@@ -128,7 +128,7 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 | M2.2 | Swapchain present: flip model, frames in flight, resize, vsync / tearing, command lists, deferred destruction. Presenting moves from GDI to D3D12. Screenshots via GPU readback (MCP `screenshot` unchanged) | ✅ |
 | M2.3 | Shader pipeline: confirm D-005 (Slang vs DXC), `fe_shader` compiler wrapper, `GpuStruct` derive + layout parity tests, DDC shader cache, cooked shader library, hot reload. D-005 decided: HLSL + DXC until M12 | ✅ |
 | M2.4 | Resources + pipelines: GPU allocator, buffers / textures / views, bindless heaps, upload ring, graphics / compute / mesh PSOs, enhanced barriers, timestamps, PIX markers, ray query smoke test. **Perf baseline:** `fe perf` harness (fixed camera path, results JSON with CPU frame times + per-pass GPU timestamps) and a first measurement on the reference GPU (TESTING.md → Performance gate) | ✅ |
-| M2.5 | GPU 2D + text overlay: the `DrawList` rendered on the GPU (GDI presenter retired) | ⬜ |
+| M2.5 | GPU 2D + text overlay: the `DrawList` rendered on the GPU (GDI presenter retired) | ✅ |
 | M2.6 | Render graph: passes, automatic barriers, transient aliasing, culling (mock-backend proptests, then D3D12). Includes the native GPU capture manifest + MCP `gpu_capture` (D-025) | ⬜ |
 | M2.7 | GPU scene + GPU culling + indirect / mesh shader draws: `Instances100k` SampleGame map, per-pass GPU timings, CPU cost flat in instance count, gated by the reproducible performance gate (TESTING.md → Performance gate; reference GPU, not hosted WARP CI) | ⬜ |
 | M2.8 | Image compare harness (D-024 groundwork): RGBA32F readback, EXR, `fetools.golden` (FLIP + relMSE, HTML diff, thresholds), first golden tests | ⬜ |
@@ -153,6 +153,11 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M2.5 done: the GPU presenter draws the frame's `DrawList` on the GPU.
+  - **Overlay:** rectangles and text become one instanced draw from the upload ring; the CPU canvas is now used only by the software presenter.
+  - **Font assets** (new asset type): JetBrains Mono (OFL, [THIRD_PARTY.md](THIRD_PARTY.md)) cooked into a signed-distance-field atlas.
+  - **SampleGame:** the base text size changed from 18 to 16 px (the new font is wider than Consolas).
+  - **Decision D-025** (automated GPU frame capture: native manifest + PIX + RenderDoc) recorded in [gpu-capture.md](features/gpu-capture.md); its native layer is scheduled with the render graph in M2.6.
 - **2026-11-29**: M2.4 done: resources, bindless and pipelines.
   - **RHI:**
     - `gpu-allocator` placed resources, and deferred destruction for every resource type, including objects dropped while their command list is still recording (found by a GPU test: the first version freed such a pipeline too early);

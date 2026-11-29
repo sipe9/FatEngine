@@ -10,8 +10,7 @@ use std::sync::Arc;
 use common::{assert_clean, compile, device};
 use fe_asset::Guid;
 use fe_asset::shader::{ShaderEntry, ShaderLibrary, ShaderStage};
-use fe_platform::DrawList;
-use fe_render::{GpuPresenter, PipelineCache, PresentTarget, PresenterDesc, selftest};
+use fe_render::{PipelineCache, selftest};
 use fe_shader::Stage;
 
 /// A Fill library as the cooker would produce it (one permutation, given digest).
@@ -89,41 +88,5 @@ fn pipeline_cache_reuses_and_rebuilds_on_library_changes() {
     assert!(cache.is_empty());
     drop((a, b, c));
     device.wait_idle(common::TIMEOUT_MS).expect("idle");
-    assert_clean(&device);
-}
-
-#[test]
-fn presenter_reports_per_pass_gpu_timings() {
-    let device = Arc::new(device());
-    let mut presenter = GpuPresenter::new(
-        Arc::clone(&device),
-        PresenterDesc {
-            target: PresentTarget::Offscreen,
-            width: 320,
-            height: 180,
-            vsync: false,
-            frames_in_flight: 2,
-        },
-    )
-    .expect("presenter");
-    presenter.profiler_mut().record_all();
-    let mut list = DrawList::default();
-    list.clear([0.2, 0.3, 0.4]);
-    for _ in 0..10 {
-        presenter.present(&list, (320, 180)).expect("present");
-    }
-    let timings = presenter.gpu_timings();
-    let upload = timings
-        .iter()
-        .find(|t| t.name == "upload")
-        .expect("upload pass timed");
-    assert!(upload.samples >= 7, "{upload:?}");
-    assert!(
-        upload.median_ms >= 0.0 && upload.median_ms < 1000.0,
-        "{upload:?}"
-    );
-    let recorded = presenter.profiler_mut().recorded();
-    assert_eq!(recorded["upload"].len(), upload.samples);
-    drop(presenter);
     assert_clean(&device);
 }

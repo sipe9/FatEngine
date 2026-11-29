@@ -5,6 +5,7 @@
 //! `fe_cook` tool crate, which depends on this one, never the reverse.
 
 pub mod cooked;
+pub mod font;
 pub mod guid;
 pub mod manifest;
 pub mod map;

@@ -80,6 +80,7 @@
 - **Cycles** between assets are detected and reported as errors.
 - **Cook DB** (`<out>.cookdb.json`): see D-022. `fe-cook cook --force` ignores it and cooks everything.
 - **Report:** every cook lists the assets it **cooked**, found **up to date** and **removed**. Tests assert on this list.
+- **Implemented (M2.5):** font assets. A `.ffont` (canonical JSON) names a TTF/OTF, raster size, distance-field spread and character set. `FontProcessor` bakes it into a `.cfont` (`fe_asset::font::FontAsset`): a single-channel SDF atlas from an exact Euclidean distance transform with coverage-refined edges, deterministic shelf packing and glyph metrics. The font file itself never ships.
 - **Implemented (M2.3):** the local DDC tier (`fe_ddc`: content-addressed, atomic writes, integrity-checked), used for compiled shaders. Engine content is mounted into every cook as `Engine/...`, and external tools are cook dependencies (`Tool { name, version }`).
 - **Later steps:** a shared DDC keyed by the cook key (M3) and an mtime/size fast path ahead of hashing for very large projects.
 

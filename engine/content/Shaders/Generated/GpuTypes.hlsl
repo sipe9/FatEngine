@@ -34,6 +34,27 @@ struct AtomicsParams
     uint count; // offset 4
 };
 
+// 64 bytes
+struct OverlayInstance
+{
+    float4 rect; // offset 0
+    float4 uv; // offset 16
+    float4 color; // offset 32
+    uint kind; // offset 48
+    uint3 reserved; // offset 52
+};
+
+// 32 bytes
+struct OverlayParams
+{
+    uint instances; // offset 0
+    uint first; // offset 4
+    uint atlas; // offset 8
+    uint sampler; // offset 12
+    float2 viewport; // offset 16
+    float2 reserved; // offset 24
+};
+
 // 104 bytes
 struct LayoutProbe
 {

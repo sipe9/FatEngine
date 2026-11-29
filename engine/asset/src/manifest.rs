@@ -20,6 +20,7 @@ pub const FORMAT_VERSION: u32 = 1;
 pub enum AssetKind {
     Map,
     Shader,
+    Font,
 }
 
 /// One cooked asset.

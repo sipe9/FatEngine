@@ -7,6 +7,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use fe_asset::cooked::CookedError;
+use fe_asset::font::{self, FontAsset};
 use fe_asset::manifest::{AssetKind, ContentManifest, ManifestError};
 use fe_asset::map::{self, MapAsset};
 use fe_asset::shader::{self, ShaderLibrary};
@@ -168,6 +169,27 @@ impl Content {
             #[cfg(feature = "editor")]
             Content::OnTheFly { project_dir, .. } => {
                 fe_cook::cook_shader_on_the_fly(project_dir, name).map_err(ContentError::Cook)
+            }
+        }
+    }
+
+    /// Loads a font by logical name (e.g. `Engine/Fonts/Mono`).
+    pub fn load_font(&self, name: &str) -> Result<FontAsset, ContentError> {
+        match self {
+            Content::Packaged { dir, manifest } => {
+                let entry = manifest
+                    .find(AssetKind::Font, name)
+                    .ok_or_else(|| ContentError::NotInManifest(name.to_owned()))?;
+                let path = dir.join(&entry.file);
+                let bytes = std::fs::read(&path).map_err(|error| ContentError::Read {
+                    path: path.clone(),
+                    error,
+                })?;
+                font::decode(&bytes).map_err(|error| ContentError::Cooked { path, error })
+            }
+            #[cfg(feature = "editor")]
+            Content::OnTheFly { project_dir, .. } => {
+                fe_cook::cook_font_on_the_fly(project_dir, name).map_err(ContentError::Cook)
             }
         }
     }
