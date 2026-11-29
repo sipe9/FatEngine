@@ -159,7 +159,7 @@ def run(root: Path, exe: Path, staged: Path, settings: RunSettings) -> Path:
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M")
     out = results_dir(root) / f"{stamp}-{result['commit']}-{slug(gpu_name)}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
     for name, value in result["metrics"].items():
         print(f"  {name:40} {value:9.4f} ms")
     print(f"fe perf: wrote {out}")
