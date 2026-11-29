@@ -110,6 +110,17 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
   - **Results are reusable across machines:** any machine (or CI) that has already cooked the same inputs leaves a DDC entry that everyone else reuses. This needs a two-level DDC key: an action key (processor, versions, settings, name, declared dependency keys, primary source hash) → recorded file dependencies → output.
 - **Determinism:** output, manifest and cook DB are byte-identical for any worker count or scheduling order (tested). Errors are reported deterministically: the failure of the alphabetically first asset is returned.
 
+## D-024: Rendering is validated against ground truth, with a reference path tracer at its core — **Accepted** (2026-11-29)
+- **Every approximating rendering feature gets a reference that is correct by construction.** Its tests measure the distance to that reference, not only regressions against yesterday's golden image ([reference-validation.md](features/reference-validation.md)).
+- **A validation pyramid,** where each level checks the one above it:
+  1. analytic scenes (white furnace, uniform sky, …);
+  2. a small deterministic CPU path tracer (`fe_ref`, runs in CI without a GPU);
+  3. a GPU path tracer (DXR ray queries) that renders the **same** GPU scene, materials (one shared BSDF module), lights and units as the real-time renderer;
+  4. brute-force modes per feature (full-detail mesh for virtual geometry, fully resident textures for VT, whole world loaded for streaming, supersampled accumulation for TAA, no culling for occlusion culling).
+- **Comparisons are in linear HDR, noise-aware** (relMSE corrected by the reference's variance, plus FLIP), with thresholds per feature, tier and vendor class. References are cached by a content key and regenerated nightly, never in the merge gate.
+- **Why:** golden images only catch change, not error. GI, shadows and streaming approximations can be wrong from their first commit, and a golden image would bless that. A path tracer that shares the real scene and BSDF code makes "how wrong is this?" measurable. The CPU reference and analytic tests stop us from trusting a buggy reference.
+- **Schedule:** the compare harness lands in M2, and path tracer v1 on a parallel track during M3–M5, so it is trusted **before** lighting (M6) and GI (M7) are built against it. It also becomes the editor's reference viewport in M9.
+
 ## D-018: Editor UI host / viewport compositing — **Open** (spike in M2–M3)
 - Options:
   - (a) **WebView2 in composition mode** (Win64). Engine swapchains and the web UI are composited as DirectComposition visuals, so web popups can overlap viewports. Lightweight, since it uses the system WebView2. macOS and Linux need a separate host (WKWebView / WebKitGTK), which means different browser engines.

@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M1 complete; next is M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph)
+**Current phase:** M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph); M2.1 in progress
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0 and M1 are complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
@@ -49,6 +49,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | RHI | [rhi.md](features/rhi.md) | M2 | ⬜ |
 | Shader pipeline | [shader-pipeline.md](features/shader-pipeline.md) | M2 | ⬜ |
 | Renderer (render graph, GPU-driven) | [renderer.md](features/renderer.md) | M2 / M6 | ⬜ |
+| Ground-truth validation (reference path tracer, CPU reference, brute-force modes) | [reference-validation.md](features/reference-validation.md) | M2 (harness) · M3–M5 track (path tracers) · M6+ | ⬜ |
 | Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 | ⬜ |
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 | ⬜ |
 | Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 | ⬜ |
@@ -76,6 +77,8 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 - D-019: three run modes; packaged + editor-standalone tested from M1 via SampleGame
 - D-020: MCP agent and automation control built in
 - D-021: networking-ready ground rules from M1
+- D-022 / D-023: incremental cook with full dependency tracking; parallel cook (threads now; processes and machines by design)
+- D-024: rendering validated against ground truth: analytic → CPU reference → GPU reference path tracer → brute-force modes
 
 **Still to resolve:**
 - D-005: shader language; confirm in M2
@@ -113,6 +116,22 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | M1.10 | Session recording / replay (`.fereplay`): per-tick input commands + simulation checkpoints; divergence → exit 8; cross-mode verification; committed regression replays; `fe test replay`; broker `record` option | ✅ |
 | M1.11 | Gamepads: events + per-tick `GamepadState` (replayable), MCP `input_gamepad`, XInput backend (GameInput deferred: no `windows`-crate bindings, unstable COM ABI) | ✅ |
 
+## M2 plan (Rendering bring-up)
+
+CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for each step.
+
+| Step | Work | Status |
+|---|---|---|
+| M2.1 | RHI device bring-up: `fe_rhi` (backend-neutral types) + `fe_rhi_d3d12`. Adapter selection (`--gpu auto\|<index>\|warp`), D-003 capability check (FL 12_2, SM 6.6, mesh shaders, DXR 1.1, 64-bit atomics, bindless tier 3, enhanced barriers), clear error + exit 5 when unmet. Debug layer / GPU-based validation / DRED, validation messages into the log, device-removed report into the crash context. Graphics/compute/copy queues + timeline fences. `fe-gpu info` + `fe doctor` GPU report; GPU in `engine_info`. Tests on WARP (CI) and the hardware adapter (local) | 🟨 |
+| M2.2 | Swapchain present: flip model, frames in flight, resize, vsync / tearing, command lists, deferred destruction. Presenting moves from GDI to D3D12. Screenshots via GPU readback (MCP `screenshot` unchanged) | ⬜ |
+| M2.3 | Shader pipeline: confirm D-005 (Slang vs DXC), `fe_shader` compiler wrapper, `GpuStruct` derive + layout parity tests, DDC shader cache, cooked shader library, hot reload | ⬜ |
+| M2.4 | Resources + pipelines: GPU allocator, buffers / textures / views, bindless heaps, upload ring, graphics / compute / mesh PSOs, enhanced barriers, timestamps, PIX markers, ray query smoke test | ⬜ |
+| M2.5 | GPU 2D + text overlay: the `DrawList` rendered on the GPU (GDI presenter retired) | ⬜ |
+| M2.6 | Render graph: passes, automatic barriers, transient aliasing, culling (mock-backend proptests, then D3D12) | ⬜ |
+| M2.7 | GPU scene + GPU culling + indirect / mesh shader draws: `Instances100k` SampleGame map, per-pass GPU timings, CPU cost flat in instance count | ⬜ |
+| M2.8 | Image compare harness (D-024 groundwork): RGBA32F readback, EXR, `fetools.golden` (FLIP + relMSE, HTML diff, thresholds), first golden tests | ⬜ |
+| M2.9 | D-018 editor UI host spike (WebView2 composition vs CEF) | ⬜ |
+
 ## Top risks
 
 | Risk | Impact | Mitigation |
@@ -132,6 +151,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M1 tagged (`milestone-m1`). CI now runs on milestone tags only. M2 plan added. Accepted D-024 (ground-truth validation with a reference path tracer) and added [reference-validation.md](features/reference-validation.md).
 - **2026-11-29**: Fix: SampleGame ignored the gamepad right stick and left trigger. The engine read them correctly (verified in dev and shipping profiles), but SampleGame's echo, `game_state` and checkpoint only tracked the left stick and right trigger. All six axes are now shown and checkpointed. The smoke tests assert both sticks and both triggers; `boot_input.fereplay` was re-recorded.
 - **2026-11-29**: GitHub CI no longer runs on every push. It runs on `milestone-*` tags (pushed per major milestone) or manual dispatch; `fe ci` is the local gate.
 - **2026-11-29**: M1.11 and **M1 complete**.

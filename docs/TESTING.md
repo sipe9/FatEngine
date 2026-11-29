@@ -46,7 +46,7 @@ Every feature ships with automated tests. A milestone is done only when its feat
   - References are stored per `(test, vendor-class, quality tier)`.
   - `fe golden diff` produces an HTML report with FLIP error maps. `fe golden update` requires approval in review.
   - TAA/temporal tests render N warm-up frames with fixed jitter sequences before capture.
-- **Reference path tracer:** a GPU path tracer that uses the same scene and materials. It provides ground truth for GI, shadows and materials, and is compared with FLIP using looser thresholds.
+- **Ground truth (D-024):** analytic scenes → CPU reference path tracer (`fe_ref`) → GPU reference path tracer on the same GPU scene, materials and units → brute-force mode per feature. Comparisons are in linear HDR (noise-corrected relMSE + FLIP), and references are cached by content key. See [reference-validation.md](features/reference-validation.md) and [Ground-truth validation](#ground-truth-validation) below.
 - **Perf runners:** fixed GPU/driver/OS image, locked clocks where possible (e.g. `nvidia-smi --lock-gpu-clocks`). Results go into a time series store, with dashboards later.
 - **Reports:** JUnit XML for CI, plus JSON and an HTML summary from `fe test`.
 
@@ -176,6 +176,15 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 - Golden: basic scenes (materials sphere grid, Cornell box direct-only, alpha-masked foliage, all debug views). [M2/M6]
 - Golden: TAA/upscaler stability (a static camera converges; a moving camera shows no ghosting beyond the threshold, compared against a reference). [M6]
 - Perf: 100k instance scene CPU frame cost (must not scale with instance count) and GPU pass timings. [M2]
+
+## Ground-truth validation
+- Unit: the compare harness. relMSE and FLIP on synthetic images with known error; the noise correction removes the expected bias for a reference with known variance; EXR write/read round trip. [M2]
+- Analytic (CPU + GPU path tracer): **white furnace** for every BSDF and parameter sweep (albedo 1 → radiance = environment, within noise); uniform sky over a Lambertian plane (E = π·L); point light inverse-square + cosine falloff; diffuse sphere in a uniformly emitting sphere. [M3–M5 track]
+- Determinism: the CPU reference renders bit-identical images for the same seed on any thread count; the GPU path tracer is bit-identical across runs on the same GPU and driver. [M3–M5 track]
+- **CPU ↔ GPU agreement:** Cornell box and material spheres converged on both; relMSE within the combined noise bound. A required gate before references are regenerated. [M3–M5 track]
+- Reference quality guard: a test refuses to compare against a reference whose estimated noise exceeds its threshold allowance. [M3–M5 track]
+- Brute-force parity: virtual geometry vs full-detail mesh (≤ 1 px error), VT vs fully resident textures, occlusion culling vs no culling (identical), streaming vs full world (within HLOD budget). [M4 / M5 / M8]
+- Feature suites against the path tracer: shadows (*direct only*), GI (*indirect*), reflections (*specular*), materials (full). Thresholds live in the per-feature sections of this doc. [M6 / M7]
 
 ## Asset pipeline
 - Unit: GUID stability, reference resolution, registry incremental update after file add/move/delete/rename. [M3]
