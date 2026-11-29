@@ -1,18 +1,21 @@
 //! Instance (factory + process-wide setup), adapter enumeration, device and queues.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use fe_rhi::{
-    AdapterInfo, AdapterKind, AdapterSelect, Baseline, Capabilities, DebugLevel, InstanceDesc,
-    QueueKind, RemovedReport, Result, RhiError, Unmet, ValidationCounts, Vendor,
+    AdapterInfo, AdapterKind, AdapterSelect, Baseline, Capabilities, DebugLevel, Format,
+    InstanceDesc, MemoryKind, QueueKind, RemovedReport, Result, RhiError, Unmet, ValidationCounts,
+    Vendor,
 };
 use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_COMPUTE, D3D12_COMMAND_LIST_TYPE_COPY,
-    D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC, D3D12_COMMAND_QUEUE_FLAG_NONE,
-    D3D12_FENCE_FLAG_NONE, D3D12CreateDevice, ID3D12CommandQueue, ID3D12Device, ID3D12Device5,
-    ID3D12Fence,
+    D3D12_COMMAND_LIST_FLAG_NONE, D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_COMPUTE,
+    D3D12_COMMAND_LIST_TYPE_COPY, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC,
+    D3D12_COMMAND_QUEUE_FLAG_NONE, D3D12_FENCE_FLAG_NONE, D3D12CreateDevice,
+    ID3D12CommandAllocator, ID3D12CommandList, ID3D12CommandQueue, ID3D12Device, ID3D12Device4,
+    ID3D12Device5, ID3D12Device10, ID3D12Fence, ID3D12GraphicsCommandList7,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_ADAPTER_FLAG3_SOFTWARE, DXGI_CREATE_FACTORY_DEBUG,
@@ -23,8 +26,11 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{Interface, PCWSTR};
 
 use crate::caps::query_capabilities;
+use crate::command::CommandList;
 use crate::debug::{Counters, MessageSink, enable_dred, enable_validation, removed_report};
-use crate::util::{api, from_wide_buf, wide};
+use crate::resource::{Buffer, Footprint, Texture, footprint};
+use crate::swapchain::{Swapchain, SwapchainDesc};
+use crate::util::{api, from_wide_buf, set_name};
 
 /// Process-wide setup, done once before the first device.
 #[derive(Debug, Clone, Copy)]
@@ -267,12 +273,6 @@ fn probe(raw: IDXGIAdapter4, index: u32) -> Result<Adapter> {
     })
 }
 
-fn set_name(object: &windows::Win32::Graphics::Direct3D12::ID3D12Object, name: &str) {
-    let name = wide(name);
-    // SAFETY: `name` is NUL-terminated and outlives the call.
-    let _ = unsafe { object.SetName(PCWSTR(name.as_ptr())) };
-}
-
 const fn list_type(kind: QueueKind) -> D3D12_COMMAND_LIST_TYPE {
     match kind {
         QueueKind::Graphics => D3D12_COMMAND_LIST_TYPE_DIRECT,
@@ -305,14 +305,8 @@ impl Queue {
         // SAFETY: as above.
         let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }
             .map_err(api("ID3D12Device::CreateFence"))?;
-        set_name(
-            &raw.cast().map_err(api("cast"))?,
-            &format!("fe.{}", kind.as_str()),
-        );
-        set_name(
-            &fence.cast().map_err(api("cast"))?,
-            &format!("fe.{}.fence", kind.as_str()),
-        );
+        set_name(&raw, &format!("fe.{}", kind.as_str()));
+        set_name(&fence, &format!("fe.{}.fence", kind.as_str()));
         Ok(Queue {
             kind,
             raw,
@@ -340,6 +334,22 @@ impl Queue {
         Ok(value)
     }
 
+    /// Executes a closed command list, then signals; returns the value that marks its end.
+    fn execute(&self, list: &ID3D12GraphicsCommandList7) -> Result<u64> {
+        let mut signaled = self.signaled.lock().unwrap_or_else(|e| e.into_inner());
+        let value = *signaled + 1;
+        let lists = [Some(list.cast::<ID3D12CommandList>().map_err(api("cast"))?)];
+        // SAFETY: a closed list of this queue's type; the fence is valid. The lock keeps the
+        // execute/signal pair ordered against other submissions.
+        unsafe {
+            self.raw.ExecuteCommandLists(&lists);
+            self.raw.Signal(&self.fence, value)
+        }
+        .map_err(api("ID3D12CommandQueue::Signal"))?;
+        *signaled = value;
+        Ok(value)
+    }
+
     /// Highest value the GPU has reached (`u64::MAX` once the device is removed).
     pub fn completed(&self) -> u64 {
         // SAFETY: valid fence.
@@ -354,7 +364,9 @@ impl Queue {
 /// A D3D12 device with graphics, compute and copy queues.
 #[derive(Debug)]
 pub struct Device {
-    // Field order is drop order: the message sink goes first, the device last.
+    // Field order is drop order: retired objects and pools go first, the device last.
+    retired: Mutex<VecDeque<Retired>>,
+    pools: [Mutex<VecDeque<Pooled>>; 3],
     messages: Option<MessageSink>,
     queues: [Queue; 3],
     counters: Arc<Counters>,
@@ -365,7 +377,40 @@ pub struct Device {
     dred: bool,
     adapter: IDXGIAdapter4,
     factory: IDXGIFactory6,
+    raw10: ID3D12Device10,
     raw: ID3D12Device,
+}
+
+/// An allocator + list pair waiting for its fence before reuse.
+#[derive(Debug)]
+struct Pooled {
+    fence: u64,
+    allocator: ID3D12CommandAllocator,
+    list: ID3D12GraphicsCommandList7,
+}
+
+/// An object kept alive until the GPU has passed the fence values recorded at retirement.
+struct Retired {
+    /// Last signaled value of each queue (graphics, compute, copy) when retired.
+    fences: [u64; 3],
+    #[allow(dead_code, reason = "held only so that dropping it is deferred")]
+    object: Box<dyn Send>,
+}
+
+impl std::fmt::Debug for Retired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Retired")
+            .field("fences", &self.fences)
+            .finish_non_exhaustive()
+    }
+}
+
+const fn queue_index(kind: QueueKind) -> usize {
+    match kind {
+        QueueKind::Graphics => 0,
+        QueueKind::Compute => 1,
+        QueueKind::Copy => 2,
+    }
 }
 
 impl Device {
@@ -389,7 +434,26 @@ impl Device {
         };
         let caps = caps.unwrap_or_else(|| query_capabilities(&raw));
         let unmet = Baseline::D003.check(&caps);
-        set_name(&raw.cast().map_err(api("cast"))?, "fe.device");
+        set_name(&raw, "fe.device");
+        let raw10: ID3D12Device10 = raw.cast().map_err(|_| RhiError::Api {
+            call: "cast ID3D12Device10",
+            code: 0,
+            message: "the D3D12 runtime is too old for Enhanced Barriers (ID3D12Device10); \
+                      update Windows or the GPU driver"
+                .to_owned(),
+        })?;
+        if !caps.enhanced_barriers {
+            return Err(RhiError::BaselineNotMet {
+                adapters: vec![(
+                    info.name.clone(),
+                    vec![Unmet {
+                        requirement: "enhanced barriers",
+                        required: "yes".to_owned(),
+                        found: "no (update the GPU driver)".to_owned(),
+                    }],
+                )],
+            });
+        }
         let counters = Arc::new(Counters::default());
         let messages = if instance.debug == DebugLevel::Off {
             None
@@ -414,6 +478,8 @@ impl Device {
             );
         }
         Ok(Device {
+            retired: Mutex::new(VecDeque::new()),
+            pools: Default::default(),
             messages,
             queues,
             counters,
@@ -424,6 +490,7 @@ impl Device {
             dred: instance.dred,
             adapter: adapter_raw,
             factory: instance.factory.clone(),
+            raw10,
             raw,
         })
     }
@@ -456,11 +523,142 @@ impl Device {
     }
 
     pub fn queue(&self, kind: QueueKind) -> &Queue {
-        match kind {
-            QueueKind::Graphics => &self.queues[0],
-            QueueKind::Compute => &self.queues[1],
-            QueueKind::Copy => &self.queues[2],
+        &self.queues[queue_index(kind)]
+    }
+
+    /// A command list ready for recording on `kind`'s queue. Allocators are pooled and reused
+    /// once the GPU has finished the work recorded with them.
+    pub fn command_list(&self, kind: QueueKind) -> Result<CommandList> {
+        let completed = self.queue(kind).completed();
+        if completed == u64::MAX {
+            return Err(self.removed_error());
         }
+        let reusable = {
+            let mut pool = self.pools[queue_index(kind)]
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match pool.front() {
+                Some(p) if p.fence <= completed => pool.pop_front(),
+                _ => None,
+            }
+        };
+        let (allocator, list) = match reusable {
+            Some(p) => {
+                // SAFETY: the GPU finished this allocator's work (fence checked above).
+                unsafe { p.allocator.Reset() }.map_err(api("ID3D12CommandAllocator::Reset"))?;
+                (p.allocator, p.list)
+            }
+            None => {
+                let ty = list_type(kind);
+                // SAFETY: valid device and list type.
+                let allocator: ID3D12CommandAllocator =
+                    unsafe { self.raw.CreateCommandAllocator(ty) }
+                        .map_err(api("ID3D12Device::CreateCommandAllocator"))?;
+                let device4: ID3D12Device4 = self.raw.cast().map_err(api("cast ID3D12Device4"))?;
+                // SAFETY: as above; the list is created closed.
+                let list: ID3D12GraphicsCommandList7 =
+                    unsafe { device4.CreateCommandList1(0, ty, D3D12_COMMAND_LIST_FLAG_NONE) }
+                        .map_err(api("ID3D12Device4::CreateCommandList1"))?;
+                set_name(&list, &format!("fe.{}.list", kind.as_str()));
+                fe_core::stat_add!("rhi.command_allocators_created", 1);
+                (allocator, list)
+            }
+        };
+        // SAFETY: the list is closed and the allocator is reset (or new).
+        unsafe { list.Reset(&allocator, None) }.map_err(api("ID3D12GraphicsCommandList::Reset"))?;
+        Ok(CommandList {
+            kind,
+            allocator,
+            list,
+        })
+    }
+
+    /// Allocator/list pairs pooled for `kind` (diagnostics and tests).
+    pub fn pooled_command_lists(&self, kind: QueueKind) -> usize {
+        self.pools[queue_index(kind)]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
+    /// Closes and executes `list`; returns the fence value on its queue that marks its end.
+    pub fn submit(&self, list: CommandList) -> Result<u64> {
+        // SAFETY: a recording list.
+        let closed = unsafe { list.list.Close() };
+        self.removal_aware(closed.map_err(api("ID3D12GraphicsCommandList::Close")))?;
+        let value = self.removal_aware(self.queue(list.kind).execute(&list.list))?;
+        self.pools[queue_index(list.kind)]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(Pooled {
+                fence: value,
+                allocator: list.allocator,
+                list: list.list,
+            });
+        Ok(value)
+    }
+
+    pub fn create_buffer(&self, size: u64, memory: MemoryKind, name: &str) -> Result<Buffer> {
+        self.removal_aware(Buffer::create(&self.raw10, size, memory, name))
+    }
+
+    /// A 2D texture usable as a copy source and destination, starting in `Present`/common
+    /// layout.
+    pub fn create_texture_2d(
+        &self,
+        width: u32,
+        height: u32,
+        format: Format,
+        name: &str,
+    ) -> Result<Texture> {
+        self.removal_aware(Texture::create_2d(&self.raw10, width, height, format, name))
+    }
+
+    /// How `texture`'s pixels are laid out in a buffer for copies.
+    pub fn footprint(&self, texture: &Texture) -> Footprint {
+        footprint(&self.raw10, texture)
+    }
+
+    /// A flip-model swapchain for the Win32 window `hwnd`, presenting on the graphics queue.
+    pub fn create_swapchain(&self, hwnd: isize, desc: SwapchainDesc) -> Result<Swapchain> {
+        self.removal_aware(Swapchain::create(self, hwnd, desc))
+    }
+
+    /// Keeps `object` alive until the GPU has finished all work submitted so far (deferred
+    /// destruction). Freed by [`Device::collect_retired`].
+    pub fn retire(&self, object: impl Send + 'static) {
+        let fences = [
+            self.queues[0].last_signaled(),
+            self.queues[1].last_signaled(),
+            self.queues[2].last_signaled(),
+        ];
+        self.retired
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(Retired {
+                fences,
+                object: Box::new(object),
+            });
+    }
+
+    /// Frees retired objects the GPU is done with; returns how many are still pending.
+    pub fn collect_retired(&self) -> usize {
+        let completed = [
+            self.queues[0].completed(),
+            self.queues[1].completed(),
+            self.queues[2].completed(),
+        ];
+        let mut retired = self.retired.lock().unwrap_or_else(|e| e.into_inner());
+        while retired.front().is_some_and(|r| {
+            r.fences
+                .iter()
+                .zip(completed)
+                .all(|(f, c)| c >= *f && c != u64::MAX)
+        }) {
+            drop(retired.pop_front());
+        }
+        fe_core::stat_set!("rhi.retired_pending", retired.len() as i64);
+        retired.len()
     }
 
     pub fn raw(&self) -> &ID3D12Device {
@@ -574,5 +772,18 @@ impl Device {
             "dred": self.dred,
             "validation": self.validation(),
         })
+    }
+}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        // Nothing may be freed while the GPU still uses it: wait, then release retired objects.
+        if let Err(e) = self.wait_idle(10_000) {
+            tracing::warn!("GPU did not go idle before device shutdown: {e}");
+        }
+        self.retired
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 }

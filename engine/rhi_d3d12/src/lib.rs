@@ -12,11 +12,17 @@
 #![cfg(windows)]
 
 mod caps;
+mod command;
 mod debug;
 mod device;
+mod resource;
+mod swapchain;
 mod util;
 
+pub use command::CommandList;
 pub use device::{Adapter, Device, Instance, Queue};
+pub use resource::{Buffer, Footprint, Texture};
+pub use swapchain::{PresentStatus, Swapchain, SwapchainDesc};
 
 /// Backend name for logs and reports.
 pub const BACKEND: &str = "d3d12";

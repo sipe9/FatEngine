@@ -1,0 +1,133 @@
+//! Choosing how frames reach the screen (M2.2).
+//!
+//! - **GPU** (a device exists): [`fe_render::GpuPresenter`] — a D3D12 swapchain for windows,
+//!   an offscreen target for headless runs with `--gpu`. Screenshots are GPU readbacks.
+//! - **Software** (`--gpu none`, headless without a GPU): the surface's own CPU/GDI presenter,
+//!   kept for simulation-only runs, servers and machines without a usable GPU.
+
+use fe_platform::{DrawList, Image, Surface, WindowMode};
+
+use crate::RunError;
+use crate::args::LaunchArgs;
+use crate::gpu::Gpu;
+
+/// The run's presenter.
+#[derive(Debug)]
+pub(crate) enum Presenter {
+    Software,
+    #[cfg(windows)]
+    Gpu(Box<fe_render::GpuPresenter>),
+}
+
+/// Vsync default: on for windows someone looks at; off where nobody does (tests).
+fn vsync(args: &LaunchArgs) -> bool {
+    args.vsync
+        .unwrap_or(!args.headless && args.window != WindowMode::Hidden)
+}
+
+impl Presenter {
+    pub(crate) fn create(
+        gpu: Option<&Gpu>,
+        surface: &dyn Surface,
+        args: &LaunchArgs,
+    ) -> Result<Presenter, RunError> {
+        let Some(gpu) = gpu else {
+            tracing::info!(presenter = "software", "presenter ready");
+            return Ok(Presenter::Software);
+        };
+        #[cfg(windows)]
+        {
+            let target = match surface.raw_handle() {
+                fe_platform::RawSurfaceHandle::Win32 { hwnd, .. } => {
+                    fe_render::PresentTarget::Window { hwnd }
+                }
+                fe_platform::RawSurfaceHandle::None => fe_render::PresentTarget::Offscreen,
+            };
+            let (width, height) = surface.client_size();
+            let presenter = fe_render::GpuPresenter::new(
+                std::sync::Arc::clone(gpu.device()),
+                fe_render::PresenterDesc {
+                    target,
+                    width,
+                    height,
+                    vsync: vsync(args),
+                    frames_in_flight: 2,
+                },
+            )
+            .map_err(|e| RunError::Gpu(e.to_string()))?;
+            Ok(Presenter::Gpu(Box::new(presenter)))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (gpu, surface, args);
+            Err(RunError::Gpu(
+                "no GPU presenter on this platform yet".to_owned(),
+            ))
+        }
+    }
+
+    /// `software`, `d3d12-swapchain` or `d3d12-offscreen`.
+    #[cfg_attr(
+        not(feature = "automation"),
+        allow(dead_code, reason = "automation only")
+    )]
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Presenter::Software => "software",
+            #[cfg(windows)]
+            Presenter::Gpu(p) => p.name(),
+        }
+    }
+
+    /// Presents one frame. A GPU failure (device removed, hang) ends the run.
+    pub(crate) fn present(
+        &mut self,
+        surface: &mut dyn Surface,
+        list: &DrawList,
+    ) -> Result<(), RunError> {
+        match self {
+            Presenter::Software => {
+                surface.present(list);
+                Ok(())
+            }
+            #[cfg(windows)]
+            Presenter::Gpu(p) => p.present(list, surface.client_size()).map_err(|e| {
+                fe_platform::crash::set_context("gpu_error", e.to_string());
+                RunError::Gpu(e.to_string())
+            }),
+        }
+    }
+
+    /// The last presented frame (GPU readback on the GPU path).
+    pub(crate) fn capture(&mut self, surface: &mut dyn Surface) -> Option<Image> {
+        match self {
+            Presenter::Software => surface.capture(),
+            #[cfg(windows)]
+            Presenter::Gpu(p) => p.capture().unwrap_or_else(|e| {
+                tracing::error!("GPU frame capture failed: {e}");
+                None
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vsync_defaults_follow_visibility() {
+        assert!(vsync(&LaunchArgs::default()));
+        assert!(!vsync(&LaunchArgs::headless_ticks(1)));
+        let hidden = LaunchArgs {
+            window: WindowMode::Hidden,
+            ..LaunchArgs::default()
+        };
+        assert!(!vsync(&hidden));
+        let forced = LaunchArgs {
+            vsync: Some(true),
+            ..hidden
+        };
+        assert!(vsync(&forced));
+    }
+}

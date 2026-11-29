@@ -82,6 +82,8 @@ def _agent_session(  # noqa: PLR0915 - a linear end-to-end scenario reads best i
             problems.append(f"engine_info does not report the WARP device: {gpu_info}")
         if gpu_info.get("validation", {}).get("errors", -1) != 0:
             problems.append(f"GPU validation errors: {gpu_info.get('validation')}")
+        if info.get("presenter") != "d3d12-offscreen":
+            problems.append(f"screenshots are not GPU readbacks: presenter {info.get('presenter')}")
 
         client.call_ok("sync_wait_frames", {"frames": 10})
         stats = client.call_ok("engine_stats").json()
@@ -577,6 +579,17 @@ def smoke(ctx: Context, report: Report, mode: Mode) -> None:
         report.add("smoke: parity: editor-standalone and packaged load the same map", problems)
 
 
+def _window_run_problems(output: str) -> list[str]:
+    """A windowed run must create a window and present through the GPU without errors."""
+    problems: list[str] = []
+    if 'surface="window"' not in output:
+        problems.append("no native window was created")
+    problems += runner.gpu_problems(output)
+    if 'presenter="d3d12-swapchain"' not in output:
+        problems.append("frames were not presented through a D3D12 swapchain")
+    return problems
+
+
 def _smoke_editor_standalone(ctx: Context, report: Report) -> str | None:
     """Returns the 'map loaded' signature for the parity check."""
     spec = BuildSpec(Target.EDITOR, Config.DEVELOPMENT)
@@ -596,12 +609,10 @@ def _smoke_editor_standalone(ctx: Context, report: Report) -> str | None:
         signature = runner.map_signature(result.output)
         if signature is None:
             problems.append("startup map not loaded (no 'map loaded' line)")
-        if 'surface="window"' not in result.output:
-            problems.append("no native window was created")
-        problems += runner.gpu_problems(result.output)
+        problems += _window_run_problems(result.output)
         report.add(
-            "smoke: editor-standalone opens a window, brings up the GPU, cooks on the fly and "
-            "exits cleanly",
+            "smoke: editor-standalone opens a window, presents through the GPU swapchain, cooks "
+            "on the fly and exits cleanly",
             problems,
         )
 
@@ -658,9 +669,7 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
             signature = runner.map_signature(result.output)
             if signature is None:
                 problems.append("startup map not loaded (no 'map loaded' line)")
-            if 'surface="window"' not in result.output:
-                problems.append("no native window was created")
-            problems += runner.gpu_problems(result.output)
+            problems += _window_run_problems(result.output)
         if "cook-on-the-fly" in result.output:
             problems.append("packaged build reports the cooker")
         report.add(f"smoke: {label} boots from an isolated copy and exits cleanly", problems)
@@ -694,6 +703,8 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
             problems.append("headless run created a window")
         if "gpu disabled" not in result.output:
             problems.append("headless run created a GPU device without --gpu")
+        if 'presenter="software"' not in result.output:
+            problems.append("headless run without a GPU did not use the software presenter")
         problems += _screenshot_problems(shot)
         report.add(f"smoke: {label} runs headless and captures a frame", problems)
 

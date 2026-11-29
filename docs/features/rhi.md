@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: M2.1 device bring-up done |
+| **Status** | In progress: M2.1 device bring-up and M2.2 presentation done |
 | **Milestone** | M2 (D3D12) · M12 (Vulkan, Metal) |
 | **Crates** | `fe_rhi` (backend-neutral types), `fe_rhi_d3d12`, later `fe_rhi_vulkan`, `fe_rhi_metal`; tool `fe-gpu` (`tools/gpu`) |
 | **Depends on** | [Core](core.md), [Platform](platform.md) |
@@ -56,6 +56,14 @@
 - **`fe-gpu` / `fe gpu`:** the adapter report (text or `--json`). `fe doctor` shows the selected device and the baseline verdict.
 - **Not yet:** the Agility SDK (the OS runtime currently gives SM 6.8 on Windows 11 26200; the Agility SDK brings 6.9+). Swapchain, command lists and resources arrive in M2.2–M2.4.
 
+## Implemented (M2.2: presentation)
+- **Command lists:** `Device::command_list(kind)` hands out an `ID3D12GraphicsCommandList7` with an allocator from a per-queue pool. `Device::submit` closes it, executes it, signals the queue's timeline fence (execute and signal happen under one lock, so values stay ordered), and returns the allocator/list pair to the pool. The pair is reused once that fence value has passed.
+- **Resources:** `create_buffer(size, MemoryKind::{Gpu, Upload, Readback})` (upload and readback buffers stay mapped for their whole life) and `create_texture_2d` (copy usage for now). Both are committed resources via `ID3D12Device10::CreateCommittedResource3` with Enhanced Barrier initial layouts. `footprint(texture)` gives the 256-byte-aligned copy layout.
+- **Barriers:** `CommandList::texture_barrier(texture, from, to)` uses `fe_rhi::TextureLayout` (`Undefined`, `Present`, `CopySource`, `CopyDest`; grows with the render graph). Each layout maps to sync + access + layout, so a barrier carries exact Enhanced Barrier semantics. Copies: buffer↔texture by footprint, and whole texture to texture.
+- **Swapchain:** flip model (`FLIP_DISCARD`), 3 BGRA8 back buffers, tearing when the display supports it (`present(vsync: false)`), Alt+Enter disabled (the engine owns borderless fullscreen). `resize` waits for the GPU, drops every back buffer reference, then calls `ResizeBuffers`. `Present` reports occlusion; device loss becomes `DeviceRemoved`.
+- **Deferred destruction:** `retire(object)` records each queue's last signaled value; `collect_retired()` frees an object once all three queues have passed those values. `Device` waits for idle and frees everything on drop.
+- **ID3D12Device10 and Enhanced Barriers are required** at device creation (part of D-003; WARP has both).
+
 ## Networking & replication
 Not applicable: the RHI is presentation-only. A dedicated server runs with `--gpu none` (and later a server build that does not link a backend at all, M13).
 
@@ -69,11 +77,11 @@ Not applicable: the RHI is presentation-only. A dedicated server runs with `--gp
 - **Consoles:** private backends implementing the same traits (D-015).
 
 ## Work breakdown
-1. ✅ Device/adapter selection, feature checks against D-003 (M2.1); swapchain (flip model, HDR10 / scRGB) in M2.2
-2. Command lists, queues, fences, deferred destruction
-3. Buffers, textures, views, bindless heaps, upload rings
+1. ✅ Device/adapter selection, feature checks against D-003 (M2.1); ✅ swapchain, flip model, SDR (M2.2); HDR10 / scRGB later (M6, with tonemapping)
+2. ✅ Command lists, queues, fences, deferred destruction (M2.1–M2.2)
+3. ✅ Buffers, textures, upload/readback (M2.2); views, bindless heaps, upload rings (M2.4)
 4. Compute + graphics + mesh pipelines, PSO cache
-5. Enhanced barriers API
+5. ✅ Enhanced barriers API, copy layouts (M2.2); more layouts with the render graph
 6. Queries/timestamps, PIX markers; ✅ DRED (M2.1)
 7. Ray tracing: AS build/update/compaction, ray queries
 8. ✅ Headless device for tests: WARP (CI) and the real GPU (M2.1)

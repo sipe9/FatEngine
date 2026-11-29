@@ -241,6 +241,12 @@ mod gdi {
             let _ = unsafe { GdiFlush() };
         }
 
+        /// The rasterized frame: `width * height` pixels, rows top-down, BGRA8 in memory
+        /// (`DXGI_FORMAT_B8G8R8A8_UNORM`), sRGB-encoded, opaque.
+        pub fn pixels_bgra(&mut self) -> &[u32] {
+            self.pixels()
+        }
+
         pub fn capture(&mut self) -> Image {
             let (width, height) = (self.width, self.height);
             let rgba = self
@@ -322,6 +328,12 @@ mod software {
                     DrawCmd::Text { .. } => {}
                 }
             }
+        }
+
+        /// The rasterized frame: `width * height` pixels, rows top-down, BGRA8 in memory,
+        /// sRGB-encoded, opaque.
+        pub fn pixels_bgra(&mut self) -> &[u32] {
+            &self.pixels
         }
 
         pub fn capture(&mut self) -> Image {

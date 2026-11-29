@@ -1,11 +1,13 @@
-//! The run's GPU device (M2.1: bring-up, capability check and diagnostics; frames move from the
-//! GDI presenter to the GPU in M2.2).
+//! The run's GPU device: bring-up, capability check and diagnostics (M2.1). Frames are
+//! presented through it by [`crate::present`] (M2.2).
 //!
 //! Which adapter: `--gpu` if given (`none` disables the GPU), otherwise none for `--headless`
 //! runs, otherwise `FE_GPU` if set, otherwise `auto` (the first hardware adapter that meets
 //! D-003). Validation: `--gpu-debug`, otherwise `FE_GPU_DEBUG`, in dev/automation builds only.
 
 use std::fmt;
+#[cfg(windows)]
+use std::sync::Arc;
 
 use fe_core::build_info::BUILD;
 use fe_rhi::{AdapterSelect, DebugLevel};
@@ -76,7 +78,7 @@ const SHUTDOWN_TIMEOUT_MS: u32 = 10_000;
 /// The run's GPU device.
 pub(crate) struct Gpu {
     #[cfg(windows)]
-    device: fe_rhi_d3d12::Device,
+    device: Arc<fe_rhi_d3d12::Device>,
 }
 
 impl fmt::Debug for Gpu {
@@ -114,7 +116,9 @@ impl Gpu {
             backend = fe_rhi_d3d12::BACKEND,
             "gpu ready"
         );
-        Ok(Gpu { device })
+        Ok(Gpu {
+            device: Arc::new(device),
+        })
     }
 
     #[cfg(not(windows))]
@@ -124,6 +128,11 @@ impl Gpu {
              run with --gpu none"
                 .to_owned(),
         )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn device(&self) -> &Arc<fe_rhi_d3d12::Device> {
+        &self.device
     }
 
     /// Adapter, capabilities and validation counts (MCP `engine_info`).

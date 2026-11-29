@@ -23,6 +23,7 @@ mod content;
 mod data;
 mod gpu;
 mod input;
+mod present;
 pub mod replay;
 mod run_mode;
 
@@ -614,6 +615,7 @@ struct LoopAccess<'a, G: Game> {
     tick: Tick,
     queue: &'a EventQueue,
     surface: &'a mut dyn Surface,
+    presenter: &'a mut present::Presenter,
     game: &'a G,
     info: &'a RunInfo<'a>,
     frame_times: &'a FrameTimes,
@@ -630,7 +632,7 @@ impl<G: Game> fe_automation::FrameAccess for LoopAccess<'_, G> {
     }
 
     fn capture(&mut self) -> Option<fe_platform::Image> {
-        self.surface.capture()
+        self.presenter.capture(self.surface)
     }
 
     fn game_state(&self) -> Option<serde_json::Value> {
@@ -665,6 +667,7 @@ impl<G: Game> fe_automation::FrameAccess for LoopAccess<'_, G> {
             "build": BUILD.to_string(),
             "tick": self.tick.0,
             "tick_rate_hz": self.info.step.rate_hz(),
+            "presenter": self.presenter.name(),
             "surface": {
                 "kind": self.surface.kind(),
                 "width": width,
@@ -741,6 +744,8 @@ pub fn run_in_mode<G: Game>(
         }
     };
 
+    let mut presenter = present::Presenter::create(gpu.as_ref(), surface.as_ref(), args)?;
+
     game.init(&InitContext {
         mode,
         project,
@@ -759,26 +764,41 @@ pub fn run_in_mode<G: Game>(
     let summary = main_loop(
         &mut game,
         surface.as_mut(),
+        &mut presenter,
         queue,
         args,
         &info,
         &mut hooks,
         &mut session,
     );
+    let summary = match summary {
+        Ok(summary) => summary,
+        Err(e) => {
+            game.shutdown();
+            return Err(e);
+        }
+    };
     let replay_result = session.finish(summary.ticks, G::checkpoint(&game));
     game.shutdown();
+    let screenshot = args
+        .screenshot_on_exit
+        .as_ref()
+        .map(|path| save_screenshot(&mut presenter, surface.as_mut(), path));
+    drop(presenter); // waits for its frames before the GPU shuts down
     if let Some(gpu) = gpu {
         gpu.shutdown().map_err(RunError::Gpu)?;
     }
     replay_result?;
-    if let Some(path) = &args.screenshot_on_exit {
-        save_screenshot(surface.as_mut(), path)?;
-    }
+    screenshot.transpose()?;
     Ok(summary)
 }
 
-fn save_screenshot(surface: &mut dyn Surface, path: &Path) -> Result<(), RunError> {
-    let Some(image) = surface.capture() else {
+fn save_screenshot(
+    presenter: &mut present::Presenter,
+    surface: &mut dyn Surface,
+    path: &Path,
+) -> Result<(), RunError> {
+    let Some(image) = presenter.capture(surface) else {
         tracing::warn!("no frame was presented; screenshot not written");
         return Ok(());
     };
@@ -817,15 +837,20 @@ fn create_surface(
 /// With a window (or an attached agent), ticks are paced to real time; plain headless runs go
 /// one tick per iteration as fast as possible (the tick count, not wall time, defines a run).
 /// In automation step mode, ticks run only as stepped (unpaced, so steps return quickly).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the loop's collaborators; a struct around them would only rename them"
+)]
 fn main_loop<G: Game>(
     game: &mut G,
     surface: &mut dyn Surface,
+    presenter: &mut present::Presenter,
     queue: &EventQueue,
     args: &LaunchArgs,
     info: &RunInfo<'_>,
     hooks: &mut Hooks,
     session: &mut ReplaySession,
-) -> RunSummary {
+) -> Result<RunSummary, RunError> {
     let step = info.step;
     let paced_by_default = !args.headless || hooks.automation_active();
     let tick_duration = Duration::from_secs_f64(step.dt());
@@ -837,9 +862,11 @@ fn main_loop<G: Game>(
     let mut frame_times = FrameTimes::default();
     let mut gamepads = (!args.headless).then(fe_platform::gamepad::Gamepads::new);
 
-    let finish = |tick: Tick, reason| RunSummary {
-        ticks: tick.0,
-        reason,
+    let finish = |tick: Tick, reason| {
+        Ok(RunSummary {
+            ticks: tick.0,
+            reason,
+        })
     };
 
     loop {
@@ -859,6 +886,7 @@ fn main_loop<G: Game>(
                 tick,
                 queue,
                 surface: &mut *surface,
+                presenter: &mut *presenter,
                 game: &*game,
                 info,
                 frame_times: &frame_times,
@@ -952,7 +980,7 @@ fn main_loop<G: Game>(
                         draw: &mut draw,
                     },
                 );
-                surface.present(&draw);
+                presenter.present(surface, &draw)?;
             }
             needs_present = false;
             let now = Instant::now();

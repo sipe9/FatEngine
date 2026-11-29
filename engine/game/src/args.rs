@@ -25,6 +25,8 @@ Options:
   --gpu <ADAPTER>       auto (default: first GPU meeting the hardware baseline), an adapter
                         index, warp (software; tests without a GPU) or none. Headless runs
                         default to none. Default from FE_GPU if set.
+  --vsync <on|off>      Wait for vertical blank when presenting (default: on for visible
+                        windows, off for hidden windows and headless runs).
   --gpu-debug <LEVEL>   off (default), layer (D3D12 validation) or gbv (+ GPU-based
                         validation); dev/automation builds only. Default from FE_GPU_DEBUG.
   --screenshot-on-exit <PNG>
@@ -57,6 +59,8 @@ pub struct LaunchArgs {
     /// `--gpu`; `None` = the default for the run (see `gpu::plan`).
     pub gpu: Option<GpuArg>,
     pub gpu_debug: Option<DebugLevel>,
+    /// `--vsync`; `None` = on for visible windows only.
+    pub vsync: Option<bool>,
     pub screenshot_on_exit: Option<PathBuf>,
     /// Start the MCP agent server.
     pub agent: bool,
@@ -83,6 +87,7 @@ impl Default for LaunchArgs {
             log_filter: None,
             gpu: None,
             gpu_debug: None,
+            vsync: None,
             screenshot_on_exit: None,
             agent: false,
             agent_port: 0,
@@ -171,6 +176,19 @@ where
                     value,
                 })?);
             }
+            "--vsync" => {
+                let value = value_for("--vsync")?;
+                parsed.vsync = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--vsync".to_owned(),
+                            value,
+                        });
+                    }
+                });
+            }
             "--gpu-debug" => {
                 let value = value_for("--gpu-debug")?;
                 parsed.gpu_debug =
@@ -247,6 +265,8 @@ mod tests {
             "warp",
             "--gpu-debug",
             "gbv",
+            "--vsync",
+            "off",
             "-h",
         ])
         .expect("valid");
@@ -258,6 +278,7 @@ mod tests {
         assert_eq!(args.log_filter.as_deref(), Some("debug"));
         assert_eq!(args.gpu, Some(GpuArg::Use(fe_rhi::AdapterSelect::Warp)));
         assert_eq!(args.gpu_debug, Some(DebugLevel::GpuValidation));
+        assert_eq!(args.vsync, Some(false));
         assert!(args.help);
     }
 

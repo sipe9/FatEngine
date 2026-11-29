@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Not started |
+| **Status** | In progress: presentation (M2.2) |
 | **Milestone** | M2 (graph, GPU scene) · M6 (materials, post, upscaling) |
 | **Crates** | `fe_render` |
 | **Depends on** | [RHI](rhi.md), [Shader pipeline](shader-pipeline.md) |
@@ -14,6 +14,14 @@
 - Run a **GPU-driven** pipeline: a persistent GPU scene, GPU culling, and indirect / mesh shader dispatch. The CPU cost should not depend on how many instances the scene contains.
 - Use a **visibility buffer** architecture: geometry is rasterized once and materials are shaded afterwards. This suits virtual geometry, where triangles are tiny.
 - Provide the frame features a modern renderer needs: HDR, physically based materials, temporal upscaling, post-processing and debug views.
+
+## Implemented (M2.2: presentation)
+- **`fe_render::GpuPresenter`:** each frame, it waits for its frame-in-flight slot (2 slots) and rasterizes the `DrawList` on the CPU canvas (temporary, until GPU 2D in M2.5). It writes the pixels into the slot's upload buffer, copies them into a persistent **frame texture**, and for windows copies the frame texture into the current swapchain back buffer and presents it.
+- **Screenshots** read the frame texture back from the GPU (with `FLIP_DISCARD`, a presented back buffer may not be read). So agents' and tests' screenshots are what the GPU produced.
+- **Headless runs with a GPU** (`--gpu warp|auto`) use the same path without a swapchain (`d3d12-offscreen`). Runs without a GPU keep the CPU/GDI presenter (`software`).
+- **Resize** follows the surface's client size: the presenter waits for the GPU, resizes the swapchain, and retires the old frame texture and upload buffers through deferred destruction. Minimized windows (size 0) skip frames.
+- **Vsync:** `--vsync on|off`. The default is on for visible windows and off for hidden windows and headless runs. Without vsync, frames tear where the display allows it.
+- `engine_info.presenter` reports `d3d12-swapchain`, `d3d12-offscreen` or `software`. Stats: `render.frames`, `render.occluded`, `render.upload_bytes`, `rhi.retired_pending`.
 
 ## Design
 

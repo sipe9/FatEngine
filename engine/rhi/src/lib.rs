@@ -326,6 +326,47 @@ impl Default for InstanceDesc {
     }
 }
 
+/// Texture formats (grows with the renderer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Format {
+    /// 8-bit BGRA, values already sRGB-encoded (swapchains, the CPU canvas).
+    Bgra8Unorm,
+    Rgba8Unorm,
+}
+
+impl Format {
+    pub const fn bytes_per_pixel(self) -> u32 {
+        match self {
+            Format::Bgra8Unorm | Format::Rgba8Unorm => 4,
+        }
+    }
+}
+
+/// Where a buffer lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryKind {
+    /// GPU-local, not CPU-visible.
+    Gpu,
+    /// CPU-written, GPU-read (persistently mapped).
+    Upload,
+    /// GPU-written, CPU-read (persistently mapped; read after a fence).
+    Readback,
+}
+
+/// How a texture is being used, which decides its layout and the synchronization needed
+/// before and after (D3D12 Enhanced Barriers / Vulkan sync2). Grows with the render graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextureLayout {
+    /// Contents do not matter (first use, or being overwritten entirely).
+    Undefined,
+    /// Common / present: no GPU access in flight (swapchain images between frames).
+    Present,
+    CopySource,
+    CopyDest,
+}
+
 /// Command queue type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]

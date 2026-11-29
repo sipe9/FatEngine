@@ -1,7 +1,8 @@
 //! Small helpers: error mapping and wide strings.
 
 use fe_rhi::RhiError;
-use windows::core::{PCSTR, PCWSTR};
+use windows::Win32::Graphics::Direct3D12::ID3D12Object;
+use windows::core::{Interface, PCSTR, PCWSTR};
 
 /// Maps a failed API call to [`RhiError::Api`].
 pub(crate) fn api(call: &'static str) -> impl FnOnce(windows::core::Error) -> RhiError {
@@ -41,4 +42,14 @@ pub(crate) unsafe fn debug_name(w: PCWSTR, a: *const u8) -> String {
         }
     }
     "<unnamed>".to_owned()
+}
+
+/// Names a D3D12 object for debuggers, PIX and validation messages (ignored on failure).
+pub(crate) fn set_name<T: Interface>(object: &T, name: &str) {
+    let Ok(object) = object.cast::<ID3D12Object>() else {
+        return;
+    };
+    let name = wide(name);
+    // SAFETY: `name` is NUL-terminated and outlives the call.
+    let _ = unsafe { object.SetName(PCWSTR(name.as_ptr())) };
 }

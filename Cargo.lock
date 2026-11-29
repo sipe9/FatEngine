@@ -389,6 +389,7 @@ dependencies = [
  "fe_core",
  "fe_mcp",
  "fe_platform",
+ "fe_render",
  "fe_rhi",
  "fe_rhi_d3d12",
  "png",
@@ -438,6 +439,17 @@ dependencies = [
  "serde_json",
  "tracing",
  "windows",
+]
+
+[[package]]
+name = "fe_render"
+version = "0.1.0"
+dependencies = [
+ "fe_core",
+ "fe_platform",
+ "fe_rhi",
+ "fe_rhi_d3d12",
+ "tracing",
 ]
 
 [[package]]

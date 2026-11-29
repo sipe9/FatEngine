@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph); M2.1 done, M2.2 (swapchain) next
+**Current phase:** M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph); M2.1–M2.2 done, M2.3 (shader pipeline) next
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0 and M1 are complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
@@ -48,7 +48,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Automation & agent control (MCP) | [agent-control-mcp.md](features/agent-control-mcp.md) | M1 → M9 | ⬜ |
 | RHI | [rhi.md](features/rhi.md) | M2 | 🟨 |
 | Shader pipeline | [shader-pipeline.md](features/shader-pipeline.md) | M2 | ⬜ |
-| Renderer (render graph, GPU-driven) | [renderer.md](features/renderer.md) | M2 / M6 | ⬜ |
+| Renderer (render graph, GPU-driven) | [renderer.md](features/renderer.md) | M2 / M6 | 🟨 |
 | Ground-truth validation (reference path tracer, CPU reference, brute-force modes) | [reference-validation.md](features/reference-validation.md) | M2 (harness) · M3–M5 track (path tracers) · M6+ | ⬜ |
 | Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 | ⬜ |
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 | ⬜ |
@@ -123,7 +123,7 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 | Step | Work | Status |
 |---|---|---|
 | M2.1 | RHI device bring-up: `fe_rhi` (backend-neutral types) + `fe_rhi_d3d12`. Adapter selection (`--gpu auto\|<index>\|warp`), D-003 capability check (FL 12_2, SM 6.6, mesh shaders, DXR 1.1, 64-bit atomics, bindless tier 3, enhanced barriers), clear error + exit 5 when unmet. Debug layer / GPU-based validation / DRED, validation messages into the log, device-removed report into the crash context. Graphics/compute/copy queues + timeline fences. `fe-gpu info` + `fe doctor` GPU report; GPU in `engine_info`. Tests on WARP (CI) and the hardware adapter (local) | ✅ |
-| M2.2 | Swapchain present: flip model, frames in flight, resize, vsync / tearing, command lists, deferred destruction. Presenting moves from GDI to D3D12. Screenshots via GPU readback (MCP `screenshot` unchanged) | ⬜ |
+| M2.2 | Swapchain present: flip model, frames in flight, resize, vsync / tearing, command lists, deferred destruction. Presenting moves from GDI to D3D12. Screenshots via GPU readback (MCP `screenshot` unchanged) | ✅ |
 | M2.3 | Shader pipeline: confirm D-005 (Slang vs DXC), `fe_shader` compiler wrapper, `GpuStruct` derive + layout parity tests, DDC shader cache, cooked shader library, hot reload | ⬜ |
 | M2.4 | Resources + pipelines: GPU allocator, buffers / textures / views, bindless heaps, upload ring, graphics / compute / mesh PSOs, enhanced barriers, timestamps, PIX markers, ray query smoke test | ⬜ |
 | M2.5 | GPU 2D + text overlay: the `DrawList` rendered on the GPU (GDI presenter retired) | ⬜ |
@@ -151,6 +151,7 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M2.2 done: frames go to the screen through D3D12. `fe_rhi_d3d12` gained pooled command lists, committed buffers and textures (Enhanced Barrier layouts), texture barriers and copies, a flip-model swapchain (tearing, resize, occlusion) and deferred destruction. The new `fe_render` crate's `GpuPresenter` uploads the (still CPU-rasterized) draw list into a persistent frame texture with 2 frames in flight, copies it to the back buffer and presents. Screenshots are GPU readbacks, pixel-identical to the CPU raster in tests. Headless GPU runs present offscreen; GPU-less runs keep the software presenter. `--vsync`.
 - **2026-11-29**: M2.1 done: `fe_rhi` + `fe_rhi_d3d12`. Adapter enumeration and capability probing against D-003 (now also checks typed + heap 64-bit atomics and Enhanced Barriers: the RTX 5060 Ti qualifies, the Intel iGPU and WARP do not; WARP is allowed explicitly as the CI test device). Debug layer / GBV / DRED, validation messages logged and counted, removal reports with breadcrumbs, three queues with timeline fences. `--gpu` / `--gpu-debug`, exit 5 without a usable GPU, GPU in the crash context and `engine_info`, `fe gpu`, GPU line in `fe doctor`. CI runs on WARP. D-004 accepted (static dispatch).
   Fix found along the way (from M1.5): the MCP server rejected tokenless requests without reading their body. On Windows that can reset the connection before the 401 arrives (2 in 300 requests). The rejected body is now drained (0 in 1,000).
 - **2026-11-29**: M1 tagged (`milestone-m1`). CI now runs on milestone tags only. M2 plan added. Accepted D-024 (ground-truth validation with a reference path tracer) and added [reference-validation.md](features/reference-validation.md).
