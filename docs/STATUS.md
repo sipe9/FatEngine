@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph); M2.1–M2.6 done, M2.7 (GPU scene + culling, `Instances100k`) next
+**Current phase:** M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph); M2.1–M2.7 done, M2.8 (image compare harness) next
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0 and M1 are complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
@@ -130,7 +130,7 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 | M2.4 | Resources + pipelines: GPU allocator, buffers / textures / views, bindless heaps, upload ring, graphics / compute / mesh PSOs, enhanced barriers, timestamps, PIX markers, ray query smoke test. **Perf baseline:** `fe perf` harness (fixed camera path, results JSON with CPU frame times + per-pass GPU timestamps) and a first measurement on the reference GPU (TESTING.md → Performance gate) | ✅ |
 | M2.5 | GPU 2D + text overlay: the `DrawList` rendered on the GPU (GDI presenter retired) | ✅ |
 | M2.6 | Render graph: passes, automatic barriers, transient aliasing, culling (mock-backend proptests, then D3D12). Includes the native GPU capture manifest + MCP `gpu_capture` (D-025) | ✅ |
-| M2.7 | GPU scene + GPU culling + indirect / mesh shader draws: `Instances100k` SampleGame map, per-pass GPU timings, CPU cost flat in instance count, gated by the reproducible performance gate (TESTING.md → Performance gate; reference GPU, not hosted WARP CI) | ⬜ |
+| M2.7 | GPU scene + GPU culling + indirect / mesh shader draws: `Instances100k` SampleGame map, per-pass GPU timings, CPU cost flat in instance count, gated by the reproducible performance gate (TESTING.md → Performance gate; reference GPU, not hosted WARP CI) | ✅ |
 | M2.8 | Image compare harness (D-024 groundwork): RGBA32F readback, EXR, `fetools.golden` (FLIP + relMSE, HTML diff, thresholds), first golden tests | ⬜ |
 | M2.9 | D-018 editor UI host spike (WebView2 composition vs CEF) | ⬜ |
 
@@ -153,6 +153,28 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M2.7 done: GPU scene, GPU frustum culling and indirect draws; the performance gate passes.
+  - **Renderer:**
+    - persistent instance buffer with delta (scatter) upload;
+    - GPU frustum culling into one `ExecuteIndirect` draw per mesh, with reversed depth;
+    - built-in meshes and procedural instance fields, used by the new `Instances1k/10k/100k/1M` maps;
+    - the overlay draws over the 3D scene.
+  - **RHI:** depth buffers, indirect draws, and counter-clockwise front faces.
+  - **Engine:** the new `fe_math` crate, `PresentContext::scene`, maps' `instance_field`, `--map`, and Scene shader hot reload.
+  - **Performance gate** (RTX 5060 Ti, 1920×1080, 3 interleaved runs per map, `perf/results/20261129-1722-d7e1c05-…`): **PASS**.
+
+    | Map | CPU frame median | GPU `scene` pass | GPU `cull` pass |
+    |---|---|---|---|
+    | `Instances1k` | 0.386 ms | 0.047 ms | 0.004 ms |
+    | `Instances10k` | 0.389 ms | 0.193 ms | — |
+    | `Instances100k` | 0.403 ms (×1.044 vs 1k; limits ×1.10 and 2.0 ms) | 1.45 ms | 0.051 ms |
+    | `Instances1M` (data point, not gated) | 0.431 ms | 13.8 ms | 0.31 ms |
+
+    CPU cost stays flat up to 1,000,000 instances. The GPU cost of drawing grows with the number of visible instances and their geometry, which is expected without LODs or occlusion culling; those are later work (HZB before M6, virtual geometry M4).
+  - **Found by tests:**
+    - the D3D default front face (clockwise) drew inside faces;
+    - a stale generated HLSL header put the per-draw root constant past the 16 root dwords (the CI type check guards this);
+    - the constant-buffer layout check caught a padding field crossing a register.
 - **2026-11-29**: M2.6 done: the render graph.
   - **Compilation** (backend-neutral; unit tests plus randomized invariants on 2,000 graphs): validation, culling, exact Enhanced Barriers with UAV→UAV ordering, lifetimes, and transients aliased into memory slots per heap category.
   - **D3D12 execution:** transient heaps reused across frames, aliased placed resources with aliasing barriers, and a PIX event plus GPU timing per pass. The presenter now records `overlay` and `blit` through the graph.
