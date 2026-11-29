@@ -55,7 +55,8 @@ tracy-client-sys = { version = "0.31", default-features = false, features = ["on
 tokio-util = "0.7"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: f64 -> text -> f64 must be exact (replay checkpoints compare floats).
+serde_json = { version = "1", features = ["float_roundtrip"] }
 uuid = { version = "1", default-features = false, features = ["serde", "std"] }
 toml = "0.9"
 tracing = "0.1"

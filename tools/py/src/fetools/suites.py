@@ -255,6 +255,114 @@ def broker_suite(ctx: Context, report: Report) -> None:  # noqa: PLR0915 - linea
     )
 
 
+def replays_dir(project: Project) -> Path:
+    """Committed regression recordings of a project."""
+    return project.dir / "Tests" / "replays"
+
+
+def record_agent_session(exe: Path, cwd: Path, scratch: Path, path: Path) -> None:
+    """Records a session driven over MCP like an agent: keys, text, mouse, wheel."""
+    agent = runner.launch_agent(
+        exe,
+        [*HEADLESS, *SHOT_SIZE, "--record", str(path)],
+        cwd=cwd,
+        discovery_path=scratch / "record-agent.json",
+        log_path=scratch / "record-agent.log",
+    )
+    try:
+        client = mcpclient.connect(agent.discovery)
+        client.call_ok("sync_step_mode", {"enabled": True})
+        steps: list[tuple[str, dict[str, Any]]] = [
+            ("input_key", {"key": "W", "action": "down"}),
+            ("sync_step", {"ticks": 5}),
+            ("input_text", {"text": "hi"}),
+            ("sync_step", {"ticks": 3}),
+            ("input_key", {"key": "W", "action": "up"}),
+            ("input_mouse_move", {"x": 100, "y": 80}),
+            ("input_mouse_button", {"button": "left", "hold_frames": 2}),
+            ("sync_step", {"ticks": 10}),
+            ("input_mouse_wheel", {"delta": 2.0}),
+            ("input_key", {"key": "Space"}),
+            ("sync_step", {"ticks": 4}),
+        ]
+        for tool, args in steps:
+            client.call_ok(tool, args)
+        client.call_ok("app_quit")
+        result = agent.wait(30)
+        if result.returncode != 0 or not path.is_file():
+            raise FeError(f"recording failed (exit {result.returncode})")
+    finally:
+        agent.kill()
+
+
+def _replay_problems(
+    exe: Path, cwd: Path, recording: Path, *, expect_divergence: bool
+) -> list[str]:
+    result = runner.run_game(exe, [*HEADLESS, "--replay", str(recording)], cwd=cwd)
+    if expect_divergence:
+        return runner.failure_problems(
+            result, exit_code=runner.EXIT_REPLAY_MISMATCH, needle="diverged"
+        )
+    problems: list[str] = []
+    if result.returncode != 0 or "replay verified" not in result.output:
+        lines = [ln for ln in result.output.splitlines() if "replay" in ln][-2:]
+        problems.append(f"replay failed (exit {result.returncode}): {' | '.join(lines)}")
+    return problems
+
+
+def _tampered(recording: Path, out: Path) -> Path:
+    """A copy whose recorded typed text differs: the simulation (and checkpoints) must diverge."""
+    data = json.loads(recording.read_text(encoding="utf-8"))
+    for entry in data["inputs"]:
+        if entry["command"].get("text"):
+            entry["command"]["text"] = "xx"
+            break
+    else:
+        raise FeError("recording has no text input to tamper with")
+    out.write_text(json.dumps(data), encoding="utf-8")
+    return out
+
+
+def replay_suite(ctx: Context, report: Report, files: list[Path] | None = None) -> None:
+    """Record → replay across run modes → detect tampering; replay committed recordings."""
+    editor = cargo.build(BuildSpec(Target.EDITOR, Config.DEVELOPMENT), ctx.project, ctx.target_root)
+    staged, exe_name = package_build(ctx, Config.TEST)
+    with tempfile.TemporaryDirectory(prefix="fe-replay-") as scratch_dir:
+        scratch = Path(scratch_dir)
+        packaged = runner.isolated_copy(staged, scratch)
+        packaged_exe = packaged / exe_name
+        runs = [("editor-standalone", editor, scratch), ("packaged", packaged_exe, packaged)]
+
+        if files is None:
+            recording = scratch / "agent-session.fereplay"
+            try:
+                record_agent_session(editor, scratch, scratch, recording)
+                report.add("replay: agent session recorded over MCP", [])
+            except FeError as e:
+                report.add("replay: agent session recorded over MCP", [str(e)])
+                return
+            for mode, exe, cwd in runs:
+                report.add(
+                    f"replay: editor-standalone recording verifies in {mode}",
+                    _replay_problems(exe, cwd, recording, expect_divergence=False),
+                )
+            tampered = _tampered(recording, scratch / "tampered.fereplay")
+            report.add(
+                "replay: tampered input is detected as a divergence",
+                _replay_problems(editor, scratch, tampered, expect_divergence=True),
+            )
+            committed = sorted(replays_dir(ctx.project).glob("*.fereplay"))
+        else:
+            committed = files
+
+        for recording in committed:
+            for mode, exe, cwd in runs:
+                report.add(
+                    f"replay: {recording.name} verifies in {mode}",
+                    _replay_problems(exe, cwd, recording, expect_divergence=False),
+                )
+
+
 # Expected process exit codes per crash kind (Windows NTSTATUS for native crashes).
 CRASH_EXIT_CODES = {
     "panic": runner.EXIT_CRASH,

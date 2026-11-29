@@ -99,7 +99,15 @@
   - `input_key`, `input_text`, `input_mouse_move`, `input_mouse_button`, `input_mouse_wheel`
   - `sync_wait_frames`, `sync_step_mode`, `sync_step`, `app_quit`
 - **Tested end to end** (`fe test smoke`): editor-standalone and packaged builds are driven over HTTP by the `fetools` MCP client. The test checks input → game state → screenshot pixel → release/text → token rejection (401) → quit → discovery cleanup, plus the observe-tier restrictions.
-- **Later:** OS-level `SendInput`, recording/replay (M1.10) and UI trees.
+- **Later:** OS-level `SendInput` and UI trees.
+
+## Recording and replay (M1.10)
+- **Recording** (`--record file.fereplay`, dev and automation builds; also the broker's `fe_launch {record}`): the per-tick `InputCommand`s the simulation consumed (rule N2; only ticks where something changed), plus `Game::checkpoint()` simulation state every 30 ticks and at the end. Header fields: project, map GUID, tick rate, recorded mode and build.
+- **Replay** (`--replay file`): feeds the recorded commands instead of live input, verifies every checkpoint, and stops at the recorded end tick. On a divergence it reports the first diverging tick with expected and actual state, exit code **8**. Incompatible recordings (other project, map or tick rate) are rejected with exit code 3.
+- **Checkpoints hold simulation state only**, no run mode or presentation data. That is why a recording from editor-standalone **verifies in the packaged build**: a cross-mode determinism check, run in CI.
+- **Regression replays:** recordings in `projects/<Project>/Tests/replays/*.fereplay` are replayed in both run modes by `fe test replay` (`--file x.fereplay` replays specific files). Any agent session recorded with `fe_launch {record}` can be committed there and becomes a regression test.
+- Exact float round-trip in JSON is required (`serde_json` `float_roundtrip`). The first replay run caught a last-digit mismatch without it.
+- **Later:** screenshot checkpoints (needs deterministic rendering across GPUs and drivers; golden-image style), and recording of automation commands for richer debugging.
 
 ## Broker (M1.6): using it from Claude Code and other MCP hosts
 - **Registration:** the project-level [`.mcp.json`](../../.mcp.json) registers the `fatengine` server (`uv run --quiet --project tools/py fe mcp`). Claude Code offers it when opened in the repo and asks for approval the first time. Other hosts can run the same command.

@@ -1,0 +1,175 @@
+{
+  "format": "fe.replay",
+  "version": 1,
+  "engine": "0.1.0",
+  "project": "SampleGame",
+  "map_name": "Maps/Boot",
+  "map_guid": "d6eaf7e1-21bb-4cc1-b6b4-7c95d4fb8be5",
+  "tick_rate_hz": 60,
+  "recorded_mode": "editor-standalone",
+  "recorded_build": "config=development features=editor,dev_tools,automation",
+  "end_tick": 27,
+  "inputs": [
+    {
+      "tick": 5,
+      "command": {
+        "keys_held": [
+          "W"
+        ],
+        "keys_pressed": [
+          "W"
+        ],
+        "keys_released": [],
+        "buttons_held": [],
+        "buttons_pressed": [],
+        "buttons_released": [],
+        "text": "",
+        "cursor": null,
+        "mouse_delta": [
+          0,
+          0
+        ],
+        "wheel": 0.0
+      }
+    },
+    {
+      "tick": 10,
+      "command": {
+        "keys_held": [
+          "W"
+        ],
+        "keys_pressed": [],
+        "keys_released": [],
+        "buttons_held": [],
+        "buttons_pressed": [],
+        "buttons_released": [],
+        "text": "hi",
+        "cursor": null,
+        "mouse_delta": [
+          0,
+          0
+        ],
+        "wheel": 0.0
+      }
+    },
+    {
+      "tick": 13,
+      "command": {
+        "keys_held": [],
+        "keys_pressed": [],
+        "keys_released": [
+          "W"
+        ],
+        "buttons_held": [
+          "Left"
+        ],
+        "buttons_pressed": [
+          "Left"
+        ],
+        "buttons_released": [],
+        "text": "",
+        "cursor": [
+          100,
+          80
+        ],
+        "mouse_delta": [
+          0,
+          0
+        ],
+        "wheel": 0.0
+      }
+    },
+    {
+      "tick": 15,
+      "command": {
+        "keys_held": [],
+        "keys_pressed": [],
+        "keys_released": [],
+        "buttons_held": [],
+        "buttons_pressed": [],
+        "buttons_released": [
+          "Left"
+        ],
+        "text": "",
+        "cursor": [
+          100,
+          80
+        ],
+        "mouse_delta": [
+          0,
+          0
+        ],
+        "wheel": 0.0
+      }
+    },
+    {
+      "tick": 23,
+      "command": {
+        "keys_held": [
+          "Space"
+        ],
+        "keys_pressed": [
+          "Space"
+        ],
+        "keys_released": [],
+        "buttons_held": [],
+        "buttons_pressed": [],
+        "buttons_released": [],
+        "text": "",
+        "cursor": [
+          100,
+          80
+        ],
+        "mouse_delta": [
+          0,
+          0
+        ],
+        "wheel": 2.0
+      }
+    },
+    {
+      "tick": 24,
+      "command": {
+        "keys_held": [],
+        "keys_pressed": [],
+        "keys_released": [
+          "Space"
+        ],
+        "buttons_held": [],
+        "buttons_pressed": [],
+        "buttons_released": [],
+        "text": "",
+        "cursor": [
+          100,
+          80
+        ],
+        "mouse_delta": [
+          0,
+          0
+        ],
+        "wheel": 0.0
+      }
+    }
+  ],
+  "checkpoints": [
+    {
+      "tick": 27,
+      "state": {
+        "buttons_held": 0,
+        "buttons_pressed": 1,
+        "cursor": [
+          100,
+          80
+        ],
+        "keys_held": [],
+        "keys_pressed": 2,
+        "last_key": "Space",
+        "quit": false,
+        "sim_time": 0.44999999999999996,
+        "text": "hi",
+        "ticks": 27,
+        "wheel": 2.0
+      }
+    }
+  ]
+}

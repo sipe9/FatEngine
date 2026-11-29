@@ -22,6 +22,7 @@ mod config;
 mod content;
 mod data;
 mod input;
+pub mod replay;
 mod run_mode;
 
 use std::fmt;
@@ -64,6 +65,8 @@ pub mod exit_code {
     pub const PLATFORM: u8 = 6;
     /// A panic escaped the run; a crash report was written.
     pub const CRASH: u8 = 7;
+    /// A replay diverged from its recording (or ended at a different tick).
+    pub const REPLAY_MISMATCH: u8 = 8;
 }
 
 /// Most ticks run back to back in one frame before the loop gives up catching up (a long stall
@@ -165,6 +168,13 @@ pub trait Game {
         None
     }
 
+    /// **Simulation** state for replay verification (`--record` / `--replay`). Include only
+    /// what the simulation produces from its inputs; never run mode, timing or presentation
+    /// data, so recordings verify across run modes and machines. `None` disables checks.
+    fn checkpoint(&self) -> Option<serde_json::Value> {
+        None
+    }
+
     /// Called once after the last tick.
     fn shutdown(&mut self) {}
 }
@@ -180,6 +190,8 @@ pub enum QuitReason {
     Game,
     /// An agent or test asked to quit (automation builds).
     Automation,
+    /// A `--replay` recording reached its end (or diverged).
+    ReplayEnd,
 }
 
 impl QuitReason {
@@ -189,6 +201,7 @@ impl QuitReason {
             QuitReason::CloseRequested => "close-requested",
             QuitReason::Game => "game",
             QuitReason::Automation => "automation",
+            QuitReason::ReplayEnd => "replay-end",
         }
     }
 }
@@ -208,6 +221,11 @@ pub enum RunError {
     Config(ConfigError),
     Platform(PlatformError),
     Environment(String),
+    /// A replay could not be used, or diverged from its recording.
+    Replay {
+        message: String,
+        diverged: bool,
+    },
 }
 
 impl RunError {
@@ -218,6 +236,10 @@ impl RunError {
             RunError::Config(_) => exit_code::CONFIG,
             RunError::Platform(_) => exit_code::PLATFORM,
             RunError::Environment(_) => exit_code::ENVIRONMENT,
+            RunError::Replay { diverged: true, .. } => exit_code::REPLAY_MISMATCH,
+            RunError::Replay {
+                diverged: false, ..
+            } => exit_code::DATA,
         }
     }
 }
@@ -230,6 +252,7 @@ impl fmt::Display for RunError {
             RunError::Config(e) => write!(f, "{e}"),
             RunError::Platform(e) => write!(f, "{e}"),
             RunError::Environment(e) => write!(f, "environment error: {e}"),
+            RunError::Replay { message, .. } => write!(f, "{message}"),
         }
     }
 }
@@ -264,11 +287,21 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
             return ExitCode::from(exit_code::USAGE);
         }
     }
-    if args.crash_test.is_some() && !(BUILD.dev_tools || BUILD.automation) {
-        eprintln!(
-            "{}: --crash-test requires a dev or automation build",
-            project.name
-        );
+    for (requested, flag) in [
+        (args.crash_test.is_some(), "--crash-test"),
+        (args.record.is_some(), "--record"),
+        (args.replay.is_some(), "--replay"),
+    ] {
+        if requested && !(BUILD.dev_tools || BUILD.automation) {
+            eprintln!(
+                "{}: {flag} requires a dev or automation build",
+                project.name
+            );
+            return ExitCode::from(exit_code::USAGE);
+        }
+    }
+    if args.record.is_some() && args.replay.is_some() {
+        eprintln!("{}: --record and --replay cannot be combined", project.name);
         return ExitCode::from(exit_code::USAGE);
     }
 
@@ -425,6 +458,73 @@ impl Hooks {
         if let Some(hub) = &mut self.automation {
             hub.on_tick(_tick.0);
         }
+    }
+}
+
+/// Recording or replay of the current run.
+#[derive(Debug, Default)]
+struct ReplaySession {
+    recorder: Option<replay::Recorder>,
+    replayer: Option<replay::Replayer>,
+}
+
+impl ReplaySession {
+    fn from_args(args: &LaunchArgs, info: &RunInfo<'_>) -> Result<ReplaySession, RunError> {
+        let session_info = replay::SessionInfo {
+            project: info.project.name.to_owned(),
+            map_name: info.map_name.to_owned(),
+            map_guid: info.map.guid.to_string(),
+            tick_rate_hz: info.step.rate_hz(),
+            mode: info.mode.as_str().to_owned(),
+            build: BUILD.to_string(),
+        };
+        let mut session = ReplaySession::default();
+        if let Some(path) = &args.record {
+            tracing::info!(path = %path.display(), "recording session");
+            session.recorder = Some(replay::Recorder::new(path.clone(), session_info));
+        } else if let Some(path) = &args.replay {
+            let unusable = |message| RunError::Replay {
+                message,
+                diverged: false,
+            };
+            let recording = replay::Replay::load(path).map_err(unusable)?;
+            recording
+                .check_compatible(&session_info)
+                .map_err(unusable)?;
+            tracing::info!(
+                path = %path.display(),
+                ticks = recording.end_tick,
+                checkpoints = recording.checkpoints.len(),
+                recorded_mode = %recording.recorded_mode,
+                "replaying session"
+            );
+            session.replayer = Some(replay::Replayer::new(recording));
+        }
+        Ok(session)
+    }
+
+    /// Writes the recording, or returns the replay verdict.
+    fn finish(self, ticks: u64, final_state: Option<serde_json::Value>) -> Result<(), RunError> {
+        if let Some(recorder) = self.recorder {
+            let path = recorder
+                .finish(ticks, final_state)
+                .map_err(RunError::Environment)?;
+            tracing::info!(path = %path.display(), ticks, "session recorded");
+            return Ok(());
+        }
+        if let Some(mut replayer) = self.replayer {
+            replayer.verify(ticks, || final_state);
+            match replayer.result(ticks) {
+                Ok(verified) => tracing::info!(checkpoints = verified, ticks, "replay verified"),
+                Err(message) => {
+                    return Err(RunError::Replay {
+                        message,
+                        diverged: true,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -639,8 +739,19 @@ pub fn run_in_mode<G: Game>(
         map: &map,
         step,
     };
-    let summary = main_loop(&mut game, surface.as_mut(), queue, args, &info, &mut hooks);
+    let mut session = ReplaySession::from_args(args, &info)?;
+    let summary = main_loop(
+        &mut game,
+        surface.as_mut(),
+        queue,
+        args,
+        &info,
+        &mut hooks,
+        &mut session,
+    );
+    let replay_result = session.finish(summary.ticks, G::checkpoint(&game));
     game.shutdown();
+    replay_result?;
     if let Some(path) = &args.screenshot_on_exit {
         save_screenshot(surface.as_mut(), path)?;
     }
@@ -694,6 +805,7 @@ fn main_loop<G: Game>(
     args: &LaunchArgs,
     info: &RunInfo<'_>,
     hooks: &mut Hooks,
+    session: &mut ReplaySession,
 ) -> RunSummary {
     let step = info.step;
     let paced_by_default = !args.headless || hooks.automation_active();
@@ -761,7 +873,14 @@ fn main_loop<G: Game>(
             if args.frames.is_some_and(|limit| tick.0 >= limit) {
                 return finish(tick, QuitReason::Frames);
             }
-            let command = input.take_tick();
+            let live = input.take_tick();
+            let command = match &mut session.replayer {
+                Some(replayer) => replayer.command_for(tick.0), // live input is ignored
+                None => live,
+            };
+            if let Some(recorder) = &mut session.recorder {
+                recorder.record_input(tick.0, &command);
+            }
             {
                 fe_core::profile_scope!("simulate");
                 G::simulate(
@@ -778,6 +897,15 @@ fn main_loop<G: Game>(
             ran += 1;
             next_tick_at += tick_duration;
             hooks.on_tick(tick);
+            if let Some(recorder) = &mut session.recorder {
+                recorder.after_tick(tick.0, || G::checkpoint(game));
+            }
+            if let Some(replayer) = &mut session.replayer {
+                replayer.verify(tick.0, || G::checkpoint(game));
+                if replayer.has_divergence() || tick.0 >= replayer.end_tick() {
+                    return finish(tick, QuitReason::ReplayEnd);
+                }
+            }
             if G::wants_quit(game) {
                 return finish(tick, QuitReason::Game);
             }

@@ -120,6 +120,11 @@ BROKER_TOOLS: list[types.Tool] = [
                 "width": {"type": "integer", "default": 1280},
                 "height": {"type": "integer", "default": 720},
                 "tier": {"type": "string", "enum": ["observe", "interact"], "default": "interact"},
+                "record": {
+                    "type": "string",
+                    "description": "Record the session to this .fereplay path (replay with "
+                    "`fe test replay --file`).",
+                },
             }
         ),
     ),
@@ -338,6 +343,8 @@ class Broker:
             str(args.get("height", 720)),
         ]
         game_args += ["--agent-tier", str(args.get("tier", "interact"))]
+        if args.get("record"):
+            game_args += ["--record", str(Path(str(args["record"])).resolve())]
         if args.get("headless", False):
             game_args.append("--headless")
         else:

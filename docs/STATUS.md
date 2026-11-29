@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M1, Foundation (M1.1–M1.9 done; next is M1.10, session recording and replay)
+**Current phase:** M1, Foundation (M1.1–M1.10 done; next is M1.11, GameInput gamepads, the last M1 step)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0 is complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
@@ -110,7 +110,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | M1.7 | Job system (`fe_core::jobs`): work stealing, priorities, helping waits with bounded nesting, scoped jobs, `parallel_for(_mut)`, `JobGraph`, panic propagation; cooker moved onto it | ✅ |
 | M1.8 | Tracy profiling (`profile_scope!`, zero cost when off; localhost, on-demand, Tracy 0.15) + always-on stats counters/gauges + frame timing; `engine_stats` MCP tool; `--profiling` builds | ✅ |
 | M1.9 | Crash handler + minidumps: native exceptions incl. stack overflow (writer thread + `MiniDumpWriteDump`), escaped panics; `crash.json` with context + recent log; all builds; `--crash-test` smoke tests in both run modes | ✅ |
-| M1.10 | Session recording / replay (`.fereplay`) | ⬜ |
+| M1.10 | Session recording / replay (`.fereplay`): per-tick input commands + simulation checkpoints; divergence → exit 8; cross-mode verification; committed regression replays; `fe test replay`; broker `record` option | ✅ |
 | M1.11 | GameInput gamepads | ⬜ |
 
 ## Top risks
@@ -132,6 +132,15 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M1.10. Session recording and replay:
+  - `--record` / `--replay` `.fereplay` files: per-tick `InputCommand`s plus `Game::checkpoint()` state.
+  - On divergence: first diverging tick with both states, exit code 8.
+  - A session recorded over MCP in editor-standalone verifies in the packaged build (cross-mode determinism), and tampering is detected.
+  - Committed regression replay: `SampleGame/Tests/replays/boot_input.fereplay`.
+  - `fe test replay [--file]`; the broker's `fe_launch` gets a `record` option.
+  - The replay check found a non-exact JSON float round-trip, fixed with `serde_json` `float_roundtrip`.
+
+  `fe ci`: 50/50.
 - **2026-11-29**: M1.9. Crash reporting in `fe_platform::crash`, installed in every build:
   - Native exceptions, including stack overflow: a vectored handler beats Rust's uncatchable abort, and a writer thread runs `MiniDumpWriteDump` with the faulting context. No Windows Error Reporting dialog.
   - Escaped panics become a report and exit code 7.

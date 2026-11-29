@@ -19,6 +19,7 @@ EXIT_DATA = 3
 EXIT_CONFIG = 4
 EXIT_PLATFORM = 6
 EXIT_CRASH = 7  # a panic escaped the run; a crash report was written
+EXIT_REPLAY_MISMATCH = 8
 
 
 @dataclass(frozen=True)

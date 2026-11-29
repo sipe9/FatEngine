@@ -26,6 +26,10 @@ Options:
   --agent-port <PORT>   Agent server port (default 0 = any free port).
   --agent-file <PATH>   Discovery file path (default: <temp>/FatEngine/agents/<project>-<pid>.json).
   --agent-tier <TIER>   observe or interact (default interact).
+  --record <FILE>       Record the session (per-tick input + state checkpoints) to a
+                        .fereplay file (dev/automation builds only).
+  --replay <FILE>       Replay a .fereplay recording instead of live input and verify its
+                        checkpoints; exit code 8 on divergence (dev/automation builds only).
   --crash-dir <DIR>     Crash report directory (default: %LOCALAPPDATA%/FatEngine/<project>/Crashes).
   --crash-test <KIND>   Crash on purpose after the first frame: panic, access-violation or
                         stack-overflow (dev/automation builds only; tests the crash handler).
@@ -51,6 +55,8 @@ pub struct LaunchArgs {
     pub agent_tier: String,
     pub crash_dir: Option<PathBuf>,
     pub crash_test: Option<CrashTest>,
+    pub record: Option<PathBuf>,
+    pub replay: Option<PathBuf>,
     pub help: bool,
 }
 
@@ -71,6 +77,8 @@ impl Default for LaunchArgs {
             agent_tier: "interact".to_owned(),
             crash_dir: None,
             crash_test: None,
+            record: None,
+            replay: None,
             help: false,
         }
     }
@@ -149,6 +157,8 @@ where
             }
             "--agent-file" => parsed.agent_file = Some(PathBuf::from(value_for("--agent-file")?)),
             "--agent-tier" => parsed.agent_tier = value_for("--agent-tier")?,
+            "--record" => parsed.record = Some(PathBuf::from(value_for("--record")?)),
+            "--replay" => parsed.replay = Some(PathBuf::from(value_for("--replay")?)),
             "--crash-dir" => parsed.crash_dir = Some(PathBuf::from(value_for("--crash-dir")?)),
             "--crash-test" => {
                 let value = value_for("--crash-test")?;

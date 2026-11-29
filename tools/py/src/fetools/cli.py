@@ -64,9 +64,15 @@ def build_parser() -> argparse.ArgumentParser:
         "suite",
         nargs="?",
         default="all",
-        choices=["unit", "firewall", "cook", "smoke", "broker", "all"],
+        choices=["unit", "firewall", "cook", "smoke", "broker", "replay", "all"],
     )
     test.add_argument("--mode", default="all", choices=[m.value for m in suites.Mode])
+    test.add_argument(
+        "--file",
+        action="append",
+        type=Path,
+        help="replay suite: replay these .fereplay files (default: record + committed replays)",
+    )
     _add_project(test)
 
     lint_p = sub.add_parser(
@@ -105,6 +111,9 @@ def _test(root: Path, args: argparse.Namespace, report: Report) -> None:
         suites.smoke(ctx, report, suites.Mode(args.mode))
     if suite in ("broker", "all"):
         suites.broker_suite(ctx, report)
+    if suite in ("replay", "all"):
+        files: list[Path] | None = getattr(args, "file", None)
+        suites.replay_suite(ctx, report, [f.resolve() for f in files] if files else None)
 
 
 def dispatch(args: argparse.Namespace) -> int:

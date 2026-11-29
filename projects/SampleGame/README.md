@@ -23,7 +23,8 @@ projects/SampleGame/
 ├─ Content/              # intermediate assets: text in Git, *.bulk in LFS
 │  └─ Maps/
 ├─ Tests/                # project automation scripts (Python MCP clients, run by `fe test`)
-│  ├─ replays/           # recorded agent/test sessions (*.fereplay) kept as regression tests
+│  ├─ replays/           # recorded sessions (*.fereplay), replayed in every run mode by
+│  │                     # `fe test replay` (boot_input.fereplay: keys, text, mouse, wheel)
 │  ├─ boot.py
 │  └─ maps/              # per-map camera paths + golden/perf test definitions
 └─ (generated, ignored) Cooked/  Saved/  ../../Staged/Win64-<config>/SampleGame/
