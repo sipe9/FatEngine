@@ -16,3 +16,5 @@
 Design rules: plain report layout, theme colors with high contrast, one spacing scale, no gradients,
 glass, motion, badges or emoji; status as words with a small dot. Type is Atkinson Hyperlegible
 Next and Mono (distinct 0/O and 1/l/I for a page of numbers).
+
+Opening `page.html` directly shows only its static text and a note: it has no data or runtime. Run `fe dashboard` and open `test-results/dashboard/index.html`.

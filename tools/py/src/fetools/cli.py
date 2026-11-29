@@ -206,6 +206,7 @@ def _dashboard(root: Path, args: argparse.Namespace) -> int:
     print(f"fe dashboard: {len(files)} files in {out}")
     for name in files:
         print(f"  {name}")
+    print(f"fe dashboard: open {out / 'index.html'} in a browser")
     return 0
 
 

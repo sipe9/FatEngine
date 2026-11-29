@@ -56,9 +56,11 @@
 .fe td { padding: 8px 10px; border-bottom: 1px solid var(--color-border-line); vertical-align: top; }
 .fe th.n, .fe td.n { text-align: right; }
 .fe .status { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
+.fe .fe-template-note { padding: 12px 16px; border: 2px solid currentColor; border-radius: 6px; margin-bottom: 24px; font-weight: 700; }
 </style>
 
 <div class="fe">
+  <p class="fe-template-note" hidden>This file is the dashboard's source, without its data or runtime. Run <code>fe dashboard</code> and open <code>test-results/dashboard/index.html</code> to see it locally.</p>
   <header class="head" id="top">
     <h1>FatEngine status</h1>
     <p class="lead"><span data-draw="lead" class="dash-skeleton"></span></p>
@@ -161,7 +163,15 @@
 </div>
 
 <script>
+// Opened directly from the repository (no dashboard runtime): show how to get the real page.
+if (typeof window.dash === "undefined") {
+  document.querySelectorAll(".fe-template-note").forEach(function (el) { el.hidden = false; });
+}
+</script>
+
+<script>
 (function () {
+  if (typeof window.dash === "undefined") return;
   var fmt3 = d3.format(".3f");
   var fmtInt = d3.format(",");
   var STATUS = { done: "Done", "in progress": "In progress", planned: "Planned", deferred: "Deferred" };
@@ -267,6 +277,7 @@
 
 <script>
 (function () {
+  if (typeof window.dash === "undefined") return;
   var F = window.FE;
 
   dash.draw("lead", function (node) {
