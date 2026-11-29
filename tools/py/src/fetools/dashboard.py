@@ -8,8 +8,9 @@ Sources (one place each, nothing typed twice):
   golden references (WARP) from `<project>/Tests/golden/`.
 
 Output: `test-results/dashboard/` with `milestones.json`, `steps.json`, `features.json`,
-`perf_runs.json`, `perf_passes.json`, `checks.json`, `renders.json` and the render PNGs. Each JSON
-file is `{"rows": [...], "meta": [...]}`.
+`perf_runs.json`, `perf_passes.json`, `checks.json`, `renders.json` and the render PNGs (each JSON
+file is `{"rows": [...], "meta": [...]}`), plus `index.html`: an offline copy of the dashboard
+built from `tools/dashboard/page.html`, the source of the published page.
 """
 
 from __future__ import annotations
@@ -282,6 +283,61 @@ def _write(out: Path, name: str, rows: list[dict[str, Any]], meta: list[dict[str
     (out / name).write_text(text + "\n", encoding="utf-8", newline="\n")
 
 
+DATASETS = ("milestones", "steps", "features", "perf_runs", "perf_passes", "checks", "renders")
+
+
+def page_source(root: Path, font_next: str, font_mono: str) -> str:
+    """tools/dashboard/page.html (the published page's source) with its font URLs filled in."""
+    page = (root / "tools" / "dashboard" / "page.html").read_text(encoding="utf-8")
+    return page.replace("{{FONT_NEXT}}", font_next).replace("{{FONT_MONO}}", font_mono)
+
+
+def build_local(root: Path, out: Path) -> Path:
+    """An offline copy of the dashboard in `out/index.html`: the page with a local stand-in for
+    the dashboard runtime, the exported data embedded, d3 and the fonts next to it."""
+    src = root / "tools" / "dashboard"
+    fonts = out / "fonts"
+    fonts.mkdir(exist_ok=True)
+    for font in ("AtkinsonHyperlegibleNext.ttf", "AtkinsonHyperlegibleMono.ttf", "OFL.txt"):
+        shutil.copyfile(src / "fonts" / font, fonts / font)
+    data: dict[str, Any] = {}
+    for name in DATASETS:
+        path = out / f"{name}.json"
+        if path.is_file():
+            data[name] = json.loads(path.read_text(encoding="utf-8"))
+    for row in data.get("renders", {}).get("rows", []):
+        row["url"] = row["file"]  # images sit next to index.html
+    embedded = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    page = page_source(
+        root, "fonts/AtkinsonHyperlegibleNext.ttf", "fonts/AtkinsonHyperlegibleMono.ttf"
+    )
+    css = (src / "local.css").read_text(encoding="utf-8")
+    d3 = (src / "vendor" / "d3.v7.min.js").read_text(encoding="utf-8")
+    runtime = (src / "local.js").read_text(encoding="utf-8")
+    parts = [
+        "<!DOCTYPE html>",
+        '<html lang="en">',
+        "<head>",
+        '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        "<title>FatEngine status</title>",
+        f"<style>\n{css}</style>",
+        f"<script>\n{d3}\n</script>",
+        f"<script>\nwindow.FE_LOCAL_DATA = {embedded};\n</script>",
+        f"<script>\n{runtime}</script>",
+        "</head>",
+        "<body>",
+        '<div id="dash-root">',
+        page.rstrip("\n"),
+        "</div>",
+        "</body>",
+        "</html>",
+    ]
+    index = out / "index.html"
+    index.write_text("\n".join(parts) + "\n", encoding="utf-8", newline="\n")
+    return index
+
+
 def commit_of(root: Path) -> str:
     return proc.capture(["git", "rev-parse", "--short", "HEAD"], cwd=root).stdout.strip()
 
@@ -314,4 +370,5 @@ def export(
         renders = [r for r in previous["rows"] if r.get("kind") == "showcase"] + renders
     rm = [*source, {"label": "Source", "value": "fe dashboard --render; Tests/golden"}]
     _write(out, "renders.json", renders, rm)
+    build_local(root, out)
     return out, sorted(p.name for p in out.iterdir())

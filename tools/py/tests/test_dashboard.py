@@ -68,3 +68,20 @@ def test_perf_results_flatten_per_map_and_pass(tmp_path: Path) -> None:
         ("Boot", "overlay", 0.04),
         ("Instances100k", "scene", 1.4),
     }
+
+
+def test_offline_copy_embeds_the_data_and_fills_every_placeholder(tmp_path: Path) -> None:
+    (tmp_path / "milestones.json").write_text(
+        json.dumps({"rows": [{"id": "M0", "status": "done"}], "meta": []}), encoding="utf-8"
+    )
+    (tmp_path / "renders.json").write_text(
+        json.dumps({"rows": [{"id": "x", "file": "render-x.png", "url": "/_blob/abc"}]}),
+        encoding="utf-8",
+    )
+    index = dashboard.build_local(ROOT, tmp_path)
+    html = index.read_text(encoding="utf-8")
+    assert "{{" not in html, "font placeholders are filled"
+    assert "window.FE_LOCAL_DATA" in html and '"M0"' in html
+    assert '"url": "render-x.png"' in html, "images point at files next to index.html"
+    assert (tmp_path / "fonts" / "AtkinsonHyperlegibleNext.ttf").is_file()
+    assert html.count("<script>") >= 3

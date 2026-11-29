@@ -1,0 +1,514 @@
+<meta name="dash-one-writer">
+<meta name="dash-form" content="dashboard">
+<style>
+@font-face { font-family: "FE Atkinson"; src: url({{FONT_NEXT}}) format("truetype"); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: "FE Atkinson Mono"; src: url({{FONT_MONO}}) format("truetype"); font-weight: 200 800; font-display: swap; }
+.fe { font-family: "FE Atkinson", Verdana, sans-serif; color: var(--color-fg); font-size: 15px; line-height: 1.5; max-width: 1180px; }
+.fe .num, .fe table td.n, .fe .mono { font-family: "FE Atkinson Mono", Consolas, monospace; font-variant-numeric: tabular-nums; }
+.fe h1 { font-size: 30px; font-weight: 700; margin: 0 0 8px; letter-spacing: 0; }
+.fe h2 { font-size: 19px; font-weight: 700; margin: 0 0 4px; }
+.fe h3 { font-size: 15px; font-weight: 700; margin: 0 0 8px; }
+.fe p { margin: 0; }
+.fe .lead { font-size: 17px; max-width: 70ch; }
+.fe .muted { color: var(--color-fg-muted); }
+.fe .small { font-size: 13px; }
+.fe section { margin-top: 40px; }
+.fe .head { margin-bottom: 16px; }
+.fe .panel { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: 6px; padding: 16px; }
+.fe .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+
+.fe .strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.fe .ms { border: 1px solid var(--color-border-line); border-radius: 6px; padding: 8px 10px; background: var(--color-panel); }
+.fe .ms .id { font-family: "FE Atkinson Mono", Consolas, monospace; font-size: 13px; color: var(--color-fg-muted); }
+.fe .ms .name { font-weight: 700; font-size: 14px; line-height: 1.3; margin-top: 2px; }
+.fe .ms .state { font-size: 13px; margin-top: 6px; display: flex; align-items: center; gap: 6px; }
+.fe .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; border: 2px solid var(--color-fg-muted); box-sizing: border-box; }
+.fe .dot.done { background: var(--color-ok); border-color: var(--color-ok); }
+.fe .dot.progress { background: var(--color-warn); border-color: var(--color-warn); }
+.fe .ms.current { border-color: var(--color-fg); border-width: 2px; padding: 7px 9px; }
+
+.fe .steps { list-style: none; padding: 0; margin: 0; }
+.fe .steps li { display: grid; grid-template-columns: 56px 1fr auto; gap: 12px; padding: 8px 0; border-top: 1px solid var(--color-border-line); align-items: baseline; }
+.fe .steps li:first-child { border-top: 0; }
+.fe .steps .sid { font-family: "FE Atkinson Mono", Consolas, monospace; color: var(--color-fg-muted); font-size: 13px; }
+.fe .steps .st { font-size: 13px; display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+
+.fe .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+.fe .shot { margin: 0; }
+.fe .shot.wide { grid-column: 1 / -1; }
+.fe .shot img { width: 100%; height: auto; display: block; border-radius: 6px; border: 1px solid var(--color-border-line); background: var(--color-panel); aspect-ratio: 16 / 9; object-fit: cover; }
+.fe .shot figcaption { margin-top: 8px; }
+.fe .shot .t { font-weight: 700; }
+
+.fe .figure { font-size: 34px; font-weight: 700; line-height: 1.1; }
+.fe .verdict { font-weight: 700; }
+.fe .verdict.ok { color: var(--color-ok); }
+.fe .verdict.bad { color: var(--color-bad); }
+.fe .chart { position: relative; min-height: 260px; }
+.fe .chart svg { display: block; width: 100%; overflow: visible; }
+.fe .chart text { fill: var(--cds-text-secondary); font-family: "FE Atkinson Mono", Consolas, monospace; font-size: 12px; }
+.fe .chart .label { fill: var(--color-fg); }
+.fe .tip { position: absolute; pointer-events: none; background: var(--cds-surface-popover); border: 1px solid var(--cds-border); box-shadow: var(--cds-shadow-popover); border-radius: 6px; padding: 6px 8px; font-size: 13px; white-space: nowrap; color: var(--color-fg); }
+
+.fe .tablewrap { overflow-x: auto; }
+.fe table { border-collapse: collapse; width: 100%; font-size: 14px; }
+.fe th { text-align: left; font-weight: 700; padding: 8px 10px; border-bottom: 2px solid var(--color-border-line); white-space: nowrap; }
+.fe td { padding: 8px 10px; border-bottom: 1px solid var(--color-border-line); vertical-align: top; }
+.fe th.n, .fe td.n { text-align: right; }
+.fe .status { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
+</style>
+
+<div class="fe">
+  <header class="head" id="top">
+    <h1>FatEngine status</h1>
+    <p class="lead"><span data-draw="lead" class="dash-skeleton"></span></p>
+    <p class="muted small" style="margin-top: 8px">Exported from the repository by <span class="mono">fe dashboard</span>: milestones and features from docs/STATUS.md, timings from perf/results, checks from the last <span class="mono">fe ci</span> run, frames rendered by the packaged game.</p>
+  </header>
+
+  <section id="milestones">
+    <h2>Milestones</h2>
+    <p class="muted head">Each milestone ends with a SampleGame demo map and a green CI gate.</p>
+    <div class="strip" data-draw="strip" data-source="milestones"></div>
+  </section>
+
+  <section id="current">
+    <h2>Current milestone: <span data-draw="current-name">—</span></h2>
+    <p class="muted head"><span data-draw="current-count">—</span> steps done.</p>
+    <div class="panel">
+      <ul class="steps" data-draw="steps" data-source="steps"></ul>
+    </div>
+  </section>
+
+  <section id="frames">
+    <h2>Rendered frames</h2>
+    <p class="muted head">Showcase frames come from the packaged development build on the local GPU at 1920x1080. Golden references are what CI compares every change against, rendered on WARP at 640x360.</p>
+    <div class="shots" data-draw="shots" data-source="renders"></div>
+  </section>
+
+  <section id="performance">
+    <h2>Performance</h2>
+    <p class="muted head">Reference workstation, windowed 1920x1080, vsync off, medians of three interleaved runs.</p>
+    <div class="grid2">
+      <div class="panel" id="gate">
+        <h3>CPU frame time against instance count</h3>
+        <p class="figure num"><span data-draw="gate-ms" data-source="gate" data-field="cpu_100k" data-row="0">—</span><span class="small muted"> ms at 100k instances</span></p>
+        <p style="margin-top: 4px"><span class="num" data-draw="gate-ratio" data-source="gate" data-field="ratio" data-row="0">—</span> times the 1k cost, limit 1.10 and 2.0 ms: <span data-draw="gate-verdict" class="verdict">—</span></p>
+        <p class="muted small" style="margin-top: 4px">The flat-CPU gate of M2.7. Commit <span class="mono" data-draw="gate-commit" data-source="gate" data-field="commit" data-row="0">—</span>.</p>
+        <div class="chart" data-draw="gate-chart" data-source="perf_runs gate" style="margin-top: 12px"></div>
+      </div>
+      <div class="panel" id="history">
+        <h3>Boot map CPU frame time per result</h3>
+        <p class="muted small">CPU times on this workstation drift between sessions: an A/B rerun of the M2.5 build later in the same day measured four times slower than its first result. Compare results from one session, or the GPU times below.</p>
+        <div class="chart" data-draw="history-chart" data-source="perf_runs" style="margin-top: 12px"></div>
+      </div>
+    </div>
+    <div class="panel" id="gpu" style="margin-top: 16px">
+      <h3>GPU time per pass, latest result</h3>
+      <p class="muted small head">Median milliseconds from timestamp queries. Drawing cost grows with visible instances and their triangles: there are no LODs or occlusion culling yet.</p>
+      <div class="tablewrap">
+        <table data-source="gpu_table" data-row-key="map">
+          <thead>
+            <tr>
+              <th data-field="map">Scene</th>
+              <th class="n" data-field="instances">Instances</th>
+              <th class="n" data-field="cull">Cull</th>
+              <th class="n" data-field="scene">Draw</th>
+              <th class="n" data-field="overlay">Overlay</th>
+              <th class="n" data-field="blit">Blit</th>
+              <th class="n" data-field="other">Other</th>
+              <th class="n" data-field="total">Total</th>
+            </tr>
+          </thead>
+          <tbody data-draw="gpu-rows"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="checks">
+    <h2>Checks</h2>
+    <p class="head"><span data-draw="checks-lead">—</span></p>
+    <div class="tablewrap">
+      <table data-source="check_groups" data-row-key="group">
+        <thead>
+          <tr>
+            <th data-field="group">Suite</th>
+            <th class="n" data-field="passed">Passed</th>
+            <th class="n" data-field="total">Checks</th>
+          </tr>
+        </thead>
+        <tbody data-draw="check-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="features">
+    <h2>Features</h2>
+    <p class="muted head">Feature areas from docs/STATUS.md and the milestones that deliver them.</p>
+    <div class="tablewrap">
+      <table data-source="features" data-row-key="feature">
+        <thead>
+          <tr>
+            <th data-field="feature">Feature</th>
+            <th data-field="milestone">Milestones</th>
+            <th data-field="status">Status</th>
+          </tr>
+        </thead>
+        <tbody data-draw="feature-rows"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<script>
+(function () {
+  var fmt3 = d3.format(".3f");
+  var fmtInt = d3.format(",");
+  var STATUS = { done: "Done", "in progress": "In progress", planned: "Planned", deferred: "Deferred" };
+  var GATE_RATIO = 1.10;
+  var GATE_MS = 2.0;
+
+  function rows(id) { var d = dash.data(id); return d.status === "ok" && Array.isArray(d.data) ? d.data : null; }
+  function dotClass(status) { return status === "done" ? "dot done" : status === "in progress" ? "dot progress" : "dot"; }
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function statusCell(status) {
+    var s = el("span", "status");
+    s.appendChild(el("span", dotClass(status)));
+    s.appendChild(el("span", null, STATUS[status] || status));
+    return s;
+  }
+  function ready(node, ok) { if (ok) node.classList.remove("dash-skeleton"); }
+  window.FE = { rows: rows, el: el, statusCell: statusCell, dotClass: dotClass, fmt3: fmt3, fmtInt: fmtInt, STATUS: STATUS, GATE_RATIO: GATE_RATIO, GATE_MS: GATE_MS, ready: ready };
+
+  // The milestone in progress (or the first not done) and its step counts.
+  dash.calc("current", {
+    title: "Current milestone",
+    description: "The first milestone in progress, with how many of its steps are done and the next step.",
+    inputs: ["milestones", "steps"],
+    fn: function (milestones, steps) {
+      var m = milestones.find(function (r) { return r.status === "in progress"; }) || milestones.find(function (r) { return r.status !== "done"; });
+      if (!m) return [];
+      var own = steps.filter(function (s) { return s.milestone === m.id; });
+      var next = own.find(function (s) { return s.status !== "done"; });
+      return [{
+        milestone: m.id, name: m.name,
+        done: own.filter(function (s) { return s.status === "done"; }).length,
+        total: own.length,
+        next_step: next ? next.step : "", next_title: next ? next.title : ""
+      }];
+    }
+  });
+
+  // The flat-CPU gate from the latest result that ran the gate maps.
+  dash.calc("gate", {
+    title: "Performance gate (latest)",
+    description: "CPU frame median at 100k vs 1k instances in the newest result that ran the gate maps.",
+    inputs: ["perf_runs"],
+    fn: function (perf_runs) {
+      var gated = perf_runs.filter(function (r) { return r.gate_pass !== null && r.gate_pass !== undefined; });
+      if (!gated.length) return [];
+      var latest = gated.map(function (r) { return r.result; }).sort().pop();
+      var mine = gated.filter(function (r) { return r.result === latest; });
+      var at = function (map) { var r = mine.find(function (x) { return x.map === map; }); return r ? Number(r.cpu_median_ms) : null; };
+      var low = at("Instances1k"), high = at("Instances100k");
+      return [{ result: latest, commit: mine[0].commit, cpu_1k: low, cpu_100k: high, ratio: low ? high / low : null, pass: mine[0].gate_pass === true }];
+    }
+  });
+
+  // GPU pass medians of the latest result, one row per scene.
+  dash.calc("gpu_table", {
+    title: "GPU time per pass (latest result)",
+    description: "Median ms per pass and scene from the newest perf result; cull includes cull-reset, other is upload and stats.",
+    inputs: ["perf_passes", "perf_runs"],
+    fn: function (perf_passes, perf_runs) {
+      if (!perf_passes.length) return [];
+      var latest = perf_passes.map(function (r) { return r.result; }).sort().pop();
+      var order = ["Boot", "Instances1k", "Instances10k", "Instances100k", "Instances1M"];
+      var out = [];
+      order.forEach(function (map) {
+        var ps = perf_passes.filter(function (p) { return p.result === latest && p.map === map; });
+        if (!ps.length) return;
+        var get = function (name) { var p = ps.find(function (x) { return x.pass === name; }); return p ? Number(p.median_ms) : 0; };
+        var run = perf_runs.find(function (r) { return r.result === latest && r.map === map; });
+        var total = ps.reduce(function (s, p) { return s + Number(p.median_ms); }, 0);
+        var cull = get("cull") + get("cull-reset");
+        var named = cull + get("scene") + get("overlay") + get("blit");
+        out.push({ map: map, instances: run ? run.instances : 0, cull: cull, scene: get("scene"), overlay: get("overlay"), blit: get("blit"), other: total - named, total: total });
+      });
+      return out;
+    }
+  });
+
+  dash.calc("check_groups", {
+    title: "Checks by suite",
+    description: "Passed and total checks of the last fe ci run, grouped by the suite prefix of each check.",
+    inputs: ["checks"],
+    fn: function (checks) {
+      var groups = d3.rollups(checks, function (v) { return { passed: v.filter(function (c) { return c.passed === true; }).length, total: v.length }; }, function (c) { return c.group; });
+      return groups.map(function (g) { return { group: g[0], passed: g[1].passed, total: g[1].total }; }).sort(function (a, b) { return d3.ascending(a.group, b.group); });
+    }
+  });
+
+  dash.calc("check_totals", {
+    title: "Checks passed",
+    description: "Passed and total checks of the last fe ci run.",
+    inputs: ["checks"],
+    fn: function (checks) {
+      if (!checks.length) return [];
+      return [{ passed: checks.filter(function (c) { return c.passed === true; }).length, total: checks.length, commit: checks[0].commit, run: checks[0].run }];
+    }
+  });
+})();
+</script>
+
+<script>
+(function () {
+  var F = window.FE;
+
+  dash.draw("lead", function (node) {
+    var c = F.rows("current");
+    node.replaceChildren();
+    if (!c) { return; }
+    F.ready(node, true);
+    if (!c.length) { node.textContent = "Every milestone in docs/STATUS.md is done."; return; }
+    var r = c[0];
+    var add = function (text, field) {
+      var s = document.createElement("span");
+      s.textContent = text;
+      if (field) { s.dataset.source = "current"; s.dataset.field = field; s.dataset.row = "0"; s.className = "num"; }
+      node.appendChild(s);
+    };
+    add(r.milestone + " " + r.name + " is in progress: ");
+    add(String(r.done), "done");
+    add(" of ");
+    add(String(r.total), "total");
+    add(" steps are done." + (r.next_step ? " Next is " + r.next_step + ", " + r.next_title + "." : ""));
+  });
+
+  dash.draw("strip", function (node) {
+    var ms = F.rows("milestones");
+    node.replaceChildren();
+    if (!ms) return;
+    var current = (F.rows("current") || [])[0];
+    ms.forEach(function (m) {
+      var card = F.el("div", "ms" + (current && current.milestone === m.id ? " current" : ""));
+      card.dataset.source = "milestones";
+      card.dataset.where = "id=" + encodeURIComponent(m.id);
+      card.dataset.field = "status";
+      card.title = m.demo;
+      card.appendChild(F.el("div", "id", m.id));
+      card.appendChild(F.el("div", "name", m.name));
+      var st = F.el("div", "state");
+      st.appendChild(F.el("span", F.dotClass(m.status)));
+      st.appendChild(F.el("span", null, F.STATUS[m.status] || m.status));
+      card.appendChild(st);
+      node.appendChild(card);
+    });
+  });
+
+  dash.draw("current-name", function (node) {
+    var c = F.rows("current");
+    node.textContent = c && c.length ? c[0].milestone + " " + c[0].name : "—";
+  });
+
+  dash.draw("current-count", function (node) {
+    var c = F.rows("current");
+    node.replaceChildren();
+    if (!c || !c.length) { node.textContent = "—"; return; }
+    var a = F.el("span", "num", String(c[0].done)); a.dataset.source = "current"; a.dataset.field = "done"; a.dataset.row = "0";
+    var b = F.el("span", "num", String(c[0].total)); b.dataset.source = "current"; b.dataset.field = "total"; b.dataset.row = "0";
+    node.append(a, " of ", b);
+  });
+
+  dash.draw("steps", function (node) {
+    var steps = F.rows("steps"), c = F.rows("current");
+    node.replaceChildren();
+    if (!steps || !c || !c.length) return;
+    steps.filter(function (s) { return s.milestone === c[0].milestone; }).forEach(function (s) {
+      var li = F.el("li");
+      li.dataset.source = "steps";
+      li.dataset.where = "step=" + encodeURIComponent(s.step);
+      li.dataset.field = "status";
+      li.appendChild(F.el("span", "sid", s.step));
+      var body = F.el("div");
+      body.appendChild(F.el("div", null, s.title));
+      li.appendChild(body);
+      var st = F.el("span", "st");
+      st.appendChild(F.el("span", F.dotClass(s.status)));
+      st.appendChild(F.el("span", null, F.STATUS[s.status] || s.status));
+      li.appendChild(st);
+      li.title = s.work;
+      node.appendChild(li);
+    });
+  });
+
+  dash.draw("shots", function (node) {
+    var shots = F.rows("renders");
+    node.replaceChildren();
+    if (!shots) return;
+    shots.forEach(function (s, i) {
+      // Uploaded assets in the published dashboard, file names next to the local copy.
+      if (typeof s.url !== "string" || !(s.url.indexOf("/_blob/") === 0 || /^[A-Za-z0-9_.-]+\.png$/.test(s.url))) return;
+      var fig = F.el("figure", "shot" + (i === 0 ? " wide" : ""));
+      fig.dataset.source = "renders";
+      fig.dataset.where = "id=" + encodeURIComponent(s.id);
+      fig.dataset.field = "title";
+      var img = document.createElement("img");
+      img.src = s.url;
+      img.alt = s.title + ", " + s.map;
+      img.loading = "lazy";
+      fig.appendChild(img);
+      var cap = F.el("figcaption");
+      cap.appendChild(F.el("div", "t", s.title));
+      cap.appendChild(F.el("div", "muted small", s.map + ", " + s.adapter + ", " + s.size + (s.frames ? ", frame " + s.frames : "") + ", commit " + s.commit));
+      fig.appendChild(cap);
+      node.appendChild(fig);
+    });
+  });
+
+  function gateRow() { var g = F.rows("gate"); return g && g.length ? g[0] : null; }
+  dash.draw("gate-ms", function (n) { var g = gateRow(); n.textContent = g && g.cpu_100k != null ? F.fmt3(g.cpu_100k) : "—"; });
+  dash.draw("gate-ratio", function (n) { var g = gateRow(); n.textContent = g && g.ratio != null ? d3.format(".3f")(g.ratio) : "—"; });
+  dash.draw("gate-commit", function (n) { var g = gateRow(); n.textContent = g ? g.commit : "—"; });
+  dash.draw("gate-verdict", function (n) {
+    var g = gateRow();
+    n.classList.remove("ok", "bad");
+    if (!g) { n.textContent = "—"; return; }
+    n.textContent = g.pass ? "pass" : "fail";
+    n.classList.add(g.pass ? "ok" : "bad");
+  });
+
+  function tooltip(container) {
+    var tip = container.querySelector(".tip");
+    if (!tip) { tip = F.el("div", "tip"); tip.hidden = true; container.appendChild(tip); }
+    return {
+      show: function (text, x, y) {
+        tip.textContent = text; tip.hidden = false;
+        var w = container.clientWidth, tw = tip.offsetWidth;
+        tip.style.left = Math.max(0, Math.min(w - tw, x - tw / 2)) + "px";
+        tip.style.top = Math.max(0, y - 40) + "px";
+      },
+      hide: function () { tip.hidden = true; }
+    };
+  }
+
+  dash.draw("gate-chart", function (node) {
+    var runs = F.rows("perf_runs"), g = gateRow();
+    node.replaceChildren();
+    if (!runs || !g) { if (runs) node.textContent = "No result has run the gate maps yet."; return; }
+    var pts = runs.filter(function (r) { return r.result === g.result && r.instances > 0 && r.cpu_median_ms != null; })
+      .map(function (r) { return { map: r.map, n: Number(r.instances), ms: Number(r.cpu_median_ms) }; })
+      .sort(function (a, b) { return a.n - b.n; });
+    var W = node.clientWidth || 320, H = 240, m = { t: 16, r: 16, b: 34, l: 44 };
+    var x = d3.scaleLog().domain([d3.min(pts, function (p) { return p.n; }), d3.max(pts, function (p) { return p.n; })]).range([m.l + 12, W - m.r - 12]);
+    var limit = g.cpu_1k * F.GATE_RATIO;
+    var y = d3.scaleLinear().domain([0, Math.max(F.GATE_MS, d3.max(pts, function (p) { return p.ms; })) * 1.08]).range([H - m.b, m.t]);
+    var svg = d3.select(node).append("svg").attr("viewBox", "0 0 " + W + " " + H).attr("height", H).attr("role", "img")
+      .attr("aria-label", "CPU frame median in milliseconds for each instance count, with the gate limits");
+    svg.append("g").attr("transform", "translate(0," + (H - m.b) + ")")
+      .call(d3.axisBottom(x).tickValues(pts.map(function (p) { return p.n; })).tickFormat(d3.format("~s")).tickSizeOuter(0))
+      .call(function (a) { a.selectAll("line,path").style("stroke", "var(--cds-chart-axis)"); });
+    svg.append("g").attr("transform", "translate(" + m.l + ",0)").call(d3.axisLeft(y).ticks(4).tickSize(-(W - m.l - m.r)))
+      .call(function (a) { a.select(".domain").remove(); a.selectAll("line").style("stroke", "var(--cds-chart-grid)"); });
+    [[F.GATE_MS, "2.0 ms limit"], [limit, "1.10 x 1k"]].forEach(function (ref) {
+      svg.append("line").attr("x1", m.l).attr("x2", W - m.r).attr("y1", y(ref[0])).attr("y2", y(ref[0]))
+        .style("stroke", "var(--cds-chart-reference)").style("stroke-dasharray", "4 4");
+      // Below the line: point labels sit above their dots.
+      svg.append("text").attr("x", W - m.r).attr("y", y(ref[0]) + 14).attr("text-anchor", "end").text(ref[1]);
+    });
+    svg.append("path").datum(pts).attr("fill", "none").style("stroke", dash.colors[0]).style("stroke-width", 2)
+      .attr("d", d3.line().x(function (p) { return x(p.n); }).y(function (p) { return y(p.ms); }));
+    var tip = tooltip(node);
+    var dots = svg.selectAll("g.pt").data(pts).join("g").attr("class", "pt");
+    dots.append("circle").attr("cx", function (p) { return x(p.n); }).attr("cy", function (p) { return y(p.ms); }).attr("r", 5)
+      .style("fill", dash.colors[0])
+      .on("pointerenter", function (ev, p) { tip.show(p.map + ": " + F.fmt3(p.ms) + " ms", x(p.n), y(p.ms)); })
+      .on("pointerleave", function () { tip.hide(); });
+    dots.append("text").attr("class", "label").attr("x", function (p) { return x(p.n); }).attr("y", function (p) { return y(p.ms) - 10; })
+      .attr("text-anchor", function (p, i) { return i === 0 ? "start" : i === pts.length - 1 ? "end" : "middle"; })
+      .text(function (p) { return F.fmt3(p.ms); });
+  });
+
+  dash.draw("history-chart", function (node) {
+    var runs = F.rows("perf_runs");
+    node.replaceChildren();
+    if (!runs) return;
+    var pts = runs.filter(function (r) { return r.map === "Boot" && r.cpu_median_ms != null; })
+      .sort(function (a, b) { return d3.ascending(a.result, b.result); })
+      .map(function (r, i) { return { i: i, commit: r.commit, date: r.date, ms: Number(r.cpu_median_ms) }; });
+    if (!pts.length) { node.textContent = "No results yet."; return; }
+    var W = node.clientWidth || 320, H = 240, m = { t: 20, r: 24, b: 34, l: 44 };
+    var x = d3.scalePoint().domain(pts.map(function (p) { return p.i; })).range([m.l, W - m.r]).padding(0.3);
+    var y = d3.scaleLinear().domain([0, d3.max(pts, function (p) { return p.ms; }) * 1.15]).range([H - m.b, m.t]);
+    var svg = d3.select(node).append("svg").attr("viewBox", "0 0 " + W + " " + H).attr("height", H).attr("role", "img")
+      .attr("aria-label", "Boot map CPU frame median for each performance result, oldest first");
+    svg.append("g").attr("transform", "translate(0," + (H - m.b) + ")")
+      .call(d3.axisBottom(x).tickFormat(function (i) { return pts[i].commit.slice(0, 7); }).tickSizeOuter(0))
+      .call(function (a) { a.selectAll("line,path").style("stroke", "var(--cds-chart-axis)"); });
+    svg.append("g").attr("transform", "translate(" + m.l + ",0)").call(d3.axisLeft(y).ticks(4).tickSize(-(W - m.l - m.r)))
+      .call(function (a) { a.select(".domain").remove(); a.selectAll("line").style("stroke", "var(--cds-chart-grid)"); });
+    svg.append("path").datum(pts).attr("fill", "none").style("stroke", dash.colors[0]).style("stroke-width", 2)
+      .attr("d", d3.line().x(function (p) { return x(p.i); }).y(function (p) { return y(p.ms); }));
+    var tip = tooltip(node);
+    var g = svg.selectAll("g.pt").data(pts).join("g").attr("class", "pt");
+    g.append("circle").attr("cx", function (p) { return x(p.i); }).attr("cy", function (p) { return y(p.ms); }).attr("r", 5)
+      .style("fill", dash.colors[0])
+      .on("pointerenter", function (ev, p) { tip.show(p.commit + ", " + p.date + ": " + F.fmt3(p.ms) + " ms", x(p.i), y(p.ms)); })
+      .on("pointerleave", function () { tip.hide(); });
+    g.append("text").attr("class", "label").attr("x", function (p) { return x(p.i); }).attr("y", function (p) { return y(p.ms) - 10; })
+      .attr("text-anchor", "middle").text(function (p) { return F.fmt3(p.ms); });
+  });
+
+  dash.draw("gpu-rows", function (body) {
+    var t = F.rows("gpu_table");
+    body.replaceChildren();
+    if (!t) return;
+    t.forEach(function (r) {
+      var tr = F.el("tr");
+      tr.appendChild(F.el("td", null, r.map));
+      tr.appendChild(F.el("td", "n", F.fmtInt(r.instances)));
+      ["cull", "scene", "overlay", "blit", "other", "total"].forEach(function (k) {
+        tr.appendChild(F.el("td", "n", F.fmt3(r[k])));
+      });
+      body.appendChild(tr);
+    });
+  });
+
+  dash.draw("checks-lead", function (node) {
+    var t = F.rows("check_totals");
+    node.replaceChildren();
+    if (!t) { node.textContent = "—"; return; }
+    if (!t.length) { node.textContent = "No fe ci summary has been exported yet."; return; }
+    var r = t[0];
+    var a = F.el("span", "num", String(r.passed)); a.dataset.source = "check_totals"; a.dataset.field = "passed"; a.dataset.row = "0";
+    var b = F.el("span", "num", String(r.total)); b.dataset.source = "check_totals"; b.dataset.field = "total"; b.dataset.row = "0";
+    node.append(a, " of ", b, " checks passed in the last fe ci run (commit " + r.commit + ", " + String(r.run).replace("T", " ") + " UTC): lint, Rust and Python unit tests, GPU tests on WARP, cooking, smoke runs in both run modes, golden images, the MCP broker and replays.");
+  });
+
+  dash.draw("check-rows", function (body) {
+    var t = F.rows("check_groups");
+    body.replaceChildren();
+    if (!t) return;
+    t.forEach(function (r) {
+      var tr = F.el("tr");
+      tr.appendChild(F.el("td", null, r.group));
+      tr.appendChild(F.el("td", "n", String(r.passed)));
+      tr.appendChild(F.el("td", "n", String(r.total)));
+      body.appendChild(tr);
+    });
+  });
+
+  dash.draw("feature-rows", function (body) {
+    var t = F.rows("features");
+    body.replaceChildren();
+    if (!t) return;
+    t.forEach(function (r) {
+      var tr = F.el("tr");
+      tr.appendChild(F.el("td", null, r.feature));
+      tr.appendChild(F.el("td", null, r.milestone));
+      var td = F.el("td"); td.appendChild(F.statusCell(r.status)); tr.appendChild(td);
+      body.appendChild(tr);
+    });
+  });
+})();
+</script>

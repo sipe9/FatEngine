@@ -1,0 +1,50 @@
+/* Theme tokens of the published dashboard, for the offline copy built by `fe dashboard`.
+   Light by default, dark when the system asks for it. Contrast is at least 4.5:1 for text. */
+:root {
+  --color-fg: #16191d;
+  --color-fg-muted: #4a525c;
+  --color-bg: #f6f6f4;
+  --color-panel: #ffffff;
+  --color-border-line: #d3d6da;
+  --color-ok: #1f7a3d;
+  --color-warn: #a35b00;
+  --color-bad: #b42318;
+  --cds-chart-grid: #e3e5e8;
+  --cds-chart-axis: #8a9099;
+  --cds-chart-reference: #6b7280;
+  --cds-text-secondary: #4a525c;
+  --cds-surface-popover: #ffffff;
+  --cds-border: #c4c8cd;
+  --cds-shadow-popover: 0 2px 8px rgba(0, 0, 0, 0.15);
+  --fe-series-1: #1f5fa8;
+  --fe-series-2: #b5541c;
+  --fe-series-3: #2f7d4f;
+  --fe-series-4: #7a4fa0;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-fg: #eceef0;
+    --color-fg-muted: #b3b9c0;
+    --color-bg: #15181c;
+    --color-panel: #1d2126;
+    --color-border-line: #363c44;
+    --color-ok: #5fcb84;
+    --color-warn: #f0a640;
+    --color-bad: #ff7a6b;
+    --cds-chart-grid: #2b3037;
+    --cds-chart-axis: #6f7782;
+    --cds-chart-reference: #9aa1aa;
+    --cds-text-secondary: #b3b9c0;
+    --cds-surface-popover: #23282e;
+    --cds-border: #454c55;
+    --cds-shadow-popover: 0 2px 8px rgba(0, 0, 0, 0.5);
+    --fe-series-1: #7fb2ef;
+    --fe-series-2: #f0a070;
+    --fe-series-3: #7fd09b;
+    --fe-series-4: #c3a0e6;
+  }
+}
+html { background: var(--color-bg); }
+body { margin: 0; }
+#dash-root { padding: 32px; }
+@media (max-width: 600px) { #dash-root { padding: 16px; } }
