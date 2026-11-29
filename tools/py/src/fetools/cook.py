@@ -117,3 +117,10 @@ def check_format(root: Path, project: Project) -> int:
     """`fe-cook format --check`: intermediate files must be canonical (D-008)."""
     exe = build_cooker(root)
     return proc.run([str(exe), "format", "--project", str(project.dir), "--check"])
+
+
+def registry(root: Path, project: Project, *, json_output: bool = False) -> int:
+    """`fe-cook registry`: every asset with its GUID and references, and every problem."""
+    exe = build_cooker(root)
+    args = [str(exe), "registry", "--project", str(project.dir)]
+    return proc.run([*args, "--json"] if json_output else args)

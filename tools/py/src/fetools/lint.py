@@ -90,6 +90,11 @@ def lint(root: Path, project: Project, report: Report) -> None:
         cook.check_format(root, project),
     )
     report.check(
+        f"asset registry: {project.name} has no duplicate GUIDs, dangling references or bad "
+        "bulk sidecars",
+        cook.registry(root, project),
+    )
+    report.check(
         "GPU types header is up to date (fe-shader gen-types --check)",
         shader.gen_types_check(root),
     )

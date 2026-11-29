@@ -260,7 +260,7 @@ Reproducible by construction: every input that affects timing is fixed and recor
 | **Results** | JSON per run (`perf/results/<date>-<commit>-<machine>.json`). `fe perf compare` flags a >5% regression and fails at >10%, against the last accepted result on the same machine |
 
 ## Asset pipeline
-- Unit: GUID stability, reference resolution, registry incremental update after file add/move/delete/rename. [M3]
+- ✅ Unit: GUID stability, reference resolution, registry incremental update after file add/move/delete/rename (only changed files are re-read), duplicate/nil GUID and invalid-header problems, content hashes never taken for references, bulk sidecar verification (hash mismatch, Git LFS pointer, missing). Cooker: GUID references resolve and survive renames (referrers recook under the new name, then nothing), unknown references and duplicate GUIDs fail the cook, sidecars are tracked and verified. [M3.1]
 - Unit: importers (glTF conformance sample models; FBX via ufbx samples) produce expected vertex counts, materials, hierarchy and unit/axis conversion. [M3]
 - **Cook determinism:** cook the test project twice (also on different machines in nightly runs). Outputs must be byte-identical. [M3]
 - **Incremental correctness (D-022):** [M1]

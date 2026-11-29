@@ -11,6 +11,7 @@
 //!   ([`CookJob`] → [`JobResult`]) and inputs ([`InputSource`]) are abstracted so multi-process
 //!   and multi-machine executors can be added without touching processors.
 
+pub mod bulk;
 pub mod db;
 mod error;
 pub mod font_source;
@@ -19,6 +20,7 @@ pub mod map_source;
 mod output;
 pub mod processors;
 pub mod project;
+pub mod registry;
 mod session;
 pub mod shader_source;
 
@@ -316,6 +318,24 @@ pub fn list_assets(
         Sink::Memory(std::sync::Mutex::new(BTreeMap::new())),
     )?;
     Ok(session.source_kinds())
+}
+
+/// The asset registry of a project: its `Content/` and, if given, the engine content mount,
+/// for every intermediate type the default processors handle.
+pub fn project_registry(project_dir: &Path, engine_content: Option<&Path>) -> registry::Registry {
+    let mut mounts = vec![registry::Mount {
+        prefix: String::new(),
+        dir: project_dir.join("Content"),
+    }];
+    if let Some(engine) = engine_content {
+        mounts.push(registry::Mount {
+            prefix: ENGINE_MOUNT.to_owned(),
+            dir: engine.to_path_buf(),
+        });
+    }
+    let processors = processors::default_processors();
+    let extensions: Vec<&str> = processors.iter().map(|p| p.source_extension()).collect();
+    registry::Registry::scan(mounts, &extensions)
 }
 
 /// Intermediate files under `dirs` that are not in canonical form (D-008). With `fix`,

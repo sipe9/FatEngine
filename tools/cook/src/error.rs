@@ -39,6 +39,8 @@ pub enum CookError {
         first: String,
         second: String,
     },
+    /// A processor resolved a GUID that is not one of the asset's resolvable references.
+    UnresolvedReference(Guid),
 }
 
 impl CookError {
@@ -89,6 +91,9 @@ impl fmt::Display for CookError {
                 first,
                 second,
             } => write!(f, "assets '{first}' and '{second}' share guid {guid}"),
+            CookError::UnresolvedReference(guid) => {
+                write!(f, "reference to {guid}, which is no asset")
+            }
         }
     }
 }

@@ -3,7 +3,7 @@
 import argparse
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from fetools import cargo, cook, doctor, gpu, lint, perf, proc, project, shader, suites
@@ -32,6 +32,21 @@ def _add_profiling(p: argparse.ArgumentParser) -> None:
         action="store_true",
         help="build with Tracy profiling zones (connect a Tracy 0.15 viewer)",
     )
+
+
+def _add_content_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    """`fe cook` and `fe assets`."""
+    cook_p = add_parser("cook", help="incrementally cook project content (parallel)")
+    cook_p.add_argument("--config", default="test", choices=[c.value for c in Config])
+    cook_p.add_argument("--force", action="store_true", help="ignore the cook database")
+    cook_p.add_argument("--jobs", type=int, default=0, help="worker threads (0 = per core)")
+    _add_project(cook_p)
+
+    assets_p = add_parser(
+        "assets", help="the asset registry: GUIDs, kinds, references and problems"
+    )
+    assets_p.add_argument("--json", action="store_true", help="machine-readable output")
+    _add_project(assets_p)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -77,11 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
         "game_args", nargs=argparse.REMAINDER, help="arguments after -- go to the game"
     )
 
-    cook_p = sub.add_parser("cook", help="incrementally cook project content (parallel)")
-    cook_p.add_argument("--config", default="test", choices=[c.value for c in Config])
-    cook_p.add_argument("--force", action="store_true", help="ignore the cook database")
-    cook_p.add_argument("--jobs", type=int, default=0, help="worker threads (0 = per core)")
-    _add_project(cook_p)
+    _add_content_parsers(sub.add_parser)
 
     pkg = sub.add_parser("package", help="build, cook and stage a packaged build")
     pkg.add_argument("--config", default="test", choices=[c.value for c in Config])
@@ -253,6 +264,8 @@ def dispatch(args: argparse.Namespace) -> int:
         )
         print(result.out_dir)
         return 0
+    if command == "assets":
+        return cook.registry(root, project.load(root, args.project), json_output=args.json)
     if command == "package":
         ctx = suites.Context(root, project.load(root, args.project))
         staged, _ = suites.package_build(ctx, parse_config(args.config), profiling=args.profiling)

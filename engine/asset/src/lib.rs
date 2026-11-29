@@ -4,6 +4,7 @@
 //! formats and the content manifest. Intermediate (editor) formats and cooking live in the
 //! `fe_cook` tool crate, which depends on this one, never the reverse.
 
+pub mod asset_ref;
 pub mod cooked;
 pub mod font;
 pub mod guid;
@@ -11,4 +12,5 @@ pub mod manifest;
 pub mod map;
 pub mod shader;
 
+pub use asset_ref::AssetRef;
 pub use guid::Guid;

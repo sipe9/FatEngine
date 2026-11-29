@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph); M2 done (M2.1–M2.9); M3 (asset pipeline v1) next
+**Current phase:** M3, asset pipeline v1 (import, intermediate, cook, `.fpak`, runtime I/O); M2 done and tagged (`milestone-m2`)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0 and M1 are complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
@@ -21,7 +21,7 @@ Milestones are mostly sequential, but some can overlap: tooling and asset pipeli
 | M0 | Bootstrap | Repo, docs, decisions, Cargo workspace, Python tools skeleton, SampleGame skeleton, CI | `fe build` (editor + standalone targets) + `fe test` in CI on Windows; dependency firewall check | ✅ |
 | M1 | Foundation | [Core](features/core.md), [Platform (Win64)](features/platform.md), [Python tooling](features/python-tooling.md), [Build targets & run modes](features/build-targets.md), [Agent control (MCP)](features/agent-control-mcp.md) | `Boot`: window, input, jobs, Tracy, logging, crash dumps. Runs as editor-standalone **and** a staged packaged build; an agent drives it over MCP (inject input → screenshot) | ✅ |
 | M2 | Rendering bring-up | [RHI](features/rhi.md) (D3D12), [Shader pipeline](features/shader-pipeline.md), [Renderer](features/renderer.md) (render graph, GPU scene) | `Instances100k`: GPU-culled, bindless rendering of 100k instanced meshes. Also the D-018 UI host spike starts | ✅ |
-| M3 | Asset pipeline v1 | [Asset pipeline](features/asset-pipeline.md), [Runtime I/O](features/runtime-io-and-packaging.md) | `ImportedScene`: glTF → intermediate → cooked on demand (editor-standalone) and packaged in `.fpak` (packaged), with parity between the two | ⬜ |
+| M3 | Asset pipeline v1 | [Asset pipeline](features/asset-pipeline.md), [Runtime I/O](features/runtime-io-and-packaging.md) | `ImportedScene`: glTF → intermediate → cooked on demand (editor-standalone) and packaged in `.fpak` (packaged), with parity between the two | 🟨 |
 | M4 | Virtual geometry v1 | [Virtual geometry](features/virtual-geometry.md) | `VGeoField`: cluster-LOD DAG, GPU culling, HW + SW raster, page streaming | ⬜ |
 | M5 | Virtual texturing v1 | [Virtual texturing](features/virtual-texturing.md) | `VTGallery`: feedback-driven streamed VT, no visible holes | ⬜ |
 | M6 | Lighting | [Lighting & shadows](features/lighting-and-shadows.md), materials | `LightingLab`: material shading, VSM, clustered lights, sky, TAA/upscaler | ⬜ |
@@ -134,6 +134,23 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 | M2.8 | Image compare harness (D-024 groundwork): RGBA32F readback, EXR, `fetools.golden` (FLIP + relMSE, HTML diff, thresholds), first golden tests | ✅ |
 | M2.9 | D-018 editor UI host spike (WebView2 composition vs CEF) | ✅ |
 
+## M3 plan (Asset pipeline v1)
+
+Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cooked on demand in editor-standalone and packaged into `.fpak` for packaged builds, with image parity between the two. CI runs when M3 is done (`milestone-m3` tag); `fe ci` runs locally for each step.
+
+| Step | Work | Status |
+|---|---|---|
+| M3.1 | Asset model + registry: typed GUID references (`AssetRef<T>`), a common intermediate header, the asset registry (GUID → path, kind, references; incremental add/move/delete/rename; duplicate-GUID and unresolved-reference errors), GUID references resolved in the cooker, hash-checked bulk sidecars with LFS-pointer detection | ✅ |
+| M3.2 | Importers: importer framework, glTF 2.0 and image importers producing intermediate meshes, materials, textures and scenes; stable GUIDs and kept settings on reimport; unit and axis conversion (D-016) | ⬜ |
+| M3.3 | Processors: mesh, texture (mips, BC encoding, DDC-cached), material and scene; deterministic output | ⬜ |
+| M3.4 | Renderer: indexed meshes from assets in the GPU scene, bindless material textures, simple shading | ⬜ |
+| M3.5 | Runtime loading (`fe_io`): async handles on the job system, the loose cooked loader, cook-on-the-fly in editor-standalone | ⬜ |
+| M3.6 | `.fpak` container: writer and reader, zstd chunks, aligned table of contents, hashes, patch mount priority; packaged builds load from it | ⬜ |
+| M3.7 | I/O scheduler (priorities, deadlines, cancellation) and DirectStorage with GDeflate (CPU fallback); throughput and p99 latency benchmark | ⬜ |
+| M3.8 | Shared DDC tier and CI warming, the process executor (crash isolation, D-023), validation rules, fuzzing of importers and readers | ⬜ |
+| M3.9 | FBX (ufbx) and USD (Python) importers; hot reload of cooked assets into a running game | ⬜ |
+| M3.10 | `ImportedScene` exit demo: editor-standalone and packaged parity, golden images, perf | ⬜ |
+
 ## Top risks
 
 | Risk | Impact | Mitigation |
@@ -153,6 +170,12 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M3 plan added (M3.1–M3.10). M3.1 done: the asset model and registry.
+  - **References:** `AssetRef<T>` references assets by GUID.
+  - **Registry:** an incremental registry of every intermediate asset, with generic reference discovery and problems collected for duplicate or nil GUIDs, dangling references and bad sidecars.
+  - **Cooker:** resolves GUID references on any executor, reads hash-checked bulk sidecars, and fails early on ambiguous GUIDs.
+  - **Tools:** `fe assets` / `fe-cook registry`, plus a registry check in `fe lint`.
+  - **Found by a test:** after a referenced asset was renamed, the planner reused a stale dependency name; fixed.
 - **2026-11-29**: M2.9 done: the D-018 editor UI host spike, and with it **M2**.
   - **Prototype:** `tools/ui_spike` (`fe-ui-spike`) composites two engine viewports (composition swapchains) under a transparent WebView2 composition UI with DirectComposition. The UI has docking splitters and tabs, a menu over a viewport, and a native select.
   - **Measured** (RTX 5060 Ti, 4K 120 Hz monitor):

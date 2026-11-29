@@ -144,6 +144,8 @@ pub(crate) struct Session<'p> {
     sources: BTreeMap<String, usize>,
     old: Option<CookDb>,
     pub(crate) sink: Sink,
+    /// Every intermediate asset by GUID (resolves references).
+    registry: crate::registry::Registry,
 }
 
 impl<'p> Session<'p> {
@@ -167,6 +169,31 @@ impl<'p> Session<'p> {
         let mut roots = vec![(content_dir, String::new())];
         if let Some(engine) = engine_content {
             roots.push((engine.to_path_buf(), crate::ENGINE_MOUNT.to_owned()));
+        }
+        let mounts = roots
+            .iter()
+            .map(|(dir, prefix)| crate::registry::Mount {
+                prefix: prefix.clone(),
+                dir: dir.clone(),
+            })
+            .collect();
+        let extensions: Vec<&str> = processors.iter().map(|p| p.source_extension()).collect();
+        let registry = crate::registry::Registry::scan(mounts, &extensions);
+        // Ambiguous identities make every reference to them meaningless: refuse to cook.
+        for problem in registry.problems() {
+            match problem {
+                crate::registry::Problem::DuplicateGuid { guid, paths } => {
+                    return Err(CookError::DuplicateGuid {
+                        guid,
+                        first: paths[0].display().to_string(),
+                        second: paths[1].display().to_string(),
+                    });
+                }
+                crate::registry::Problem::NilGuid { path } => {
+                    return Err(CookError::invalid(&path, "guid must not be nil"));
+                }
+                _ => {}
+            }
         }
         let mut sources = BTreeMap::new();
         for (index, processor) in processors.iter().enumerate() {
@@ -196,7 +223,20 @@ impl<'p> Session<'p> {
             sources,
             old,
             sink,
+            registry,
         })
+    }
+
+    /// GUID → logical name of every asset `name` references (what its processor may resolve).
+    fn refs_of(&self, name: &str) -> BTreeMap<Guid, String> {
+        let Some(entry) = self.registry.by_name(name) else {
+            return BTreeMap::new();
+        };
+        entry
+            .references
+            .iter()
+            .filter_map(|g| self.registry.get(*g).map(|e| (*g, e.name.clone())))
+            .collect()
     }
 
     pub(crate) fn source_names(&self) -> Vec<String> {
@@ -210,13 +250,14 @@ impl<'p> Session<'p> {
             .collect()
     }
 
-    fn context(&self) -> CookContext<'_> {
+    fn context_for(&self, name: &str) -> CookContext<'_> {
         CookContext {
             input: &self.input,
             platform: self.platform.clone(),
             config: self.config.clone(),
             declared: BTreeMap::new(),
             deps: Vec::new(),
+            refs: self.refs_of(name),
         }
     }
 
@@ -253,7 +294,9 @@ impl<'p> Session<'p> {
                                 self.input.read(path).ok().map(|b| ContentHash::of(&b))
                             }) == Some(*hash)
                         }
-                        Dependency::Asset { .. } => true,
+                        // A dependency that no longer exists under its recorded name (renamed or
+                        // moved: references are GUIDs) means declaring again resolves it anew.
+                        Dependency::Asset { name, .. } => self.sources.contains_key(name),
                         Dependency::Tool { name, version } => {
                             processor.tool_version(name).as_deref() == Some(version.as_str())
                         }
@@ -272,7 +315,7 @@ impl<'p> Session<'p> {
                     true,
                 ),
                 None => {
-                    let mut ctx = self.context();
+                    let mut ctx = self.context_for(&name);
                     (processor.asset_dependencies(&mut ctx, &name)?, false)
                 }
             };
@@ -396,6 +439,7 @@ impl<'p> Session<'p> {
             platform: self.platform.clone(),
             config: self.config.clone(),
             dep_keys,
+            refs: self.refs_of(&node.name),
         };
         let result = execute_job(&job, self.processors, &self.input)?;
         self.sink.write(&result.record.output.file, result.bytes)?;
@@ -520,6 +564,10 @@ pub struct CookJob {
     pub config: String,
     /// Keys of the declared dependencies, all already cooked.
     pub dep_keys: BTreeMap<String, ContentHash>,
+    /// GUID → logical name of the assets this one references (from the registry), so
+    /// processors can resolve `AssetRef`s on any executor.
+    #[serde(default)]
+    pub refs: BTreeMap<Guid, String>,
 }
 
 /// The result of a [`CookJob`]: the record (dependencies, key, output hash) and the output.
@@ -545,6 +593,7 @@ pub fn execute_job(
         config: job.config.clone(),
         declared: job.dep_keys.clone(),
         deps: Vec::new(),
+        refs: job.refs.clone(),
     };
     // Re-declare dependencies so the files read while doing so are tracked for this cook.
     processor.asset_dependencies(&mut ctx, &job.name)?;
@@ -601,6 +650,8 @@ pub struct CookContext<'i> {
     /// Keys of the declared, already-cooked dependencies (empty while declaring).
     declared: BTreeMap<String, ContentHash>,
     deps: Vec<Dependency>,
+    /// GUID → logical name of the referenced assets.
+    refs: BTreeMap<Guid, String>,
 }
 
 impl std::fmt::Debug for CookContext<'_> {
@@ -656,6 +707,40 @@ impl CookContext<'_> {
         name: &str,
     ) -> Result<Vec<u8>, CookError> {
         self.read_file(&crate::source_path(name, processor.source_extension()))
+    }
+
+    /// The logical name of the asset with `guid` (an `AssetRef` in this asset's source). Declare
+    /// it in [`Processor::asset_dependencies`] to use its cooked key.
+    pub fn resolve(&self, guid: Guid) -> Result<&str, CookError> {
+        self.refs
+            .get(&guid)
+            .map(String::as_str)
+            .ok_or(CookError::UnresolvedReference(guid))
+    }
+
+    /// Reads a bulk sidecar of asset `name` (handled by `processor`), tracked like any file,
+    /// and checks it against its recorded hash (catches tampering and Git LFS pointers).
+    pub fn read_bulk(
+        &mut self,
+        processor: &dyn Processor,
+        name: &str,
+        bulk: &crate::bulk::BulkRef,
+    ) -> Result<Vec<u8>, CookError> {
+        let source = crate::source_path(name, processor.source_extension());
+        let dir = source.rsplit_once('/').map_or("", |(d, _)| d);
+        let path = if dir.is_empty() {
+            bulk.file.clone()
+        } else {
+            format!("{dir}/{}", bulk.file)
+        };
+        let bytes = self.read_file(&path)?;
+        crate::bulk::verify(bulk, &bytes).map_err(|problem| {
+            CookError::invalid(
+                &self.input.describe(&path),
+                format!("bulk sidecar {problem}"),
+            )
+        })?;
+        Ok(bytes)
     }
 
     /// Records that cooking used external tool `name` at `version` (its identity string).

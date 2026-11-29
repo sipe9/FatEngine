@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Not started |
+| **Status** | In progress: incremental/parallel cooking and local DDC (M1–M2), asset model and registry (M3.1) |
 | **Milestone** | M3 (v1), extended by every content feature |
 | **Crates** | `fe_import`, `fe_cook`, `fe_ddc`, `fe_asset` (shared asset model), `fe_py` (scripting) |
 | **Depends on** | [Core](core.md) (reflection/serialization), [Python tooling](python-tooling.md) |
@@ -31,6 +31,22 @@
 - References are `AssetRef<T>(GUID)`. Paths exist only for display and organization, so renaming or moving an asset never breaks a reference.
 - **Asset registry:** an index of GUID → path, type, dependencies and tags. It is rebuilt incrementally by a file watcher and queried by the editor and the cooker.
 - **Redirectors** are not needed, because references never use paths.
+
+### Implemented (M3.1: asset model and registry)
+- **`fe_asset::AssetRef<T>`:** a typed reference by GUID. It serializes as the bare GUID string in intermediate JSON and as 16 bytes in cooked data, and rejects the nil GUID.
+- **Common header:** every intermediate file is a JSON object with `format`, `schema_version` and `guid`. Bulk sidecars are listed under `bulk` as `{file, hash}` (BLAKE3), with files relative to the intermediate.
+- **`fe_cook::registry::Registry`:** every intermediate asset of the project's `Content/` and the `Engine/` mount, indexed by GUID. Each entry has the asset's kind (`format`), logical name, path, content hash, references and sidecars.
+  - **References are found generically:** any hyphenated GUID string in the file, other than its own `guid`. This works for every asset type without knowing its schema.
+  - **Incremental:** `refresh()` re-reads only files whose size or modification time changed. It reports assets added, removed, moved (same GUID, new path) and modified.
+  - **Problems** are collected, not thrown: duplicate or nil GUIDs, unreadable headers, references to unknown GUIDs, and missing or mismatched sidecars, including Git LFS pointers.
+- **The cooker uses the registry:**
+  - Duplicate or nil GUIDs fail a cook before anything is written.
+  - Processors resolve `AssetRef`s with `CookContext::resolve(guid)`, and the GUID → name map travels in each `CookJob`, so it works on any executor.
+  - `CookContext::read_bulk` reads a sidecar as a tracked dependency and checks its recorded hash.
+  - Renaming or moving a referenced asset recooks its referrers under the new name. A test found the planner reusing a stale dependency name; fixed.
+- **Tools:**
+  - `fe-cook registry [--json]` and `fe assets [--json]` list assets, references and problems.
+  - `fe lint` (part of `fe ci`) fails on any registry problem.
 
 ### Import
 - Importers are plugins: `Importer { extensions, import(source, settings) -> IntermediateAsset }`.
@@ -109,7 +125,7 @@
 - Tools access Git through an interface (status, lock/unlock, who-locked), so the editor and the CLI share the same behaviour.
 
 ## Work breakdown
-1. Asset model, GUIDs, intermediate serialization, registry
+1. ✅ Asset model, GUIDs, intermediate serialization, registry (M3.1; file-watcher driving is the editor's, M9)
 2. Importer framework + glTF + image importers
 3. Cook graph + DDC (local) + deterministic output
 4. Mesh and texture processors (simple path before virtual geometry / VT exist)

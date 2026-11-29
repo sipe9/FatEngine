@@ -8,11 +8,16 @@ Usage:
   fe-cook cook --project <DIR> --out <DIR> [--platform Win64] [--config <NAME>]
                [--jobs <N>] [--force] [--db <FILE>]
   fe-cook format --project <DIR> [--check]
+  fe-cook registry --project <DIR> [--json]
 
 cook    Incrementally cook project content into <out>: only changed assets and their
         dependents are recooked (D-022), on <N> worker threads (default: one per core).
         --force ignores the cook database. The database defaults to <out>.cookdb.json.
-format  Rewrite intermediate files into canonical form (D-008); --check only reports.";
+format  Rewrite intermediate files into canonical form (D-008); --check only reports.
+registry
+        List every intermediate asset (project + engine content) with its GUID, kind and
+        references, and every problem (duplicate or nil GUIDs, unresolved references, bad
+        bulk sidecars); exit 1 if there are problems.";
 
 fn main() -> ExitCode {
     fe_core::profile::init();
@@ -35,6 +40,7 @@ struct Options {
     jobs: usize,
     force: bool,
     check: bool,
+    json: bool,
     engine_content: Option<PathBuf>,
 }
 
@@ -58,6 +64,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--force" => opts.force = true,
             "--engine-content" => opts.engine_content = Some(PathBuf::from(value()?)),
             "--check" => opts.check = true,
+            "--json" => opts.json = true,
             _ => return Err(format!("unknown argument '{arg}'")),
         }
     }
@@ -152,6 +159,52 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                 Ok(ExitCode::from(1))
             }
         },
+        "registry" => {
+            let engine = opts
+                .engine_content
+                .clone()
+                .unwrap_or_else(fe_cook::default_engine_content_dir);
+            let registry = fe_cook::project_registry(&project, Some(&engine));
+            let problems: Vec<String> = registry
+                .problems()
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            if opts.json {
+                let assets: Vec<&fe_cook::registry::Entry> = registry.entries().collect();
+                let text = serde_json::to_string_pretty(&serde_json::json!({
+                    "assets": assets,
+                    "problems": problems,
+                }))
+                .map_err(|e| e.to_string())?;
+                println!("{text}");
+            } else {
+                let mut assets: Vec<&fe_cook::registry::Entry> = registry.entries().collect();
+                assets.sort_by(|a, b| a.name.cmp(&b.name));
+                for a in &assets {
+                    println!(
+                        "{}  {:<12} {}  ({} references)",
+                        a.guid,
+                        a.format,
+                        a.name,
+                        a.references.len()
+                    );
+                }
+                for p in &problems {
+                    println!("problem: {p}");
+                }
+                println!(
+                    "fe-cook: {} assets, {} problems",
+                    assets.len(),
+                    problems.len()
+                );
+            }
+            Ok(if problems.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            })
+        }
         other => Err(format!("unknown command '{other}'")),
     }
 }

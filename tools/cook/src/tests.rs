@@ -532,6 +532,7 @@ fn job_execution_is_self_contained() {
         platform: "Win64".to_owned(),
         config: "test".to_owned(),
         dep_keys: BTreeMap::new(),
+        refs: BTreeMap::new(),
     };
     let input = LocalInput {
         project_dir: fx.project(),
@@ -764,4 +765,165 @@ fn engine_content_is_mounted_cooked_and_reserved() {
     fx.write("Content/Engine/Shaders/X.fshader", "{}");
     let err = cook_project(&request).expect_err("reserved");
     assert!(err.to_string().contains("reserved"), "{err}");
+}
+
+/// JSON asset type (`.fref`) that references another asset by GUID and may carry a bulk
+/// sidecar: `{"format", "guid", "uses": <guid or null>, "bulk": [...], "value"}`.
+struct RefProcessor;
+
+impl RefProcessor {
+    fn parse(ctx: &mut CookContext<'_>, name: &str) -> serde_json::Value {
+        serde_json::from_slice(&ctx.read_source(&RefProcessor, name).expect("source"))
+            .expect("json")
+    }
+}
+
+impl Processor for RefProcessor {
+    fn id(&self) -> &'static str {
+        "test.ref"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn format_version(&self) -> u32 {
+        1
+    }
+    fn source_extension(&self) -> &'static str {
+        "fref"
+    }
+    fn cooked_extension(&self) -> &'static str {
+        "cref"
+    }
+    fn kind(&self) -> AssetKind {
+        AssetKind::Map
+    }
+    fn asset_dependencies(
+        &self,
+        ctx: &mut CookContext<'_>,
+        name: &str,
+    ) -> Result<Vec<String>, CookError> {
+        let v = Self::parse(ctx, name);
+        match v["uses"].as_str() {
+            Some(g) => Ok(vec![ctx.resolve(g.parse().expect("guid"))?.to_owned()]),
+            None => Ok(Vec::new()),
+        }
+    }
+    fn cook(&self, ctx: &mut CookContext<'_>, name: &str) -> Result<CookedAsset, CookError> {
+        let v = Self::parse(ctx, name);
+        let mut out = v["value"].as_str().unwrap_or("").to_owned();
+        if let Some(g) = v["uses"].as_str() {
+            let dep = ctx.resolve(g.parse().expect("guid"))?.to_owned();
+            out.push_str(&format!(
+                " uses {dep}:{}",
+                &ctx.depend_on_asset(&dep)?.to_hex()[..8]
+            ));
+        }
+        if let Some(list) = v.get("bulk") {
+            let refs: Vec<crate::bulk::BulkRef> =
+                serde_json::from_value(list.clone()).expect("bulk");
+            for b in &refs {
+                out.push_str(&format!(" bulk {}", ctx.read_bulk(self, name, b)?.len()));
+            }
+        }
+        Ok(CookedAsset {
+            guid: v["guid"].as_str().expect("guid").parse().expect("guid"),
+            bytes: out.into_bytes(),
+        })
+    }
+}
+
+fn ref_json(guid: u128, uses: Option<u128>, value: &str) -> String {
+    let uses = uses.map_or("null".to_owned(), |u| format!("\"{}\"", Guid::from_u128(u)));
+    format!(
+        "{{\"format\": \"test.ref\", \"guid\": \"{}\", \"uses\": {uses}, \"value\": \"{value}\"}}",
+        Guid::from_u128(guid)
+    )
+}
+
+fn cook_refs(fx: &Fixture, out: &str) -> Result<CookReport, CookError> {
+    cook_project_with(&fx.request(out), &[&MapProcessor, &RefProcessor])
+}
+
+#[test]
+fn guid_references_resolve_and_survive_renames() {
+    let fx = Fixture::new();
+    fx.write(
+        "Content/Props/Rock.fref",
+        &ref_json(0x100, Some(0x200), "rock"),
+    );
+    fx.write(
+        "Content/Materials/Stone.fref",
+        &ref_json(0x200, None, "stone"),
+    );
+    let first = cook_refs(&fx, "out").expect("cook");
+    assert_eq!(
+        first.cooked,
+        names(&["Maps/Boot", "Materials/Stone", "Props/Rock"])
+    );
+    let rock = fs::read_to_string(fx.dir.path().join("out/Props/Rock.cref")).expect("rock");
+    assert!(rock.starts_with("rock uses Materials/Stone:"), "{rock}");
+
+    // Rename the referenced asset: the GUID reference still resolves; the referrer recooks
+    // because its dependency's name changed.
+    fs::create_dir_all(fx.project().join("Content/Library")).expect("dir");
+    fs::rename(
+        fx.project().join("Content/Materials/Stone.fref"),
+        fx.project().join("Content/Library/Granite.fref"),
+    )
+    .expect("rename");
+    let second = cook_refs(&fx, "out").expect("cook after rename");
+    assert_eq!(second.cooked, names(&["Library/Granite", "Props/Rock"]));
+    assert_eq!(second.removed, names(&["Materials/Stone"]));
+    let rock = fs::read_to_string(fx.dir.path().join("out/Props/Rock.cref")).expect("rock");
+    assert!(rock.starts_with("rock uses Library/Granite:"), "{rock}");
+
+    // Nothing changed: nothing recooks.
+    assert!(cook_refs(&fx, "out").expect("again").cooked.is_empty());
+}
+
+#[test]
+fn unknown_references_and_duplicate_guids_fail_the_cook() {
+    let fx = Fixture::new();
+    fx.write(
+        "Content/Props/Rock.fref",
+        &ref_json(0x100, Some(0x999), "rock"),
+    );
+    let err = cook_refs(&fx, "out").expect_err("unknown reference");
+    assert!(
+        matches!(err, CookError::UnresolvedReference(g) if g == Guid::from_u128(0x999)),
+        "{err}"
+    );
+
+    let fx = Fixture::new();
+    fx.write("Content/A.fref", &ref_json(0x100, None, "a"));
+    fx.write("Content/B.fref", &ref_json(0x100, None, "b"));
+    let err = cook_refs(&fx, "out").expect_err("duplicate guid");
+    assert!(matches!(err, CookError::DuplicateGuid { .. }), "{err}");
+    assert!(!fx.dir.path().join("out/A.cref").exists(), "nothing cooked");
+}
+
+#[test]
+fn bulk_sidecars_are_read_tracked_and_verified() {
+    let fx = Fixture::new();
+    let data = vec![7u8; 4096];
+    fx.write("Content/Props/Mesh.fref.bulk", "");
+    fs::write(fx.project().join("Content/Props/Mesh.fref.bulk"), &data).expect("bulk");
+    let json = format!(
+        "{{\"format\": \"test.ref\", \"guid\": \"{}\", \"uses\": null, \"value\": \"mesh\", \"bulk\": [{{\"file\": \"Mesh.fref.bulk\", \"hash\": \"{}\"}}]}}",
+        Guid::from_u128(0x300),
+        crate::hash::ContentHash::of(&data)
+    );
+    fx.write("Content/Props/Mesh.fref", &json);
+    cook_refs(&fx, "out").expect("cook");
+    let mesh = fs::read_to_string(fx.dir.path().join("out/Props/Mesh.cref")).expect("mesh");
+    assert_eq!(mesh, "mesh bulk 4096");
+
+    // Tampered sidecar: the recorded hash catches it.
+    fs::write(
+        fx.project().join("Content/Props/Mesh.fref.bulk"),
+        vec![8u8; 4096],
+    )
+    .expect("tamper");
+    let err = cook_refs(&fx, "out").expect_err("tampered");
+    assert!(err.to_string().contains("recorded hash"), "{err}");
 }
