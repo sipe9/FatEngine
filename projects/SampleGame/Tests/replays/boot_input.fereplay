@@ -134,7 +134,7 @@
             "axes": [
               0.0,
               0.0,
-              0.0,
+              0.5,
               0.0,
               0.0,
               0.75
@@ -173,7 +173,7 @@
             "axes": [
               0.0,
               0.0,
-              0.0,
+              0.5,
               0.0,
               0.0,
               0.75
@@ -214,7 +214,7 @@
             "axes": [
               0.0,
               0.0,
-              0.0,
+              0.5,
               0.0,
               0.0,
               0.75
@@ -253,7 +253,7 @@
             "axes": [
               0.0,
               0.0,
-              0.0,
+              0.5,
               0.0,
               0.0,
               0.75
@@ -276,12 +276,15 @@
         "keys_held": [],
         "keys_pressed": 2,
         "last_key": "Space",
-        "pad_buttons": [],
-        "pad_left_stick": [
+        "pad_axes": [
           0.0,
-          0.0
+          0.0,
+          0.5,
+          0.0,
+          0.0,
+          0.75
         ],
-        "pad_right_trigger": 0.75,
+        "pad_buttons": [],
         "quit": false,
         "sim_time": 0.49999999999999994,
         "text": "hi",
@@ -301,12 +304,15 @@
         "keys_held": [],
         "keys_pressed": 2,
         "last_key": "Space",
-        "pad_buttons": [],
-        "pad_left_stick": [
+        "pad_axes": [
           0.0,
-          0.0
+          0.0,
+          0.5,
+          0.0,
+          0.0,
+          0.75
         ],
-        "pad_right_trigger": 0.75,
+        "pad_buttons": [],
         "quit": false,
         "sim_time": 0.5333333333333333,
         "text": "hi",

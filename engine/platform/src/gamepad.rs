@@ -270,6 +270,41 @@ mod tests {
     }
 
     #[test]
+    fn right_stick_and_left_trigger_produce_events() {
+        let idle = PadSnapshot {
+            connected: true,
+            ..PadSnapshot::default()
+        };
+        let (rx, ry) = normalize_stick(-32768, 20000, 8689);
+        assert!(rx < -0.5 && ry > 0.2, "right stick normalized: {rx} {ry}");
+        let mut moved = idle;
+        moved.axes[GamepadAxis::RightX.index()] = rx;
+        moved.axes[GamepadAxis::RightY.index()] = ry;
+        moved.axes[GamepadAxis::LeftTrigger.index()] = normalize_trigger(200, 30);
+        let events = diff(2, &idle, &moved);
+        for axis in [
+            GamepadAxis::RightX,
+            GamepadAxis::RightY,
+            GamepadAxis::LeftTrigger,
+        ] {
+            assert!(
+                events.iter().any(|e| matches!(
+                    e,
+                    InputEvent::GamepadAxisMoved { pad: 2, axis: a, .. } if *a == axis
+                )),
+                "{axis:?} missing from {events:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn axis_indices_match_snapshot_layout() {
+        // read_pad fills axes as [LX, LY, RX, RY, LT, RT]; the enum order must agree.
+        let order: Vec<usize> = GamepadAxis::ALL.iter().map(|a| a.index()).collect();
+        assert_eq!(order, vec![0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
     fn names_parse() {
         assert_eq!(GamepadButton::from_name("a"), Some(GamepadButton::A));
         assert_eq!(GamepadButton::from_name("start"), Some(GamepadButton::Menu));

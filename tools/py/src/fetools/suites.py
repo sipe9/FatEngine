@@ -102,8 +102,18 @@ def _agent_session(  # noqa: PLR0915 - a linear end-to-end scenario reads best i
             "input_gamepad", {"button": "A", "action": "down", "axis": "LeftX", "value": 0.5}
         )
         client.call_ok("sync_step", {"ticks": 1})
+        client.call_ok("input_gamepad", {"axis": "RightX", "value": -0.25})
+        client.call_ok("input_gamepad", {"axis": "RightY", "value": 0.75})
+        client.call_ok("input_gamepad", {"axis": "LeftTrigger", "value": 0.5})
+        client.call_ok("sync_step", {"ticks": 1})
         pad = client.call_ok("game_state").json()["echo"]["pad"]
-        if pad["buttons_held"] != ["A"] or pad["left_stick"][0] != 0.5 or not pad["connected"]:
+        expected_pad = {
+            "buttons_held": ["A"],
+            "left_stick": [0.5, 0.0],
+            "right_stick": [-0.25, 0.75],
+            "left_trigger": 0.5,
+        }
+        if not pad["connected"] or any(pad.get(k) != v for k, v in expected_pad.items()):
             problems.append(f"gamepad input not reflected: {pad}")
         client.call_ok("input_gamepad", {"button": "A", "action": "up"})
         client.call_ok("input_text", {"text": "hi"})
@@ -295,6 +305,7 @@ def record_agent_session(exe: Path, cwd: Path, scratch: Path, path: Path) -> Non
                 "input_gamepad",
                 {"button": "X", "hold_frames": 3, "axis": "RightTrigger", "value": 0.75},
             ),
+            ("input_gamepad", {"axis": "RightX", "value": 0.5}),
             ("sync_step", {"ticks": 4}),
             ("input_key", {"key": "Space"}),
             ("sync_step", {"ticks": 4}),

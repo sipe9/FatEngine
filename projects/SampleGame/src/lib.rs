@@ -60,10 +60,10 @@ pub struct InputEcho {
     pub buttons_held: usize,
     pub buttons_pressed: u64,
     pub wheel: f32,
-    /// Pad 0: buttons held (names) and left stick / right trigger.
+    /// Pad 0: buttons held (names) and every axis, indexed by `GamepadAxis::index`
+    /// (left stick X/Y, right stick X/Y, left/right trigger).
     pub pad_buttons: Vec<String>,
-    pub pad_left_stick: (f32, f32),
-    pub pad_right_trigger: f32,
+    pub pad_axes: [f32; 6],
     pub pad_connected: bool,
 }
 
@@ -91,9 +91,12 @@ impl InputEcho {
         if let Some(pad) = input.gamepad(0) {
             self.pad_connected = pad.connected;
             self.pad_buttons = pad.buttons_held.iter().map(|b| format!("{b:?}")).collect();
-            self.pad_left_stick = (pad.axis(GamepadAxis::LeftX), pad.axis(GamepadAxis::LeftY));
-            self.pad_right_trigger = pad.axis(GamepadAxis::RightTrigger);
+            self.pad_axes = GamepadAxis::ALL.map(|axis| pad.axis(axis));
         }
+    }
+
+    pub fn pad_axis(&self, axis: GamepadAxis) -> f32 {
+        self.pad_axes[axis.index()]
     }
 
     /// Whether any key or mouse button is held right now.
@@ -142,8 +145,16 @@ impl Game for SampleGame {
                 "pad": {
                     "connected": echo.pad_connected,
                     "buttons_held": echo.pad_buttons,
-                    "left_stick": [echo.pad_left_stick.0, echo.pad_left_stick.1],
-                    "right_trigger": echo.pad_right_trigger,
+                    "left_stick": [
+                        echo.pad_axis(GamepadAxis::LeftX),
+                        echo.pad_axis(GamepadAxis::LeftY)
+                    ],
+                    "right_stick": [
+                        echo.pad_axis(GamepadAxis::RightX),
+                        echo.pad_axis(GamepadAxis::RightY)
+                    ],
+                    "left_trigger": echo.pad_axis(GamepadAxis::LeftTrigger),
+                    "right_trigger": echo.pad_axis(GamepadAxis::RightTrigger),
                 },
             },
         }))
@@ -166,8 +177,7 @@ impl Game for SampleGame {
             "buttons_pressed": echo.buttons_pressed,
             "wheel": echo.wheel,
             "pad_buttons": echo.pad_buttons,
-            "pad_left_stick": [echo.pad_left_stick.0, echo.pad_left_stick.1],
-            "pad_right_trigger": echo.pad_right_trigger,
+            "pad_axes": echo.pad_axes,
         }))
     }
 
@@ -227,16 +237,22 @@ impl Game for SampleGame {
                 echo.wheel
             ),
             format!(
-                "gamepad     {}   buttons {}   stick {:+.2} {:+.2}   RT {:.2}",
+                "gamepad     {}   buttons {}",
                 if echo.pad_connected { "pad 0" } else { "-" },
                 if echo.pad_buttons.is_empty() {
                     "-".to_owned()
                 } else {
                     echo.pad_buttons.join(" ")
                 },
-                echo.pad_left_stick.0,
-                echo.pad_left_stick.1,
-                echo.pad_right_trigger
+            ),
+            format!(
+                "            L {:+.2} {:+.2}   R {:+.2} {:+.2}   LT {:.2}   RT {:.2}",
+                echo.pad_axis(GamepadAxis::LeftX),
+                echo.pad_axis(GamepadAxis::LeftY),
+                echo.pad_axis(GamepadAxis::RightX),
+                echo.pad_axis(GamepadAxis::RightY),
+                echo.pad_axis(GamepadAxis::LeftTrigger),
+                echo.pad_axis(GamepadAxis::RightTrigger),
             ),
         ];
         let mut y = line + 3 * margin;
@@ -332,6 +348,36 @@ mod tests {
         });
         tick(&mut game, 1, &acc.take_tick());
         assert!(game.wants_quit());
+    }
+
+    #[test]
+    fn every_gamepad_axis_reaches_the_echo() {
+        use fe_game::fe_platform::GamepadAxis as Axis;
+        let mut game = SampleGame::default();
+        let mut acc = InputAccumulator::default();
+        for (i, axis) in Axis::ALL.into_iter().enumerate() {
+            acc.apply(&InputEvent::GamepadAxisMoved {
+                pad: 0,
+                axis,
+                value: 0.1 * (i + 1) as f32,
+            });
+        }
+        tick(&mut game, 0, &acc.take_tick());
+        for (i, axis) in Axis::ALL.into_iter().enumerate() {
+            assert_eq!(game.echo.pad_axis(axis), 0.1 * (i + 1) as f32, "{axis:?}");
+        }
+        let texts: Vec<String> = frame(&game)
+            .cmds
+            .iter()
+            .filter_map(|c| match c {
+                DrawCmd::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("R +0.30 +0.40")),
+            "right stick shown on screen: {texts:?}"
+        );
     }
 
     #[test]
