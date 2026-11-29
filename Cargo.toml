@@ -1,0 +1,50 @@
+# FatEngine engine + tools workspace.
+# Game projects (projects/*) are separate workspaces that consume these crates by path,
+# exactly like a licensee's game would (see docs/features/build-targets.md).
+[workspace]
+resolver = "3"
+members = ["engine/core", "engine/game", "tools/cook"]
+exclude = ["projects"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+fe_core = { path = "engine/core" }
+fe_cook = { path = "tools/cook" }
+
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi", "std"] }
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+# Every unsafe block needs a `// SAFETY:` comment (ARCHITECTURE.md).
+undocumented_unsafe_blocks = "deny"
+dbg_macro = "warn"
+todo = "warn"
+
+# Build configurations (docs/features/build-targets.md):
+#   debug -> dev, development -> release, test -> test-pkg, shipping -> shipping
+# Keep in sync with projects/*/Cargo.toml (profiles are per workspace).
+[profile.release]
+debug = "line-tables-only"
+
+[profile.test-pkg]
+inherits = "release"
+lto = "thin"
+debug = "line-tables-only"
+
+[profile.shipping]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+debug = false

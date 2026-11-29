@@ -1,0 +1,48 @@
+# CI is a thin wrapper: everything runs through `fe ci`, so local runs and CI are identical
+# (docs/TESTING.md). GPU runners join in M2.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Win64 (lint, unit, firewall, run-mode smoke)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Rust toolchain (pinned by rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: astral-sh/setup-uv@v6
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: Doctor
+        run: ./fe.cmd doctor
+
+      - name: Lint + tests
+        run: ./fe.cmd ci
+
+      - name: Upload staged builds
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staged-win64
+          path: Staged/
+          if-no-files-found: ignore
+          retention-days: 7

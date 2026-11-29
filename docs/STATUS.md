@@ -2,9 +2,9 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M0, Project bootstrap (planning)
+**Current phase:** M0, Project bootstrap (code skeleton done locally; waiting for the first green CI run)
 **Primary platform:** Win64 (D3D12)
-**Overall health:** 🟢 On track. Planning is done; M0 setup comes next.
+**Overall health:** 🟢 On track. All M0 checks pass locally; CI has not run yet (no remote configured).
 
 Legend: ⬜ Not started · 🟨 In progress · ✅ Done · ⏸ Blocked/deferred
 
@@ -88,11 +88,11 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 
 1. ✅ Resolve the main M0 decisions: D-003, D-006, D-007, D-012, D-019, D-020, D-021.
 2. ✅ Add Git LFS configuration (`.gitattributes` with lockable binary patterns) and `.gitignore`.
-3. ⬜ Create the Cargo workspace skeleton that matches the layout in [ARCHITECTURE.md](ARCHITECTURE.md), with features `editor` / `dev_tools` / `automation` / `profiling` and profiles `dev` / `release` / `test-pkg` / `shipping`.
-4. ⬜ Create the **SampleGame** skeleton (own workspace, project file, launcher, empty `Boot` map) in `projects/SampleGame/`.
-5. ⬜ Create the `tools/py` package (`fetools`) with uv, the `fe` CLI (`setup`, `build --target editor|standalone`, `package`, `test`, `mcp`, `doctor`), ruff, pyright and pytest.
-6. ⬜ Set up CI: Windows runner with build of all configs, the dependency firewall, clippy, rustfmt, `cargo test`, pytest, LFS hygiene, and (from M1) run-mode smoke tests over MCP. GPU runner later.
-7. ⬜ Add `rust-toolchain.toml` (pinned stable), `.editorconfig`, `rustfmt.toml`, `clippy.toml`, `deny.toml` (cargo-deny for licenses and advisories).
+3. ✅ Cargo workspace: `fe_core`, `fe_game` and `fe_cook`. `fe_cook` is a stub tool crate, linked only by editor builds, so the firewall check has something real to catch. Features `editor` / `dev_tools` / `automation` / `profiling`; profiles `dev` / `release` / `test-pkg` / `shipping`.
+4. ✅ **SampleGame** skeleton (own workspace, project file, launcher, `Config/Game.toml`). It runs headless for N ticks. The `Boot` map comes in M1, after D-008.
+5. ✅ `tools/py` package (`fetools`, uv) with the `fe` CLI: `doctor`, `setup`, `build`, `run`, `package`, `test` (unit / firewall / smoke), `lint`, `ci`. Also ruff, pyright (strict) and pytest. `fe mcp` comes in M1.
+6. 🟨 CI: [.github/workflows/ci.yml](../.github/workflows/ci.yml) runs `fe doctor` + `fe ci` on a Windows runner. It has not run yet: the repo needs a GitHub remote. GitHub Actions is the provisional choice (open question in python-tooling.md). Run-mode smoke tests move to MCP in M1.
+7. ✅ `rust-toolchain.toml` (1.100.1), `.editorconfig`, `rustfmt.toml`, `clippy.toml`, `deny.toml`.
 8. ⬜ Add a project `.mcp.json` registering the `fe-mcp` broker, once `fe mcp` exists (M1). It is not added earlier, because a missing server would fail at agent startup.
 9. ⬜ Choose test content: a procedural test-scene generator plus a list of public scenes whose licenses we have checked.
 10. ⬜ Choose an LFS host and enable LFS file locking on it.
@@ -116,4 +116,5 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M0 code skeleton: Cargo workspace (`fe_core`, `fe_game`, `fe_cook`), the SampleGame project, `fetools` / `fe` CLI, and the CI workflow. Passing locally: 21 Rust tests, 28 Python tests, the dependency firewall in 4 packaged configs, and 6 run-mode smoke tests (editor-standalone, packaged test, packaged shipping, run from an isolated copy).
 - **2026-11-29**: Added D-019 (three run modes: PIE, editor-standalone, packaged; tested from M1) and the SampleGame dummy project. Added D-020 (MCP agent/automation control built in) and D-021 (networking-ready ground rules, implementation M13). New docs: [build-targets.md](features/build-targets.md), [agent-control-mcp.md](features/agent-control-mcp.md), [networking.md](features/networking.md), [SampleGame](../projects/SampleGame/README.md).

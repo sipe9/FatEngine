@@ -1,0 +1,126 @@
+"""`fe doctor` and `fe setup`: toolchain checks and one-time setup."""
+
+import os
+import tomllib
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from fetools import proc
+from fetools.tomlutil import table
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    required: bool
+    ok: bool
+    detail: str
+
+
+def pinned_rust(root: Path) -> str:
+    data = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))
+    toolchain = table(data.get("toolchain"))
+    channel = toolchain.get("channel") if toolchain else None
+    return channel if isinstance(channel, str) else "unknown"
+
+
+def _program_files_x86() -> Path:
+    return Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"))
+
+
+def _version(cmd: list[str]) -> tuple[bool, str]:
+    if not proc.has_tool(cmd[0]):
+        return False, "not found on PATH"
+    result = proc.capture(cmd)
+    first = (result.stdout or result.stderr).strip().splitlines()
+    return result.returncode == 0, first[0] if first else "no output"
+
+
+def _vswhere() -> Path:
+    return _program_files_x86() / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+
+
+def _msvc() -> tuple[bool, str]:
+    vswhere = _vswhere()
+    if not vswhere.is_file():
+        return False, "vswhere.exe not found (install Visual Studio 2022 C++ build tools)"
+    result = proc.capture(
+        [
+            str(vswhere),
+            "-latest",
+            "-products",
+            "*",
+            "-requires",
+            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+            "-property",
+            "displayName",
+        ]
+    )
+    name = result.stdout.strip()
+    return bool(name), name or "no Visual Studio with C++ x64 tools found"
+
+
+def _windows_sdk() -> tuple[bool, str]:
+    include = _program_files_x86() / "Windows Kits" / "10" / "Include"
+    versions = sorted(p.name for p in include.glob("10.*")) if include.is_dir() else []
+    return bool(versions), versions[-1] if versions else "Windows 10/11 SDK not found"
+
+
+def _lfs_hooks(root: Path) -> tuple[bool, str]:
+    hook = root / ".git" / "hooks" / "pre-push"
+    ok = hook.is_file() and "git lfs" in hook.read_text(encoding="utf-8", errors="replace")
+    return ok, "installed" if ok else "repo LFS hooks missing (run `fe setup`)"
+
+
+def checks(root: Path) -> list[Check]:
+    pinned = pinned_rust(root)
+
+    def rustc() -> tuple[bool, str]:
+        ok, detail = _version(["rustc", "--version"])
+        if ok and pinned not in detail:
+            return False, f"{detail} (rust-toolchain.toml pins {pinned})"
+        return ok, detail
+
+    table: list[tuple[str, bool, Callable[[], tuple[bool, str]]]] = [
+        ("rustc (pinned)", True, rustc),
+        ("cargo", True, lambda: _version(["cargo", "--version"])),
+        ("uv", True, lambda: _version(["uv", "--version"])),
+        ("git", True, lambda: _version(["git", "--version"])),
+        ("git-lfs", True, lambda: _version(["git", "lfs", "version"])),
+        ("git-lfs repo hooks", False, lambda: _lfs_hooks(root)),
+        ("cargo-deny (lint; required in CI)", False, lambda: _version(["cargo-deny", "--version"])),
+        ("node (editor UI, M9)", False, lambda: _version(["node", "--version"])),
+    ]
+    if os.name == "nt":
+        table += [
+            ("MSVC C++ build tools", True, _msvc),
+            ("Windows SDK", True, _windows_sdk),
+        ]
+    results: list[Check] = []
+    for name, required, fn in table:
+        ok, detail = fn()
+        results.append(Check(name, required, ok, detail))
+    return results
+
+
+def doctor(root: Path) -> int:
+    failed_required = False
+    for check in checks(root):
+        mark = "ok " if check.ok else ("ERR" if check.required else "warn")
+        print(f"[{mark:4}] {check.name}: {check.detail}")
+        failed_required |= check.required and not check.ok
+    return 1 if failed_required else 0
+
+
+def setup(root: Path) -> int:
+    steps = [
+        ["git", "lfs", "install", "--local"],
+        ["rustup", "toolchain", "install"],
+        ["uv", "sync", "--project", str(root / "tools" / "py")],
+    ]
+    for cmd in steps:
+        code = proc.run(cmd, cwd=root)
+        if code != 0:
+            return code
+    return doctor(root)

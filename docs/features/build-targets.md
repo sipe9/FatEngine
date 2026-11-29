@@ -73,9 +73,9 @@ Engine features count as done only when they work in SampleGame.
   1. Build the standalone executable in a separate Cargo invocation.
   2. Cook the project for the target profile (with the shared DDC).
   3. Package: loose cooked files in a staged layout until M3, then `.fpak` containers.
-  4. Stage into `Staged/<Platform>/<Project>/`, laid out exactly like the final shipped game:
+  4. Stage into `Staged/<Platform>-<config>/<Project>/`, laid out exactly like the final shipped game:
   ```
-  Staged/Win64/SampleGame/
+  Staged/Win64-test/SampleGame/
   ├─ SampleGame.exe
   ├─ D3D12/                (Agility SDK redistributables)
   ├─ Content/              (loose cooked files ≤ M3, *.fpak after)

@@ -8,7 +8,10 @@ A small game project that **uses FatEngine the same way a real game team would**
 - Every milestone demo is a SampleGame map, and every map runs in CI in **editor-standalone** mode (editor build, own window, uncooked data) and **packaged standalone** mode (staged cooked build). From M9 it also runs in **PIE**.
 - Agents can build, launch and play it through MCP (`fe-mcp`), with real input and screenshots. Test scripts use the same tools ([agent-control-mcp.md](../../docs/features/agent-control-mcp.md)).
 
-## Layout (planned)
+## Status
+M0: the project skeleton exists (project file, own workspace, launcher, `Config/Game.toml`). It runs headless for `--frames N` ticks in editor-standalone and packaged modes, and CI smoke-tests both (`fe test smoke`). The `Boot` map and the window arrive in M1.
+
+## Layout
 ```
 projects/SampleGame/
 ├─ SampleGame.fproject   # project file: name, GUID, engine version, startup map, target profiles
@@ -23,7 +26,7 @@ projects/SampleGame/
 │  ├─ replays/           # recorded agent/test sessions (*.fereplay) kept as regression tests
 │  ├─ boot.py
 │  └─ maps/              # per-map camera paths + golden/perf test definitions
-└─ (generated, ignored) Cooked/  Saved/  ../../Staged/Win64/SampleGame/
+└─ (generated, ignored) Cooked/  Saved/  ../../Staged/Win64-<config>/SampleGame/
 ```
 
 ## Cargo features of the game crate

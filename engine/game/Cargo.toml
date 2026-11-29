@@ -1,0 +1,27 @@
+[package]
+name = "fe_game"
+description = "FatEngine application framework: run modes, data roots, main loop."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Build-flavour features (docs/features/build-targets.md). Game crates forward these.
+editor = ["dep:fe_cook", "fe_core/editor"]
+dev_tools = ["fe_core/dev_tools"]
+automation = ["fe_core/automation"]
+profiling = ["fe_core/profiling"]
+
+[dependencies]
+fe_core.workspace = true
+fe_cook = { workspace = true, optional = true }
+serde.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

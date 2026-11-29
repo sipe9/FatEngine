@@ -1,0 +1,12 @@
+[package]
+name = "fe_cook"
+description = "FatEngine cooker (asset processors, cook graph). Editor/tool builds only: must never be linked into packaged builds."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

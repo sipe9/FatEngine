@@ -1,0 +1,4 @@
+# SampleGame runtime configuration. Staged as-is into packaged builds until config cooking
+# exists (M3).
+[game]
+tick_rate_hz = 60

@@ -1,0 +1,21 @@
+[package]
+name = "fe_core"
+description = "FatEngine core: build info, logging, tick time and other foundations."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Build-flavour features (docs/features/build-targets.md). Forwarded by fe_game.
+editor = []
+dev_tools = []
+automation = []
+profiling = []
+
+[dependencies]
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,10 @@
+# FatEngine project file (TOML).
+[project]
+name = "SampleGame"
+guid = "fd635dd1-2ec4-4b0d-aedf-6f2f98f34942"
+engine_version = "0.1.0"
+startup_map = "Maps/Boot"
+
+[targets.win64]
+# Cook target profiles (docs/features/asset-pipeline.md); used from M3.
+profiles = ["win64-high", "win64-low"]

@@ -1,5 +1,5 @@
-# Rust build output
-/target/
+# Rust build output (root and any project workspace)
+**/target/
 **/*.rs.bk
 
 # Python

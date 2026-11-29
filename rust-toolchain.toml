@@ -1,0 +1,5 @@
+[toolchain]
+# Pinned; bump deliberately (and update docs/STATUS.md change log).
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

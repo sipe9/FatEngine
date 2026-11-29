@@ -1,0 +1,3 @@
+#!/usr/bin/env sh
+# FatEngine developer CLI. Usage: ./fe <command> [options]   (./fe --help)
+exec uv run --quiet --project "$(dirname "$0")/tools/py" fe "$@"

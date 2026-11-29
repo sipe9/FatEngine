@@ -15,6 +15,22 @@ A modern 3D game engine. Rust is used for runtime, editor and cooker code; Pytho
 - A separate **editor** that works on intermediate data, and a **cooker** that turns that data into platform-specific runtime packages
 - Win64 first. Linux, macOS and consoles follow.
 
+## Quickstart (Win64)
+
+Prerequisites: Visual Studio 2022 with C++ x64 tools + Windows SDK, [rustup](https://rustup.rs), [uv](https://docs.astral.sh/uv/), Git LFS.
+
+```powershell
+.\fe.cmd setup              # LFS hooks, pinned Rust toolchain, Python env; then runs doctor
+.\fe.cmd run                # SampleGame, editor-standalone (editor build, uncooked data)
+.\fe.cmd run --target standalone --config test   # packaged build, staged and run
+.\fe.cmd package --config shipping               # stage a shipping build into Staged/
+.\fe.cmd test               # unit + dependency firewall + run-mode smoke tests
+.\fe.cmd lint               # rustfmt, clippy, cargo-deny, ruff, pyright, LFS hygiene
+.\fe.cmd ci                 # everything CI runs
+```
+
+Game arguments go after `--`, for example `.\fe.cmd run -- --frames 120`. On Linux and macOS (later), use `./fe` instead of `fe.cmd`.
+
 ## Documentation
 
 | Doc | Purpose |

@@ -1,0 +1,55 @@
+# SampleGame is its own Cargo workspace and consumes the engine by path, like a real game
+# project would. This also keeps its packaged build from unifying features with editor/tool
+# crates (docs/features/build-targets.md).
+[workspace]
+resolver = "3"
+
+[package]
+name = "sample_game"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "SampleGame"
+path = "src/main.rs"
+
+[features]
+# `cargo run` gives the editor build (editor-standalone). Packaged builds use
+# `--no-default-features` plus the per-config features chosen by `fe build`.
+default = ["editor", "dev_tools", "automation"]
+editor = ["fe_game/editor"]
+dev_tools = ["fe_game/dev_tools"]
+automation = ["fe_game/automation"]
+profiling = ["fe_game/profiling"]
+
+[dependencies]
+fe_game = { path = "../../engine/game" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+dbg_macro = "warn"
+todo = "warn"
+
+# Must match the engine workspace profiles (profiles are per workspace).
+[profile.release]
+debug = "line-tables-only"
+
+[profile.test-pkg]
+inherits = "release"
+lto = "thin"
+debug = "line-tables-only"
+
+[profile.shipping]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+debug = false
