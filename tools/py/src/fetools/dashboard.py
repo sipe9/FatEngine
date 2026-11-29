@@ -278,6 +278,33 @@ def golden_renders(project_dir: Path, out: Path, commit: str) -> list[dict[str, 
     return rows
 
 
+SPIKE_TITLES = {
+    "d018-overlap": "Editor UI host spike: a web menu composited over an engine viewport"
+}
+
+
+def spike_renders(root: Path, out: Path, commit: str) -> list[dict[str, Any]]:
+    """Captures kept with spike reports (`docs/spikes/*.png`)."""
+    rows: list[dict[str, Any]] = []
+    for png in sorted((root / "docs" / "spikes").glob("*.png")):
+        name = f"spike-{png.name}"
+        shutil.copyfile(png, out / name)
+        rows.append(
+            {
+                "id": f"spike-{png.stem}",
+                "file": name,
+                "title": SPIKE_TITLES.get(png.stem, f"Spike capture: {png.stem}"),
+                "map": "tools/ui_spike",
+                "adapter": "local GPU (see the spike report)",
+                "size": "window capture",
+                "frames": 0,
+                "commit": commit,
+                "kind": "spike",
+            }
+        )
+    return rows
+
+
 def _write(out: Path, name: str, rows: list[dict[str, Any]], meta: list[dict[str, str]]) -> None:
     text = json.dumps({"rows": rows, "meta": meta}, indent=1, ensure_ascii=False)
     (out / name).write_text(text + "\n", encoding="utf-8", newline="\n")
@@ -362,7 +389,7 @@ def export(
     _write(out, "perf_passes.json", passes, pm)
     cm = [*source, {"label": "Source", "value": "test-results/fe-ci.json (last fe ci)"}]
     _write(out, "checks.json", checks(root), cm)
-    renders = golden_renders(project_dir, out, commit)
+    renders = spike_renders(root, out, commit) + golden_renders(project_dir, out, commit)
     if render is not None:
         renders = render_showcase(render[0], render[1], out, commit) + renders
     elif (out / "renders.json").is_file():

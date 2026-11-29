@@ -72,7 +72,7 @@
   </section>
 
   <section id="current">
-    <h2>Current milestone: <span data-draw="current-name">—</span></h2>
+    <h2>Milestone plan: <span data-draw="current-name">—</span></h2>
     <p class="muted head"><span data-draw="current-count">—</span> steps done.</p>
     <div class="panel">
       <ul class="steps" data-draw="steps" data-source="steps"></ul>
@@ -183,18 +183,22 @@
   // The milestone in progress (or the first not done) and its step counts.
   dash.calc("current", {
     title: "Current milestone",
-    description: "The first milestone in progress, with how many of its steps are done and the next step.",
+    description: "The milestone in progress that has a step plan (else the latest done one), its step counts, and the next milestone.",
     inputs: ["milestones", "steps"],
     fn: function (milestones, steps) {
-      var m = milestones.find(function (r) { return r.status === "in progress"; }) || milestones.find(function (r) { return r.status !== "done"; });
-      if (!m) return [];
-      var own = steps.filter(function (s) { return s.milestone === m.id; });
-      var next = own.find(function (s) { return s.status !== "done"; });
+      var hasSteps = function (m) { return steps.some(function (s) { return s.milestone === m.id; }); };
+      var shown = milestones.find(function (r) { return r.status === "in progress" && hasSteps(r); }) ||
+        milestones.slice().reverse().find(function (r) { return r.status === "done" && hasSteps(r); });
+      if (!shown) return [];
+      var next = milestones.find(function (r) { return r.status !== "done" && r.id !== shown.id; });
+      var own = steps.filter(function (s) { return s.milestone === shown.id; });
+      var nextStep = own.find(function (s) { return s.status !== "done"; });
       return [{
-        milestone: m.id, name: m.name,
+        milestone: shown.id, name: shown.name, status: shown.status,
         done: own.filter(function (s) { return s.status === "done"; }).length,
         total: own.length,
-        next_step: next ? next.step : "", next_title: next ? next.title : ""
+        next_step: nextStep ? nextStep.step : "", next_title: nextStep ? nextStep.title : "",
+        next_milestone: next ? next.id : "", next_name: next ? next.name : "", next_status: next ? next.status : ""
       }];
     }
   });
@@ -278,11 +282,19 @@
       if (field) { s.dataset.source = "current"; s.dataset.field = field; s.dataset.row = "0"; s.className = "num"; }
       node.appendChild(s);
     };
-    add(r.milestone + " " + r.name + " is in progress: ");
-    add(String(r.done), "done");
-    add(" of ");
-    add(String(r.total), "total");
-    add(" steps are done." + (r.next_step ? " Next is " + r.next_step + ", " + r.next_title + "." : ""));
+    if (r.status === "in progress") {
+      add(r.milestone + " " + r.name + " is in progress: ");
+      add(String(r.done), "done");
+      add(" of ");
+      add(String(r.total), "total");
+      add(" steps are done." + (r.next_step ? " Next is " + r.next_step + ", " + r.next_title + "." : ""));
+    } else {
+      add(r.milestone + " " + r.name + " is done: ");
+      add(String(r.done), "done");
+      add(" of ");
+      add(String(r.total), "total");
+      add(" steps." + (r.next_milestone ? " Next milestone: " + r.next_milestone + " " + r.next_name + " (" + (F.STATUS[r.next_status] || r.next_status).toLowerCase() + ")." : ""));
+    }
   });
 
   dash.draw("strip", function (node) {
