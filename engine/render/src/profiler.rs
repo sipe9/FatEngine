@@ -13,7 +13,7 @@ const WINDOW: usize = 240;
 /// Timing of one pass.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PassTiming {
-    pub name: &'static str,
+    pub name: String,
     pub last_ms: f64,
     pub median_ms: f64,
     pub p95_ms: f64,
@@ -23,7 +23,7 @@ pub struct PassTiming {
 #[derive(Debug, Default)]
 struct Slot {
     /// (pass name, query index of its begin timestamp); end is index + 1.
-    scopes: Vec<(&'static str, u32)>,
+    scopes: Vec<(String, u32)>,
     pending: bool,
 }
 
@@ -35,9 +35,9 @@ pub struct GpuProfiler {
     max_scopes: u32,
     slots: Vec<Slot>,
     current: usize,
-    windows: BTreeMap<&'static str, VecDeque<f64>>,
+    windows: BTreeMap<String, VecDeque<f64>>,
     /// Every sample since recording started (perf reports), if enabled.
-    recorded: Option<BTreeMap<&'static str, Vec<f64>>>,
+    recorded: Option<BTreeMap<String, Vec<f64>>>,
 }
 
 fn percentile(sorted: &[f64], p: f64) -> f64 {
@@ -80,27 +80,27 @@ impl GpuProfiler {
             for (i, (name, _)) in slot_state.scopes.iter().enumerate() {
                 let (start, end) = (ticks[i * 2], ticks[i * 2 + 1]);
                 let ms = end.saturating_sub(start) as f64 * 1000.0 / self.frequency;
-                let window = self.windows.entry(name).or_default();
+                let window = self.windows.entry(name.clone()).or_default();
                 if window.len() == WINDOW {
                     window.pop_front();
                 }
                 window.push_back(ms);
                 if let Some(all) = &mut self.recorded {
-                    all.entry(name).or_default().push(ms);
+                    all.entry(name.clone()).or_default().push(ms);
                 }
             }
         }
     }
 
     /// Opens a timed pass (also a PIX/RenderDoc event). Close it with [`GpuProfiler::end`].
-    pub fn begin(&mut self, list: &mut CommandList, name: &'static str) {
+    pub fn begin(&mut self, list: &mut CommandList, name: &str) {
         let slot = &mut self.slots[self.current];
         if slot.scopes.len() as u32 >= self.max_scopes {
             list.begin_event(name);
             return;
         }
         let index = self.current as u32 * self.max_scopes * 2 + slot.scopes.len() as u32 * 2;
-        slot.scopes.push((name, index));
+        slot.scopes.push((name.to_owned(), index));
         list.begin_event(name);
         list.write_timestamp(&self.pool, index);
     }
@@ -132,7 +132,7 @@ impl GpuProfiler {
                 let mut sorted: Vec<f64> = window.iter().copied().collect();
                 sorted.sort_by(f64::total_cmp);
                 PassTiming {
-                    name,
+                    name: name.clone(),
                     last_ms: window.back().copied().unwrap_or(0.0),
                     median_ms: percentile(&sorted, 0.5),
                     p95_ms: percentile(&sorted, 0.95),
@@ -143,7 +143,7 @@ impl GpuProfiler {
     }
 
     /// Every recorded sample per pass (empty unless [`GpuProfiler::record_all`] was called).
-    pub fn recorded(&self) -> BTreeMap<&'static str, Vec<f64>> {
+    pub fn recorded(&self) -> BTreeMap<String, Vec<f64>> {
         self.recorded.clone().unwrap_or_default()
     }
 }

@@ -202,7 +202,24 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
   - text is inked only inside its layout box (font metrics), spaces stay empty, and rendering is deterministic;
   - frames in flight reuse command lists;
   - `overlay` and `blit` are timed. [M2.5]
-- Unit (mock backend): render graph compilation (pass ordering, culling of unused passes, barrier generation, transient aliasing never overlaps live resources, checked by proptest on random graphs). [M2]
+- ✅ Unit (no GPU): render graph compilation. [M2.6]
+  - Exact barriers for chains, final states of imported resources, UAV→UAV barriers, culling, and errors for invalid graphs (read before write, conflicting uses, wrong kinds, usage flags).
+  - Disjoint lifetimes share memory; heap categories never mix.
+  - The manifest has the expected content.
+  - **Randomized invariants on 2,000 seeded random graphs** (a dependency-free generator in place of proptest):
+    - replaying the barriers puts every resource in the state each pass declared;
+    - each used transient gets exactly one aliasing barrier;
+    - imported resources end in their final state;
+    - lifetimes within a memory slot never overlap, and slots fit and match their occupants;
+    - culled passes write nothing a surviving pass uses;
+    - compilation is deterministic.
+  - The generator is asserted to produce shared slots, culling and UAV barriers.
+- ✅ GPU functional (render graph, WARP, validation on). [M2.6]
+  - Two compute→copy chains whose transients alias one memory slot both produce exact results over 3 frames, with heaps and placed resources reused.
+  - A culled pass's callback never runs.
+  - A transient render target clears and copies out.
+  - Capture gives each aliased transient its own contents (read back after its last use) and an exact manifest.
+  - The presenter's capture of a swapchain frame lists `overlay` and `blit`, and its `frame.png` equals the presented frame.
 - GPU functional: GPU scene delta upload is consistent with a CPU mirror after random add/remove/update sequences. [M2]
 - GPU functional: instance culling matches a CPU reference (frustum). HZB occlusion has no false negatives (an object is visible in the reference render ⇒ it is drawn). [M2]
 - Golden: basic scenes (materials sphere grid, Cornell box direct-only, alpha-masked foliage, all debug views). [M2/M6]
@@ -210,8 +227,8 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 - Perf: 100k instance scene CPU frame cost (must not scale with instance count) and GPU pass timings, measured by the performance gate below. [M2.4 baseline, M2.7 gate]
 
 ## GPU capture
-- Native capture of the SampleGame boot frame: the manifest lists the expected passes and resources with names, formats and sizes; the exported final target equals the presented frame. [M2.6]
-- `gpu_capture` over MCP returns a capture directory and images in both run modes. [M2.6]
+- ✅ Native capture of a presented frame: the manifest lists the expected passes and resources with names, formats and sizes, and the exported frame texture equals the presented frame (GPU functional, swapchain). [M2.6]
+- ✅ `gpu_capture` over MCP (agent smoke, both run modes, WARP) writes a `fe-gpu-capture/1` manifest and a `frame.png` that shows the SampleGame boot frame's lit input indicator. [M2.6]
 - PIX programmatic capture + `pixtool` export on GPU runners with PIX installed: events, timings and requested resources are exported in the common layout. [before M6]
 
 ## Ground-truth validation

@@ -670,6 +670,8 @@ struct LoopAccess<'a, G: Game> {
     game: &'a G,
     info: &'a RunInfo<'a>,
     frame_times: &'a FrameTimes,
+    /// The last presented draw list (GPU capture re-records it).
+    draw: &'a DrawList,
 }
 
 #[cfg(feature = "automation")]
@@ -684,6 +686,11 @@ impl<G: Game> fe_automation::FrameAccess for LoopAccess<'_, G> {
 
     fn capture(&mut self) -> Option<fe_platform::Image> {
         self.presenter.capture(self.surface)
+    }
+
+    fn gpu_capture(&mut self, label: Option<&str>) -> Result<serde_json::Value, String> {
+        let dir = present::capture_dir(self.info.project.name, self.tick.0, label);
+        self.presenter.gpu_capture(self.draw, &dir)
     }
 
     fn game_state(&self) -> Option<serde_json::Value> {
@@ -1060,6 +1067,7 @@ fn main_loop<G: Game>(
                 game: &*game,
                 info,
                 frame_times: &frame_times,
+                draw: &draw,
             });
             if hub.quit_requested() {
                 return finish(tick, QuitReason::Automation);

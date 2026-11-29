@@ -224,6 +224,35 @@ fn window_swapchain_presents_resizes_and_captures() {
     let timings = p.gpu_timings();
     assert!(timings.iter().any(|t| t.name == "overlay"), "{timings:?}");
     assert!(timings.iter().any(|t| t.name == "blit"), "{timings:?}");
+
+    // Native GPU capture (D-025) of the last frame: the graph's passes and every resource.
+    let dir = tempfile::tempdir().expect("dir");
+    let report = p
+        .capture_gpu_frame(&shapes(7), dir.path())
+        .expect("GPU capture");
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&report.manifest).expect("manifest"))
+            .expect("json");
+    assert_eq!(manifest["passes"][0]["name"], "overlay");
+    assert_eq!(manifest["passes"][1]["name"], "blit");
+    assert_eq!(manifest["frame"]["width"], resized.0);
+    assert_eq!(manifest["resources"][0]["capture"]["file"], "frame.png");
+    assert_eq!(
+        manifest["resources"][1]["capture"]["file"],
+        "backbuffer.png"
+    );
+    let decoder = png::Decoder::new(std::io::BufReader::new(
+        std::fs::File::open(dir.path().join("frame.png")).expect("frame.png"),
+    ));
+    let mut reader = decoder.read_info().expect("png");
+    let mut rgba = vec![0; reader.output_buffer_size().expect("size")];
+    reader.next_frame(&mut rgba).expect("frame");
+    assert!(
+        rgba == gpu.rgba,
+        "captured frame texture differs from the presented frame"
+    );
+    p.present(&shapes(8), resized)
+        .expect("presenting continues after a capture");
     drop(p);
     drop(window);
     assert_clean(&device);

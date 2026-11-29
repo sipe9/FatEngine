@@ -7,10 +7,13 @@
 //!   library changes (shader hot reload).
 //! - [`GpuProfiler`] (M2.4): per-pass GPU timings from timestamp queries (also PIX events).
 //! - [`selftest`] (M2.4): the startup GPU self-test.
+//! - [`graph`] (M2.6): the render graph (culling, barriers, aliased transient memory, native
+//!   GPU capture).
 //! - [`types`]: structs shared with shaders (`GpuStruct`).
 //!
-//! The render graph and GPU scene arrive in M2.6–M2.7.
+//! The GPU scene arrives in M2.7.
 
+pub mod graph;
 pub mod types;
 
 #[cfg(windows)]

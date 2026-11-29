@@ -67,6 +67,11 @@ pub enum Command {
         min_level: Level,
     },
     Screenshot,
+    /// Native GPU frame capture (D-025) of the last presented frame. `label` is appended to
+    /// the capture's directory name (the engine picks the directory).
+    GpuCapture {
+        label: Option<String>,
+    },
     GameState,
     Key {
         key: Key,
@@ -111,6 +116,7 @@ impl Command {
             | Command::Stats
             | Command::Logs { .. }
             | Command::Screenshot
+            | Command::GpuCapture { .. }
             | Command::GameState => Tier::Observe,
             _ => Tier::Interact,
         }
@@ -124,6 +130,8 @@ pub enum Reply {
     Stats(Value),
     Logs(Vec<String>),
     Screenshot(Image),
+    /// Where a GPU capture was written and what it contains.
+    GpuCapture(Value),
     GameState(Value),
     /// Command finished; the simulation is at `tick` (ticks simulated so far).
     Done {
@@ -171,6 +179,11 @@ pub trait FrameAccess {
     fn inject(&mut self, event: InputEvent);
     /// The last presented frame.
     fn capture(&mut self) -> Option<Image>;
+    /// Native GPU capture of the last presented frame (see [`Command::GpuCapture`]).
+    fn gpu_capture(&mut self, label: Option<&str>) -> Result<Value, String> {
+        let _ = label;
+        Err("GPU frame capture is not available here".to_owned())
+    }
     /// The game's debug state, if it provides one.
     fn game_state(&self) -> Option<Value>;
     /// Engine/run information.
@@ -316,6 +329,9 @@ impl AutomationHub {
                 .capture()
                 .map(Reply::Screenshot)
                 .ok_or_else(|| "no frame has been presented yet".to_owned()),
+            Command::GpuCapture { label } => {
+                frame.gpu_capture(label.as_deref()).map(Reply::GpuCapture)
+            }
             Command::GameState => Ok(Reply::GameState(frame.game_state().unwrap_or(Value::Null))),
             Command::Key { key, actuation } => {
                 self.actuate(
@@ -554,6 +570,10 @@ mod tests {
         call(&mut hub, &handle, &mut frame, Command::Quit, 0).expect("quit");
         assert!(hub.quit_requested());
         assert_eq!(Command::Screenshot.required_tier(), Tier::Observe);
+        assert_eq!(
+            Command::GpuCapture { label: None }.required_tier(),
+            Tier::Observe
+        );
         assert_eq!(Command::Quit.required_tier(), Tier::Interact);
         assert_eq!(Tier::parse("observe"), Some(Tier::Observe));
     }

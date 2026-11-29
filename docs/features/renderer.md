@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5) |
+| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6) |
 | **Milestone** | M2 (graph, GPU scene) · M6 (materials, post, upscaling) |
 | **Crates** | `fe_render` |
 | **Depends on** | [RHI](rhi.md), [Shader pipeline](shader-pipeline.md) |
@@ -22,6 +22,28 @@
 - **Resize** follows the surface's client size: the presenter waits for the GPU, resizes the swapchain, and retires the old frame texture and upload buffers through deferred destruction. Minimized windows (size 0) skip frames.
 - **Vsync:** `--vsync on|off`. The default is on for visible windows and off for hidden windows and headless runs. Without vsync, frames tear where the display allows it.
 - `engine_info.presenter` reports `d3d12-swapchain`, `d3d12-offscreen` or `software`. Stats: `render.frames`, `render.occluded`, `render.upload_bytes`, `rhi.retired_pending`.
+
+## Implemented (M2.6: render graph)
+- **`fe_render::graph::RenderGraph`** describes one frame:
+  - **Resources:** transient textures and buffers (`create_texture`, `create_buffer`) live for one frame. Imported ones (`import_texture`, `import_buffer`) come with the state they start in and the state the graph must leave them in.
+  - **Passes:** `add_pass(name)` declares each use (`TextureUse`: `RenderTarget`, `Sampled`, `Storage`, `CopySource`, `CopyDest`; `BufferUse`: `ShaderRead(view)`, `Storage(view)`, `CopySource`, `CopyDest`, `Indirect`), optionally `side_effect()`, and a recording callback.
+  - The callback gets a `PassContext`: the command list plus `res` for the pass's textures, buffers, RTVs and bindless SRV/UAV indices.
+- **Compilation is backend-neutral** and is tested without a GPU. Placement sizes come from a `PlacementOracle`; on D3D12 that is `GetResourceAllocationInfo`. It does five things:
+  - **Validation:** use kinds, texture usage flags, one use per resource per pass, and no transient read before it is written.
+  - **Culling,** from the end of the frame: a pass survives if it has side effects, writes an imported resource, or writes something a surviving later pass uses. Culled callbacks never run.
+  - **Barriers:** each resource's state is tracked pass by pass, and exactly the needed Enhanced Barrier transitions are emitted. Dependent storage (UAV) accesses also get UAV→UAV barriers, and imported resources end in their final state.
+  - **Lifetimes:** from first to last surviving use.
+  - **Transient memory:** transients are packed greedily into slots per heap category (buffers, render-target textures, other textures). Transients with disjoint lifetimes share a slot.
+- **Execution on D3D12** (`RenderGraph::execute`):
+  - A `TransientPool` keeps one heap per slot across frames. Placed resources and their views are cached by slot and description, and released after 8 unused frames.
+  - Each transient's first use in a frame is an aliasing barrier: wait for all earlier work, `UNDEFINED` layout, discard.
+  - Every pass is a PIX event and a GPU profiler scope; profiler pass names are now strings.
+- **The presenter records through the graph:** the frame texture and back buffer are imported, and the passes are `overlay` and `blit`, so GPU timings are unchanged.
+- **Native GPU capture (D-025 layer 1):** see [gpu-capture.md](gpu-capture.md).
+- **Not yet:**
+  - Passes run in declaration order, with no reordering, async compute queue or parallel recording; those come when frames have enough passes to benefit (M2.7+).
+  - Barriers are recorded one per call; batching them is a later optimization.
+  - The debug visualizer is still to come.
 
 ## Implemented (M2.5: GPU 2D overlay and text)
 - **`overlay::OverlayRenderer`:** draws the frame's `DrawList` on the GPU.
@@ -89,8 +111,8 @@ GPU scene update
 - Wireframe, cluster/triangle IDs, LOD level, overdraw, VT page residency, VSM pages, GI probes, light complexity, material IDs, mip level and NaN detection.
 
 ## Work breakdown
-1. Render graph core (+ tests on a mock backend)
-2. Swapchain, frame pacing, frames-in-flight management
+1. ✅ Render graph core (+ tests without a GPU) (M2.6); async compute and parallel recording later
+2. ✅ Swapchain, frame pacing, frames-in-flight management
 3. GPU scene + instance culling + indirect draws (pre-virtual-geometry path)
 4. Two-pass HZB occlusion
 5. Visibility buffer + material classification + compute material shading

@@ -168,11 +168,57 @@ impl Presenter {
     }
 
     /// Every recorded GPU pass sample (empty without a GPU presenter).
-    pub(crate) fn gpu_samples(&mut self) -> std::collections::BTreeMap<&'static str, Vec<f64>> {
+    pub(crate) fn gpu_samples(&mut self) -> std::collections::BTreeMap<String, Vec<f64>> {
         match self {
             Presenter::Software => std::collections::BTreeMap::new(),
             #[cfg(windows)]
             Presenter::Gpu(p) => p.profiler_mut().recorded(),
+        }
+    }
+
+    /// Native GPU capture of `list` into `dir` (D-025); a summary for automation.
+    #[cfg_attr(
+        not(feature = "automation"),
+        allow(dead_code, reason = "automation only")
+    )]
+    pub(crate) fn gpu_capture(
+        &mut self,
+        list: &DrawList,
+        dir: &std::path::Path,
+    ) -> Result<serde_json::Value, String> {
+        match self {
+            Presenter::Software => {
+                let _ = (list, dir);
+                Err("GPU frame capture needs the GPU presenter (run with --gpu)".to_owned())
+            }
+            #[cfg(windows)]
+            Presenter::Gpu(p) => {
+                if p.frames() == 0 {
+                    return Err("no frame has been presented yet".to_owned());
+                }
+                let report = p
+                    .capture_gpu_frame(list, dir)
+                    .map_err(|e| format!("GPU frame capture failed: {e}"))?;
+                let manifest: serde_json::Value = std::fs::read_to_string(&report.manifest)
+                    .ok()
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or_default();
+                let names = |key: &str| -> Vec<serde_json::Value> {
+                    manifest[key]
+                        .as_array()
+                        .map(|items| items.iter().map(|i| i["name"].clone()).collect())
+                        .unwrap_or_default()
+                };
+                Ok(serde_json::json!({
+                    "dir": report.dir,
+                    "manifest": report.manifest,
+                    "files": report.files.len(),
+                    "passes": names("passes"),
+                    "resources": names("resources"),
+                    "culled": manifest["culled"],
+                    "memory": manifest["memory"],
+                }))
+            }
         }
     }
 
@@ -187,6 +233,34 @@ impl Presenter {
             }),
         }
     }
+}
+
+/// A new directory for a GPU capture: `<temp>/FatEngine/captures/<project>-t<tick>-<ms>[-label]`.
+/// Agents choose at most the label, never the path.
+#[cfg_attr(
+    not(feature = "automation"),
+    allow(dead_code, reason = "automation only")
+)]
+pub(crate) fn capture_dir(project: &str, tick: u64, label: Option<&str>) -> std::path::PathBuf {
+    let clean = |text: &str| -> String {
+        text.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(48)
+            .collect()
+    };
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut name = format!("{}-t{tick}-{millis}", clean(project));
+    if let Some(label) = label.map(clean).filter(|l| !l.is_empty()) {
+        name.push('-');
+        name.push_str(&label);
+    }
+    std::env::temp_dir()
+        .join("FatEngine")
+        .join("captures")
+        .join(name)
 }
 
 #[cfg(test)]

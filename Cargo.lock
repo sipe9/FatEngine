@@ -439,6 +439,9 @@ dependencies = [
  "fe_rhi",
  "fe_rhi_d3d12",
  "fe_shader",
+ "png",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -508,6 +511,7 @@ dependencies = [
  "fe_platform",
  "fe_rhi",
  "fe_rhi_d3d12",
+ "serde_json",
  "tracing",
 ]
 

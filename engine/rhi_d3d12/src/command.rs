@@ -18,12 +18,12 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_BARRIER_LAYOUT_PRESENT, D3D12_BARRIER_LAYOUT_RENDER_TARGET,
     D3D12_BARRIER_LAYOUT_SHADER_RESOURCE, D3D12_BARRIER_LAYOUT_UNDEFINED,
     D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS, D3D12_BARRIER_SUBRESOURCE_RANGE, D3D12_BARRIER_SYNC,
-    D3D12_BARRIER_SYNC_ALL_SHADING, D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
-    D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_SYNC_EXECUTE_INDIRECT, D3D12_BARRIER_SYNC_NONE,
-    D3D12_BARRIER_SYNC_RENDER_TARGET, D3D12_BARRIER_TYPE_BUFFER, D3D12_BARRIER_TYPE_TEXTURE,
-    D3D12_BUFFER_BARRIER, D3D12_QUERY_TYPE_TIMESTAMP, D3D12_TEXTURE_BARRIER,
-    D3D12_TEXTURE_BARRIER_FLAG_DISCARD, D3D12_TEXTURE_BARRIER_FLAG_NONE,
-    D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
+    D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_ALL_SHADING,
+    D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_BARRIER_SYNC_COPY,
+    D3D12_BARRIER_SYNC_EXECUTE_INDIRECT, D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_SYNC_RENDER_TARGET,
+    D3D12_BARRIER_TYPE_BUFFER, D3D12_BARRIER_TYPE_TEXTURE, D3D12_BUFFER_BARRIER,
+    D3D12_QUERY_TYPE_TIMESTAMP, D3D12_TEXTURE_BARRIER, D3D12_TEXTURE_BARRIER_FLAG_DISCARD,
+    D3D12_TEXTURE_BARRIER_FLAG_NONE, D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
     D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
     D3D12_VIEWPORT, ID3D12CommandAllocator, ID3D12GraphicsCommandList7, ID3D12Resource,
 };
@@ -213,6 +213,61 @@ impl CommandList {
             NumBarriers: 1,
             Anonymous: D3D12_BARRIER_GROUP_0 {
                 pTextureBarriers: &raw const barrier,
+            },
+        };
+        // SAFETY: a recording list; `barrier` outlives the call.
+        unsafe { self.list.Barrier(&[group]) };
+    }
+
+    /// First use of an aliased (transient) texture: waits for all earlier GPU work (the
+    /// previous occupant of the memory), discards the old contents and enters `to`.
+    pub fn texture_barrier_aliased(&mut self, texture: &Texture, to: TextureLayout) {
+        let (sync_after, access_after, layout_after) = texture_state(to);
+        let barrier = D3D12_TEXTURE_BARRIER {
+            SyncBefore: D3D12_BARRIER_SYNC_ALL,
+            SyncAfter: sync_after,
+            AccessBefore: D3D12_BARRIER_ACCESS_NO_ACCESS,
+            AccessAfter: access_after,
+            LayoutBefore: D3D12_BARRIER_LAYOUT_UNDEFINED,
+            LayoutAfter: layout_after,
+            // SAFETY: the struct lives only for the Barrier call below, within the borrow.
+            pResource: unsafe { borrowed(texture.raw()) },
+            Subresources: D3D12_BARRIER_SUBRESOURCE_RANGE {
+                IndexOrFirstMipLevel: 0xFFFF_FFFF,
+                ..Default::default()
+            },
+            Flags: D3D12_TEXTURE_BARRIER_FLAG_DISCARD,
+        };
+        let group = D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_TEXTURE,
+            NumBarriers: 1,
+            Anonymous: D3D12_BARRIER_GROUP_0 {
+                pTextureBarriers: &raw const barrier,
+            },
+        };
+        // SAFETY: a recording list; `barrier` outlives the call.
+        unsafe { self.list.Barrier(&[group]) };
+    }
+
+    /// First use of an aliased (transient) buffer: waits for all earlier GPU work, then
+    /// enters `to`.
+    pub fn buffer_barrier_aliased(&mut self, buffer: &Buffer, to: BufferAccess) {
+        let (sync_after, access_after) = buffer_state(to);
+        let barrier = D3D12_BUFFER_BARRIER {
+            SyncBefore: D3D12_BARRIER_SYNC_ALL,
+            SyncAfter: sync_after,
+            AccessBefore: D3D12_BARRIER_ACCESS_NO_ACCESS,
+            AccessAfter: access_after,
+            // SAFETY: the struct lives only for the Barrier call below, within the borrow.
+            pResource: unsafe { borrowed(buffer.raw()) },
+            Offset: 0,
+            Size: u64::MAX,
+        };
+        let group = D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_BUFFER,
+            NumBarriers: 1,
+            Anonymous: D3D12_BARRIER_GROUP_0 {
+                pBufferBarriers: &raw const barrier,
             },
         };
         // SAFETY: a recording list; `barrier` outlives the call.

@@ -37,6 +37,7 @@ EXPECTED_TOOLS = frozenset(
         "engine_stats",
         "engine_logs",
         "capture_screenshot",
+        "gpu_capture",
         "game_state",
         "input_key",
         "input_text",
@@ -53,6 +54,31 @@ EXPECTED_TOOLS = frozenset(
 # Centre of SampleGame's Boot input indicator for a SHOT_WIDTH-wide surface at scale 1
 # (projects/SampleGame/src/lib.rs, boot_layout: 24 px square, 16 px margin, top-right).
 INDICATOR_CENTER = (SHOT_WIDTH - 16 - 12, 16 + 12)
+
+
+def _check_gpu_capture(summary: dict[str, Any]) -> list[str]:
+    """The native GPU capture (D-025) of the frame with the lit indicator: manifest + frame PNG."""
+    problems: list[str] = []
+    capture_dir = Path(summary.get("dir", ""))
+    try:
+        if summary.get("passes") != ["overlay"] or "frame" not in summary.get("resources", []):
+            problems.append(f"unexpected gpu_capture summary: {summary}")
+        manifest = json.loads((capture_dir / "manifest.json").read_text(encoding="utf-8"))
+        if manifest.get("format") != "fe-gpu-capture/1" or not manifest.get("passes"):
+            problems.append(f"gpu_capture manifest incomplete: {manifest}")
+        frame = pngdec.decode((capture_dir / "frame.png").read_bytes())
+        if (frame.width, frame.height) != (SHOT_WIDTH, SHOT_HEIGHT):
+            problems.append(f"captured frame texture is {frame.width}x{frame.height}")
+        elif frame.pixel(*INDICATOR_CENTER)[1] <= 200:
+            problems.append(
+                f"indicator not lit in the GPU capture: {frame.pixel(*INDICATOR_CENTER)}"
+            )
+    except (OSError, ValueError, KeyError, FeError) as e:
+        problems.append(f"gpu_capture output unreadable in {capture_dir}: {e}")
+    finally:
+        if capture_dir.name and capture_dir.is_dir():
+            shutil.rmtree(capture_dir, ignore_errors=True)
+    return problems
 
 
 def _agent_session(  # noqa: PLR0915 - a linear end-to-end scenario reads best in one place
@@ -114,6 +140,7 @@ def _agent_session(  # noqa: PLR0915 - a linear end-to-end scenario reads best i
         r, g, _, _ = shot.pixel(*INDICATOR_CENTER)
         if not (g > 200 and r < 120):
             problems.append(f"indicator not lit in screenshot: rgb {shot.pixel(*INDICATOR_CENTER)}")
+        problems += _check_gpu_capture(client.call_ok("gpu_capture", {"label": "smoke"}).json())
 
         client.call_ok("input_key", {"key": "W", "action": "up"})
         client.call_ok(

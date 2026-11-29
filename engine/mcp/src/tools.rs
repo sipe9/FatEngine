@@ -19,7 +19,8 @@ const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
 const INSTRUCTIONS: &str = "FatEngine game instance. Inject input as a user would \
 (input_key, input_text, input_mouse_*, input_gamepad), observe with capture_screenshot, game_state, \
-engine_info and engine_logs. For deterministic interaction enable sync_step_mode and advance \
+engine_info, engine_stats and engine_logs; gpu_capture dumps the whole GPU frame (passes, barriers, \
+every buffer and texture) to disk. For deterministic interaction enable sync_step_mode and advance \
 with sync_step; otherwise use sync_wait_frames. Input takes effect on the next simulated tick.";
 
 /// One MCP session's tool set.
@@ -37,6 +38,12 @@ pub struct LogsArgs {
     pub max_lines: Option<u32>,
     /// Minimum severity: error, warn, info (default), debug or trace.
     pub min_level: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GpuCaptureArgs {
+    /// Optional label appended to the capture directory's name (letters, digits, '-', '_').
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -171,9 +178,12 @@ impl FeTools {
             .map_err(|e| ErrorData::internal_error(format!("automation task failed: {e}"), None))?;
         Ok(match response {
             Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),
-            Ok(Reply::Info(value) | Reply::Stats(value) | Reply::GameState(value)) => {
-                text_result(value)
-            }
+            Ok(
+                Reply::Info(value)
+                | Reply::Stats(value)
+                | Reply::GameState(value)
+                | Reply::GpuCapture(value),
+            ) => text_result(value),
             Ok(Reply::Logs(lines)) => {
                 CallToolResult::success(vec![ContentBlock::text(lines.join("\n"))])
             }
@@ -226,6 +236,17 @@ impl FeTools {
     )]
     async fn capture_screenshot(&self) -> Result<CallToolResult, ErrorData> {
         self.run(Command::Screenshot, CALL_TIMEOUT).await
+    }
+
+    #[tool(
+        description = "Native GPU frame capture of the last presented frame: re-records it                           through the render graph and reads back every resource after its last                           use. Writes manifest.json (passes, uses, barriers, resources, transient                           memory) plus a PNG or .bin per resource into a new directory under the                           engine's capture root, and returns its path and the manifest summary.                           Needs the GPU presenter."
+    )]
+    async fn gpu_capture(
+        &self,
+        Parameters(args): Parameters<GpuCaptureArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(Command::GpuCapture { label: args.label }, CALL_TIMEOUT)
+            .await
     }
 
     #[tool(

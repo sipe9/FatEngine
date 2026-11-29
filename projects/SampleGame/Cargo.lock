@@ -479,6 +479,7 @@ dependencies = [
  "fe_platform",
  "fe_rhi",
  "fe_rhi_d3d12",
+ "serde_json",
  "tracing",
 ]
 

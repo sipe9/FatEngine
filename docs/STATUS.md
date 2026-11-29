@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph); M2.1–M2.5 done, M2.6 (render graph) next
+**Current phase:** M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph); M2.1–M2.6 done, M2.7 (GPU scene + culling, `Instances100k`) next
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0 and M1 are complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
@@ -49,7 +49,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | RHI | [rhi.md](features/rhi.md) | M2 | 🟨 |
 | Shader pipeline | [shader-pipeline.md](features/shader-pipeline.md) | M2 | 🟨 |
 | Renderer (render graph, GPU-driven) | [renderer.md](features/renderer.md) | M2 / M6 | 🟨 |
-| Automated GPU frame capture (native manifest, PIX, RenderDoc) | [gpu-capture.md](features/gpu-capture.md) | M2.6 (native) · before M6 (PIX/RenderDoc) · M12 | ⬜ |
+| Automated GPU frame capture (native manifest, PIX, RenderDoc) | [gpu-capture.md](features/gpu-capture.md) | M2.6 (native) · before M6 (PIX/RenderDoc) · M12 | 🟨 |
 | Ground-truth validation (reference path tracer, CPU reference, brute-force modes) | [reference-validation.md](features/reference-validation.md) | M2 (harness) · M3–M5 track (path tracers) · M6+ | ⬜ |
 | Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 | ⬜ |
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 | ⬜ |
@@ -129,7 +129,7 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 | M2.3 | Shader pipeline: confirm D-005 (Slang vs DXC), `fe_shader` compiler wrapper, `GpuStruct` derive + layout parity tests, DDC shader cache, cooked shader library, hot reload. D-005 decided: HLSL + DXC until M12 | ✅ |
 | M2.4 | Resources + pipelines: GPU allocator, buffers / textures / views, bindless heaps, upload ring, graphics / compute / mesh PSOs, enhanced barriers, timestamps, PIX markers, ray query smoke test. **Perf baseline:** `fe perf` harness (fixed camera path, results JSON with CPU frame times + per-pass GPU timestamps) and a first measurement on the reference GPU (TESTING.md → Performance gate) | ✅ |
 | M2.5 | GPU 2D + text overlay: the `DrawList` rendered on the GPU (GDI presenter retired) | ✅ |
-| M2.6 | Render graph: passes, automatic barriers, transient aliasing, culling (mock-backend proptests, then D3D12). Includes the native GPU capture manifest + MCP `gpu_capture` (D-025) | ⬜ |
+| M2.6 | Render graph: passes, automatic barriers, transient aliasing, culling (mock-backend proptests, then D3D12). Includes the native GPU capture manifest + MCP `gpu_capture` (D-025) | ✅ |
 | M2.7 | GPU scene + GPU culling + indirect / mesh shader draws: `Instances100k` SampleGame map, per-pass GPU timings, CPU cost flat in instance count, gated by the reproducible performance gate (TESTING.md → Performance gate; reference GPU, not hosted WARP CI) | ⬜ |
 | M2.8 | Image compare harness (D-024 groundwork): RGBA32F readback, EXR, `fetools.golden` (FLIP + relMSE, HTML diff, thresholds), first golden tests | ⬜ |
 | M2.9 | D-018 editor UI host spike (WebView2 composition vs CEF) | ⬜ |
@@ -153,6 +153,13 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M2.6 done: the render graph.
+  - **Compilation** (backend-neutral; unit tests plus randomized invariants on 2,000 graphs): validation, culling, exact Enhanced Barriers with UAV→UAV ordering, lifetimes, and transients aliased into memory slots per heap category.
+  - **D3D12 execution:** transient heaps reused across frames, aliased placed resources with aliasing barriers, and a PIX event plus GPU timing per pass. The presenter now records `overlay` and `blit` through the graph.
+  - **Native GPU capture (D-025 layer 1):** every resource is read back after its last use, with a `manifest.json` of passes, barriers, resources and memory. MCP `gpu_capture` writes it under the engine's temp capture root.
+  - **RHI:** placement queries, transient heaps, aliased resources and aliasing barriers.
+  - **Profiler:** pass names are strings.
+  - **Testing:** seeded random graphs instead of proptest, which avoids a dependency tree for one test.
 - **2026-11-29**: M2.5 done: the GPU presenter draws the frame's `DrawList` on the GPU.
   - **Overlay:** rectangles and text become one instanced draw from the upload ring; the CPU canvas is now used only by the software presenter.
   - **Font assets** (new asset type): JetBrains Mono (OFL, [THIRD_PARTY.md](THIRD_PARTY.md)) cooked into a signed-distance-field atlas.

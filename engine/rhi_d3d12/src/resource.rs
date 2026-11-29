@@ -40,21 +40,90 @@ pub(crate) const fn dxgi_format(format: Format) -> DXGI_FORMAT {
 /// A resource and its heap range, released when the retirement queue drops it.
 #[derive(Debug)]
 struct Owned {
+    /// Allocated resources own their heap range; aliased ones only keep the resource alive.
     placed: Option<Placed>,
-    memory: Arc<Memory>,
+    memory: Option<Arc<Memory>>,
     mapped: bool,
+    #[allow(
+        dead_code,
+        reason = "held so the retired resource is released after the GPU is done"
+    )]
+    aliased: Option<ID3D12Resource>,
 }
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        if let Some(placed) = self.placed.take() {
+        if let (Some(placed), Some(memory)) = (self.placed.take(), &self.memory) {
             if self.mapped {
                 let written = D3D12_RANGE { Begin: 0, End: 0 };
                 // SAFETY: mapped at creation; nothing reads the mapping any more.
                 unsafe { placed.raw().Unmap(0, Some(&raw const written)) };
             }
-            self.memory.free(placed);
+            memory.free(placed);
         }
+    }
+}
+
+/// Descriptor and memory kind of a buffer.
+pub(crate) fn buffer_desc(size: u64, kind: BufferKind) -> (D3D12_RESOURCE_DESC, MemoryKind) {
+    let (memory_kind, flags) = match kind {
+        // GPU-local buffers are writable from shaders (UAV).
+        BufferKind::Memory(MemoryKind::Gpu) => {
+            (MemoryKind::Gpu, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+        }
+        BufferKind::Memory(m) => (m, D3D12_RESOURCE_FLAG_NONE),
+        BufferKind::AccelerationStructure => (
+            MemoryKind::Gpu,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+                | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
+        ),
+    };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Alignment: 0,
+        Width: size.max(1),
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT_UNKNOWN,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: flags,
+    };
+    (desc, memory_kind)
+}
+
+/// Descriptor of a single-mip 2D texture.
+pub(crate) fn texture_desc(
+    width: u32,
+    height: u32,
+    format: Format,
+    usage: TextureUsage,
+) -> D3D12_RESOURCE_DESC {
+    let mut flags = D3D12_RESOURCE_FLAGS(0);
+    if usage.render_target {
+        flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    }
+    if usage.storage {
+        flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    }
+    D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Alignment: 0,
+        Width: u64::from(width.max(1)),
+        Height: height.max(1),
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: dxgi_format(format),
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        Flags: flags,
     }
 }
 
@@ -93,34 +162,8 @@ impl Buffer {
         kind: BufferKind,
         name: &str,
     ) -> Result<Buffer> {
-        let size = size.max(1);
-        let (memory_kind, flags) = match kind {
-            // GPU-local buffers are writable from shaders (UAV).
-            BufferKind::Memory(MemoryKind::Gpu) => {
-                (MemoryKind::Gpu, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
-            }
-            BufferKind::Memory(m) => (m, D3D12_RESOURCE_FLAG_NONE),
-            BufferKind::AccelerationStructure => (
-                MemoryKind::Gpu,
-                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
-                    | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
-            ),
-        };
-        let desc = D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-            Alignment: 0,
-            Width: size,
-            Height: 1,
-            DepthOrArraySize: 1,
-            MipLevels: 1,
-            Format: DXGI_FORMAT_UNKNOWN,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            Flags: flags,
-        };
+        let (desc, memory_kind) = buffer_desc(size, kind);
+        let size = desc.Width;
         let placed = memory.create(&desc, memory_kind, D3D12_BARRIER_LAYOUT_UNDEFINED, name)?;
         let raw = placed.raw().clone();
         set_name(&raw, name);
@@ -145,8 +188,9 @@ impl Buffer {
             raw,
             owned: Some(Owned {
                 placed: Some(placed),
-                memory: Arc::clone(memory),
+                memory: Some(Arc::clone(memory)),
                 mapped: !mapped.is_null(),
+                aliased: None,
             }),
             shared: Arc::clone(shared),
             size,
@@ -154,6 +198,26 @@ impl Buffer {
             gpu_address,
             mapped,
         })
+    }
+
+    /// A GPU-local buffer placed in shared (aliased) transient memory.
+    pub(crate) fn aliased(shared: &Arc<Shared>, raw: ID3D12Resource, size: u64) -> Buffer {
+        // SAFETY: plain query on a buffer resource.
+        let gpu_address = unsafe { raw.GetGPUVirtualAddress() };
+        Buffer {
+            owned: Some(Owned {
+                placed: None,
+                memory: None,
+                mapped: false,
+                aliased: Some(raw.clone()),
+            }),
+            raw,
+            shared: Arc::clone(shared),
+            size,
+            memory: MemoryKind::Gpu,
+            gpu_address,
+            mapped: std::ptr::null_mut(),
+        }
     }
 
     pub fn raw(&self) -> &ID3D12Resource {
@@ -228,28 +292,7 @@ impl Texture {
         name: &str,
     ) -> Result<Texture> {
         let (width, height) = (width.max(1), height.max(1));
-        let mut flags = D3D12_RESOURCE_FLAGS(0);
-        if usage.render_target {
-            flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-        }
-        if usage.storage {
-            flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        }
-        let desc = D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-            Alignment: 0,
-            Width: u64::from(width),
-            Height: height,
-            DepthOrArraySize: 1,
-            MipLevels: 1,
-            Format: dxgi_format(format),
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
-            Flags: flags,
-        };
+        let desc = texture_desc(width, height, format, usage);
         // Placed render-target / UAV textures must be initialized by a discarding barrier
         // before first use, so they start undefined; copy/sample-only textures start common.
         let (layout, initial_layout) = if usage.render_target || usage.storage {
@@ -265,8 +308,9 @@ impl Texture {
             owned: Some((
                 Owned {
                     placed: Some(placed),
-                    memory: Arc::clone(memory),
+                    memory: Some(Arc::clone(memory)),
                     mapped: false,
+                    aliased: None,
                 },
                 Arc::clone(shared),
             )),
@@ -276,6 +320,34 @@ impl Texture {
             usage,
             initial_layout,
         })
+    }
+
+    /// A texture placed in shared (aliased) transient memory; starts `Undefined`.
+    pub(crate) fn aliased(
+        shared: &Arc<Shared>,
+        raw: ID3D12Resource,
+        width: u32,
+        height: u32,
+        format: Format,
+        usage: TextureUsage,
+    ) -> Texture {
+        Texture {
+            owned: Some((
+                Owned {
+                    placed: None,
+                    memory: None,
+                    mapped: false,
+                    aliased: Some(raw.clone()),
+                },
+                Arc::clone(shared),
+            )),
+            raw,
+            width,
+            height,
+            format,
+            usage,
+            initial_layout: TextureLayout::Undefined,
+        }
     }
 
     /// Wraps a resource the engine does not own (swapchain images).

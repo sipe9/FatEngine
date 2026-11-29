@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Status** | Design (D-025) |
+| **Status** | Native capture implemented (M2.6); PIX and RenderDoc layers: design |
 | **Milestone** | M2.6 (native capture manifest with the render graph) · before M6 (PIX automation, RenderDoc on D3D12 where supported) · M12 (RenderDoc for Vulkan) |
-| **Crates / tools** | `fe_render::capture` (native layer), `fe_rhi_d3d12` (PIX capturer loading, `ID3D12` event markers), `fetools.gpucapture` (`fe gpu-capture`), MCP `gpu_capture` |
+| **Crates / tools** | `fe_render::graph` (native layer: `PendingCapture`), `fe_rhi_d3d12` (PIX capturer loading, `ID3D12` event markers), `fetools.gpucapture` (`fe gpu-capture`), MCP `gpu_capture` |
 | **Depends on** | [RHI](rhi.md) (named objects, PIX events, readback), [Renderer](renderer.md) (render graph), [Agent control](agent-control-mcp.md) |
 | **Tests** | [TESTING.md → GPU capture](../TESTING.md#gpu-capture) |
 
@@ -39,6 +39,30 @@ The same capture also opens in PIX or RenderDoc for interactive work.
 - **RenderDoc capture:** load `renderdoc.dll` (dev builds, opt-in) and use the in-app API to capture. A `fetools` RenderDoc Python script walks every action and exports pipeline state and resources in the same layout.
 - **Deterministic captures:** combined with replays (`.fereplay`), a capture of frame N of a recorded session is reproducible. Agents can capture "frame 120 of `boot_input.fereplay`" on any machine.
 
+## Implemented (M2.6: native capture)
+- **Execution:** `RenderGraph::execute(..., capture: true)` runs the frame normally. In addition, it copies every resource the surviving passes use into readback memory, **right after the pass that uses it last**. So a transient is captured before an aliased successor overwrites its memory; a GPU test checks exactly that.
+- **`PendingCapture::write(dir, frame)`** runs after the GPU has finished. It writes:
+  - `manifest.json` (`"format": "fe-gpu-capture/1"`):
+    - the surviving passes, each with its uses (resource, use, writes) and the barriers recorded before it (with aliasing flags);
+    - the culled passes;
+    - every resource with its description, imported flag, first and last pass, memory slot, bytes, and its capture file and the pass it was captured after;
+    - the transient memory slots and their occupants, the final barriers, and the transient bytes with and without aliasing;
+    - the caller's `frame` context (presenter, size, adapter, frames presented, validation counts).
+  - one file per resource, flat in the directory and named after the resource:
+    - 8-bit color textures (BGRA8, RGBA8, R8) as RGBA PNG;
+    - other textures as tightly packed `.bin` (row size in the manifest);
+    - buffers as `.bin`.
+- **`GpuPresenter::capture_gpu_frame(list, dir)`** records the frame for `list` again with capture on and waits for the GPU. The frame is not presented, and GPU timings are not affected.
+- **MCP `gpu_capture { label? }`** (observe tier) captures the last presented frame.
+  - It writes to a new directory, `<temp>/FatEngine/captures/<project>-t<tick>-<ms>[-label]`. Agents choose only the label, never the path.
+  - It returns the directory, the manifest path, the file count, the pass and resource names, the culled passes and the memory summary.
+  - It needs the GPU presenter (`--gpu`); the software presenter returns an error.
+- **Differences from the design above:**
+  - All resources are always captured: there is no selection or `frames` argument yet.
+  - The layout is flat: no `resources/` or `passes/` subdirectories, and pass detail lives in the manifest.
+  - Per-pass GPU times are not in the manifest yet; they are in `engine_stats.gpu_pass_ms`.
+  - The `fe gpu-capture` CLI comes with the PIX layer.
+
 ## Platform notes
 - PIX requires a hardware GPU; layer 1 covers WARP and CI.
 - Consoles: each vendor's GPU capture tools behind the same `gpu_capture` request (private backends, D-015).
@@ -51,7 +75,7 @@ Not applicable: debugging tool, presentation only; never in shipping builds (fir
 - Tests: a native capture of the SampleGame boot frame lists the expected passes and resources. Exported images match the presented frame for the final target. A PIX capture smoke test runs on GPU runners where PIX is installed.
 
 ## Work breakdown
-1. M2.6: native manifest from the render graph (passes, resources, barriers, timings) + `gpu_capture` (native) over MCP + export layout.
+1. ✅ M2.6: native manifest from the render graph (passes, resources, barriers) + `gpu_capture` (native) over MCP + export layout. Per-pass timings in the manifest and resource selection: later.
 2. Before M6: PIX programmatic capture + `pixtool` export into the common layout; RenderDoc in-app capture + Python export on D3D12 where supported.
 3. M12: RenderDoc for Vulkan through the same request and layout.
 

@@ -351,6 +351,26 @@ impl Format {
     }
 }
 
+/// Which kind of heap a resource can be placed in (D3D12 resource heap tier 1 rules; kept
+/// separate on every tier for simplicity).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HeapCategory {
+    Buffer,
+    /// Render target / depth textures.
+    RenderTarget,
+    /// Other textures.
+    Texture,
+}
+
+/// Placement requirements of a resource (aliasing, render graph memory planning).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+pub struct Requirements {
+    pub size: u64,
+    pub alignment: u64,
+    pub category: HeapCategory,
+}
+
 /// What a texture can be used for besides copies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct TextureUsage {
@@ -557,6 +577,8 @@ pub enum RhiError {
         millis: u32,
     },
     DeviceRemoved(Box<RemovedReport>),
+    /// The caller used the API wrongly (e.g. an invalid render graph).
+    InvalidUsage(String),
 }
 
 impl fmt::Display for RhiError {
@@ -589,6 +611,7 @@ impl fmt::Display for RhiError {
                 write!(f, "GPU timeout: {what} did not finish within {millis} ms")
             }
             RhiError::DeviceRemoved(report) => write!(f, "{report}"),
+            RhiError::InvalidUsage(message) => f.write_str(message),
         }
     }
 }

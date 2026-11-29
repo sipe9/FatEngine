@@ -61,7 +61,7 @@ impl PerfRecorder {
         &self,
         context: serde_json::Value,
         gpu: Option<serde_json::Value>,
-        gpu_samples: &BTreeMap<&'static str, Vec<f64>>,
+        gpu_samples: &BTreeMap<String, Vec<f64>>,
     ) -> serde_json::Value {
         let passes: serde_json::Map<String, serde_json::Value> = gpu_samples
             .iter()
@@ -118,7 +118,7 @@ mod tests {
             let t = start + Duration::from_millis(i * 16);
             perf.record(t, t + Duration::from_millis(2));
         }
-        let gpu = BTreeMap::from([("upload", vec![0.5; WARMUP_FRAMES as usize + 4])]);
+        let gpu = BTreeMap::from([("upload".to_owned(), vec![0.5; WARMUP_FRAMES as usize + 4])]);
         let report = perf.report(serde_json::json!({}), None, &gpu);
         assert_eq!(report["frames"], WARMUP_FRAMES + 10);
         assert_eq!(report["cpu_frame_ms"]["samples"], 10);

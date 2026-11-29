@@ -1,24 +1,31 @@
 //! GPU presentation: draw list → frame texture (GPU overlay) → swapchain (or offscreen).
 //!
-//! Per frame (one graphics command list):
+//! Per frame (one graphics command list, recorded through the render graph since M2.6):
 //! 1. Wait until this frame-in-flight slot's previous use has finished on the GPU.
-//! 2. Render the draw list into the persistent **frame texture** with the GPU overlay (M2.5;
-//!    until then the draw list was rasterized on the CPU and uploaded).
-//! 3. Window: copy the frame texture into the current back buffer and present.
+//! 2. Pass `overlay`: render the draw list into the persistent **frame texture** with the GPU
+//!    overlay (M2.5).
+//! 3. Pass `blit` (window only): copy the frame texture into the current back buffer; then
+//!    present.
+//!
+//! [`GpuPresenter::capture_gpu_frame`] re-records a frame with the graph's native capture
+//! (D-025): every resource read back, plus the frame manifest.
 //!
 //! The frame texture outlives the present, so [`GpuPresenter::capture`] reads back exactly
 //! what the GPU produced (with `FLIP_DISCARD`, a presented back buffer may not be read).
 
+use std::path::Path;
 use std::sync::Arc;
 
 use fe_asset::font::FontAsset;
 use fe_asset::shader::ShaderLibrary;
 use fe_platform::{DrawList, Image};
-use fe_rhi::{Format, MemoryKind, QueueKind, Result, TextureLayout, TextureUsage};
+use fe_rhi::{Format, MemoryKind, QueueKind, Result, RhiError, TextureLayout, TextureUsage};
 use fe_rhi_d3d12::{
-    Buffer, Device, Footprint, PresentStatus, RenderTargetView, Swapchain, SwapchainDesc, Texture,
+    Buffer, CommandList, Device, Footprint, PresentStatus, RenderTargetView, Swapchain,
+    SwapchainDesc, Texture,
 };
 
+use crate::graph::{CaptureReport, Executed, RenderGraph, TextureUse, TransientPool};
 use crate::overlay::OverlayRenderer;
 use crate::profiler::{GpuProfiler, PassTiming};
 
@@ -96,6 +103,7 @@ pub struct GpuPresenter {
     frames: u64,
     occluded: u64,
     profiler: GpuProfiler,
+    transients: TransientPool,
 }
 
 impl GpuPresenter {
@@ -134,6 +142,7 @@ impl GpuPresenter {
             frames: 0,
             occluded: 0,
             profiler,
+            transients: TransientPool::new(),
         };
         tracing::info!(
             presenter = presenter.name(),
@@ -196,6 +205,7 @@ impl GpuPresenter {
         }
         // The old frame texture is released once the GPU is done (deferred destruction).
         self.targets = Targets::create(&self.device, width, height)?;
+        self.transients.clear();
         self.size = (width, height);
         tracing::debug!(width, height, "presenter resized");
         Ok(())
@@ -217,28 +227,10 @@ impl GpuPresenter {
         self.profiler.begin_frame(slot);
 
         let mut cmd = self.device.command_list(QueueKind::Graphics)?;
-        let t = &mut self.targets;
-        self.profiler.begin(&mut cmd, "overlay");
-        cmd.texture_barrier(&t.frame, t.frame_layout, TextureLayout::RenderTarget);
-        self.overlay
-            .record(&self.device, &mut cmd, list, &t.frame_rtv)?;
-        cmd.texture_barrier(
-            &t.frame,
-            TextureLayout::RenderTarget,
-            TextureLayout::CopySource,
-        );
-        self.profiler.end(&mut cmd);
-        t.frame_layout = TextureLayout::CopySource;
-        if let Some(swapchain) = &self.swapchain {
-            let back = swapchain.current();
-            self.profiler.begin(&mut cmd, "blit");
-            cmd.texture_barrier(back, TextureLayout::Present, TextureLayout::CopyDest);
-            cmd.copy_texture(back, &t.frame);
-            cmd.texture_barrier(back, TextureLayout::CopyDest, TextureLayout::Present);
-            self.profiler.end(&mut cmd);
-        }
+        let executed = self.record_frame(&mut cmd, list, true, false)?;
         self.profiler.end_frame(&mut cmd);
         let fence = self.device.submit(cmd)?;
+        drop(executed);
         self.slots[slot] = fence;
         self.overlay.submitted(fence);
 
@@ -252,6 +244,96 @@ impl GpuPresenter {
         fe_core::stat_add!("render.frames", 1);
         self.device.collect_retired();
         Ok(())
+    }
+
+    /// Records the frame's render graph into `cmd` (timed by the profiler if `profile`).
+    fn record_frame(
+        &mut self,
+        cmd: &mut CommandList,
+        list: &DrawList,
+        profile: bool,
+        capture: bool,
+    ) -> Result<Executed> {
+        let GpuPresenter {
+            device,
+            swapchain,
+            targets: t,
+            overlay,
+            profiler,
+            transients,
+            ..
+        } = self;
+        let mut graph = RenderGraph::new();
+        let frame = graph.import_texture(
+            "frame",
+            &t.frame,
+            Some(&t.frame_rtv),
+            t.frame_layout,
+            TextureLayout::CopySource,
+        );
+        let device_ref: &Device = device;
+        graph
+            .add_pass("overlay")
+            .texture(frame, TextureUse::RenderTarget)
+            .execute(|ctx| overlay.record(device_ref, ctx.cmd, list, ctx.res.rtv(frame)));
+        if let Some(swapchain) = swapchain.as_ref() {
+            let back = graph.import_texture(
+                "backbuffer",
+                swapchain.current(),
+                None,
+                TextureLayout::Present,
+                TextureLayout::Present,
+            );
+            graph
+                .add_pass("blit")
+                .texture(frame, TextureUse::CopySource)
+                .texture(back, TextureUse::CopyDest)
+                .execute(move |ctx| {
+                    ctx.cmd
+                        .copy_texture(ctx.res.texture(back), ctx.res.texture(frame));
+                    Ok(())
+                });
+        }
+        let executed = graph.execute(
+            device,
+            cmd,
+            transients,
+            profile.then_some(profiler),
+            capture,
+        )?;
+        t.frame_layout = TextureLayout::CopySource;
+        Ok(executed)
+    }
+
+    /// Native GPU capture (D-025) of `list` (normally the last presented draw list): records
+    /// the frame again with every graph resource read back after its last use, waits for the
+    /// GPU, and writes `manifest.json` plus one file per resource into `dir`. Nothing is
+    /// presented, and GPU timings are not affected.
+    pub fn capture_gpu_frame(&mut self, list: &DrawList, dir: &Path) -> Result<CaptureReport> {
+        fe_core::profile_scope!("gpu frame capture");
+        let mut cmd = self.device.command_list(QueueKind::Graphics)?;
+        let executed = self.record_frame(&mut cmd, list, false, true)?;
+        let fence = self.device.submit(cmd)?;
+        self.overlay.submitted(fence);
+        self.device
+            .wait(QueueKind::Graphics, fence, GPU_TIMEOUT_MS)?;
+        let info = self.device.info();
+        let frame = serde_json::json!({
+            "presenter": self.name(),
+            "frames_presented": self.frames,
+            "width": self.size.0,
+            "height": self.size.1,
+            "adapter": info.name,
+            "validation": self.device.validation(),
+        });
+        let pending = executed.capture.expect("capture requested");
+        let report = pending.write(dir, frame).map_err(|e| RhiError::Api {
+            call: "write GPU capture",
+            code: 0,
+            message: format!("{}: {e}", dir.display()),
+        })?;
+        tracing::info!(dir = %dir.display(), files = report.files.len(), "GPU frame captured");
+        Ok(report)
     }
 
     /// The last presented frame, read back from the GPU (`None` before the first frame).

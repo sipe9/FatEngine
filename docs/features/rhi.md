@@ -80,6 +80,13 @@
 - **Upload ring:** a persistently mapped ring with fence-tracked batches, aligned allocations that never straddle the end, and waits when full.
 - **Ray tracing:** triangle BLAS and TLAS sizing, builds and instance encoding. TLAS views for inline `RayQuery`.
 
+## Implemented (M2.6: transient memory and aliasing)
+- **Placement queries:** `Device::buffer_requirements` / `texture_requirements` give size, alignment and `fe_rhi::HeapCategory` (buffer, render-target texture, other texture: the heap tier 1 categories).
+- **Transient heaps:** `create_transient_heap(size, category)` takes a raw 64 KiB-aligned range from `gpu-allocator`. Dropping the heap retires the range, so it is freed after the GPU and after the resources placed in it.
+- **Aliased resources:** `create_aliased_buffer` / `create_aliased_texture` place resources at an offset in a transient heap (`CreatePlacedResource2`, starting `UNDEFINED`). Several resources may share memory; each keeps its heap alive.
+- **Aliasing barriers:** `texture_barrier_aliased` / `buffer_barrier_aliased` mark the first use of a resource in shared memory: `SYNC_ALL` → the new use, `NO_ACCESS`, `UNDEFINED` layout with discard.
+- **Render-target and storage textures** start `Undefined` (their first barrier discards). `RhiError::InvalidUsage` reports API misuse such as an invalid render graph.
+
 ## Networking & replication
 Not applicable: the RHI is presentation-only. A dedicated server runs with `--gpu none` (and later a server build that does not link a backend at all, M13).
 
@@ -97,7 +104,7 @@ Not applicable: the RHI is presentation-only. A dedicated server runs with `--gp
 2. ✅ Command lists, queues, fences, deferred destruction (M2.1–M2.2)
 3. ✅ Buffers, textures, upload/readback (M2.2); views, bindless heaps, upload rings (M2.4)
 4. ✅ Compute + graphics + mesh pipelines (M2.4); on-disk PSO cache with pre-warming (M6)
-5. ✅ Enhanced barriers API, copy layouts (M2.2); more layouts with the render graph
+5. ✅ Enhanced barriers API, copy layouts (M2.2); render-target, shader-resource and UAV layouts (M2.4); aliasing barriers and transient heaps (M2.6)
 6. ✅ Queries/timestamps, PIX markers (M2.4); ✅ DRED (M2.1)
 7. ✅ Ray tracing: AS build and ray queries (M2.4); update/compaction (M7)
 8. ✅ Headless device for tests: WARP (CI) and the real GPU (M2.1)

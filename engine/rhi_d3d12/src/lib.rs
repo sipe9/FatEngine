@@ -22,6 +22,7 @@ mod query;
 mod raytracing;
 mod resource;
 mod swapchain;
+mod transient;
 mod upload;
 mod util;
 
@@ -39,6 +40,7 @@ pub use query::TimestampPool;
 pub use raytracing::{AccelerationStructureSizes, BlasTriangles, TlasInstance};
 pub use resource::{Buffer, Footprint, Texture};
 pub use swapchain::{PresentStatus, Swapchain, SwapchainDesc};
+pub use transient::TransientHeap;
 pub use upload::{UploadRing, UploadSlice};
 
 /// Backend name for logs and reports.
