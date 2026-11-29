@@ -159,6 +159,7 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
   - **`fetools.golden`:** official FLIP (`flip-evaluator`) plus noise-correctable relMSE, threshold files, references per vendor class, and an HTML report. `fe golden run|update` runs it, and the golden suite is part of `fe test` / `fe ci`.
   - **First golden tests:** `boot` and `instances1k`, bit-exact on WARP, plus editor-standalone/packaged parity of the scene color. A deliberate lighting change is caught (HDR FLIP 0.023 vs 0.002).
   - **New fetools dependencies:** `numpy`, `flip-evaluator` (both BSD-3).
+  - **Status dashboard data:** `fe dashboard` exports this file's milestone, step and feature tables, the perf results, the last `fe ci` checks (now saved to `test-results/fe-ci.json`) and rendered frames (`--render`: showcase maps on the local GPU, plus the golden references) as JSON for the engine status dashboard. Keep this file's status marks accurate: the dashboard reads them.
 - **2026-11-29**: M2.7 done: GPU scene, GPU frustum culling and indirect draws; the performance gate passes.
   - **Renderer:**
     - persistent instance buffer with delta (scatter) upload;
