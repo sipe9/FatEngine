@@ -9,15 +9,17 @@ use std::path::{Path, PathBuf};
 
 use crate::{ProjectInfo, RunMode};
 
-/// File written by `fe package` into the staged `Content/` directory (the package table of
-/// contents placeholder until `.fpak` arrives in M3).
-pub const PACKAGED_CONTENT_MANIFEST: &str = "manifest.toml";
+/// Content manifest written by the cooker into the staged `Content/` directory (the package
+/// table of contents until `.fpak` arrives in M3).
+pub const PACKAGED_CONTENT_MANIFEST: &str = fe_asset::manifest::FILE_NAME;
 
 /// Where the running game reads its data from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataRoots {
     pub config_dir: PathBuf,
     pub content_dir: PathBuf,
+    /// Project source directory (editor-standalone only; `None` in packaged builds).
+    pub project_dir: Option<PathBuf>,
 }
 
 /// Data required by the run mode is missing or not allowed.
@@ -73,6 +75,7 @@ pub fn resolve(
             let roots = DataRoots {
                 config_dir: base.join("Config"),
                 content_dir: base.join("Content"),
+                project_dir: Some(base),
             };
             require_dir(&roots.config_dir)?;
             require_dir(&roots.content_dir)?;
@@ -85,6 +88,7 @@ pub fn resolve(
             let roots = DataRoots {
                 config_dir: exe_dir.join("Config"),
                 content_dir: exe_dir.join("Content"),
+                project_dir: None,
             };
             require_dir(&roots.config_dir)?;
             let manifest = roots.content_dir.join(PACKAGED_CONTENT_MANIFEST);

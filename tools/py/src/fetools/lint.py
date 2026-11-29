@@ -4,7 +4,7 @@ import os
 import sys
 from pathlib import Path
 
-from fetools import lfs, proc
+from fetools import cook, lfs, proc
 from fetools.buildcfg import BuildSpec, Config, Target
 from fetools.paths import target_root
 from fetools.project import Project
@@ -85,4 +85,8 @@ def lint(root: Path, project: Project, report: Report) -> None:
     report.check("ruff: format", proc.run([py, "-m", "ruff", "format", "--check", str(tools_py)]))
     report.check("pyright", proc.run([py, "-m", "pyright", "--project", str(tools_py)]))
 
+    report.check(
+        f"intermediate format: {project.name} files are canonical (D-008)",
+        cook.check_format(root, project),
+    )
     report.add("git-lfs hygiene", lfs.check(root))

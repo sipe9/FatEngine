@@ -8,30 +8,20 @@ from fetools.errors import FeError
 from fetools.project import Project
 
 PLATFORM = "Win64"
-CONTENT_MANIFEST = "manifest.toml"  # must match fe_game::PACKAGED_CONTENT_MANIFEST
-CONTENT_FORMAT_VERSION = 0
+CONTENT_MANIFEST = "manifest.toml"  # must match fe_asset::manifest::FILE_NAME
 
 
 def staged_dir(staged_root: Path, spec: BuildSpec, project: Project) -> Path:
     return staged_root / f"{PLATFORM}-{spec.config.value}" / project.name
 
 
-def content_manifest(project: Project, spec: BuildSpec) -> str:
-    return (
-        "# Packaged content table of contents. Placeholder until .fpak containers (M3).\n"
-        f"format_version = {CONTENT_FORMAT_VERSION}\n"
-        f'project = "{project.name}"\n'
-        f'project_guid = "{project.guid}"\n'
-        f'config = "{spec.config.value}"\n'
-        f'platform = "{PLATFORM}"\n'
-        "assets = []\n"
-    )
-
-
-def stage(project: Project, spec: BuildSpec, exe: Path, staged_root: Path) -> Path:
-    """Lays out a packaged build exactly like a shipped game and returns its directory."""
+def stage(project: Project, spec: BuildSpec, exe: Path, cooked: Path, staged_root: Path) -> Path:
+    """Lays out a packaged build exactly like a shipped game and returns its directory:
+    the executable, the project config and the cooked content (with its manifest)."""
     if spec.target is not Target.STANDALONE:
         raise FeError("only standalone builds can be packaged")
+    if not (cooked / CONTENT_MANIFEST).is_file():
+        raise FeError(f"no cooked content at {cooked} (run `fe cook`)")
     dest = staged_dir(staged_root, spec, project)
     if dest.exists():
         shutil.rmtree(dest)
@@ -45,7 +35,5 @@ def stage(project: Project, spec: BuildSpec, exe: Path, staged_root: Path) -> Pa
     else:
         (dest / "Config").mkdir()
 
-    content = dest / "Content"
-    content.mkdir()
-    (content / CONTENT_MANIFEST).write_text(content_manifest(project, spec), encoding="utf-8")
+    shutil.copytree(cooked, dest / "Content")
     return dest

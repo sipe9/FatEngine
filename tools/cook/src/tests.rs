@@ -1,0 +1,504 @@
+//! Cooker tests: incremental correctness, dependency tracking, parallel determinism (D-022/23).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use fe_asset::Guid;
+use fe_asset::manifest::AssetKind;
+
+use super::*;
+use crate::processors::MapProcessor;
+
+const PROJECT: &str = r#"
+[project]
+name = "Game"
+guid = "00000000-0000-0000-0000-000000000001"
+engine_version = "0.1.0"
+startup_map = "Maps/Boot"
+"#;
+
+fn map_json(guid: u128, name: &str, red: f32) -> String {
+    MapSource {
+        format: map_source::FORMAT.to_owned(),
+        schema_version: map_source::SCHEMA_VERSION,
+        guid: Guid::from_u128(guid),
+        name: name.to_owned(),
+        notes: None,
+        settings: map_source::MapSettingsSource {
+            clear_color: [red, 0.5, 1.0],
+        },
+    }
+    .to_canonical_json()
+}
+
+/// Test asset type with explicit dependencies, to exercise transitive invalidation.
+/// File format (`.ftest`): first line `deps: A,B` (logical names), second line a value.
+struct TestProcessor;
+
+impl Processor for TestProcessor {
+    fn id(&self) -> &'static str {
+        "test.node"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn format_version(&self) -> u32 {
+        1
+    }
+    fn source_extension(&self) -> &'static str {
+        "ftest"
+    }
+    fn cooked_extension(&self) -> &'static str {
+        "ctest"
+    }
+    fn kind(&self) -> AssetKind {
+        AssetKind::Map
+    }
+    fn asset_dependencies(
+        &self,
+        ctx: &mut CookContext<'_>,
+        name: &str,
+    ) -> Result<Vec<String>, CookError> {
+        let text = String::from_utf8(ctx.read_source(self, name)?).expect("utf8");
+        let deps = text
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim_start_matches("deps:");
+        Ok(deps
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+    fn cook(&self, ctx: &mut CookContext<'_>, name: &str) -> Result<CookedAsset, CookError> {
+        let deps = self.asset_dependencies(ctx, name)?;
+        let text = String::from_utf8(ctx.read_source(self, name)?).expect("utf8");
+        let mut out = text.lines().nth(1).unwrap_or("").to_owned();
+        for dep in deps {
+            out.push(':');
+            out.push_str(&ctx.depend_on_asset(&dep)?.to_hex()[..8]);
+        }
+        let guid = 1000 + name.bytes().map(u128::from).sum::<u128>();
+        Ok(CookedAsset {
+            guid: Guid::from_u128(guid),
+            bytes: out.into_bytes(),
+        })
+    }
+}
+
+/// Uses an asset without declaring it.
+struct SneakyProcessor;
+
+impl Processor for SneakyProcessor {
+    fn id(&self) -> &'static str {
+        "test.sneaky"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn format_version(&self) -> u32 {
+        1
+    }
+    fn source_extension(&self) -> &'static str {
+        "fsneaky"
+    }
+    fn cooked_extension(&self) -> &'static str {
+        "csneaky"
+    }
+    fn kind(&self) -> AssetKind {
+        AssetKind::Map
+    }
+    fn cook(&self, ctx: &mut CookContext<'_>, _name: &str) -> Result<CookedAsset, CookError> {
+        ctx.depend_on_asset("Maps/Boot")?;
+        Ok(CookedAsset {
+            guid: Guid::from_u128(77),
+            bytes: Vec::new(),
+        })
+    }
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> Fixture {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture { dir };
+        fs::create_dir_all(fixture.project().join("Content/Maps")).expect("dirs");
+        fs::write(fixture.project().join("Game.fproject"), PROJECT).expect("project");
+        fixture.write("Content/Maps/Boot.fmap", &map_json(2, "Boot", 0.25));
+        fixture
+    }
+
+    fn project(&self) -> PathBuf {
+        self.dir.path().join("Game")
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        let path = self.project().join(rel);
+        fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        fs::write(path, text).expect("write");
+    }
+
+    fn request(&self, out: &str) -> CookRequest {
+        let mut req =
+            CookRequest::new(&self.project(), &self.dir.path().join(out), "Win64", "test");
+        req.jobs = 4;
+        req
+    }
+
+    fn cook(&self, out: &str) -> CookReport {
+        cook_project_with(&self.request(out), &[&MapProcessor, &TestProcessor]).expect("cook")
+    }
+
+    /// A tiny graph: Top -> Mid -> Leaf, plus Other (independent).
+    fn with_graph(self) -> Fixture {
+        self.write("Content/Nodes/Leaf.ftest", "deps:\nleaf\n");
+        self.write("Content/Nodes/Mid.ftest", "deps: Nodes/Leaf\nmid\n");
+        self.write("Content/Nodes/Top.ftest", "deps: Nodes/Mid\ntop\n");
+        self.write("Content/Nodes/Other.ftest", "deps:\nother\n");
+        self
+    }
+}
+
+fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in fs::read_dir(&d).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                files.insert(
+                    relative_path(dir, &path).expect("rel"),
+                    fs::read(&path).expect("read"),
+                );
+            }
+        }
+    }
+    files
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[test]
+fn first_cook_is_full_and_writes_manifest() {
+    let fx = Fixture::new();
+    let report = fx.cook("out");
+    assert_eq!(report.cooked, names(&["Maps/Boot"]));
+    assert!(report.full_cook_reason.is_some());
+    let out = fx.dir.path().join("out");
+    assert_eq!(
+        ContentManifest::load(&out).expect("manifest"),
+        report.manifest
+    );
+    let bytes = fs::read(out.join("Maps/Boot.cmap")).expect("cooked");
+    assert_eq!(map::decode(&bytes).expect("decodes").name, "Boot");
+    assert!(
+        db::default_path(&out).is_file(),
+        "cook db written next to the output"
+    );
+}
+
+#[test]
+fn unchanged_project_cooks_nothing() {
+    let fx = Fixture::new().with_graph();
+    fx.cook("out");
+    let report = fx.cook("out");
+    assert!(report.cooked.is_empty(), "recooked: {:?}", report.cooked);
+    assert_eq!(report.up_to_date.len(), 5);
+    assert_eq!(report.full_cook_reason, None);
+}
+
+#[test]
+fn touching_without_change_cooks_nothing() {
+    let fx = Fixture::new();
+    fx.cook("out");
+    fx.write("Content/Maps/Boot.fmap", &map_json(2, "Boot", 0.25));
+    assert!(fx.cook("out").cooked.is_empty());
+}
+
+#[test]
+fn change_recooks_asset_and_transitive_dependents_only() {
+    let fx = Fixture::new().with_graph();
+    fx.cook("out");
+    fx.write("Content/Nodes/Leaf.ftest", "deps:\nleaf v2\n");
+    let report = fx.cook("out");
+    assert_eq!(
+        report.cooked,
+        names(&["Nodes/Leaf", "Nodes/Mid", "Nodes/Top"])
+    );
+    assert_eq!(report.up_to_date, names(&["Maps/Boot", "Nodes/Other"]));
+
+    fx.write("Content/Nodes/Top.ftest", "deps: Nodes/Mid\ntop v2\n");
+    assert_eq!(fx.cook("out").cooked, names(&["Nodes/Top"]));
+}
+
+#[test]
+fn dependency_edits_are_tracked() {
+    let fx = Fixture::new().with_graph();
+    fx.cook("out");
+    // Other gains a dependency on Leaf: Other recooks, and later Leaf changes reach it.
+    fx.write("Content/Nodes/Other.ftest", "deps: Nodes/Leaf\nother\n");
+    assert_eq!(fx.cook("out").cooked, names(&["Nodes/Other"]));
+    fx.write("Content/Nodes/Leaf.ftest", "deps:\nleaf v3\n");
+    let cooked = fx.cook("out").cooked;
+    assert!(cooked.contains(&"Nodes/Other".to_owned()), "{cooked:?}");
+}
+
+#[test]
+fn added_and_removed_assets() {
+    let fx = Fixture::new();
+    fx.cook("out");
+    fx.write("Content/Maps/Second.fmap", &map_json(3, "Second", 0.5));
+    let report = fx.cook("out");
+    assert_eq!(report.cooked, names(&["Maps/Second"]));
+
+    fs::remove_file(fx.project().join("Content/Maps/Second.fmap")).expect("rm");
+    let report = fx.cook("out");
+    assert_eq!(report.removed, names(&["Maps/Second"]));
+    assert!(report.cooked.is_empty());
+    assert!(!fx.dir.path().join("out/Maps/Second.cmap").exists());
+}
+
+#[test]
+fn missing_or_tampered_output_is_recooked() {
+    let fx = Fixture::new();
+    fx.cook("out");
+    let cooked = fx.dir.path().join("out/Maps/Boot.cmap");
+    fs::write(&cooked, b"tampered").expect("tamper");
+    assert_eq!(fx.cook("out").cooked, names(&["Maps/Boot"]));
+    fs::remove_file(&cooked).expect("rm");
+    assert_eq!(fx.cook("out").cooked, names(&["Maps/Boot"]));
+}
+
+#[test]
+fn corrupt_or_foreign_db_falls_back_to_full_cook() {
+    let fx = Fixture::new();
+    fx.cook("out");
+    let db_path = db::default_path(&fx.dir.path().join("out"));
+    fs::write(&db_path, "{ not json").expect("corrupt");
+    let report = fx.cook("out");
+    assert_eq!(report.cooked, names(&["Maps/Boot"]));
+    assert!(
+        report
+            .full_cook_reason
+            .expect("reason")
+            .contains("unreadable")
+    );
+
+    let mut req = fx.request("out");
+    req.config = "shipping".to_owned();
+    let report = cook_project(&req).expect("cook");
+    assert_eq!(report.cooked, names(&["Maps/Boot"]));
+}
+
+#[test]
+fn stale_untracked_files_are_removed() {
+    let fx = Fixture::new();
+    fx.cook("out");
+    fs::write(fx.dir.path().join("out/junk.bin"), b"x").expect("junk");
+    fx.cook("out");
+    assert!(!fx.dir.path().join("out/junk.bin").exists());
+}
+
+#[test]
+fn incremental_equals_clean_cook() {
+    let fx = Fixture::new().with_graph();
+    fx.cook("incremental");
+    fx.write("Content/Nodes/Leaf.ftest", "deps:\nleaf v2\n");
+    fx.write("Content/Maps/Second.fmap", &map_json(3, "Second", 0.5));
+    fx.cook("incremental");
+    fx.cook("clean");
+    assert_eq!(
+        tree(&fx.dir.path().join("incremental")),
+        tree(&fx.dir.path().join("clean"))
+    );
+}
+
+#[test]
+fn parallel_cook_equals_serial_cook() {
+    let fx = Fixture::new().with_graph();
+    for i in 0..20 {
+        fx.write(
+            &format!("Content/Nodes/Wide{i}.ftest"),
+            &format!("deps: Nodes/Top\nw{i}\n"),
+        );
+    }
+    let mut serial = fx.request("serial");
+    serial.jobs = 1;
+    let mut parallel = fx.request("parallel");
+    parallel.jobs = 8;
+    let processors: [&dyn Processor; 2] = [&MapProcessor, &TestProcessor];
+    cook_project_with(&serial, &processors).expect("serial");
+    cook_project_with(&parallel, &processors).expect("parallel");
+    assert_eq!(tree(&serial.out_dir), tree(&parallel.out_dir));
+    assert_eq!(
+        fs::read(&serial.db_path).expect("serial db"),
+        fs::read(&parallel.db_path).expect("parallel db")
+    );
+}
+
+#[test]
+fn processor_version_bump_recooks_its_assets() {
+    struct MapV2;
+    impl Processor for MapV2 {
+        fn id(&self) -> &'static str {
+            MapProcessor.id()
+        }
+        fn version(&self) -> u32 {
+            2
+        }
+        fn format_version(&self) -> u32 {
+            MapProcessor.format_version()
+        }
+        fn source_extension(&self) -> &'static str {
+            MapProcessor.source_extension()
+        }
+        fn cooked_extension(&self) -> &'static str {
+            MapProcessor.cooked_extension()
+        }
+        fn kind(&self) -> AssetKind {
+            MapProcessor.kind()
+        }
+        fn cook(&self, ctx: &mut CookContext<'_>, name: &str) -> Result<CookedAsset, CookError> {
+            MapProcessor.cook(ctx, name)
+        }
+    }
+    let fx = Fixture::new().with_graph();
+    fx.cook("out");
+    let report = cook_project_with(&fx.request("out"), &[&MapV2, &TestProcessor]).expect("cook");
+    assert_eq!(report.cooked, names(&["Maps/Boot"]));
+}
+
+#[test]
+fn cycles_are_reported_with_their_path() {
+    let fx = Fixture::new();
+    fx.write("Content/Nodes/A.ftest", "deps: Nodes/B\na\n");
+    fx.write("Content/Nodes/B.ftest", "deps: Nodes/A\nb\n");
+    let err =
+        cook_project_with(&fx.request("out"), &[&MapProcessor, &TestProcessor]).expect_err("cycle");
+    let CookError::DependencyCycle(path) = err else {
+        panic!("expected a cycle, got {err}");
+    };
+    assert_eq!(path.first(), path.last());
+    assert!(path.len() == 3, "{path:?}");
+}
+
+#[test]
+fn unknown_and_undeclared_dependencies_fail() {
+    let fx = Fixture::new();
+    fx.write("Content/Nodes/A.ftest", "deps: Nodes/Missing\na\n");
+    let err = cook_project_with(&fx.request("out"), &[&MapProcessor, &TestProcessor])
+        .expect_err("unknown dep");
+    assert!(matches!(err, CookError::UnknownDependency { .. }), "{err}");
+
+    let fx = Fixture::new();
+    fx.write("Content/Sneaky.fsneaky", "");
+    let err = cook_project_with(&fx.request("out"), &[&MapProcessor, &SneakyProcessor])
+        .expect_err("undeclared");
+    assert!(matches!(err, CookError::UndeclaredDependency(_)), "{err}");
+}
+
+#[test]
+fn reads_outside_the_project_are_rejected() {
+    struct Escaping;
+    impl Processor for Escaping {
+        fn id(&self) -> &'static str {
+            "test.escape"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn format_version(&self) -> u32 {
+            1
+        }
+        fn source_extension(&self) -> &'static str {
+            "fescape"
+        }
+        fn cooked_extension(&self) -> &'static str {
+            "cescape"
+        }
+        fn kind(&self) -> AssetKind {
+            AssetKind::Map
+        }
+        fn cook(&self, ctx: &mut CookContext<'_>, _: &str) -> Result<CookedAsset, CookError> {
+            ctx.read_file("../outside.txt")?;
+            unreachable!("read outside the project must fail")
+        }
+    }
+    let fx = Fixture::new();
+    fx.write("Content/E.fescape", "");
+    let err =
+        cook_project_with(&fx.request("out"), &[&MapProcessor, &Escaping]).expect_err("escape");
+    assert!(err.to_string().contains("project-relative"), "{err}");
+}
+
+#[test]
+fn job_execution_is_self_contained() {
+    // What a worker process / remote machine runs: same result as the in-process cook.
+    let fx = Fixture::new();
+    let report = fx.cook("out");
+    let job = CookJob {
+        name: "Maps/Boot".to_owned(),
+        processor: "fe.map".to_owned(),
+        platform: "Win64".to_owned(),
+        config: "test".to_owned(),
+        dep_keys: BTreeMap::new(),
+    };
+    let input = LocalInput {
+        project_dir: fx.project(),
+    };
+    let result = execute_job(&job, &[&MapProcessor], &input).expect("job");
+    let db = CookDb::load(&db::default_path(&fx.dir.path().join("out")))
+        .expect("db")
+        .expect("present");
+    assert_eq!(result.record, db.assets["Maps/Boot"]);
+    assert_eq!(report.manifest.assets[0].guid, result.record.guid);
+    let job_json = serde_json::to_string(&job).expect("jobs serialize");
+    assert_eq!(
+        serde_json::from_str::<CookJob>(&job_json).expect("parse"),
+        job
+    );
+}
+
+#[test]
+fn on_the_fly_matches_cooked() {
+    let fx = Fixture::new();
+    fx.cook("out");
+    let cooked = map::decode(&fs::read(fx.dir.path().join("out/Maps/Boot.cmap")).expect("read"))
+        .expect("decodes");
+    let fly = cook_map_on_the_fly(&fx.project(), "Maps/Boot").expect("on the fly");
+    assert_eq!(fly, cooked);
+}
+
+#[test]
+fn missing_startup_map_fails() {
+    let fx = Fixture::new();
+    fs::remove_file(fx.project().join("Content/Maps/Boot.fmap")).expect("rm");
+    assert!(matches!(
+        cook_project(&fx.request("out")),
+        Err(CookError::MissingStartupMap(_))
+    ));
+}
+
+#[test]
+fn format_check_detects_and_fixes() {
+    let fx = Fixture::new();
+    let project = fx.project();
+    assert!(check_format(&project, false).expect("check").is_empty());
+    fx.write(
+        "Content/Maps/Boot.fmap",
+        &map_json(2, "Boot", 0.25).replace('\n', "\r\n"),
+    );
+    assert_eq!(check_format(&project, false).expect("check").len(), 1);
+    assert_eq!(check_format(&project, true).expect("fix").len(), 1);
+    assert!(check_format(&project, false).expect("check").is_empty());
+}

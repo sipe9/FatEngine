@@ -178,7 +178,17 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 - Unit: GUID stability, reference resolution, registry incremental update after file add/move/delete/rename. [M3]
 - Unit: importers (glTF conformance sample models; FBX via ufbx samples) produce expected vertex counts, materials, hierarchy and unit/axis conversion. [M3]
 - **Cook determinism:** cook the test project twice (also on different machines in nightly runs). Outputs must be byte-identical. [M3]
-- **Incremental correctness:** modify one asset → only the asset and its dependents are recooked (checked against the cook graph). The result is identical to a clean cook. [M3]
+- **Incremental correctness (D-022):** [M1]
+  - A no-change re-cook cooks nothing.
+  - Touching a file without changing its content cooks nothing.
+  - Modifying one asset recooks exactly that asset and its transitive dependents.
+  - Adding an asset cooks only that asset. Removing one deletes its output.
+  - A processor version bump recooks every asset of that processor.
+  - A missing or tampered output recooks that asset.
+  - A corrupt or incompatible cook DB falls back to a full cook.
+  - Incremental output is byte-identical to a clean cook.
+- **Dependency tracking:** dependency cycles are reported with their path; dependencies on unknown assets and undeclared dependency use fail with clear errors; reads outside the project are rejected. [M1]
+- **Parallel cooking (D-023):** cooking with 1 and with 8 workers gives byte-identical output and cook DB, on a wide graph; `execute_job` run alone gives the same record as the in-process cook; `CookJob` serializes. [M1] Process and remote executors: the same suite through each executor, plus worker crash → job retried or reported. [M3+]
 - DDC: same key ⇒ cache hit, changed processor version ⇒ miss, corrupted DDC entry detected and rebuilt. [M3]
 - Validation rules: each rule has positive and negative fixture assets. [M3]
 - Fuzzing: glTF/FBX/image importers and intermediate deserializers (no panics or UB on malformed input). [M3]

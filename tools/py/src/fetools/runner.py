@@ -1,5 +1,6 @@
 """Launching game executables for tests and checking their outcome."""
 
+import re
 import shutil
 import time
 from collections.abc import Sequence
@@ -31,6 +32,24 @@ def run_game(exe: Path, args: Sequence[str], *, cwd: Path, timeout: float = 120.
     start = time.monotonic()
     result = proc.capture([str(exe), *args], cwd=cwd, timeout=timeout)
     return RunResult(result.returncode, result.stdout, result.stderr, time.monotonic() - start)
+
+
+_MAP_LOADED = re.compile(r"map loaded (map=\S+ guid=\S+ clear_color=\[[^\]]*\])")
+
+
+def map_signature(output: str) -> str | None:
+    """The fields of the game's 'map loaded' log line, used to compare run modes (parity)."""
+    match = _MAP_LOADED.search(output)
+    return match[1] if match else None
+
+
+def tree_bytes(root: Path) -> dict[str, bytes]:
+    """All files under `root` by relative path, for byte-identical comparisons."""
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
 
 
 def isolated_copy(staged: Path, scratch: Path) -> Path:

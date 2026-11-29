@@ -5,10 +5,10 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from fetools import cargo, doctor, lint, package, proc, project, suites
+from fetools import cargo, cook, doctor, lint, proc, project, suites
 from fetools.buildcfg import BuildSpec, Config, Target, parse_config, parse_target
 from fetools.errors import FeError
-from fetools.paths import repo_root, staged_root, target_root
+from fetools.paths import repo_root, target_root
 from fetools.report import Report
 
 DEFAULT_PROJECT = "SampleGame"
@@ -39,13 +39,22 @@ def build_parser() -> argparse.ArgumentParser:
         "game_args", nargs=argparse.REMAINDER, help="arguments after -- go to the game"
     )
 
-    pkg = sub.add_parser("package", help="build, (cook,) and stage a packaged build")
+    cook_p = sub.add_parser("cook", help="incrementally cook project content (parallel)")
+    cook_p.add_argument("--config", default="test", choices=[c.value for c in Config])
+    cook_p.add_argument("--force", action="store_true", help="ignore the cook database")
+    cook_p.add_argument("--jobs", type=int, default=0, help="worker threads (0 = per core)")
+    _add_project(cook_p)
+
+    pkg = sub.add_parser("package", help="build, cook and stage a packaged build")
     pkg.add_argument("--config", default="test", choices=[c.value for c in Config])
     _add_project(pkg)
 
     test = sub.add_parser("test", help="run test suites")
     test.add_argument(
-        "suite", nargs="?", default="all", choices=["unit", "firewall", "smoke", "all"]
+        "suite",
+        nargs="?",
+        default="all",
+        choices=["unit", "firewall", "cook", "smoke", "all"],
     )
     test.add_argument("--mode", default="all", choices=[m.value for m in suites.Mode])
     _add_project(test)
@@ -75,6 +84,8 @@ def _test(root: Path, args: argparse.Namespace, report: Report) -> None:
         suites.unit(ctx, report)
     if suite in ("firewall", "all"):
         suites.firewall_suite(ctx, report)
+    if suite in ("cook", "all"):
+        suites.cook_suite(ctx, report)
     if suite in ("smoke", "all"):
         suites.smoke(ctx, report, suites.Mode(args.mode))
 
@@ -93,17 +104,25 @@ def dispatch(args: argparse.Namespace) -> int:
     if command == "run":
         spec = _spec(args)
         proj = project.load(root, args.project)
-        exe = cargo.build(spec, proj, target_root(root))
-        cwd = proj.dir
         if spec.target is Target.STANDALONE:
-            cwd = package.stage(proj, spec, exe, staged_root(root))
-            exe = cwd / exe.name
+            ctx = suites.Context(root, proj)
+            cwd, name = suites.package_build(ctx, spec.config)
+            exe = cwd / name
+        else:
+            exe = cargo.build(spec, proj, target_root(root))
+            cwd = proj.dir
         return proc.run([str(exe), *_game_args(args.game_args)], cwd=cwd)
-    if command == "package":
+    if command == "cook":
         spec = BuildSpec(Target.STANDALONE, parse_config(args.config))
-        proj = project.load(root, args.project)
-        exe = cargo.build(spec, proj, target_root(root))
-        print(package.stage(proj, spec, exe, staged_root(root)))
+        result = cook.cook(
+            root, project.load(root, args.project), spec, force=args.force, jobs=args.jobs
+        )
+        print(result.out_dir)
+        return 0
+    if command == "package":
+        ctx = suites.Context(root, project.load(root, args.project))
+        staged, _ = suites.package_build(ctx, parse_config(args.config))
+        print(staged)
         return 0
     if command == "test":
         report = Report()

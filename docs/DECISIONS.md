@@ -81,14 +81,51 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
 - Every feature doc carries a "Networking & replication" section (see the [template](features/README.md)).
 - **Why:** retrofitting replication into a single-player architecture is one of the most expensive rewrites in engine development. These rules cost little now and also improve determinism, replays and testing.
 
+## D-022: Incremental cooking with complete dependency tracking, from the first processor — **Accepted** (2026-11-29)
+- **Only what changed is recooked**, plus everything that depends on it, transitively. A clean cook and an incremental cook must give byte-identical output.
+- **Tracking is complete by construction:**
+  - Processors cannot read inputs directly. Every input (source files, other assets) goes through the `CookContext`, which records it as a dependency, together with its content hash or the dependency asset's key.
+  - Reads outside the project are rejected.
+  - Untracked inputs are therefore impossible, not just discouraged.
+- **Change detection uses content hashes** (BLAKE3), not timestamps. Touching a file without changing it recooks nothing.
+- **Each asset gets a cook key:** hash(processor id + processor version + output format version + platform + config + all recorded dependencies). The key is also the future DDC key ([asset-pipeline.md](features/asset-pipeline.md)).
+- **Cook database:** a JSON file next to the output. It holds per asset: processor and versions, key, dependencies with hashes, and the output file with its hash.
+  - If the database is missing, incompatible or corrupt, the cook falls back to a full cook.
+  - If an output file is missing or modified, that asset is recooked.
+  - Assets that were removed have their outputs deleted.
+- **Cook-on-the-fly** (editor-standalone) runs the same processors through the same context, so both paths track dependencies the same way.
+- **Why now:** retrofitting dependency tracking onto processors that read files freely is error-prone. Builds then go stale silently, or teams fall back to always doing full cooks.
+
+## D-023: Parallel cooking: multi-thread now, multi-process and multi-machine by design — **Accepted** (2026-11-29)
+- **Two phases:**
+  1. **Plan:** each processor declares the assets it depends on (`asset_dependencies`, a cheap and tracked step; reused from the cook DB when none of the asset's files changed). That gives a DAG, and cycles are reported with their full path.
+  2. **Execute:** workers cook every asset whose dependencies are finished. Processors are `Sync`, and only declared dependencies can be used.
+- **Executors** share one work unit: `CookJob` (asset name, processor ID, platform, config, dependency keys) → `JobResult` (record + bytes). The job is serializable, and `execute_job` is everything a worker runs.
+  - **Threads** (implemented, `--jobs N`, default one per core).
+  - **Processes** (planned for M3, when processors get expensive: textures, meshes). `fe-cook worker` reads jobs on stdin and writes results on stdout. Its benefits are crash isolation and memory-heavy processors.
+  - **Remote machines** (planned after M3): a coordinator sends jobs to `fe-cook` agents on networked machines.
+- **Why remote works with this design:**
+  - **Inputs:** processors read only through `CookContext` → `InputSource`. A remote agent's `InputSource` fetches files by project path from the coordinator or a content-addressed store, checked against the recorded hash, so it never needs a checkout. Tracking stays identical.
+  - **Outputs:** go to the shared DDC (content-addressed by output hash). The coordinator merges records into the cook DB.
+  - **Results are reusable across machines:** any machine (or CI) that has already cooked the same inputs leaves a DDC entry that everyone else reuses. This needs a two-level DDC key: an action key (processor, versions, settings, name, declared dependency keys, primary source hash) → recorded file dependencies → output.
+- **Determinism:** output, manifest and cook DB are byte-identical for any worker count or scheduling order (tested). Errors are reported deterministically: the failure of the alphabetically first asset is returned.
+
 ## D-018: Editor UI host / viewport compositing — **Open** (spike in M2–M3)
 - Options:
   - (a) **WebView2 in composition mode** (Win64). Engine swapchains and the web UI are composited as DirectComposition visuals, so web popups can overlap viewports. Lightweight, since it uses the system WebView2. macOS and Linux need a separate host (WKWebView / WebKitGTK), which means different browser engines.
   - (b) **CEF off-screen rendering** with accelerated shared textures. The engine composites the UI texture itself. The Chromium engine is identical on every desktop platform and there are no overlap problems, but the editor gets ~150 MB larger and input forwarding is more complex.
 - **Spike:** a docking UI with two 3D viewports, a dropdown overlapping a viewport, a resize stress test, input latency of ≤ 1 frame, and 4K at 144 Hz. Done early so the editor schedule is not at risk.
 
-## D-008: Intermediate asset format — **Proposed**
-- Each asset is a **text metadata file** (RON or JSON; pick one) with a stable GUID, plus optional **binary sidecar** files for bulk data (vertices, pixels).
+## D-008: Intermediate asset format — **Accepted** (2026-11-29): JSON text + binary sidecars
+- Each asset is a **JSON text file** with a stable GUID, plus optional **binary sidecar** files for bulk data (vertices, pixels).
+- **Why JSON over RON:** three toolchains read and write intermediate data: Rust (editor, cooker), TypeScript (editor UI) and Python (tooling, DCC scripts). All three have native, mature JSON support; RON is effectively Rust-only.
+- **Canonical form, so diffs stay clean:**
+  - UTF-8, LF line endings, 2-space indent, one field per line, trailing newline.
+  - Field order follows the schema declaration order, not key sorting.
+  - Floats use shortest round-trip formatting.
+  - Writers always produce the canonical form, and CI checks that load → save is byte-identical.
+- **Header fields** in every asset: `format` (e.g. `"fe.map"`), `schema_version`, `guid`.
+- JSON has no comments. Use a `notes` field where an asset type wants human commentary.
 - Assets refer to each other by GUID, never by path. Worlds use **one file per entity/actor** to reduce merge conflicts.
 - Text files must diff and merge cleanly in source control.
 

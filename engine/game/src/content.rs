@@ -1,0 +1,130 @@
+//! Content access per run mode. Both modes hand the game the *cooked* representation:
+//! - Packaged: read from the staged content directory (manifest + cooked files).
+//! - Editor-standalone: cooked on the fly from intermediate data by the same processors the
+//!   cooker uses (`fe_cook`), so behavior matches packaged builds.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use fe_asset::cooked::CookedError;
+use fe_asset::manifest::{AssetKind, ContentManifest, ManifestError};
+use fe_asset::map::{self, MapAsset};
+
+use crate::{DataRoots, RunMode};
+
+/// Content could not be loaded.
+#[derive(Debug)]
+pub enum ContentError {
+    Manifest(ManifestError),
+    NotInManifest(String),
+    Read {
+        path: PathBuf,
+        error: std::io::Error,
+    },
+    Cooked {
+        path: PathBuf,
+        error: CookedError,
+    },
+    /// Editor-standalone content requested from a build without the `editor` feature.
+    EditorBuildRequired,
+    #[cfg(feature = "editor")]
+    Cook(fe_cook::CookError),
+}
+
+impl fmt::Display for ContentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ContentError::Manifest(e) => write!(f, "{e}"),
+            ContentError::NotInManifest(name) => {
+                write!(f, "asset '{name}' is not in the packaged content manifest")
+            }
+            ContentError::Read { path, error } => {
+                write!(f, "cannot read {}: {error}", path.display())
+            }
+            ContentError::Cooked { path, error } => write!(f, "{}: {error}", path.display()),
+            ContentError::EditorBuildRequired => {
+                write!(f, "editor-standalone content requires an editor build")
+            }
+            #[cfg(feature = "editor")]
+            ContentError::Cook(e) => write!(f, "cook-on-the-fly failed: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ContentError {}
+
+/// Read access to the game's content.
+#[derive(Debug)]
+pub enum Content {
+    Packaged {
+        dir: PathBuf,
+        manifest: ContentManifest,
+    },
+    #[cfg(feature = "editor")]
+    OnTheFly {
+        project_dir: PathBuf,
+        project: fe_cook::ProjectFile,
+    },
+}
+
+impl Content {
+    /// Opens the content for `mode`.
+    pub fn open(mode: RunMode, roots: &DataRoots) -> Result<Content, ContentError> {
+        match mode {
+            RunMode::Packaged => Ok(Content::Packaged {
+                dir: roots.content_dir.clone(),
+                manifest: ContentManifest::load(&roots.content_dir)
+                    .map_err(ContentError::Manifest)?,
+            }),
+            RunMode::EditorStandalone => Self::open_on_the_fly(roots),
+        }
+    }
+
+    #[cfg(feature = "editor")]
+    fn open_on_the_fly(roots: &DataRoots) -> Result<Content, ContentError> {
+        let project_dir = roots
+            .project_dir
+            .clone()
+            .ok_or(ContentError::EditorBuildRequired)?;
+        let project = fe_cook::ProjectFile::load(&project_dir).map_err(ContentError::Cook)?;
+        Ok(Content::OnTheFly {
+            project_dir,
+            project,
+        })
+    }
+
+    #[cfg(not(feature = "editor"))]
+    fn open_on_the_fly(_roots: &DataRoots) -> Result<Content, ContentError> {
+        Err(ContentError::EditorBuildRequired)
+    }
+
+    /// Logical name of the startup map.
+    pub fn startup_map(&self) -> &str {
+        match self {
+            Content::Packaged { manifest, .. } => &manifest.startup_map,
+            #[cfg(feature = "editor")]
+            Content::OnTheFly { project, .. } => &project.project.startup_map,
+        }
+    }
+
+    /// Loads a map by logical name (e.g. `Maps/Boot`).
+    pub fn load_map(&self, name: &str) -> Result<MapAsset, ContentError> {
+        match self {
+            Content::Packaged { dir, manifest } => {
+                let entry = manifest
+                    .find(AssetKind::Map, name)
+                    .ok_or_else(|| ContentError::NotInManifest(name.to_owned()))?;
+                let path = dir.join(&entry.file);
+                let bytes = std::fs::read(&path).map_err(|error| ContentError::Read {
+                    path: path.clone(),
+                    error,
+                })?;
+                map::decode(&bytes).map_err(|error| ContentError::Cooked { path, error })
+            }
+            #[cfg(feature = "editor")]
+            Content::OnTheFly { project_dir, .. } => {
+                fe_cook::cook_map_on_the_fly(project_dir, name).map_err(ContentError::Cook)
+            }
+        }
+    }
+}

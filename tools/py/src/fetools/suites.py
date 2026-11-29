@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from fetools import cargo, firewall, package, proc, runner
+from fetools import cargo, cook, firewall, package, proc, runner
 from fetools.buildcfg import BuildSpec, Config, Target
 from fetools.paths import staged_root, target_root
 from fetools.project import Project
@@ -96,14 +96,25 @@ def firewall_suite(ctx: Context, report: Report) -> None:
 
 def smoke(ctx: Context, report: Report, mode: Mode) -> None:
     """Boot the game in each run mode and check clean exits and clean failures."""
+    editor_sig = packaged_sig = None
     if mode in (Mode.EDITOR_STANDALONE, Mode.ALL):
-        _smoke_editor_standalone(ctx, report)
+        editor_sig = _smoke_editor_standalone(ctx, report)
     if mode in (Mode.PACKAGED, Mode.ALL):
-        for config in (Config.TEST, Config.SHIPPING):
-            _smoke_packaged(ctx, report, config)
+        packaged_sig = _smoke_packaged(ctx, report, Config.TEST)
+        _smoke_packaged(ctx, report, Config.SHIPPING)
+    if mode is Mode.ALL:
+        # Parity: cook-on-the-fly and the packaged build must load identical content.
+        problems: list[str] = []
+        if editor_sig is None or packaged_sig is None:
+            problems.append("a run mode did not report its startup map")
+        elif editor_sig != packaged_sig:
+            problems.append(f"editor-standalone: {editor_sig}")
+            problems.append(f"packaged:          {packaged_sig}")
+        report.add("smoke: parity: editor-standalone and packaged load the same map", problems)
 
 
-def _smoke_editor_standalone(ctx: Context, report: Report) -> None:
+def _smoke_editor_standalone(ctx: Context, report: Report) -> str | None:
+    """Returns the 'map loaded' signature for the parity check."""
     spec = BuildSpec(Target.EDITOR, Config.DEVELOPMENT)
     exe = cargo.build(spec, ctx.project, ctx.target_root)
     with tempfile.TemporaryDirectory(prefix="fe-smoke-") as scratch:
@@ -114,7 +125,10 @@ def _smoke_editor_standalone(ctx: Context, report: Report) -> None:
             problems.append("run mode is not editor-standalone")
         if "cook-on-the-fly linked" not in result.output:
             problems.append("cooker not linked in the editor build")
-        report.add("smoke: editor-standalone boots and exits cleanly", problems)
+        signature = runner.map_signature(result.output)
+        if signature is None:
+            problems.append("startup map not loaded (no 'map loaded' line)")
+        report.add("smoke: editor-standalone boots, cooks on the fly and exits cleanly", problems)
 
         missing = cwd / "NoSuchProject"
         result = runner.run_game(exe, ["--frames", "1", "--project", str(missing)], cwd=cwd)
@@ -124,28 +138,41 @@ def _smoke_editor_standalone(ctx: Context, report: Report) -> None:
                 result, exit_code=runner.EXIT_DATA, needle="required directory missing"
             ),
         )
+    return signature
 
 
-def _smoke_packaged(ctx: Context, report: Report, config: Config) -> None:
+def package_build(ctx: Context, config: Config) -> tuple[Path, str]:
+    """Build + incremental cook + stage. Returns (staged dir, executable name)."""
     spec = BuildSpec(Target.STANDALONE, config)
     exe = cargo.build(spec, ctx.project, ctx.target_root)
-    staged = package.stage(ctx.project, spec, exe, ctx.staged_root)
+    cooked = cook.cook(ctx.root, ctx.project, spec)
+    return package.stage(ctx.project, spec, exe, cooked.out_dir, ctx.staged_root), exe.name
+
+
+def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
+    """Returns the 'map loaded' signature (test config) for the parity check."""
+    staged, exe_name = package_build(ctx, config)
     label = f"packaged/{config.value}"
+    signature: str | None = None
     with tempfile.TemporaryDirectory(prefix="fe-smoke-") as scratch:
         # Run from a copy outside the repo: packaged builds must not depend on the source tree.
         copy = runner.isolated_copy(staged, Path(scratch))
-        copy_exe = copy / exe.name
+        copy_exe = copy / exe_name
         expect_logs = config is not Config.SHIPPING
         result = runner.run_game(copy_exe, ["--frames", str(SMOKE_TICKS)], cwd=copy)
         problems = runner.clean_exit_problems(result, ticks=SMOKE_TICKS, expect_logs=expect_logs)
-        if expect_logs and 'mode="packaged"' not in result.output:
-            problems.append("run mode is not packaged")
+        if expect_logs:
+            if 'mode="packaged"' not in result.output:
+                problems.append("run mode is not packaged")
+            signature = runner.map_signature(result.output)
+            if signature is None:
+                problems.append("startup map not loaded (no 'map loaded' line)")
         if "cook-on-the-fly" in result.output:
             problems.append("packaged build reports the cooker")
         report.add(f"smoke: {label} boots from an isolated copy and exits cleanly", problems)
 
         if config is Config.SHIPPING:
-            return
+            return signature
 
         result = runner.run_game(copy_exe, ["--frames", "1", "--project", scratch], cwd=copy)
         report.add(
@@ -160,4 +187,31 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> None:
             runner.failure_problems(
                 result, exit_code=runner.EXIT_DATA, needle="packaged content missing"
             ),
+        )
+    return signature
+
+
+def cook_suite(ctx: Context, report: Report) -> None:
+    """Incremental cooking end to end on the real project (D-022); the detailed cases are Rust
+    unit tests in tools/cook."""
+    spec = BuildSpec(Target.STANDALONE, Config.TEST)
+    with tempfile.TemporaryDirectory(prefix="fe-cook-") as scratch:
+        out = Path(scratch) / "out"
+        first = cook.cook(ctx.root, ctx.project, spec, force=True, out_dir=out)
+        report.add(
+            "cook: forced cook cooks every asset",
+            [] if first.counts[0] > 0 and first.counts[1] == 0 else [f"counts {first.counts}"],
+        )
+        second = cook.cook(ctx.root, ctx.project, spec, out_dir=out)
+        report.add(
+            "cook: re-cook without changes cooks nothing",
+            [] if second.counts[0] == 0 else [f"recooked {second.cooked}"],
+        )
+        serial = cook.cook(
+            ctx.root, ctx.project, spec, force=True, jobs=1, out_dir=Path(scratch) / "serial"
+        )
+        same = runner.tree_bytes(serial.out_dir) == runner.tree_bytes(out)
+        report.add(
+            "cook: serial and parallel cooks are byte-identical",
+            [] if same else ["outputs differ"],
         )

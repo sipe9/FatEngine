@@ -56,7 +56,7 @@
 ### Reflection and serialization (`fe_reflect`)
 - `#[derive(Reflect)]` proc macro that produces type info: fields, attributes (ranges, tooltips, editor hints) and enum variants.
 - Uses: editor inspector, intermediate asset serialization (text), Python bindings, diff/merge, network replication later.
-- Serialization backends: text (RON/JSON, see D-008) for intermediate data, and binary (versioned, little-endian, zero-copy where possible) for cooked data.
+- Serialization backends: text (canonical JSON, see D-008) for intermediate data, and binary (versioned, little-endian, zero-copy where possible) for cooked data.
 - Each type has a schema version and migration functions.
 - **Networking attributes (D-021):** `#[replicate(...)]` (with `owner_only`, `initial_only`, quantization hints such as `#[net(quantize(bits = 12, range = -1..1))]`), `#[server_only]`, `#[client_only]`. They are no-ops until M13, but are parsed and validated from M1, and exposed in type info for the editor and lints. The binary serializer supports bit-packed output, so replication can reuse it.
 
@@ -75,4 +75,4 @@
 
 ## Open questions
 - Should we use `bevy_reflect` or write our own reflection? Leaning towards our own, because it needs to fit tightly with the editor and the cooker, and it gives us control over versioning.
-- RON or JSON for intermediate text (D-008)?
+- ~~RON or JSON for intermediate text?~~ Resolved: JSON in canonical form (D-008).

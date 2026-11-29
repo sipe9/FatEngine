@@ -3,7 +3,7 @@
 # exactly like a licensee's game would (see docs/features/build-targets.md).
 [workspace]
 resolver = "3"
-members = ["engine/core", "engine/game", "tools/cook"]
+members = ["engine/core", "engine/asset", "engine/game", "tools/cook"]
 exclude = ["projects"]
 
 [workspace.package]
@@ -14,9 +14,14 @@ publish = false
 
 [workspace.dependencies]
 fe_core = { path = "engine/core" }
+fe_asset = { path = "engine/asset" }
 fe_cook = { path = "tools/cook" }
 
+blake3 = "1"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", default-features = false, features = ["serde", "std"] }
 toml = "0.9"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi", "std"] }

@@ -2,9 +2,9 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M0, Project bootstrap (code skeleton done locally; waiting for the first green CI run)
+**Current phase:** M1, Foundation (M1.1 done; next is M1.2, the Win64 platform layer)
 **Primary platform:** Win64 (D3D12)
-**Overall health:** 🟢 On track. All M0 checks pass locally; CI has not run yet (no remote configured).
+**Overall health:** 🟢 On track. M0 is complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
 Legend: ⬜ Not started · 🟨 In progress · ✅ Done · ⏸ Blocked/deferred
 
@@ -91,11 +91,27 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 3. ✅ Cargo workspace: `fe_core`, `fe_game` and `fe_cook`. `fe_cook` is a stub tool crate, linked only by editor builds, so the firewall check has something real to catch. Features `editor` / `dev_tools` / `automation` / `profiling`; profiles `dev` / `release` / `test-pkg` / `shipping`.
 4. ✅ **SampleGame** skeleton (own workspace, project file, launcher, `Config/Game.toml`). It runs headless for N ticks. The `Boot` map comes in M1, after D-008.
 5. ✅ `tools/py` package (`fetools`, uv) with the `fe` CLI: `doctor`, `setup`, `build`, `run`, `package`, `test` (unit / firewall / smoke), `lint`, `ci`. Also ruff, pyright (strict) and pytest. `fe mcp` comes in M1.
-6. 🟨 CI: [.github/workflows/ci.yml](../.github/workflows/ci.yml) runs `fe doctor` + `fe ci` on a Windows runner. It has not run yet: the repo needs a GitHub remote. GitHub Actions is the provisional choice (open question in python-tooling.md). Run-mode smoke tests move to MCP in M1.
+6. ✅ CI: [.github/workflows/ci.yml](../.github/workflows/ci.yml) runs `fe doctor` + `fe ci` on a Windows runner. The first run passed. GitHub Actions is the provisional choice (open question in python-tooling.md). Run-mode smoke tests move to MCP in M1.
 7. ✅ `rust-toolchain.toml` (1.100.1), `.editorconfig`, `rustfmt.toml`, `clippy.toml`, `deny.toml`.
 8. ⬜ Add a project `.mcp.json` registering the `fe-mcp` broker, once `fe mcp` exists (M1). It is not added earlier, because a missing server would fail at agent startup.
 9. ⬜ Choose test content: a procedural test-scene generator plus a list of public scenes whose licenses we have checked.
 10. ⬜ Choose an LFS host and enable LFS file locking on it.
+
+## M1 plan (Foundation)
+
+| Step | Work | Status |
+|---|---|---|
+| M1.1 | D-008 (JSON) + `fe_asset` runtime types + **incremental cook with full dependency tracking (D-022)** + **parallel cook (D-023: threads now; process/remote executors designed in)**: `Boot.fmap` → cooked `.cmap` + content manifest + cook DB. Editor-standalone cooks on the fly through the same processors; packaged loads cooked data. Parity checked in smoke tests | ✅ |
+| M1.2 | `fe_platform` Win64: window (DPI-aware, windowed/borderless), message pump, Raw Input keyboard/mouse, **platform input event queue with a synthetic source** | ⬜ |
+| M1.3 | Interactive main loop: fixed-step accumulator with real-time pacing, input → per-tick `InputCommand` (N2), quit handling, `--headless` | ⬜ |
+| M1.4 | `Boot` map presentation: clear color + input echo (temporary GDI presenter until the M2 swapchain) | ⬜ |
+| M1.5 | `fe_automation` + `fe_mcp` (rmcp): input injection, screenshot, logs, `wait_frames`, step mode, quit | ⬜ |
+| M1.6 | `fe mcp` broker (Python MCP SDK) + `fe test` driving smoke tests over MCP + project `.mcp.json` | ⬜ |
+| M1.7 | Job system (work stealing, job graph, `parallel_for`) | ⬜ |
+| M1.8 | Tracy profiling + stats counters | ⬜ |
+| M1.9 | Crash handler + minidumps | ⬜ |
+| M1.10 | Session recording / replay (`.fereplay`) | ⬜ |
+| M1.11 | GameInput gamepads | ⬜ |
 
 ## Top risks
 
@@ -116,5 +132,11 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M1.1. D-008 accepted (JSON intermediate format, canonical form). New `fe_asset` runtime crate (GUIDs, cooked framing, map, content manifest). `fe_cook` cooker:
+  - incremental, with complete dependency tracking (D-022);
+  - parallel, using threads; job, input and output seams are in place for process and multi-machine executors (D-023).
+
+  SampleGame `Boot.fmap` is cooked for packaged builds and cooked on the fly in editor-standalone, with a parity smoke test between the two. New commands: `fe cook` and `fe test cook`. `fe ci`: 31/31.
+- **2026-11-29**: The first GitHub Actions run passed (M0 complete).
 - **2026-11-29**: M0 code skeleton: Cargo workspace (`fe_core`, `fe_game`, `fe_cook`), the SampleGame project, `fetools` / `fe` CLI, and the CI workflow. Passing locally: 21 Rust tests, 28 Python tests, the dependency firewall in 4 packaged configs, and 6 run-mode smoke tests (editor-standalone, packaged test, packaged shipping, run from an isolated copy).
 - **2026-11-29**: Added D-019 (three run modes: PIE, editor-standalone, packaged; tested from M1) and the SampleGame dummy project. Added D-020 (MCP agent/automation control built in) and D-021 (networking-ready ground rules, implementation M13). New docs: [build-targets.md](features/build-targets.md), [agent-control-mcp.md](features/agent-control-mcp.md), [networking.md](features/networking.md), [SampleGame](../projects/SampleGame/README.md).

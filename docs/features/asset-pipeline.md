@@ -55,6 +55,47 @@
 - **Target profiles:** `win64-high`, `win64-low` and later the console profiles. Profiles control texture formats, LOD bias, quality tiers and compression.
 - Output goes to the package/container format described in [runtime-io-and-packaging.md](runtime-io-and-packaging.md).
 
+### Incremental cooking & dependency tracking (D-022)
+```
+ scan Content/ ──▶ for each asset (any order; dependencies are cooked first on demand):
+                     old record valid?  ── all recorded deps unchanged? (file hash / dep asset key)
+                          │ yes                + same processor & format version
+                          ▼                    + output present with recorded hash
+                     UP TO DATE (reuse key)
+                          │ no
+                          ▼
+                     COOK via processor ── every read goes through CookContext:
+                                            ctx.read_source(path)      → File dep + hash
+                                            ctx.depend_on_asset(name)  → Asset dep + its key
+                     key = H(processor, versions, platform, config, sorted deps)
+ then: write manifest · delete outputs of removed assets and untracked files · save cook DB
+```
+- **Processor contract:**
+  - Pure function of the inputs it reads through `CookContext`. No direct file system access, environment, time or randomness.
+  - Bump `version()` when the processor's behavior changes. `format_version()` follows the cooked format version in `fe_asset`.
+- **Dependency kinds:**
+  - `File`: project-relative path + content hash.
+  - `Asset`: logical name + key of the dependency asset. A change anywhere down the chain changes that key, so every dependent recooks transitively.
+  - Later: `Setting` (project/platform settings a processor reads) and engine content.
+- **Cycles** between assets are detected and reported as errors.
+- **Cook DB** (`<out>.cookdb.json`): see D-022. `fe-cook cook --force` ignores it and cooks everything.
+- **Report:** every cook lists the assets it **cooked**, found **up to date** and **removed**. Tests assert on this list.
+- **Later steps:** a shared DDC keyed by the cook key (M3) and an mtime/size fast path ahead of hashing for very large projects.
+
+### Parallel and distributed cooking (D-023)
+```
+            plan (DAG, cycle check)                  execute (ready = all deps done)
+ Content/ ───────────────────────────▶  ┌─ thread executor  (now: --jobs N)
+                                        ├─ process executor (M3: fe-cook worker, crash isolation)
+                                        └─ remote executor  (post-M3: fe-cook agents on the network)
+                      CookJob { name, processor, platform, config, dep_keys }  ──▶  JobResult
+                      inputs: CookContext → InputSource (local FS | coordinator/CAS fetch)
+                      outputs: Sink (local dir | memory | shared DDC)
+```
+- Processors don't know which executor runs them. Adding an executor is transport work only.
+- Remote agents never need a project checkout: every read goes through `InputSource` and is verified against the content hash.
+- The thread executor uses `std::thread::scope` for now and moves to the engine job system (M1.7) once it exists.
+
 ### Validation
 - Rules are pluggable (Rust built-ins plus Python rules): texture size/format, missing references, naming conventions, triangle/material budgets per asset type, and so on.
 - They run at save time in the editor, at cook time, and in CI on every content change.

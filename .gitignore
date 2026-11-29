@@ -17,6 +17,7 @@ editor/ui/dist/
 # Engine generated data: never committed (D-012)
 /Cooked/
 /Staged/
+*.cookdb.json
 /DerivedDataCache/
 /Saved/
 /Intermediate/

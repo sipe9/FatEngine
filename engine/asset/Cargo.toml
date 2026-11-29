@@ -1,0 +1,16 @@
+[package]
+name = "fe_asset"
+description = "FatEngine runtime asset types: GUIDs, cooked asset formats, content manifest."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+postcard.workspace = true
+serde.workspace = true
+toml.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

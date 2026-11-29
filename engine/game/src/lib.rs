@@ -10,13 +10,15 @@
 //!
 //! The same game code runs in every run mode (docs/features/build-targets.md):
 //! - **editor-standalone**: built with the `editor` feature; reads the project's intermediate
-//!   data from its source directory (cook-on-the-fly from M3).
-//! - **packaged**: built without `editor`; reads only staged data next to the executable.
+//!   data from its source directory, cooked on the fly by `fe_cook`.
+//! - **packaged**: built without `editor`; reads only staged cooked data next to the executable.
 //!
-//! M0 runs headless for a fixed number of ticks. The window arrives in M1.
+//! Both modes load the startup map in its cooked form. The loop is headless for a fixed number
+//! of ticks until the window arrives (M1.2).
 
 mod args;
 mod config;
+mod content;
 mod data;
 mod run_mode;
 
@@ -29,7 +31,10 @@ use fe_core::time::{FixedStep, Tick};
 
 pub use args::{ArgError, LaunchArgs, USAGE};
 pub use config::{ConfigError, GameConfig};
+pub use content::{Content, ContentError};
 pub use data::{DataError, DataRoots, PACKAGED_CONTENT_MANIFEST};
+pub use fe_asset;
+pub use fe_asset::map::MapAsset;
 pub use fe_core;
 pub use run_mode::RunMode;
 
@@ -87,6 +92,8 @@ pub struct InitContext<'a> {
     pub mode: RunMode,
     pub project: &'a ProjectInfo,
     pub step: FixedStep,
+    /// The loaded startup map (cooked form, identical in every run mode).
+    pub map: &'a MapAsset,
 }
 
 /// Information available to one simulation step.
@@ -122,6 +129,7 @@ pub struct RunSummary {
 #[derive(Debug)]
 pub enum RunError {
     Data(DataError),
+    Content(ContentError),
     Config(ConfigError),
     Environment(String),
 }
@@ -130,7 +138,7 @@ impl RunError {
     /// Process exit code for this error.
     pub fn exit_code(&self) -> u8 {
         match self {
-            RunError::Data(_) => exit_code::DATA,
+            RunError::Data(_) | RunError::Content(_) => exit_code::DATA,
             RunError::Config(_) => exit_code::CONFIG,
             RunError::Environment(_) => exit_code::ENVIRONMENT,
         }
@@ -141,6 +149,7 @@ impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RunError::Data(e) => write!(f, "{e}"),
+            RunError::Content(e) => write!(f, "{e}"),
             RunError::Config(e) => write!(f, "{e}"),
             RunError::Environment(e) => write!(f, "environment error: {e}"),
         }
@@ -216,21 +225,29 @@ pub fn run_in_mode<G: Game>(
 
     #[cfg(feature = "editor")]
     if mode == RunMode::EditorStandalone {
-        tracing::info!(
-            cooker = fe_cook::VERSION,
-            processors = fe_cook::PROCESSORS_AVAILABLE,
-            "cook-on-the-fly linked"
-        );
+        tracing::info!(cooker = fe_cook::VERSION, "cook-on-the-fly linked");
     }
 
     let config = config::load(&roots.config_dir).map_err(RunError::Config)?;
     let step = FixedStep::new(config.tick_rate_hz)
         .ok_or(RunError::Config(ConfigError::InvalidTickRate))?;
 
+    let content = Content::open(mode, &roots).map_err(RunError::Content)?;
+    let map_name = content.startup_map().to_owned();
+    let map = content.load_map(&map_name).map_err(RunError::Content)?;
+    // Smoke tests compare this line across run modes (parity).
+    tracing::info!(
+        map = %map_name,
+        guid = %map.guid,
+        clear_color = ?map.settings.clear_color,
+        "map loaded"
+    );
+
     game.init(&InitContext {
         mode,
         project,
         step,
+        map: &map,
     });
 
     let mut tick = Tick::ZERO;
@@ -283,16 +300,78 @@ mod tests {
         source_dir: None,
     };
 
+    /// A staged packaged layout with a cooked `Maps/Boot` and its manifest.
     fn staged_dir() -> tempfile::TempDir {
+        use fe_asset::Guid;
+        use fe_asset::manifest::{AssetKind, ContentManifest, ManifestEntry};
+        use fe_asset::map::MapSettings;
+
         let dir = tempfile::tempdir().expect("tempdir");
+        let content = dir.path().join("Content");
         fs::create_dir_all(dir.path().join("Config")).expect("config dir");
-        fs::create_dir_all(dir.path().join("Content")).expect("content dir");
-        fs::write(
-            dir.path().join("Content").join(PACKAGED_CONTENT_MANIFEST),
-            "",
-        )
-        .expect("manifest");
+        fs::create_dir_all(content.join("Maps")).expect("content dir");
+        let map = MapAsset {
+            guid: Guid::from_u128(2),
+            name: "Boot".to_owned(),
+            settings: MapSettings {
+                clear_color: [0.1, 0.2, 0.3],
+            },
+        };
+        fs::write(content.join("Maps/Boot.cmap"), fe_asset::map::encode(&map)).expect("map");
+        let manifest = ContentManifest {
+            format_version: fe_asset::manifest::FORMAT_VERSION,
+            project: "TestGame".to_owned(),
+            project_guid: Guid::from_u128(1),
+            platform: "Win64".to_owned(),
+            config: "test".to_owned(),
+            startup_map: "Maps/Boot".to_owned(),
+            assets: vec![ManifestEntry {
+                guid: map.guid,
+                kind: AssetKind::Map,
+                name: "Maps/Boot".to_owned(),
+                file: "Maps/Boot.cmap".to_owned(),
+            }],
+        };
+        fs::write(content.join(PACKAGED_CONTENT_MANIFEST), manifest.to_toml()).expect("manifest");
         dir
+    }
+
+    #[test]
+    fn packaged_run_loads_the_startup_map() {
+        #[derive(Default)]
+        struct MapGame(Option<String>);
+        impl Game for MapGame {
+            fn init(&mut self, ctx: &InitContext<'_>) {
+                self.0 = Some(ctx.map.name.clone());
+            }
+            fn simulate(&mut self, _: &SimContext) {}
+        }
+        let staged = staged_dir();
+        let mut game = MapGame::default();
+        run_in_mode(
+            &mut game,
+            &PROJECT,
+            &LaunchArgs::default(),
+            RunMode::Packaged,
+            staged.path(),
+        )
+        .expect("runs");
+        assert_eq!(game.0.as_deref(), Some("Boot"));
+    }
+
+    #[test]
+    fn packaged_run_with_corrupt_map_fails_with_data_error() {
+        let staged = staged_dir();
+        fs::write(staged.path().join("Content/Maps/Boot.cmap"), b"garbage").expect("corrupt");
+        let err = run_in_mode(
+            CountingGame::default(),
+            &PROJECT,
+            &LaunchArgs::default(),
+            RunMode::Packaged,
+            staged.path(),
+        )
+        .expect_err("must fail");
+        assert_eq!(err.exit_code(), exit_code::DATA);
     }
 
     #[test]
@@ -350,7 +429,7 @@ mod tests {
         assert_eq!(err.exit_code(), exit_code::CONFIG);
     }
 
-    impl Game for &mut CountingGame {
+    impl<G: Game> Game for &mut G {
         fn init(&mut self, ctx: &InitContext<'_>) {
             (**self).init(ctx);
         }

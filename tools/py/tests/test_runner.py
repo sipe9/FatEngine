@@ -1,4 +1,23 @@
-from fetools.runner import EXIT_DATA, RunResult, clean_exit_problems, failure_problems
+from fetools.runner import (
+    EXIT_DATA,
+    RunResult,
+    clean_exit_problems,
+    failure_problems,
+    map_signature,
+)
+
+MAP_LINE = (
+    "2026-11-29T12:00:00Z  INFO fe_game: map loaded map=Maps/Boot "
+    "guid=d6eaf7e1-21bb-4cc1-b6b4-7c95d4fb8be5 clear_color=[0.05, 0.07, 0.1]\n"
+)
+
+
+def test_map_signature() -> None:
+    assert map_signature(MAP_LINE) == (
+        "map=Maps/Boot guid=d6eaf7e1-21bb-4cc1-b6b4-7c95d4fb8be5 clear_color=[0.05, 0.07, 0.1]"
+    )
+    assert map_signature("no map here") is None
+
 
 OK_LOG = "2026 INFO fe_game: shutdown complete ticks=60\n"
 

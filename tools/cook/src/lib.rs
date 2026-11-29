@@ -1,11 +1,321 @@
 //! FatEngine cooker.
 //!
 //! This is a **tool crate**. Editor builds link it for cook-on-the-fly (editor-standalone mode);
-//! packaged builds never do (enforced by `fe test firewall`). Cooking itself arrives in M3
-//! (docs/features/asset-pipeline.md).
+//! packaged builds never do (enforced by `fe test firewall`). It reads intermediate assets
+//! (canonical JSON, D-008) and produces the cooked formats defined in `fe_asset`.
+//!
+//! - **Incremental with complete dependency tracking** (D-022): processors read every input
+//!   through a [`CookContext`], which records it; the cook database remembers inputs and outputs,
+//!   and the next cook recooks only what changed plus its transitive dependents.
+//! - **Parallel** (D-023): a planned dependency DAG is executed on worker threads. Work units
+//!   ([`CookJob`] → [`JobResult`]) and inputs ([`InputSource`]) are abstracted so multi-process
+//!   and multi-machine executors can be added without touching processors.
 
-/// Cooker version, part of every derived-data cache key once processors exist.
+pub mod db;
+mod error;
+pub mod hash;
+pub mod map_source;
+pub mod processors;
+pub mod project;
+mod session;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use fe_asset::manifest::{self, AssetKind, ContentManifest, ManifestEntry};
+use fe_asset::map::{self, MapAsset};
+
+pub use db::CookDb;
+pub use error::CookError;
+pub use map_source::MapSource;
+pub use project::ProjectFile;
+pub use session::{
+    CookContext, CookJob, CookedAsset, InputSource, JobResult, LocalInput, Outcome, Processor,
+    execute_job,
+};
+
+use session::{Session, Sink};
+
+/// Cooker version. Part of the cook DB compatibility check (a new cooker cooks everything).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Whether asset processing is implemented in this build (false until M3).
-pub const PROCESSORS_AVAILABLE: bool = false;
+/// Intermediate map file extension.
+pub const MAP_SOURCE_EXTENSION: &str = "fmap";
+
+/// What to cook and where.
+#[derive(Debug, Clone)]
+pub struct CookRequest {
+    pub project_dir: PathBuf,
+    pub out_dir: PathBuf,
+    /// Cook database path; see [`db::default_path`].
+    pub db_path: PathBuf,
+    pub platform: String,
+    pub config: String,
+    /// Ignore the cook database and cook everything.
+    pub force: bool,
+    /// Worker threads; 0 = one per available core.
+    pub jobs: usize,
+}
+
+impl CookRequest {
+    /// A request with the default database location, no forcing and one job per core.
+    pub fn new(project_dir: &Path, out_dir: &Path, platform: &str, config: &str) -> CookRequest {
+        CookRequest {
+            project_dir: project_dir.to_path_buf(),
+            out_dir: out_dir.to_path_buf(),
+            db_path: db::default_path(out_dir),
+            platform: platform.to_owned(),
+            config: config.to_owned(),
+            force: false,
+            jobs: 0,
+        }
+    }
+
+    /// Effective number of worker threads.
+    pub fn worker_count(&self) -> usize {
+        if self.jobs > 0 {
+            self.jobs
+        } else {
+            std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+        }
+    }
+}
+
+/// Result of a project cook.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookReport {
+    pub manifest: ContentManifest,
+    /// Assets whose processor ran.
+    pub cooked: Vec<String>,
+    /// Assets reused from the previous cook.
+    pub up_to_date: Vec<String>,
+    /// Assets present in the previous cook but no longer in the project.
+    pub removed: Vec<String>,
+    /// Why previous results were not used at all, if they were not.
+    pub full_cook_reason: Option<String>,
+}
+
+/// Cooks a project with the default processors.
+pub fn cook_project(request: &CookRequest) -> Result<CookReport, CookError> {
+    cook_project_with(request, &processors::default_processors())
+}
+
+/// Cooks a project with an explicit processor set.
+pub fn cook_project_with(
+    request: &CookRequest,
+    processors: &[&dyn Processor],
+) -> Result<CookReport, CookError> {
+    let project = ProjectFile::load(&request.project_dir)?;
+
+    let (old, full_cook_reason) = if request.force {
+        (None, Some("forced".to_owned()))
+    } else {
+        match CookDb::load(&request.db_path) {
+            Ok(Some(db)) if db.compatible(&request.platform, &request.config) => (Some(db), None),
+            Ok(Some(_)) => (
+                None,
+                Some("cook database is from another cooker or settings".to_owned()),
+            ),
+            Ok(None) => (None, Some("no cook database".to_owned())),
+            Err(e) => (None, Some(format!("cook database unreadable ({e})"))),
+        }
+    };
+    if old.is_none() && request.out_dir.exists() {
+        fs::remove_dir_all(&request.out_dir).map_err(|e| CookError::io(&request.out_dir, e))?;
+    }
+    fs::create_dir_all(&request.out_dir).map_err(|e| CookError::io(&request.out_dir, e))?;
+    let previous: BTreeSet<String> = old
+        .as_ref()
+        .map(|db| db.assets.keys().cloned().collect())
+        .unwrap_or_default();
+
+    let session = Session::new(
+        &request.project_dir,
+        &request.platform,
+        &request.config,
+        processors,
+        old,
+        Sink::Dir(request.out_dir.clone()),
+    )?;
+    let results = session.run(&session.source_names(), request.worker_count())?;
+    let records: BTreeMap<String, db::AssetRecord> = results
+        .iter()
+        .map(|(name, (record, _))| (name.clone(), record.clone()))
+        .collect();
+
+    // Manifest from all records (sorted by name), with GUID uniqueness enforced.
+    let mut by_guid = BTreeMap::new();
+    let mut assets = Vec::new();
+    for (name, record) in &records {
+        if let Some(first) = by_guid.insert(record.guid, name.clone()) {
+            return Err(CookError::DuplicateGuid {
+                guid: record.guid,
+                first,
+                second: name.clone(),
+            });
+        }
+        assets.push(ManifestEntry {
+            guid: record.guid,
+            kind: record.kind,
+            name: name.clone(),
+            file: record.output.file.clone(),
+        });
+    }
+    let manifest = ContentManifest {
+        format_version: manifest::FORMAT_VERSION,
+        project: project.project.name.clone(),
+        project_guid: project.project.guid,
+        platform: request.platform.clone(),
+        config: request.config.clone(),
+        startup_map: project.project.startup_map.clone(),
+        assets,
+    };
+    if manifest
+        .find(AssetKind::Map, &manifest.startup_map)
+        .is_none()
+    {
+        return Err(CookError::MissingStartupMap(manifest.startup_map));
+    }
+    let manifest_path = request.out_dir.join(manifest::FILE_NAME);
+    fs::write(&manifest_path, manifest.to_toml()).map_err(|e| CookError::io(&manifest_path, e))?;
+
+    // Anything in the output dir that is not a current output is stale: delete it, so an
+    // incremental cook leaves exactly the same files as a clean one.
+    let mut expected: BTreeSet<String> = records.values().map(|r| r.output.file.clone()).collect();
+    expected.insert(manifest::FILE_NAME.to_owned());
+    remove_unexpected(&request.out_dir, &request.out_dir, &expected)?;
+
+    let mut report = CookReport {
+        manifest,
+        cooked: Vec::new(),
+        up_to_date: Vec::new(),
+        removed: previous
+            .iter()
+            .filter(|n| !records.contains_key(*n))
+            .cloned()
+            .collect(),
+        full_cook_reason,
+    };
+    for (name, (_, outcome)) in &results {
+        match outcome {
+            Outcome::Cooked => report.cooked.push(name.clone()),
+            Outcome::UpToDate => report.up_to_date.push(name.clone()),
+        }
+    }
+
+    // Saved last: if anything above failed, the next cook re-checks against the old database.
+    let mut db = CookDb::new(&request.platform, &request.config);
+    db.assets = records;
+    db.save(&request.db_path)?;
+    Ok(report)
+}
+
+/// Cook-on-the-fly for editor builds: cooks one asset (and its dependencies) in memory with the
+/// same processors and tracking as a project cook, and returns the cooked bytes.
+pub fn cook_in_memory(
+    project_dir: &Path,
+    name: &str,
+    platform: &str,
+    config: &str,
+) -> Result<Vec<u8>, CookError> {
+    let processors = processors::default_processors();
+    let session = Session::new(
+        project_dir,
+        platform,
+        config,
+        &processors,
+        None,
+        Sink::Memory(std::sync::Mutex::new(BTreeMap::new())),
+    )?;
+    let results = session.run(&[name.to_owned()], 1)?;
+    let file = &results[name].0.output.file;
+    Ok(session.sink.take(file).expect("cooked output present"))
+}
+
+/// Loads a map for editor-standalone: cooked on the fly, then decoded by the runtime decoder,
+/// so the runtime sees exactly what a packaged build would load.
+pub fn cook_map_on_the_fly(project_dir: &Path, name: &str) -> Result<MapAsset, CookError> {
+    let bytes = cook_in_memory(project_dir, name, "Win64", "editor")?;
+    map::decode(&bytes).map_err(|e| CookError::invalid(project_dir, e.to_string()))
+}
+
+/// Intermediate files that are not in canonical form (D-008). With `fix`, rewrites them.
+pub fn check_format(project_dir: &Path, fix: bool) -> Result<Vec<PathBuf>, CookError> {
+    let mut non_canonical = Vec::new();
+    for path in find_sources(&project_dir.join("Content"), MAP_SOURCE_EXTENSION)? {
+        let text = fs::read_to_string(&path).map_err(|e| CookError::io(&path, e))?;
+        let canonical = MapSource::parse(&text, &path)?.to_canonical_json();
+        if text != canonical {
+            if fix {
+                fs::write(&path, &canonical).map_err(|e| CookError::io(&path, e))?;
+            }
+            non_canonical.push(path);
+        }
+    }
+    Ok(non_canonical)
+}
+
+/// All files with `extension` under `dir`, sorted for deterministic cooking.
+pub(crate) fn find_sources(dir: &Path, extension: &str) -> Result<Vec<PathBuf>, CookError> {
+    let mut found = Vec::new();
+    if !dir.is_dir() {
+        return Ok(found);
+    }
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        for entry in fs::read_dir(&current).map_err(|e| CookError::io(&current, e))? {
+            let path = entry.map_err(|e| CookError::io(&current, e))?.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == extension) {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// `root`-relative path of `path` with `/` separators.
+fn relative_path(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    let parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    Some(parts.join("/"))
+}
+
+/// `Content/Maps/Boot.fmap` -> `Maps/Boot`.
+pub(crate) fn logical_name(content_dir: &Path, path: &Path) -> Result<String, CookError> {
+    relative_path(content_dir, &path.with_extension(""))
+        .ok_or_else(|| CookError::invalid(path, "outside the content directory"))
+}
+
+/// Deletes files under `dir` whose `root`-relative path is not in `expected`, and empty dirs.
+fn remove_unexpected(
+    root: &Path,
+    dir: &Path,
+    expected: &BTreeSet<String>,
+) -> Result<(), CookError> {
+    for entry in fs::read_dir(dir).map_err(|e| CookError::io(dir, e))? {
+        let path = entry.map_err(|e| CookError::io(dir, e))?.path();
+        if path.is_dir() {
+            remove_unexpected(root, &path, expected)?;
+            let empty = fs::read_dir(&path)
+                .map_err(|e| CookError::io(&path, e))?
+                .next()
+                .is_none();
+            if empty {
+                fs::remove_dir(&path).map_err(|e| CookError::io(&path, e))?;
+            }
+        } else if !relative_path(root, &path).is_some_and(|rel| expected.contains(&rel)) {
+            fs::remove_file(&path).map_err(|e| CookError::io(&path, e))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

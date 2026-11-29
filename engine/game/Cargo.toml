@@ -14,6 +14,7 @@ automation = ["fe_core/automation"]
 profiling = ["fe_core/profiling"]
 
 [dependencies]
+fe_asset.workspace = true
 fe_core.workspace = true
 fe_cook = { workspace = true, optional = true }
 serde.workspace = true

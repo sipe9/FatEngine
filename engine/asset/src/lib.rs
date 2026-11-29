@@ -1,0 +1,12 @@
+//! FatEngine runtime asset types.
+//!
+//! This crate ships in packaged builds. It defines what the runtime *consumes*: cooked asset
+//! formats and the content manifest. Intermediate (editor) formats and cooking live in the
+//! `fe_cook` tool crate, which depends on this one, never the reverse.
+
+pub mod cooked;
+pub mod guid;
+pub mod manifest;
+pub mod map;
+
+pub use guid::Guid;
