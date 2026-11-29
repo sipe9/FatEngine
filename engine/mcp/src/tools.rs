@@ -154,7 +154,9 @@ impl FeTools {
             .map_err(|e| ErrorData::internal_error(format!("automation task failed: {e}"), None))?;
         Ok(match response {
             Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),
-            Ok(Reply::Info(value) | Reply::GameState(value)) => text_result(value),
+            Ok(Reply::Info(value) | Reply::Stats(value) | Reply::GameState(value)) => {
+                text_result(value)
+            }
             Ok(Reply::Logs(lines)) => {
                 CallToolResult::success(vec![ContentBlock::text(lines.join("\n"))])
             }
@@ -180,6 +182,13 @@ impl FeTools {
     )]
     async fn engine_info(&self) -> Result<CallToolResult, ErrorData> {
         self.run(Command::Info, CALL_TIMEOUT).await
+    }
+
+    #[tool(
+        description = "Frame timing (fps, frame interval and CPU time: last/avg/min/max/p95 \n                          over the last 240 frames) and engine counters of the last frame."
+    )]
+    async fn engine_stats(&self) -> Result<CallToolResult, ErrorData> {
+        self.run(Command::Stats, CALL_TIMEOUT).await
     }
 
     #[tool(description = "Recent engine log lines, oldest first.")]

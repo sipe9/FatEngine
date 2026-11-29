@@ -11,11 +11,14 @@ publish.workspace = true
 editor = []
 dev_tools = []
 automation = []
-profiling = []
+profiling = ["dep:tracy-client", "dep:tracy-client-sys"]
 
 [dependencies]
 crossbeam-deque.workspace = true
 tracing.workspace = true
+tracy-client = { workspace = true, optional = true }
+# Only to select client build options (localhost only); the API comes from tracy-client.
+tracy-client-sys = { workspace = true, optional = true }
 tracing-subscriber.workspace = true
 
 [lints]

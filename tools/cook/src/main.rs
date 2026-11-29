@@ -15,6 +15,7 @@ cook    Incrementally cook project content into <out>: only changed assets and t
 format  Rewrite intermediate files into canonical form (D-008); --check only reports.";
 
 fn main() -> ExitCode {
+    fe_core::profile::init();
     match run(std::env::args().skip(1).collect()) {
         Ok(code) => code,
         Err(message) => {

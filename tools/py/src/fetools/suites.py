@@ -7,6 +7,7 @@ import tempfile
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 from fetools import cargo, cook, firewall, mcpclient, package, pngdec, proc, runner
 from fetools.buildcfg import BuildSpec, Config, Target
@@ -27,6 +28,7 @@ SHOT_SIZE = ["--width", str(SHOT_WIDTH), "--height", str(SHOT_HEIGHT)]
 EXPECTED_TOOLS = frozenset(
     {
         "engine_info",
+        "engine_stats",
         "engine_logs",
         "capture_screenshot",
         "game_state",
@@ -72,6 +74,15 @@ def _agent_session(  # noqa: PLR0915 - a linear end-to-end scenario reads best i
         info = client.call_ok("engine_info").json()
         if info.get("mode") != mode or info.get("map", {}).get("name") != "Maps/Boot":
             problems.append(f"unexpected engine_info: {info}")
+
+        client.call_ok("sync_wait_frames", {"frames": 10})
+        stats = client.call_ok("engine_stats").json()
+        counters = stats.get("counters", {})
+        if stats.get("frames_presented", 0) < 10 or "frame.ticks" not in counters:
+            problems.append(f"engine_stats incomplete: {stats}")
+        cpu_timing: dict[str, Any] = stats.get("frame_cpu_ms") or {}
+        if not cpu_timing.get("p95", -1) >= 0:
+            problems.append(f"engine_stats has no frame timing: {stats}")
 
         client.call_ok("sync_step_mode", {"enabled": True})
         client.call_ok("input_key", {"key": "W", "action": "down"})
@@ -396,9 +407,9 @@ def _smoke_editor_standalone(ctx: Context, report: Report) -> str | None:
     return signature
 
 
-def package_build(ctx: Context, config: Config) -> tuple[Path, str]:
+def package_build(ctx: Context, config: Config, *, profiling: bool = False) -> tuple[Path, str]:
     """Build + incremental cook + stage. Returns (staged dir, executable name)."""
-    spec = BuildSpec(Target.STANDALONE, config)
+    spec = BuildSpec(Target.STANDALONE, config, profiling)
     exe = cargo.build(spec, ctx.project, ctx.target_root)
     cooked = cook.cook(ctx.root, ctx.project, spec)
     return package.stage(ctx.project, spec, exe, cooked.out_dir, ctx.staged_root), exe.name

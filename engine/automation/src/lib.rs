@@ -60,6 +60,8 @@ pub enum Actuation {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Info,
+    /// Frame timing and engine counters.
+    Stats,
     Logs {
         max: usize,
         min_level: Level,
@@ -94,9 +96,11 @@ impl Command {
     /// The tier required to run this command.
     pub fn required_tier(&self) -> Tier {
         match self {
-            Command::Info | Command::Logs { .. } | Command::Screenshot | Command::GameState => {
-                Tier::Observe
-            }
+            Command::Info
+            | Command::Stats
+            | Command::Logs { .. }
+            | Command::Screenshot
+            | Command::GameState => Tier::Observe,
             _ => Tier::Interact,
         }
     }
@@ -106,6 +110,7 @@ impl Command {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
     Info(Value),
+    Stats(Value),
     Logs(Vec<String>),
     Screenshot(Image),
     GameState(Value),
@@ -159,6 +164,8 @@ pub trait FrameAccess {
     fn game_state(&self) -> Option<Value>;
     /// Engine/run information.
     fn info(&self) -> Value;
+    /// Frame timing and engine statistics.
+    fn stats(&self) -> Value;
 }
 
 /// Main-thread side: owns pending work and the step-mode state.
@@ -287,6 +294,7 @@ impl AutomationHub {
                 }
                 Ok(Reply::Info(info))
             }
+            Command::Stats => Ok(Reply::Stats(frame.stats())),
             Command::Logs { max, min_level } => Ok(Reply::Logs(
                 fe_core::log::recent(max, min_level)
                     .into_iter()
@@ -391,6 +399,9 @@ mod tests {
         fn info(&self) -> Value {
             json!({ "project": "Test" })
         }
+        fn stats(&self) -> Value {
+            json!({ "frames_presented": 3 })
+        }
     }
 
     /// Sends a command from another thread, processing the hub until it answers.
@@ -428,6 +439,10 @@ mod tests {
         let Reply::Info(info) = info else { panic!() };
         assert_eq!(info["project"], "Test");
         assert_eq!(info["automation"]["step_mode"], false);
+        assert_eq!(
+            call(&mut hub, &handle, &mut frame, Command::Stats, 0),
+            Ok(Reply::Stats(json!({ "frames_presented": 3 })))
+        );
         assert!(matches!(
             call(&mut hub, &handle, &mut frame, Command::Screenshot, 0),
             Ok(Reply::Screenshot(_))

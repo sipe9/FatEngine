@@ -48,6 +48,17 @@ def test_profiles_and_exe_paths() -> None:
     assert test.exe_path(root, "Game") == root / "standalone" / "test-pkg" / exe_name("Game")
 
 
+def test_profiling_adds_the_feature_and_its_own_target_dir() -> None:
+    root = Path("T")
+    plain = BuildSpec(Target.STANDALONE, Config.TEST)
+    profiled = BuildSpec(Target.STANDALONE, Config.TEST, profiling=True)
+    assert profiled.features == ("automation", "profiling")
+    assert "profiling" not in plain.features
+    assert profiled.target_dir(root) != plain.target_dir(root)
+    shipping = BuildSpec(Target.STANDALONE, Config.SHIPPING, profiling=True)
+    assert shipping.feature_args() == ["--no-default-features", "--features", "profiling"]
+
+
 def test_editor_and_standalone_never_share_a_target_dir() -> None:
     root = Path("T")
     editor = BuildSpec(Target.EDITOR, Config.DEVELOPMENT).target_dir(root)

@@ -115,6 +115,7 @@ pub fn start(handle: AutomationHandle, config: McpConfig) -> Result<McpServer, S
         std::thread::Builder::new()
             .name("fe-mcp".to_owned())
             .spawn(move || {
+                fe_core::profile::set_thread_name("fe-mcp");
                 let runtime = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()

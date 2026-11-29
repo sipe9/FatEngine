@@ -205,6 +205,7 @@ impl<'p> Session<'p> {
 
     /// Phase 1: plans `roots` and everything they transitively depend on, in dependency order.
     fn plan(&self, roots: &[String]) -> Result<Vec<Node>, CookError> {
+        fe_core::profile_scope!("cook plan");
         let mut file_hashes: HashMap<String, Option<ContentHash>> = HashMap::new();
         let mut declared: BTreeMap<String, (usize, Vec<String>, bool)> = BTreeMap::new();
         let mut queue: VecDeque<String> = roots.iter().cloned().collect();
@@ -343,6 +344,7 @@ impl<'p> Session<'p> {
         node: &Node,
         dep_keys: BTreeMap<String, ContentHash>,
     ) -> Result<(AssetRecord, Outcome), CookError> {
+        fe_core::profile_scope!("cook asset", node.name);
         let processor = self.processors[node.processor];
         if node.files_unchanged
             && let Some(old) = self.old_record(&node.name)

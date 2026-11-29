@@ -10,6 +10,7 @@ publish.workspace = true
 axum.workspace = true
 base64.workspace = true
 fe_automation.workspace = true
+fe_core.workspace = true
 fe_platform.workspace = true
 getrandom.workspace = true
 rmcp.workspace = true

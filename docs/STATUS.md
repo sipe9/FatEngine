@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M1, Foundation (M1.1–M1.7 done; next is M1.8, Tracy profiling)
+**Current phase:** M1, Foundation (M1.1–M1.8 done; next is M1.9, crash handler and minidumps)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0 is complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
@@ -108,7 +108,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | M1.5 | `fe_automation` + `fe_mcp` (rmcp 3.x Streamable HTTP, 127.0.0.1 + token, discovery file): input injection, screenshot, logs, game state, `wait_frames`, step mode, quit, observe/interact tiers. Tested end to end over HTTP in both run modes | ✅ |
 | M1.6 | `fe mcp` broker (Python MCP SDK 2.3, stdio): build/cook/package/launch/attach/stop, proxies instance tools with an `instance` argument, `tools/list_changed`; project `.mcp.json`; `fe test broker` end to end | ✅ |
 | M1.7 | Job system (`fe_core::jobs`): work stealing, priorities, helping waits with bounded nesting, scoped jobs, `parallel_for(_mut)`, `JobGraph`, panic propagation; cooker moved onto it | ✅ |
-| M1.8 | Tracy profiling + stats counters | ⬜ |
+| M1.8 | Tracy profiling (`profile_scope!`, zero cost when off; localhost, on-demand, Tracy 0.15) + always-on stats counters/gauges + frame timing; `engine_stats` MCP tool; `--profiling` builds | ✅ |
 | M1.9 | Crash handler + minidumps | ⬜ |
 | M1.10 | Session recording / replay (`.fereplay`) | ⬜ |
 | M1.11 | GameInput gamepads | ⬜ |
@@ -132,6 +132,14 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M1.8. Profiling and stats:
+  - `fe_core::profile`: Tracy zones, plots, frame marks and thread names. They compile to nothing unless built with `--profiling`. The client runs on demand on localhost and needs a Tracy 0.15 viewer.
+  - Zones on the main loop, jobs, worker and MCP threads, and the cooker.
+  - `fe_core::stats`: per-frame counters and gauges.
+  - Frame timing window (fps, interval and CPU time p95) exposed through the new `engine_stats` MCP tool, which the smoke tests check in both modes.
+  - D-017 accepted.
+
+  `fe ci`: 37/37.
 - **2026-11-29**: M1.7. Job system in `fe_core::jobs`:
   - Work-stealing pool (crossbeam-deque) with High, Normal and Background priorities.
   - Helping waits with bounded nesting. The stress test found an unbounded-helping stack overflow, now fixed.

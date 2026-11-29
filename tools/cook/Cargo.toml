@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# Tracy zones for cook planning and every asset (`cargo build -p fe_cook --features profiling`).
+profiling = ["fe_core/profiling"]
+
 [[bin]]
 name = "fe-cook"
 path = "src/main.rs"

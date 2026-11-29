@@ -48,6 +48,8 @@ _EDITOR_FEATURES: tuple[str, ...] = ("editor", "dev_tools", "automation")
 class BuildSpec:
     target: Target
     config: Config
+    profiling: bool = False
+    """Adds the `profiling` feature (Tracy zones; connect a Tracy 0.15 viewer)."""
 
     def __post_init__(self) -> None:
         if self.target is Target.EDITOR and self.config not in EDITOR_CONFIGS:
@@ -62,9 +64,10 @@ class BuildSpec:
 
     @property
     def features(self) -> tuple[str, ...]:
-        if self.target is Target.EDITOR:
-            return _EDITOR_FEATURES
-        return _STANDALONE_FEATURES[self.config]
+        base = (
+            _EDITOR_FEATURES if self.target is Target.EDITOR else _STANDALONE_FEATURES[self.config]
+        )
+        return (*base, "profiling") if self.profiling else base
 
     def feature_args(self) -> list[str]:
         """Explicit feature selection: never rely on a crate's default features."""
@@ -76,7 +79,8 @@ class BuildSpec:
     def target_dir(self, target_root: Path) -> Path:
         """Separate target dirs per build target, so editor and packaged builds never share
         (or overwrite) artifacts built with different features."""
-        return target_root / self.target.value
+        suffix = "-profiling" if self.profiling else ""
+        return target_root / f"{self.target.value}{suffix}"
 
     def exe_path(self, target_root: Path, project_name: str) -> Path:
         profile_dir = _PROFILE_DIR.get(self.profile, self.profile)

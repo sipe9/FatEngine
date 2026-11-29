@@ -21,7 +21,16 @@ def _add_project(p: argparse.ArgumentParser) -> None:
 def _add_build_args(p: argparse.ArgumentParser, default_target: str = "editor") -> None:
     p.add_argument("--target", default=default_target, choices=[t.value for t in Target])
     p.add_argument("--config", default="development", choices=[c.value for c in Config])
+    _add_profiling(p)
     _add_project(p)
+
+
+def _add_profiling(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--profiling",
+        action="store_true",
+        help="build with Tracy profiling zones (connect a Tracy 0.15 viewer)",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,6 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pkg = sub.add_parser("package", help="build, cook and stage a packaged build")
     pkg.add_argument("--config", default="test", choices=[c.value for c in Config])
+    _add_profiling(pkg)
     _add_project(pkg)
 
     test = sub.add_parser("test", help="run test suites")
@@ -75,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _spec(args: argparse.Namespace) -> BuildSpec:
-    return BuildSpec(parse_target(args.target), parse_config(args.config))
+    return BuildSpec(parse_target(args.target), parse_config(args.config), args.profiling)
 
 
 def _game_args(raw: list[str]) -> list[str]:
@@ -113,7 +123,7 @@ def dispatch(args: argparse.Namespace) -> int:
         proj = project.load(root, args.project)
         if spec.target is Target.STANDALONE:
             ctx = suites.Context(root, proj)
-            cwd, name = suites.package_build(ctx, spec.config)
+            cwd, name = suites.package_build(ctx, spec.config, profiling=spec.profiling)
             exe = cwd / name
         else:
             exe = cargo.build(spec, proj, target_root(root))
@@ -128,7 +138,7 @@ def dispatch(args: argparse.Namespace) -> int:
         return 0
     if command == "package":
         ctx = suites.Context(root, project.load(root, args.project))
-        staged, _ = suites.package_build(ctx, parse_config(args.config))
+        staged, _ = suites.package_build(ctx, parse_config(args.config), profiling=args.profiling)
         print(staged)
         return 0
     if command == "test":

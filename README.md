@@ -24,6 +24,7 @@ Prerequisites: Visual Studio 2022 with C++ x64 tools + Windows SDK, [rustup](htt
 .\fe.cmd run                # SampleGame, editor-standalone (editor build, uncooked data)
 .\fe.cmd run --target standalone --config test   # packaged build, staged and run
 .\fe.cmd package --config shipping               # stage a shipping build into Staged/
+.\fe.cmd run --profiling    # Tracy zones; connect a Tracy 0.15 viewer (localhost)
 .\fe.cmd test               # unit + dependency firewall + run-mode smoke tests
 .\fe.cmd lint               # rustfmt, clippy, cargo-deny, ruff, pyright, LFS hygiene
 .\fe.cmd ci                 # everything CI runs

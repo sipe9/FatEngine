@@ -264,6 +264,10 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
     }
 
     fe_core::log::init(args.log_filter.as_deref());
+    if fe_core::profile::init() {
+        fe_core::profile::set_thread_name("main");
+        tracing::info!("Tracy profiler client running (localhost; connect a Tracy 0.15 viewer)");
+    }
 
     let exe_dir = match executable_dir() {
         Ok(dir) => dir,
@@ -387,6 +391,65 @@ impl Hooks {
     }
 }
 
+/// Rolling window of presented-frame timings (for `engine_stats` and perf tests).
+#[derive(Debug, Default)]
+struct FrameTimes {
+    /// Time between consecutive presents.
+    intervals_us: std::collections::VecDeque<u64>,
+    /// Work time of a frame (loop start to present done; excludes pacing sleep).
+    cpu_us: std::collections::VecDeque<u64>,
+    frames: u64,
+    last_present: Option<Instant>,
+}
+
+impl FrameTimes {
+    const WINDOW: usize = 240;
+
+    fn push(window: &mut std::collections::VecDeque<u64>, value: u64) {
+        if window.len() == Self::WINDOW {
+            window.pop_front();
+        }
+        window.push_back(value);
+    }
+
+    fn record(&mut self, frame_start: Instant, presented: Instant) {
+        Self::push(
+            &mut self.cpu_us,
+            (presented - frame_start).as_micros() as u64,
+        );
+        if let Some(last) = self.last_present {
+            Self::push(
+                &mut self.intervals_us,
+                (presented - last).as_micros() as u64,
+            );
+        }
+        self.last_present = Some(presented);
+        self.frames += 1;
+    }
+
+    /// `{last, avg, min, max, p95}` in milliseconds.
+    #[cfg_attr(
+        not(feature = "automation"),
+        allow(dead_code, reason = "automation only")
+    )]
+    fn summarize(window: &std::collections::VecDeque<u64>) -> serde_json::Value {
+        if window.is_empty() {
+            return serde_json::Value::Null;
+        }
+        let mut sorted: Vec<u64> = window.iter().copied().collect();
+        sorted.sort_unstable();
+        let ms = |us: u64| us as f64 / 1000.0;
+        let p95 = sorted[((sorted.len() - 1) as f64 * 0.95).round() as usize];
+        serde_json::json!({
+            "last": ms(*window.back().unwrap_or(&0)),
+            "avg": ms(sorted.iter().sum::<u64>() / sorted.len() as u64),
+            "min": ms(sorted[0]),
+            "max": ms(sorted[sorted.len() - 1]),
+            "p95": ms(p95),
+        })
+    }
+}
+
 /// Static facts about a run, reported to automation.
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(
@@ -409,6 +472,7 @@ struct LoopAccess<'a, G: Game> {
     surface: &'a mut dyn Surface,
     game: &'a G,
     info: &'a RunInfo<'a>,
+    frame_times: &'a FrameTimes,
 }
 
 #[cfg(feature = "automation")]
@@ -427,6 +491,25 @@ impl<G: Game> fe_automation::FrameAccess for LoopAccess<'_, G> {
 
     fn game_state(&self) -> Option<serde_json::Value> {
         G::debug_state(self.game)
+    }
+
+    fn stats(&self) -> serde_json::Value {
+        let times = self.frame_times;
+        let avg_interval_ms = FrameTimes::summarize(&times.intervals_us)["avg"].as_f64();
+        let counters: serde_json::Map<String, serde_json::Value> = fe_core::stats::snapshot()
+            .into_iter()
+            .map(|(name, _, value)| (name.to_owned(), value.into()))
+            .collect();
+        serde_json::json!({
+            "tick": self.tick.0,
+            "frames_presented": times.frames,
+            "window_frames": times.cpu_us.len(),
+            "fps": avg_interval_ms.filter(|ms| *ms > 0.0).map(|ms| 1000.0 / ms),
+            "frame_interval_ms": FrameTimes::summarize(&times.intervals_us),
+            "frame_cpu_ms": FrameTimes::summarize(&times.cpu_us),
+            "counters": counters,
+            "profiling": fe_core::profile::ENABLED,
+        })
     }
 
     fn info(&self) -> serde_json::Value {
@@ -582,6 +665,7 @@ fn main_loop<G: Game>(
     let mut tick = Tick::ZERO;
     let mut next_tick_at = Instant::now();
     let mut needs_present = true;
+    let mut frame_times = FrameTimes::default();
 
     let finish = |tick: Tick, reason| RunSummary {
         ticks: tick.0,
@@ -589,16 +673,22 @@ fn main_loop<G: Game>(
     };
 
     loop {
-        surface.pump();
+        let frame_start = Instant::now();
+        {
+            fe_core::profile_scope!("pump");
+            surface.pump();
+        }
 
         #[cfg(feature = "automation")]
         if let Some(hub) = &mut hooks.automation {
+            fe_core::profile_scope!("automation");
             hub.process(&mut LoopAccess {
                 tick,
                 queue,
                 surface: &mut *surface,
                 game: &*game,
                 info,
+                frame_times: &frame_times,
             });
             if hub.quit_requested() {
                 return finish(tick, QuitReason::Automation);
@@ -610,7 +700,9 @@ fn main_loop<G: Game>(
         let stepping = allowed.is_some_and(|n| n > 0);
         let paced = paced_by_default && !stepping;
 
-        for event in queue.drain() {
+        let events = queue.drain();
+        fe_core::stat_add!("frame.events", events.len() as i64);
+        for event in events {
             match event {
                 PlatformEvent::Input { event, .. } => input.apply(&event),
                 PlatformEvent::Window(WindowEvent::CloseRequested) => {
@@ -632,14 +724,18 @@ fn main_loop<G: Game>(
                 return finish(tick, QuitReason::Frames);
             }
             let command = input.take_tick();
-            G::simulate(
-                game,
-                &SimContext {
-                    tick,
-                    dt: step.dt(),
-                    input: &command,
-                },
-            );
+            {
+                fe_core::profile_scope!("simulate");
+                G::simulate(
+                    game,
+                    &SimContext {
+                        tick,
+                        dt: step.dt(),
+                        input: &command,
+                    },
+                );
+            }
+            fe_core::stat_add!("frame.ticks", 1);
             tick = tick.next();
             ran += 1;
             next_tick_at += tick_duration;
@@ -655,18 +751,28 @@ fn main_loop<G: Game>(
         }
 
         if ran > 0 || needs_present {
-            draw.reset();
-            G::present(
-                game,
-                &mut PresentContext {
-                    size: surface.client_size(),
-                    scale: surface.scale_factor(),
-                    tick,
-                    draw: &mut draw,
-                },
-            );
-            surface.present(&draw);
+            {
+                fe_core::profile_scope!("present");
+                draw.reset();
+                G::present(
+                    game,
+                    &mut PresentContext {
+                        size: surface.client_size(),
+                        scale: surface.scale_factor(),
+                        tick,
+                        draw: &mut draw,
+                    },
+                );
+                surface.present(&draw);
+            }
             needs_present = false;
+            let now = Instant::now();
+            frame_times.record(frame_start, now);
+            fe_core::stat_set!("frame.cpu_us", (now - frame_start).as_micros() as i64);
+            fe_core::stat_set!("present.draw_cmds", draw.cmds.len() as i64);
+            fe_core::profile_plot!("ticks per frame", f64::from(ran));
+            fe_core::stats::end_frame();
+            fe_core::profile::frame_mark();
         }
 
         if paused {

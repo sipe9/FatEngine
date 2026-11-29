@@ -57,6 +57,13 @@
 - Tracy (`tracy-client`) CPU zones through a `profile_scope!` macro, which compiles to nothing when profiling is off.
 - GPU timestamps exposed through the render graph (see [renderer.md](renderer.md)).
 - Stats counters (named, per frame), shown in an overlay and written to perf test JSON (see TESTING.md).
+- **Implemented (M1.8):**
+  - `fe_core::profile`: the `profile_scope!("name"[, text])`, `profile_plot!` macros and `frame_mark()` / `set_thread_name()`. They compile to nothing unless the `profiling` feature is on (`fe build|run|package --profiling`, separate target dir).
+  - Built on `tracy-client` 0.19, which bundles the Tracy **0.15** client, so use a Tracy 0.15 viewer.
+  - Client options: zones are recorded only while a viewer is connected (`ondemand`), the client listens on **localhost only**, and the crash handler and admin-only system tracing and sampling are off (crash handling is M1.9).
+  - Zones so far: main loop (pump, automation, simulate per tick, present), every job (`job`), worker and MCP thread names, cooker (`cook plan`, `cook asset` with the asset name). A "ticks per frame" plot and frame marks at each present.
+  - `fe_core::stats`: always-on, cheap (relaxed atomics) **counters** that reset per frame and **gauges** that hold their last value, via `stat_add!` / `stat_set!`. Current stats: `frame.ticks`, `frame.events`, `frame.cpu_us`, `present.draw_cmds`.
+  - Exposed with frame timing (fps; frame interval and CPU time as last/avg/min/max/p95 over 240 frames) by the `engine_stats` MCP tool, which the smoke tests check in both run modes.
 
 ### Configuration
 - Layered config files (TOML): engine default → platform → project → user → command line.

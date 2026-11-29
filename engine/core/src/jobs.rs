@@ -244,6 +244,7 @@ impl Shared {
 
     fn execute(&self, task: Task) {
         self.pending.fetch_sub(1, Ordering::SeqCst);
+        crate::profile_scope!("job");
         task(); // never unwinds: every queued task catches its own panics
         self.executed.fetch_add(1, Ordering::Relaxed);
     }
@@ -366,6 +367,7 @@ impl JobSystem {
                     .name(format!("fe-worker-{index}"))
                     .stack_size(WORKER_STACK_BYTES)
                     .spawn(move || {
+                        crate::profile::set_thread_name(&format!("fe-worker-{index}"));
                         LOCAL.with(|l| *l.borrow_mut() = Some((shared.id, index, deque)));
                         shared.worker_loop();
                         LOCAL.with(|l| *l.borrow_mut() = None);
