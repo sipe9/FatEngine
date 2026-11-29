@@ -54,7 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
         "suite",
         nargs="?",
         default="all",
-        choices=["unit", "firewall", "cook", "smoke", "all"],
+        choices=["unit", "firewall", "cook", "smoke", "broker", "all"],
     )
     test.add_argument("--mode", default="all", choices=[m.value for m in suites.Mode])
     _add_project(test)
@@ -66,6 +66,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     ci = sub.add_parser("ci", help="everything CI runs: lint + all tests")
     _add_project(ci)
+
+    mcp_p = sub.add_parser(
+        "mcp", help="run the fe-mcp broker (stdio MCP server for agents; see .mcp.json)"
+    )
+    _add_project(mcp_p)
     return parser
 
 
@@ -88,6 +93,8 @@ def _test(root: Path, args: argparse.Namespace, report: Report) -> None:
         suites.cook_suite(ctx, report)
     if suite in ("smoke", "all"):
         suites.smoke(ctx, report, suites.Mode(args.mode))
+    if suite in ("broker", "all"):
+        suites.broker_suite(ctx, report)
 
 
 def dispatch(args: argparse.Namespace) -> int:
@@ -132,6 +139,10 @@ def dispatch(args: argparse.Namespace) -> int:
         report = Report()
         lint.lint(root, project.load(root, args.project), report)
         return report.finish("fe lint")
+    if command == "mcp":
+        from fetools import broker  # noqa: PLC0415 - MCP SDK only for this command
+
+        return broker.main(root, project.load(root, args.project))
     if command == "ci":
         report = Report()
         lint.lint(root, project.load(root, args.project), report)

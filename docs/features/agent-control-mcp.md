@@ -99,7 +99,21 @@
   - `input_key`, `input_text`, `input_mouse_move`, `input_mouse_button`, `input_mouse_wheel`
   - `sync_wait_frames`, `sync_step_mode`, `sync_step`, `app_quit`
 - **Tested end to end** (`fe test smoke`): editor-standalone and packaged builds are driven over HTTP by the `fetools` MCP client. The test checks input → game state → screenshot pixel → release/text → token rejection (401) → quit → discovery cleanup, plus the observe-tier restrictions.
-- **Next (M1.6):** the `fe-mcp` broker and the project `.mcp.json`, so Claude Code and other MCP hosts attach without handling ports or tokens. OS-level `SendInput`, recording/replay (M1.10) and UI trees come later.
+- **Later:** OS-level `SendInput`, recording/replay (M1.10) and UI trees.
+
+## Broker (M1.6): using it from Claude Code and other MCP hosts
+- **Registration:** the project-level [`.mcp.json`](../../.mcp.json) registers the `fatengine` server (`uv run --quiet --project tools/py fe mcp`). Claude Code offers it when opened in the repo and asks for approval the first time. Other hosts can run the same command.
+- **Broker tools:**
+  - `fe_build`, `fe_cook`, `fe_package`
+  - `fe_launch`: builds as needed and starts editor-standalone, or packaged from an isolated staged copy; windowed (default), borderless, hidden or headless.
+  - `fe_instances`: attached instances, plus live ones found in the default discovery directory.
+  - `fe_attach` (by PID), `fe_stop` (quit, or `detach_only`), `fe_game_call` (any instance tool by name).
+- **Proxied tools:** every tool of the attached instances (`engine_info`, `input_key`, `capture_screenshot`, …) appears in the broker's tool list with an optional `instance` argument. It defaults to the most recently launched or attached instance. When instances come and go the broker sends `tools/list_changed`. Screenshots pass through as image content.
+- **Hygiene:**
+  - stdout is reserved for the protocol: child output goes to stderr, game logs go to per-instance files under the broker's temp directory.
+  - When the broker exits, instances it launched are quit (or killed). Attached ones are left running.
+- **Long operations:** the first `fe_launch` compiles the game, which can take minutes. If your MCP host times out tool calls, run `fe build` first or raise its tool timeout (Claude Code: `MCP_TOOL_TIMEOUT`).
+- **Tested end to end** (`fe test broker`, part of CI): over stdio it checks launch → `tools/list_changed` → proxied input, step and screenshot → `fe_game_call` → discovery and attach of an externally started instance → stop → clean exit.
 
 ## Work breakdown
 1. M1: `fe_automation` core (registry, frame-queued execution, schema generation), `fe_mcp` server (rmcp, Streamable HTTP, discovery, token)

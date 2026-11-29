@@ -10,6 +10,15 @@ from pathlib import Path
 from fetools.errors import FeError
 
 
+class _Settings:
+    # When stdout is a protocol channel (the stdio MCP broker), child processes must not write
+    # to it: their stdout is sent to stderr instead.
+    stdout_to_stderr = False
+
+
+settings = _Settings()
+
+
 def echo(cmd: Sequence[str]) -> None:
     print("» " + " ".join(cmd), file=sys.stderr, flush=True)
 
@@ -31,9 +40,10 @@ def run(
     """Runs a command with inherited stdio; returns its exit code."""
     require_tool(cmd[0])
     echo(cmd)
+    stdout = sys.stderr.fileno() if settings.stdout_to_stderr else None
     try:
         return subprocess.run(
-            list(cmd), cwd=cwd, env=_env(env_extra), check=False, timeout=timeout
+            list(cmd), cwd=cwd, env=_env(env_extra), check=False, timeout=timeout, stdout=stdout
         ).returncode
     except subprocess.TimeoutExpired as e:
         raise FeError(f"timed out after {timeout}s: {' '.join(cmd)}") from e

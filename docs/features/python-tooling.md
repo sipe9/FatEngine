@@ -40,7 +40,7 @@
 ## Work breakdown
 1. Package skeleton with uv, ruff, pyright and pytest; `fe` CLI with `build` / `test` / `doctor`
 2. CI scripts using the same `fe` commands (CI and local runs stay identical)
-2b. `fe mcp` broker + MCP client test harness, M1
+2b. ✅ `fe mcp` broker (MCP SDK, stdio) + stdlib MCP clients (HTTP for instances, stdio for the broker) used by `fe test`, M1.5–M1.6
 3. Test result collection (JUnit XML + JSON) and HTML report
 4. Golden image tooling (FLIP comparison, approval workflow)
 5. Perf compare tooling

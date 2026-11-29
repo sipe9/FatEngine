@@ -31,6 +31,8 @@ Prerequisites: Visual Studio 2022 with C++ x64 tools + Windows SDK, [rustup](htt
 
 Game arguments go after `--`, for example `.\fe.cmd run -- --frames 120`. On Linux and macOS (later), use `./fe` instead of `fe.cmd`.
 
+**AI agents (MCP):** the repo's [.mcp.json](.mcp.json) registers the `fatengine` MCP server (`fe mcp`). In Claude Code, approve it once, then ask it to launch the game. It can build, run, play (real keyboard and mouse input), take screenshots and inspect game state. See [agent-control-mcp.md](docs/features/agent-control-mcp.md).
+
 ## Documentation
 
 | Doc | Purpose |

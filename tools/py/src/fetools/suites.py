@@ -1,5 +1,7 @@
 """Test suites run by `fe test` (docs/TESTING.md)."""
 
+from __future__ import annotations
+
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -140,6 +142,105 @@ def _agent_observe_tier(report: Report, label: str, exe: Path, cwd: Path, scratc
     finally:
         agent.kill()
     report.add(f"agent: {label} observe tier cannot inject input or quit", problems)
+
+
+BROKER_TOOLS = frozenset(
+    {
+        "fe_build",
+        "fe_cook",
+        "fe_package",
+        "fe_launch",
+        "fe_instances",
+        "fe_attach",
+        "fe_stop",
+        "fe_game_call",
+    }
+)
+
+
+def broker_suite(ctx: Context, report: Report) -> None:  # noqa: PLR0915 - linear scenario
+    """`fe mcp` end to end over stdio, as an MCP host (e.g. Claude Code) uses it."""
+    from fetools.broker import AGENTS_DIR  # noqa: PLC0415 - MCP SDK only for this suite
+
+    problems: list[str] = []
+    client = mcpclient.StdioMcpClient(
+        [sys.executable, "-m", "fetools", "mcp", "--project", ctx.project.name],
+        cwd=ctx.root,
+        timeout=900,
+    )
+    external: runner.AgentProcess | None = None
+    try:
+        client.initialize()
+        missing = BROKER_TOOLS - set(client.list_tools())
+        if missing:
+            problems.append(f"broker tools missing: {sorted(missing)}")
+
+        launched = client.call_ok(
+            "fe_launch",
+            {"mode": "packaged", "headless": True, "width": SHOT_WIDTH, "height": SHOT_HEIGHT},
+        ).json()
+        instance = str(launched["instance"])
+        if not any(
+            n.get("method") == "notifications/tools/list_changed" for n in client.notifications
+        ):
+            problems.append("no tools/list_changed notification after fe_launch")
+        if not set(client.list_tools()) >= EXPECTED_TOOLS:
+            problems.append("instance tools are not proxied after fe_launch")
+
+        info = client.call_ok("engine_info").json()
+        if info.get("mode") != "packaged":
+            problems.append(f"proxied engine_info: {info}")
+        client.call_ok("sync_step_mode", {"enabled": True})
+        client.call_ok("input_key", {"key": "W", "action": "down", "instance": instance})
+        client.call_ok("sync_step", {"ticks": 1})
+        shot = pngdec.decode(client.call_ok("capture_screenshot").image_png())
+        if shot.pixel(*INDICATOR_CENTER)[1] <= 200:
+            problems.append("proxied screenshot does not show the held key")
+        via_generic = client.call_ok("fe_game_call", {"tool": "game_state"}).json()
+        if not via_generic.get("indicator_active"):
+            problems.append(f"fe_game_call game_state: {via_generic}")
+
+        # A game started elsewhere (default discovery directory) can be found and attached.
+        editor = cargo.build(
+            BuildSpec(Target.EDITOR, Config.DEVELOPMENT), ctx.project, ctx.target_root
+        )
+        with tempfile.TemporaryDirectory(prefix="fe-broker-") as scratch:
+            external = runner.launch_agent(
+                editor,
+                [*HEADLESS],
+                cwd=Path(scratch),
+                discovery_path=AGENTS_DIR / f"{ctx.project.name}-broker-test.json",
+                log_path=Path(scratch) / "external.log",
+            )
+            listed = client.call_ok("fe_instances").json()
+            available = [a["pid"] for a in listed["available"]]
+            if external.discovery.pid not in available:
+                problems.append(f"external instance not discoverable: {listed}")
+            attached = client.call_ok("fe_attach", {"pid": external.discovery.pid}).json()
+            mode = client.call_ok("engine_info", {"instance": attached["instance"]}).json()["mode"]
+            if mode != "editor-standalone":
+                problems.append(f"attached instance reports mode {mode}")
+            client.call_ok("fe_stop", {"instance": attached["instance"]})
+            external.wait(30)
+            external = None
+
+        client.call_ok("fe_stop", {"instance": instance})
+        listed = client.call_ok("fe_instances").json()
+        if listed["attached"]:
+            problems.append(f"instances left after fe_stop: {listed['attached']}")
+        orphan = client.call("engine_info")
+        if not orphan.is_error or "no instance" not in orphan.text():
+            problems.append("game tool without an instance should fail clearly")
+    except FeError as e:
+        problems.append(str(e))
+    finally:
+        if external is not None:
+            external.kill()
+        if client.close() != 0:
+            problems.append("broker did not exit cleanly when stdin closed")
+    report.add(
+        "broker: fe mcp launches, proxies, attaches and stops instances over stdio", problems
+    )
 
 
 def _shot_args(path: Path) -> list[str]:

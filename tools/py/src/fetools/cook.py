@@ -1,6 +1,7 @@
 """Driving `fe-cook` (incremental, parallel cooker; D-022/D-023)."""
 
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -106,7 +107,7 @@ def cook(
     if force:
         cmd.append("--force")
     result = proc.capture(cmd)
-    print(result.stdout, end="", flush=True)
+    print(result.stdout, end="", file=sys.stderr, flush=True)
     if result.returncode != 0:
         raise FeError(f"cook failed:\n{result.stderr.strip()}")
     return parse_output(out, result.stdout)

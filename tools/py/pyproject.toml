@@ -3,7 +3,9 @@ name = "fetools"
 version = "0.1.0"
 description = "FatEngine developer tooling: the `fe` CLI (build, package, test, lint, CI)."
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "mcp>=2.3.0",
+]
 
 [project.scripts]
 fe = "fetools.cli:main"

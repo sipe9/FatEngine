@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M1, Foundation (M1.1–M1.5 done; next is M1.6, the `fe-mcp` broker and `.mcp.json`)
+**Current phase:** M1, Foundation (M1.1–M1.6 done; next is M1.7, the job system)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0 is complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
@@ -93,7 +93,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 5. ✅ `tools/py` package (`fetools`, uv) with the `fe` CLI: `doctor`, `setup`, `build`, `run`, `package`, `test` (unit / firewall / smoke), `lint`, `ci`. Also ruff, pyright (strict) and pytest. `fe mcp` comes in M1.
 6. ✅ CI: [.github/workflows/ci.yml](../.github/workflows/ci.yml) runs `fe doctor` + `fe ci` on a Windows runner. The first run passed. GitHub Actions is the provisional choice (open question in python-tooling.md). Run-mode smoke tests move to MCP in M1.
 7. ✅ `rust-toolchain.toml` (1.100.1), `.editorconfig`, `rustfmt.toml`, `clippy.toml`, `deny.toml`.
-8. ⬜ Add a project `.mcp.json` registering the `fe-mcp` broker, once `fe mcp` exists (M1). It is not added earlier, because a missing server would fail at agent startup.
+8. ✅ Project `.mcp.json` registers the `fe-mcp` broker (M1.6).
 9. ⬜ Choose test content: a procedural test-scene generator plus a list of public scenes whose licenses we have checked.
 10. ⬜ Choose an LFS host and enable LFS file locking on it.
 
@@ -106,7 +106,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | M1.3 | Interactive main loop: fixed-step ticks paced to real time (unpaced when `--headless`), input → per-tick `InputCommand` (N2), quit on close / `Game::wants_quit` / `--frames` | ✅ |
 | M1.4 | `Boot` map presentation: clear color + input echo + input indicator. `Game::present(&self)` builds a 2D draw list; a temporary GDI presenter rasterizes it offscreen (window, hidden and headless), so every frame can be captured. `--screenshot-on-exit` (automation builds only) | ✅ |
 | M1.5 | `fe_automation` + `fe_mcp` (rmcp 3.x Streamable HTTP, 127.0.0.1 + token, discovery file): input injection, screenshot, logs, game state, `wait_frames`, step mode, quit, observe/interact tiers. Tested end to end over HTTP in both run modes | ✅ |
-| M1.6 | `fe mcp` broker (Python MCP SDK) + `fe test` driving smoke tests over MCP + project `.mcp.json` | ⬜ |
+| M1.6 | `fe mcp` broker (Python MCP SDK 2.3, stdio): build/cook/package/launch/attach/stop, proxies instance tools with an `instance` argument, `tools/list_changed`; project `.mcp.json`; `fe test broker` end to end | ✅ |
 | M1.7 | Job system (work stealing, job graph, `parallel_for`) | ⬜ |
 | M1.8 | Tracy profiling + stats counters | ⬜ |
 | M1.9 | Crash handler + minidumps | ⬜ |
@@ -132,6 +132,13 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M1.6. The `fe mcp` broker (Python MCP SDK 2.3, stdio) is registered by the project `.mcp.json`.
+  - Broker tools: build, cook, package, launch (editor-standalone, or packaged from an isolated copy), list and attach instances, stop.
+  - It proxies every instance tool with an optional `instance` argument, sends `tools/list_changed`, and passes screenshots through as images.
+  - stdout is kept protocol-only.
+  - New stdio MCP client in `fetools`; `fe test broker` checks all of this end to end.
+
+  `fe ci`: 37/37.
 - **2026-11-29**: M1.5. MCP agent control is built in:
   - `fe_automation`: a command hub at the frame's automation point, with scheduled input, frame waits, step mode and tiers.
   - `fe_mcp`: an rmcp 3.12 Streamable HTTP server on 127.0.0.1 with a bearer token and a discovery file. Shutdown drains in-flight replies.
