@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph); M2.1–M2.7 done, M2.8 (image compare harness) next
+**Current phase:** M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph); M2.1–M2.8 done, M2.9 (D-018 UI host spike) next
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0 and M1 are complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
@@ -20,7 +20,7 @@ Milestones are mostly sequential, but some can overlap: tooling and asset pipeli
 |---|---|---|---|---|
 | M0 | Bootstrap | Repo, docs, decisions, Cargo workspace, Python tools skeleton, SampleGame skeleton, CI | `fe build` (editor + standalone targets) + `fe test` in CI on Windows; dependency firewall check | ✅ |
 | M1 | Foundation | [Core](features/core.md), [Platform (Win64)](features/platform.md), [Python tooling](features/python-tooling.md), [Build targets & run modes](features/build-targets.md), [Agent control (MCP)](features/agent-control-mcp.md) | `Boot`: window, input, jobs, Tracy, logging, crash dumps. Runs as editor-standalone **and** a staged packaged build; an agent drives it over MCP (inject input → screenshot) | ✅ |
-| M2 | Rendering bring-up | [RHI](features/rhi.md) (D3D12), [Shader pipeline](features/shader-pipeline.md), [Renderer](features/renderer.md) (render graph, GPU scene) | `Instances100k`: GPU-culled, bindless rendering of 100k instanced meshes. Also the D-018 UI host spike starts | ⬜ |
+| M2 | Rendering bring-up | [RHI](features/rhi.md) (D3D12), [Shader pipeline](features/shader-pipeline.md), [Renderer](features/renderer.md) (render graph, GPU scene) | `Instances100k`: GPU-culled, bindless rendering of 100k instanced meshes. Also the D-018 UI host spike starts | 🟨 |
 | M3 | Asset pipeline v1 | [Asset pipeline](features/asset-pipeline.md), [Runtime I/O](features/runtime-io-and-packaging.md) | `ImportedScene`: glTF → intermediate → cooked on demand (editor-standalone) and packaged in `.fpak` (packaged), with parity between the two | ⬜ |
 | M4 | Virtual geometry v1 | [Virtual geometry](features/virtual-geometry.md) | `VGeoField`: cluster-LOD DAG, GPU culling, HW + SW raster, page streaming | ⬜ |
 | M5 | Virtual texturing v1 | [Virtual texturing](features/virtual-texturing.md) | `VTGallery`: feedback-driven streamed VT, no visible holes | ⬜ |
@@ -41,16 +41,16 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 
 | Feature | Doc | Milestone | Status |
 |---|---|---|---|
-| Core (memory, jobs, math, logging, profiling, reflection) | [core.md](features/core.md) | M1 | ⬜ |
-| Platform abstraction (Win64 first) | [platform.md](features/platform.md) | M1 / M12 | ⬜ |
-| Python tooling (`fe` CLI, `fe-mcp` broker) | [python-tooling.md](features/python-tooling.md) | M0–M1 | ⬜ |
-| Build targets, run modes & packaging | [build-targets.md](features/build-targets.md) | M0 / M1 / M3 / M9 | ⬜ |
-| Automation & agent control (MCP) | [agent-control-mcp.md](features/agent-control-mcp.md) | M1 → M9 | ⬜ |
+| Core (memory, jobs, math, logging, profiling, reflection) | [core.md](features/core.md) | M1 | 🟨 |
+| Platform abstraction (Win64 first) | [platform.md](features/platform.md) | M1 / M12 | 🟨 |
+| Python tooling (`fe` CLI, `fe-mcp` broker) | [python-tooling.md](features/python-tooling.md) | M0–M1 | ✅ |
+| Build targets, run modes & packaging | [build-targets.md](features/build-targets.md) | M0 / M1 / M3 / M9 | 🟨 |
+| Automation & agent control (MCP) | [agent-control-mcp.md](features/agent-control-mcp.md) | M1 → M9 | 🟨 |
 | RHI | [rhi.md](features/rhi.md) | M2 | 🟨 |
 | Shader pipeline | [shader-pipeline.md](features/shader-pipeline.md) | M2 | 🟨 |
 | Renderer (render graph, GPU-driven) | [renderer.md](features/renderer.md) | M2 / M6 | 🟨 |
 | Automated GPU frame capture (native manifest, PIX, RenderDoc) | [gpu-capture.md](features/gpu-capture.md) | M2.6 (native) · before M6 (PIX/RenderDoc) · M12 | 🟨 |
-| Ground-truth validation (reference path tracer, CPU reference, brute-force modes) | [reference-validation.md](features/reference-validation.md) | M2 (harness) · M3–M5 track (path tracers) · M6+ | ⬜ |
+| Ground-truth validation (reference path tracer, CPU reference, brute-force modes) | [reference-validation.md](features/reference-validation.md) | M2 (harness) · M3–M5 track (path tracers) · M6+ | 🟨 |
 | Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 | ⬜ |
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 | ⬜ |
 | Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 | ⬜ |
@@ -131,7 +131,7 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 | M2.5 | GPU 2D + text overlay: the `DrawList` rendered on the GPU (GDI presenter retired) | ✅ |
 | M2.6 | Render graph: passes, automatic barriers, transient aliasing, culling (mock-backend proptests, then D3D12). Includes the native GPU capture manifest + MCP `gpu_capture` (D-025) | ✅ |
 | M2.7 | GPU scene + GPU culling + indirect / mesh shader draws: `Instances100k` SampleGame map, per-pass GPU timings, CPU cost flat in instance count, gated by the reproducible performance gate (TESTING.md → Performance gate; reference GPU, not hosted WARP CI) | ✅ |
-| M2.8 | Image compare harness (D-024 groundwork): RGBA32F readback, EXR, `fetools.golden` (FLIP + relMSE, HTML diff, thresholds), first golden tests | ⬜ |
+| M2.8 | Image compare harness (D-024 groundwork): RGBA32F readback, EXR, `fetools.golden` (FLIP + relMSE, HTML diff, thresholds), first golden tests | ✅ |
 | M2.9 | D-018 editor UI host spike (WebView2 composition vs CEF) | ⬜ |
 
 ## Top risks
@@ -153,6 +153,12 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M2.8 done: the image compare harness (D-024 groundwork).
+  - **Linear HDR:** the scene renders into an `Rgba16Float` scene color, resolved to the frame, and native captures export float textures as EXR.
+  - **New flag and module:** `--gpu-capture-on-exit` and `fe_platform::exr`.
+  - **`fetools.golden`:** official FLIP (`flip-evaluator`) plus noise-correctable relMSE, threshold files, references per vendor class, and an HTML report. `fe golden run|update` runs it, and the golden suite is part of `fe test` / `fe ci`.
+  - **First golden tests:** `boot` and `instances1k`, bit-exact on WARP, plus editor-standalone/packaged parity of the scene color. A deliberate lighting change is caught (HDR FLIP 0.023 vs 0.002).
+  - **New fetools dependencies:** `numpy`, `flip-evaluator` (both BSD-3).
 - **2026-11-29**: M2.7 done: GPU scene, GPU frustum culling and indirect draws; the performance gate passes.
   - **Renderer:**
     - persistent instance buffer with delta (scatter) upload;

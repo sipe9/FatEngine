@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6), GPU scene with GPU culling and indirect draws (M2.7) |
+| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6), GPU scene with GPU culling and indirect draws (M2.7), linear HDR scene color (M2.8) |
 | **Milestone** | M2 (graph, GPU scene) · M6 (materials, post, upscaling) |
 | **Crates** | `fe_render` |
 | **Depends on** | [RHI](rhi.md), [Shader pipeline](shader-pipeline.md) |
@@ -22,6 +22,10 @@
 - **Resize** follows the surface's client size: the presenter waits for the GPU, resizes the swapchain, and retires the old frame texture and upload buffers through deferred destruction. Minimized windows (size 0) skip frames.
 - **Vsync:** `--vsync on|off`. The default is on for visible windows and off for hidden windows and headless runs. Without vsync, frames tear where the display allows it.
 - `engine_info.presenter` reports `d3d12-swapchain`, `d3d12-offscreen` or `software`. Stats: `render.frames`, `render.occluded`, `render.upload_bytes`, `rhi.retired_pending`.
+
+## Implemented (M2.8: linear scene color)
+- The scene draws into a transient linear **`Rgba16Float` scene color**. The pass `scene-resolve` converts it into the sRGB frame texture, and the overlay draws on top.
+- The resolve is where tonemapping and exposure go (M6). Golden tests and later the reference path tracer compare the linear scene color, before tonemapping (D-024; [reference-validation.md](reference-validation.md)).
 
 ## Implemented (M2.7: GPU scene, GPU culling, indirect draws)
 - **`fe_render::scene::Scene`** (CPU side, backend-neutral) is the scene the frame draws:

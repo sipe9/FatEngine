@@ -43,8 +43,8 @@ Every feature ships with automated tests. A milestone is done only when its feat
   - Runs a render graph, reads back buffers and textures, and compares results to CPU reference implementations where they exist.
   - Debug layer + GBV are on by default. DRED is captured on device removal.
 - **Golden images:**
-  - References are stored per `(test, vendor-class, quality tier)`.
-  - `fe golden diff` produces an HTML report with FLIP error maps. `fe golden update` requires approval in review.
+  - References are stored per `(test, vendor-class, quality tier)`: `<project>/Tests/golden/<test>/<vendor>/`, thresholds in `Tests/golden/golden.toml` (M2.8; quality tiers arrive with settings).
+  - `fe golden run` compares and always writes an HTML report with FLIP and relMSE maps (`test-results/golden/`). `fe golden update` records references, which require approval in review. The golden suite is part of `fe test` / `fe ci` (WARP references).
   - TAA/temporal tests render N warm-up frames with fixed jitter sequences before capture.
 - **Ground truth (D-024):** analytic scenes → CPU reference path tracer (`fe_ref`) → GPU reference path tracer on the same GPU scene, materials and units → brute-force mode per feature. Comparisons are in linear HDR (noise-corrected relMSE + FLIP), and references are cached by content key. See [reference-validation.md](features/reference-validation.md) and [Ground-truth validation](#ground-truth-validation) below.
 - **Perf runners:** fixed GPU/driver/OS image, locked clocks where possible (e.g. `nvidia-smi --lock-gpu-clocks`). Results go into a time series store, with dashboards later.
@@ -99,7 +99,7 @@ Each section lists the **required** tests. The `[M#]` tag shows the milestone in
 - **Editor-standalone client behaviour:** window options (`--resolution`, `--fullscreen`, `--window-mode`) apply; startup flow matches packaged (same sequence of startup events logged); saves go to `Saved/EditorStandalone/`. [M1]
 - **Editor-standalone does not cook up front:** launching on a map with modified intermediate assets triggers only the on-demand cooks needed, and no package step happens. [M3]
 - **Editor-only data guard:** a fixture where game code reads cooker-stripped data → warning in development, test failure under automation. [M3]
-- **Parity:** golden captures of each SampleGame map match across editor-standalone and packaged (and PIE from M9) within a strict threshold. [M3+]
+- **Parity:** golden captures of each SampleGame map match across editor-standalone and packaged (and PIE from M9) within a strict threshold. ✅ M2.8: the linear scene color of every HDR golden test (FLIP ≤ 0.001); the overlay text differs by mode name. [M3+ for all maps]
 - **`--emulate-profile`:** running editor-standalone with `win64-low` applies that profile's texture formats and LOD bias, and enforces its memory budgets (a test asset that exceeds the budget triggers the budget warning). [M3+]
 - **Editor entry points:** **Play → Standalone** and `fe-editor --game` produce identical startup logs and captures to `SampleGame --features editor`. Live link hot reload: an asset saved in the editor shows up in the running client within N frames. [M9]
 
@@ -147,7 +147,7 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 
 ## Python tooling
 - pytest: every `fe` subcommand has tests using a temp workspace (argument parsing, command construction, error paths). [M0]
-- pytest: golden comparison (FLIP wrapper) with synthetic images of known differences. [M1]
+- ✅ pytest: golden comparison (FLIP wrapper) with synthetic images of known differences; thresholds, report, spec parsing, vendor classes. [M2.8]
 - pytest: perf compare with synthetic time series (regression detection, noise tolerance). [M1]
 - Integration: `fe_py` bindings smoke test (open asset DB, query, edit, save, cook one asset). [M3]
 - Blender add-on: headless Blender export of a test scene, imported and validated. [M3+]
@@ -226,7 +226,8 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 - ✅ GPU functional: instances render with depth (the nearer of two objects wins, either order), over the background and under the overlay; the scene passes are timed. [M2.7]
 - ✅ Smoke: the packaged build renders `Maps/Instances1k` on WARP (field populated, scene enabled, a screenshot with many instance colors, no validation errors). [M2.7]
 - GPU functional: HZB occlusion has no false negatives (an object is visible in the reference render ⇒ it is drawn). [before M6]
-- Golden: basic scenes (materials sphere grid, Cornell box direct-only, alpha-masked foliage, all debug views). [M2/M6]
+- ✅ Golden: first scenes on WARP, bit-exact: the boot frame (LDR) and `Instances1k` (linear scene color EXR + frame). [M2.8]
+- Golden: basic scenes (materials sphere grid, Cornell box direct-only, alpha-masked foliage, all debug views). [M6]
 - Golden: TAA/upscaler stability (a static camera converges; a moving camera shows no ghosting beyond the threshold, compared against a reference). [M6]
 - Perf: 100k instance scene CPU frame cost (must not scale with instance count) and GPU pass timings, measured by the performance gate below. [M2.4 baseline, M2.7 gate]
 
@@ -236,7 +237,7 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 - PIX programmatic capture + `pixtool` export on GPU runners with PIX installed: events, timings and requested resources are exported in the common layout. [before M6]
 
 ## Ground-truth validation
-- Unit: the compare harness. relMSE and FLIP on synthetic images with known error; the noise correction removes the expected bias for a reference with known variance; EXR write/read round trip. [M2]
+- ✅ Unit: the compare harness. relMSE (closed form) and FLIP on synthetic images with known error; the noise correction removes ≥ 90% of the bias for a reference with known variance; EXR write/read round trips (Rust: every half value, FLOAT exact; Python writer read back by FLIP's loader). [M2.8]
 - Analytic (CPU + GPU path tracer): **white furnace** for every BSDF and parameter sweep (albedo 1 → radiance = environment, within noise); uniform sky over a Lambertian plane (E = π·L); point light inverse-square + cosine falloff; diffuse sphere in a uniformly emitting sphere. [M3–M5 track]
 - Determinism: the CPU reference renders bit-identical images for the same seed on any thread count; the GPU path tracer is bit-identical across runs on the same GPU and driver. [M3–M5 track]
 - **CPU ↔ GPU agreement:** Cornell box and material spheres converged on both; relMSE within the combined noise bound. A required gate before references are regenerated. [M3–M5 track]

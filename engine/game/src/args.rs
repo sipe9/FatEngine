@@ -33,6 +33,10 @@ Options:
                         validation); dev/automation builds only. Default from FE_GPU_DEBUG.
   --screenshot-on-exit <PNG>
                         Save the last presented frame (automation builds only).
+  --gpu-capture-on-exit <DIR>
+                        Write a native GPU capture of the last frame: manifest, linear HDR
+                        scene color (EXR) and every other resource (automation builds, GPU
+                        presenter; golden tests).
   --agent               Start the MCP agent server (automation builds only): 127.0.0.1,
                         token-protected; URL and token go to the discovery file.
   --agent-port <PORT>   Agent server port (default 0 = any free port).
@@ -66,6 +70,7 @@ pub struct LaunchArgs {
     /// `--vsync`; `None` = on for visible windows only.
     pub vsync: Option<bool>,
     pub screenshot_on_exit: Option<PathBuf>,
+    pub gpu_capture_on_exit: Option<PathBuf>,
     /// Start the MCP agent server.
     pub agent: bool,
     pub agent_port: u16,
@@ -96,6 +101,7 @@ impl Default for LaunchArgs {
             gpu_debug: None,
             vsync: None,
             screenshot_on_exit: None,
+            gpu_capture_on_exit: None,
             agent: false,
             agent_port: 0,
             agent_file: None,
@@ -232,6 +238,10 @@ where
                             value,
                         })?,
                     );
+            }
+            "--gpu-capture-on-exit" => {
+                parsed.gpu_capture_on_exit =
+                    Some(PathBuf::from(value_for("--gpu-capture-on-exit")?));
             }
             "--screenshot-on-exit" => {
                 parsed.screenshot_on_exit = Some(PathBuf::from(value_for("--screenshot-on-exit")?));

@@ -5,7 +5,9 @@
 //!
 //! Frame passes (render graph):
 //! `scene-clear` (new buffer only) → `scene-upload` (if changes) → `cull-reset` → `cull` →
-//! `scene` (background + `ExecuteIndirect`) → `scene-stats` (visible counts for readback).
+//! `scene` (background + `ExecuteIndirect` into the linear HDR `scene color`) →
+//! `scene-resolve` (scene color → sRGB frame; the tonemapper's place, M6) → `scene-stats`
+//! (visible counts for readback).
 
 use fe_asset::shader::{ShaderLibrary, ShaderStage};
 use fe_gpu_types::{GpuType, bytes_of};
@@ -32,6 +34,8 @@ pub const SCENE_LIBRARY: &str = "Engine/Shaders/Scene";
 const RING_BYTES: u64 = 16 * 1024 * 1024;
 /// Most instance updates uploaded per frame; the rest follow in later frames.
 pub const MAX_UPDATES_PER_FRAME: usize = (RING_BYTES / 4) as usize / InstanceUpdate::SIZE;
+/// Format of the linear HDR scene color target.
+pub const SCENE_COLOR_FORMAT: Format = Format::Rgba16Float;
 /// Smallest instance buffer (slots).
 const MIN_CAPACITY: u32 = 1024;
 const GROUP: u32 = 64;
@@ -64,6 +68,7 @@ struct Pipelines {
     cull: ComputePipeline,
     draw: GraphicsPipeline,
     background: GraphicsPipeline,
+    resolve: GraphicsPipeline,
     digest: [u8; 32],
 }
 
@@ -81,7 +86,7 @@ impl Pipelines {
                 vertex: entry(library, "vs", ShaderStage::Vertex)?,
                 pixel: entry(library, "ps", ShaderStage::Pixel)?,
             },
-            color_formats: &[format],
+            color_formats: &[SCENE_COLOR_FORMAT],
             blend: fe_rhi::BlendMode::Opaque,
             cull: CullMode::Back,
             depth: Some(DepthState::REVERSED),
@@ -92,7 +97,7 @@ impl Pipelines {
                 vertex: entry(library, "background_vs", ShaderStage::Vertex)?,
                 pixel: entry(library, "background_ps", ShaderStage::Pixel)?,
             },
-            color_formats: &[format],
+            color_formats: &[SCENE_COLOR_FORMAT],
             blend: fe_rhi::BlendMode::Opaque,
             cull: CullMode::None,
             depth: Some(DepthState {
@@ -101,7 +106,19 @@ impl Pipelines {
                 compare: CompareOp::Always,
             }),
         })?;
+        let resolve = device.create_graphics_pipeline(&GraphicsPipelineDesc {
+            name: "Engine/Shaders/Scene:resolve",
+            shaders: GraphicsShaders::Vertex {
+                vertex: entry(library, "background_vs", ShaderStage::Vertex)?,
+                pixel: entry(library, "resolve_ps", ShaderStage::Pixel)?,
+            },
+            color_formats: &[format],
+            blend: fe_rhi::BlendMode::Opaque,
+            cull: CullMode::None,
+            depth: None,
+        })?;
         Ok(Pipelines {
+            resolve,
             clear: compute("clear")?,
             scatter: compute("scatter")?,
             cull_reset: compute("cull_reset")?,
@@ -379,6 +396,17 @@ impl SceneRenderer {
             "visible instances",
             u64::from(self.mesh_count) * u64::from(self.capacity) * 4,
         );
+        let scene_color = graph.create_texture(
+            "scene color",
+            size.0,
+            size.1,
+            SCENE_COLOR_FORMAT,
+            TextureUsage {
+                render_target: true,
+                sampled: true,
+                ..TextureUsage::default()
+            },
+        );
         let depth = graph.create_texture(
             "depth",
             size.0,
@@ -495,7 +523,7 @@ impl SceneRenderer {
         let signature = &self.signature;
         graph
             .add_pass("scene")
-            .texture(target, TextureUse::RenderTarget)
+            .texture(scene_color, TextureUse::RenderTarget)
             .texture(depth, TextureUse::DepthWrite)
             .buffer(instances, BufferUse::ShaderRead(INSTANCE))
             .buffer(meshes, BufferUse::ShaderRead(MESH))
@@ -504,7 +532,7 @@ impl SceneRenderer {
             .buffer(args, BufferUse::Indirect)
             .execute(move |ctx| {
                 ctx.cmd.begin_render_depth(
-                    &[ctx.res.rtv(target)],
+                    &[ctx.res.rtv(scene_color)],
                     None,
                     Some(ctx.res.dsv(depth)),
                     Some(fe_rhi::DEPTH_CLEAR),
@@ -526,6 +554,23 @@ impl SceneRenderer {
                 )?;
                 ctx.cmd
                     .draw_indirect(signature, mesh_count, ctx.res.buffer(args), 0, None);
+                Ok(())
+            });
+        graph
+            .add_pass("scene-resolve")
+            .texture(scene_color, TextureUse::Sampled)
+            .texture(target, TextureUse::RenderTarget)
+            .execute(move |ctx| {
+                ctx.cmd.begin_render(&[ctx.res.rtv(target)], None);
+                ctx.cmd.set_graphics_pipeline(&pipelines.resolve);
+                constants(
+                    ctx.cmd,
+                    &SceneParams {
+                        scene_color: ctx.res.srv(scene_color),
+                        ..base
+                    },
+                )?;
+                ctx.cmd.draw(3, 1);
                 Ok(())
             });
         graph

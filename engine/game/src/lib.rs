@@ -297,6 +297,7 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
 
     for (requested, flag) in [
         (args.screenshot_on_exit.is_some(), "--screenshot-on-exit"),
+        (args.gpu_capture_on_exit.is_some(), "--gpu-capture-on-exit"),
         (args.agent, "--agent"),
     ] {
         if requested && !BUILD.automation {
@@ -907,6 +908,8 @@ pub fn run_in_mode<G: Game>(
         gpu: gpu.as_ref(),
     };
     let mut session = ReplaySession::from_args(args, &info)?;
+    // The last presented draw list stays available for an exit capture.
+    let mut draw = DrawList::default();
     let summary = main_loop(
         &mut game,
         surface.as_mut(),
@@ -916,6 +919,7 @@ pub fn run_in_mode<G: Game>(
         &info,
         &mut hooks,
         &mut session,
+        &mut draw,
     );
     let summary = match summary {
         Ok(summary) => summary,
@@ -930,6 +934,14 @@ pub fn run_in_mode<G: Game>(
         .screenshot_on_exit
         .as_ref()
         .map(|path| save_screenshot(&mut services.presenter, surface.as_mut(), path));
+    let gpu_capture = args.gpu_capture_on_exit.as_ref().map(|dir| {
+        let summary = services
+            .presenter
+            .gpu_capture(&draw, &mut services.scene, dir)
+            .map_err(RunError::Environment)?;
+        tracing::info!(dir = %dir.display(), files = %summary["files"], "gpu capture saved");
+        Ok::<(), RunError>(())
+    });
     if let (Some(path), Some(recorder)) = (&args.perf_report, &services.perf) {
         let (width, height) = surface.client_size();
         let context = serde_json::json!({
@@ -963,6 +975,7 @@ pub fn run_in_mode<G: Game>(
     }
     replay_result?;
     screenshot.transpose()?;
+    gpu_capture.transpose()?;
     Ok(summary)
 }
 
@@ -1065,12 +1078,12 @@ fn main_loop<G: Game>(
     info: &RunInfo<'_>,
     hooks: &mut Hooks,
     session: &mut ReplaySession,
+    draw: &mut DrawList,
 ) -> Result<RunSummary, RunError> {
     let step = info.step;
     let paced_by_default = !args.headless || hooks.automation_active();
     let tick_duration = Duration::from_secs_f64(step.dt());
     let mut input = InputAccumulator::default();
-    let mut draw = DrawList::default();
     let mut tick = Tick::ZERO;
     let mut next_tick_at = Instant::now();
     let mut needs_present = true;
@@ -1108,7 +1121,7 @@ fn main_loop<G: Game>(
                 game: &*game,
                 info,
                 frame_times: &frame_times,
-                draw: &draw,
+                draw: &*draw,
                 scene: &mut services.scene,
             });
             if hub.quit_requested() {
@@ -1197,13 +1210,13 @@ fn main_loop<G: Game>(
                         size: surface.client_size(),
                         scale: surface.scale_factor(),
                         tick,
-                        draw: &mut draw,
+                        draw: &mut *draw,
                         scene: &mut services.scene,
                     },
                 );
                 services
                     .presenter
-                    .present(surface, &draw, &mut services.scene)?;
+                    .present(surface, draw, &mut services.scene)?;
             }
             needs_present = false;
             let now = Instant::now();

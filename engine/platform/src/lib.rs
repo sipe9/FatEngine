@@ -14,6 +14,7 @@ pub mod canvas;
 pub mod crash;
 pub mod draw;
 pub mod event;
+pub mod exr;
 pub mod gamepad;
 pub mod keymap;
 pub mod queue;

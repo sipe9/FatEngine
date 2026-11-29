@@ -93,7 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
         "suite",
         nargs="?",
         default="all",
-        choices=["unit", "firewall", "cook", "smoke", "broker", "replay", "all"],
+        choices=["unit", "firewall", "cook", "smoke", "golden", "broker", "replay", "all"],
     )
     test.add_argument("--mode", default="all", choices=[m.value for m in suites.Mode])
     test.add_argument(
@@ -108,6 +108,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="replay suite: re-record committed replays (after intentional simulation changes)",
     )
     _add_project(test)
+
+    dash_p = sub.add_parser(
+        "dashboard", help="export engine status data for the status dashboard (test-results)"
+    )
+    dash_p.add_argument(
+        "--render", action="store_true", help="also render showcase frames on the local GPU"
+    )
+    _add_project(dash_p)
+
+    golden_p = sub.add_parser(
+        "golden", help="golden image tests: run (compare + HTML report) or update references"
+    )
+    golden_p.add_argument("action", choices=["run", "update"])
+    golden_p.add_argument("--test", help="only this golden test")
+    _add_project(golden_p)
 
     lint_p = sub.add_parser(
         "lint", help="formatting, clippy, ruff, pyright, cargo-deny, LFS hygiene"
@@ -145,6 +160,8 @@ def _test(root: Path, args: argparse.Namespace, report: Report) -> None:
         suites.cook_suite(ctx, report)
     if suite in ("smoke", "all"):
         suites.smoke(ctx, report, suites.Mode(args.mode))
+    if suite in ("golden", "all"):
+        suites.golden_suite(ctx, report)
     if suite in ("broker", "all"):
         suites.broker_suite(ctx, report)
     if suite in ("replay", "all"):
@@ -174,6 +191,30 @@ def _perf(root: Path, args: argparse.Namespace) -> int:
     if len(files) != 2:
         raise FeError("compare takes exactly two result files")
     return perf.compare_files(files[0], files[1])
+
+
+def _dashboard(root: Path, args: argparse.Namespace) -> int:
+    from fetools import dashboard  # noqa: PLC0415
+
+    proj = project.load(root, args.project)
+    render = None
+    if args.render:
+        ctx = suites.Context(root, proj)
+        staged, exe_name = suites.package_build(ctx, Config.DEVELOPMENT)
+        render = (staged / exe_name, staged)
+    out, files = dashboard.export(root, proj.dir, render)
+    print(f"fe dashboard: {len(files)} files in {out}")
+    for name in files:
+        print(f"  {name}")
+    return 0
+
+
+def _golden(root: Path, args: argparse.Namespace) -> int:
+    os.environ.setdefault("FE_GPU_DEBUG", "layer")
+    report = Report()
+    ctx = suites.Context(root, project.load(root, args.project))
+    suites.golden_suite(ctx, report, update=args.action == "update", only=args.test)
+    return report.finish(f"fe golden {args.action}")
 
 
 def dispatch(args: argparse.Namespace) -> int:
@@ -220,6 +261,10 @@ def dispatch(args: argparse.Namespace) -> int:
         report = Report()
         _test(root, args, report)
         return report.finish("fe test")
+    if command == "dashboard":
+        return _dashboard(root, args)
+    if command == "golden":
+        return _golden(root, args)
     if command == "lint":
         report = Report()
         lint.lint(root, project.load(root, args.project), report)
@@ -233,6 +278,9 @@ def dispatch(args: argparse.Namespace) -> int:
         lint.lint(root, project.load(root, args.project), report)
         args.suite, args.mode = "all", "all"
         _test(root, args, report)
+        from fetools import dashboard  # noqa: PLC0415
+
+        report.save(root / "test-results" / "fe-ci.json", dashboard.commit_of(root))
         return report.finish("fe ci")
     raise FeError(f"unknown command '{command}'")
 

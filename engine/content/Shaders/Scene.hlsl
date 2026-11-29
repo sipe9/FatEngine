@@ -135,8 +135,8 @@ float4 ps(VsOut input) : SV_Target
     float3 n = normalize(input.normal);
     float diffuse = saturate(dot(n, frame.light.xyz));
     float3 lit = input.color * (frame.light.w + (1.0 - frame.light.w) * diffuse);
-    // The frame texture holds sRGB-encoded values (like the overlay drawn over it).
-    return float4(linear_to_srgb(lit), 1.0);
+    // Linear HDR scene color; the resolve pass encodes it for the frame.
+    return float4(lit, 1.0);
 }
 
 // Full-screen background (depth untouched).
@@ -148,5 +148,14 @@ float4 background_vs(uint vertex : SV_VertexID) : SV_Position
 
 float4 background_ps() : SV_Target
 {
-    return float4(linear_to_srgb(frame.background.rgb), 1.0);
+    return float4(frame.background.rgb, 1.0);
+}
+
+// Scene color (linear) → frame texture (sRGB-encoded, like the overlay drawn over it). The
+// tonemapper goes here (M6); golden tests compare the linear input (D-024).
+float4 resolve_ps(float4 position : SV_Position) : SV_Target
+{
+    Texture2D<float4> scene_color = ResourceDescriptorHeap[params.scene_color];
+    float3 c = scene_color.Load(int3(position.xy, 0)).rgb;
+    return float4(linear_to_srgb(c), 1.0);
 }

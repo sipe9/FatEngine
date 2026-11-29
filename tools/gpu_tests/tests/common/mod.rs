@@ -210,6 +210,7 @@ pub fn scene_library() -> ShaderLibrary {
             ("ps", Stage::Pixel, ShaderStage::Pixel),
             ("background_vs", Stage::Vertex, ShaderStage::Vertex),
             ("background_ps", Stage::Pixel, ShaderStage::Pixel),
+            ("resolve_ps", Stage::Pixel, ShaderStage::Pixel),
         ],
     )
 }

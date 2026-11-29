@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design |
+| **Status** | Compare harness and first golden tests implemented (M2.8); reference path tracers: design |
 | **Milestone** | M2 (image compare harness, HDR readback) · M3–M5 parallel track (reference path tracer v1, CPU reference) · M6+ (used by every rendering feature) · M9 (editor reference viewport) |
 | **Crates** | `fe_ref` (CPU reference path tracer, analytic scenes, shared BSDF constants), `fe_render::reference` (GPU path tracer passes), `fetools.golden` (compare, reports) |
 | **Depends on** | [RHI](rhi.md) (ray queries), [Shader pipeline](shader-pipeline.md), [Renderer](renderer.md) (GPU scene), [Asset pipeline](asset-pipeline.md) (test scenes) |
@@ -78,6 +78,26 @@ Published reference data (for example the measured Cornell box) is used where it
 - References are expensive (minutes per image), so they are rendered **once per key** and stored in the DDC / CI artifact store, not in Git. A nightly job regenerates any reference whose key changed. Pre-merge tests use cached references and fail with a clear "reference missing" message if one is not available, rather than rendering it in the merge gate.
 - Regenerating references after a path tracer change requires that the analytic and CPU↔GPU tests pass first.
 
+## Implemented (M2.8: compare harness)
+- **Linear HDR output to compare:**
+  - the scene renders into a linear `Rgba16Float` **scene color**, which `scene-resolve` turns into the sRGB frame (the tonemapper's place, M6);
+  - the native GPU capture exports float textures as EXR (exact `HALF` for 16-bit floats, `FLOAT` for 32-bit; depth and `R32Float` as one channel);
+  - `--gpu-capture-on-exit <dir>` writes the capture of the last frame (automation builds).
+- **EXR** (`fe_platform::exr`): writes and reads uncompressed scanline files with `HALF`/`FLOAT` channels.
+  - IEEE binary16 conversion rounds to nearest even; a test round-trips every finite half.
+  - FLIP's own loader (tinyexr) reads the engine's files, which checks the writer independently.
+- **`fetools.golden`:**
+  - FLIP from NVIDIA's reference implementation (`flip-evaluator`, BSD-3; LDR on PNG, HDR on EXR).
+  - relMSE = `mean(((t - r)^2 - var) / (r'^2 + 0.01))`. With a reference variance (path-traced references, later) the noise term is subtracted and `r'` is the 3x3 box-filtered reference; without one, `r' = r`.
+  - The max absolute difference.
+  - An HTML report with reference, test, FLIP and relMSE maps, written to `test-results/golden/` on every run.
+- **Golden tests** (`<project>/Tests/golden/golden.toml`): each test names a map, a frame count and outputs with thresholds (`ldr`: FLIP; `hdr`: FLIP + relMSE).
+  - References live in `Tests/golden/<test>/<vendor>/` (Git LFS), by vendor class (`warp`, `nvidia`, `amd`, `intel`).
+  - `fe golden run` compares; `fe golden update` records references, which must be reviewed. `FE_GPU=auto` uses the local GPU's vendor class.
+  - The suite also checks **parity**: editor-standalone must render the same linear scene color as packaged.
+- **First tests:** `boot` (the 2D boot frame) and `instances1k` (scene color EXR + frame). On WARP they reproduce bit-exactly.
+  - A deliberate ambient-light change (0.25 → 0.30) fails both outputs: HDR FLIP 0.023 and relMSE 8.7e-4 against limits of 0.002 and 1e-4.
+
 ## Platform notes
 - The GPU path tracer depends on D-003 (inline ray queries), so it is available on every supported GPU. WARP supports DXR, but slowly, so CI without a GPU runs only levels 1–2.
 - Vulkan (`VK_KHR_ray_query`) and Metal ray tracing come with M12. The CPU reference is platform-independent.
@@ -91,7 +111,7 @@ Not applicable: presentation and test infrastructure only, no simulation state. 
 - The editor's reference viewport mode is drivable over MCP like any other viewport setting (M9).
 
 ## Work breakdown
-1. **M2:** HDR (RGBA32F) readback and EXR write. `fetools.golden`: FLIP + relMSE, HTML diff report, threshold files. A "reference mode" hook in the render graph.
+1. ✅ **M2.8:** float (RGBA16F/32F) readback and EXR write. `fetools.golden`: FLIP + relMSE, HTML diff report, threshold files. The linear scene color before `scene-resolve` is the render graph's reference hook.
 2. **M3–M5, parallel track:** `fe_ref` CPU path tracer + analytic scene suite (white furnace, uniform sky, point light, Cornell box).
 3. **M3–M5, parallel track:** GPU path tracer v1 (ray queries, NEE + MIS, the engine BSDF module, progressive accumulation + variance, feature masks). Must agree with the CPU reference before M6 starts.
 4. **M4 / M5:** brute-force modes for virtual geometry and virtual texturing.

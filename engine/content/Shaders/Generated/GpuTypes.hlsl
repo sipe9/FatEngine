@@ -118,8 +118,8 @@ struct SceneParams
     uint capacity; // offset 32
     uint mesh_count; // offset 36
     uint slots; // offset 40
-    uint reserved; // offset 44
-    uint3 reserved2; // offset 48
+    uint scene_color; // offset 44
+    uint3 reserved; // offset 48
     uint draw; // offset 60
 };
 

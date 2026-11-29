@@ -50,6 +50,7 @@ The same capture also opens in PIX or RenderDoc for interactive work.
     - the caller's `frame` context (presenter, size, adapter, frames presented, validation counts).
   - one file per resource, flat in the directory and named after the resource:
     - 8-bit color textures (BGRA8, RGBA8, R8) as RGBA PNG;
+    - float textures as linear EXR (since M2.8): `Rgba16Float` as exact `HALF`, `Rgba32Float` as `FLOAT`, depth and `R32Float` as one channel;
     - other textures as tightly packed `.bin` (row size in the manifest);
     - buffers as `.bin`.
 - **`GpuPresenter::capture_gpu_frame(list, dir)`** records the frame for `list` again with capture on and waits for the GPU. The frame is not presented, and GPU timings are not affected.

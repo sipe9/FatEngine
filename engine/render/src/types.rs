@@ -174,8 +174,9 @@ pub struct SceneParams {
     pub mesh_count: u32,
     /// Slots in use (culled); `capacity` is the buffer size.
     pub slots: u32,
-    pub reserved: u32,
-    pub reserved2: [u32; 3],
+    /// The linear scene color texture (SRV) read by the resolve pass.
+    pub scene_color: u32,
+    pub reserved: [u32; 3],
     /// Mesh index of the current indirect draw.
     pub draw: u32,
 }

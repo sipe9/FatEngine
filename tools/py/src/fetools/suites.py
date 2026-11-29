@@ -15,7 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from fetools import cargo, cook, firewall, mcpclient, package, pngdec, proc, runner
+from fetools import cargo, cook, firewall, golden, mcpclient, package, pngdec, proc, runner
 from fetools.buildcfg import BuildSpec, Config, Target
 from fetools.errors import FeError
 from fetools.paths import staged_root, target_root
@@ -950,6 +950,50 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
             ),
         )
     return signature
+
+
+def golden_suite(
+    ctx: Context, report: Report, *, update: bool = False, only: str | None = None
+) -> Path | None:
+    """Golden image tests (`<project>/Tests/golden/golden.toml`) on the packaged test build,
+    plus editor-standalone parity of the HDR outputs. `FE_GPU` picks the adapter (default warp,
+    whose references are deterministic and checked in). Returns the HTML report."""
+    tests = [t for t in golden.load_specs(ctx.project.dir) if only in (None, t.name)]
+    if not tests:
+        report.add("golden: tests are defined", [f"no golden tests ({golden.SPEC_FILE})"])
+        return None
+    gpu = os.environ.get("FE_GPU", "warp")
+    references = ctx.project.dir / golden.SPEC_FILE.parent
+    staged, exe_name = package_build(ctx, Config.TEST)
+    results: list[golden.TestResult] = []
+    with tempfile.TemporaryDirectory(prefix="fe-golden-") as scratch_name:
+        scratch = Path(scratch_name)
+        copy = runner.isolated_copy(staged, scratch)
+        for test in tests:
+            result = golden.run_test(
+                copy / exe_name, copy, test, references, scratch / test.name, gpu, update
+            )
+            results.append(result)
+            verb = "recorded" if update else "matches its reference"
+            report.add(f"golden: {test.name} ({result.vendor}) {verb}", result.problems)
+        hdr_tests = [t for t in tests if any(o.kind == "hdr" for o in t.outputs)]
+        if not update and hdr_tests:
+            editor = cargo.build(
+                BuildSpec(Target.EDITOR, Config.DEVELOPMENT), ctx.project, ctx.target_root
+            )
+            problems: list[str] = []
+            for test in hdr_tests:
+                out = scratch / f"editor-{test.name}"
+                run = runner.run_game(
+                    editor, golden.game_args(test, out, gpu), cwd=scratch, timeout=600
+                )
+                problems += runner.clean_exit_problems(run, ticks=test.frames, expect_logs=True)
+                if not problems:
+                    problems += golden.compare_dirs(out, scratch / test.name, test, 0.001)
+            report.add("golden: editor-standalone matches packaged (linear scene color)", problems)
+        index = golden.write_report(ctx.root / "test-results" / "golden", results)
+    print(f"golden report: {index}")
+    return index
 
 
 def cook_suite(ctx: Context, report: Report) -> None:

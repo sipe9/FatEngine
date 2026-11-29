@@ -1,0 +1,25 @@
+# Golden image tests (TESTING.md → Golden images; tools/py/src/fetools/golden.py).
+#
+# Each test runs the packaged game headless at 640×360 on `map` for `frames` ticks with
+# `--gpu-capture-on-exit` and compares files of that capture with the references in
+# `<test>/<vendor>/` (vendor: warp, nvidia, amd, intel). WARP references are deterministic and
+# run in CI; `FE_GPU=auto fe golden update` records the local GPU's. Thresholds only get tighter.
+#
+# kind = "ldr": sRGB PNG, LDR-FLIP mean.  kind = "hdr": linear EXR, HDR-FLIP mean + relMSE.
+
+[[test]]
+name = "boot"
+map = "Maps/Boot"
+frames = 10
+outputs = [
+    { file = "frame.png", kind = "ldr", flip_mean = 0.001 },
+]
+
+[[test]]
+name = "instances1k"
+map = "Maps/Instances1k"
+frames = 30
+outputs = [
+    { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
+    { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
+]

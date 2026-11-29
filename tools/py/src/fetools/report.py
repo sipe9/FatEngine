@@ -1,7 +1,10 @@
 """Pass/fail collection for `fe test` / `fe lint`."""
 
+import json
 import sys
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
 
 
 @dataclass
@@ -21,6 +24,17 @@ class Report:
     @property
     def failed(self) -> list[str]:
         return [name for name, problems in self.results if problems]
+
+    def save(self, path: Path, commit: str) -> None:
+        """Writes the checks as JSON (the status dashboard reads `test-results/fe-ci.json`)."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "finished": datetime.now(UTC).isoformat(timespec="seconds"),
+            "commit": commit,
+            "checks": [{"name": n, "problems": p} for n, p in self.results],
+        }
+        text = json.dumps(data, indent=1) + "\n"
+        path.write_text(text, encoding="utf-8", newline="\n")
 
     def finish(self, title: str) -> int:
         failed = self.failed

@@ -662,6 +662,41 @@ pub struct CaptureReport {
     pub files: Vec<PathBuf>,
 }
 
+/// Float textures as linear EXR images: RGBA (exact `HALF` for 16-bit floats) or one channel
+/// (`Y`) for depth and `R32Float`.
+fn float_image(
+    format: Format,
+    rows: &[&[u8]],
+    width: u32,
+    height: u32,
+) -> Option<(fe_platform::exr::ImageF32, fe_platform::exr::ExrPixel)> {
+    use fe_platform::exr::{ExrPixel, ImageF32, f16_to_f32};
+    let f32s = || -> Vec<f32> {
+        rows.iter()
+            .flat_map(|r| r.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)))
+            .collect()
+    };
+    match format {
+        Format::Rgba16Float => {
+            let data = rows
+                .iter()
+                .flat_map(|r| {
+                    r.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|b| f16_to_f32(u16::from_le_bytes(*b)))
+                })
+                .collect();
+            Some((ImageF32::rgba(width, height, data), ExrPixel::Half))
+        }
+        Format::Rgba32Float => Some((ImageF32::rgba(width, height, f32s()), ExrPixel::Float)),
+        Format::R32Float | Format::D32Float => {
+            Some((ImageF32::luminance(width, height, f32s()), ExrPixel::Float))
+        }
+        _ => None,
+    }
+}
+
 fn file_stem(name: &str) -> String {
     name.chars()
         .map(|c| {
@@ -786,8 +821,21 @@ impl PendingCapture {
                         ),
                         _ => None,
                     };
-                    match rgba {
-                        Some(rgba) => {
+                    let float = float_image(*format, &rows, *width, *height);
+                    match (rgba, float) {
+                        (_, Some((image, pixel))) => {
+                            let path = dir.join(format!("{stem}.exr"));
+                            fe_platform::exr::save(&path, &image, pixel)?;
+                            let encoding = match pixel {
+                                fe_platform::exr::ExrPixel::Half => "exr-half",
+                                fe_platform::exr::ExrPixel::Float => "exr-float",
+                            };
+                            (
+                                path,
+                                serde_json::json!({ "encoding": encoding, "linear": true }),
+                            )
+                        }
+                        (Some(rgba), None) => {
                             let path = dir.join(format!("{stem}.png"));
                             Image {
                                 width: *width,
@@ -797,7 +845,7 @@ impl PendingCapture {
                             .save_png(&path)?;
                             (path, serde_json::json!({ "encoding": "png-rgba8" }))
                         }
-                        None => {
+                        (None, None) => {
                             let path = dir.join(format!("{stem}.bin"));
                             std::fs::write(&path, rows.concat())?;
                             (

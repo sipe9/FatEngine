@@ -46,6 +46,11 @@
       "name": "background_ps",
       "function": "background_ps",
       "stage": "pixel"
+    },
+    {
+      "name": "resolve_ps",
+      "function": "resolve_ps",
+      "stage": "pixel"
     }
   ]
 }

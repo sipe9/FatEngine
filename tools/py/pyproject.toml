@@ -4,7 +4,9 @@ version = "0.1.0"
 description = "FatEngine developer tooling: the `fe` CLI (build, package, test, lint, CI)."
 requires-python = ">=3.12"
 dependencies = [
+    "flip-evaluator>=1.7",
     "mcp>=2.3.0",
+    "numpy>=2.2",
 ]
 
 [project.scripts]
