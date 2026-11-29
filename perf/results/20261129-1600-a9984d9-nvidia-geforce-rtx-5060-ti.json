@@ -1,0 +1,70 @@
+{
+  "format": "fe.perf.result",
+  "version": 1,
+  "date": "2026-11-29T16:00:22+00:00",
+  "commit": "a9984d9",
+  "machine": {
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 5060 Ti",
+      "driver": "32.0.16.1714"
+    },
+    "cpu": "Intel64 Family 6 Model 198 Stepping 2, GenuineIntel",
+    "os": "Windows-11-10.0.26200-SP0",
+    "logical_cpus": 24
+  },
+  "settings": {
+    "runs": 3,
+    "frames": 720,
+    "requested_size": [
+      1920,
+      1080
+    ],
+    "actual_size": [
+      1920,
+      1080
+    ],
+    "warmup_frames": 120
+  },
+  "metrics": {
+    "cpu_frame_ms.median": 1.3039,
+    "cpu_frame_ms.p95": 3.0608,
+    "frame_interval_ms.median": 16.6745,
+    "frame_interval_ms.p95": 17.485400000000002,
+    "gpu_pass_ms.blit.median": 0.051296,
+    "gpu_pass_ms.blit.p95": 0.060448,
+    "gpu_pass_ms.upload.median": 0.310816,
+    "gpu_pass_ms.upload.p95": 0.312832
+  },
+  "runs": [
+    {
+      "cpu_frame_ms.median": 1.1123,
+      "cpu_frame_ms.p95": 1.4219,
+      "frame_interval_ms.median": 16.6886,
+      "frame_interval_ms.p95": 17.1701,
+      "gpu_pass_ms.blit.median": 0.051296,
+      "gpu_pass_ms.blit.p95": 0.059584,
+      "gpu_pass_ms.upload.median": 0.310816,
+      "gpu_pass_ms.upload.p95": 0.31136
+    },
+    {
+      "cpu_frame_ms.median": 2.7583,
+      "cpu_frame_ms.p95": 3.6703,
+      "frame_interval_ms.median": 16.659299999999998,
+      "frame_interval_ms.p95": 18.0834,
+      "gpu_pass_ms.blit.median": 0.052896,
+      "gpu_pass_ms.blit.p95": 0.060768,
+      "gpu_pass_ms.upload.median": 0.310816,
+      "gpu_pass_ms.upload.p95": 0.3152
+    },
+    {
+      "cpu_frame_ms.median": 1.3039,
+      "cpu_frame_ms.p95": 3.0608,
+      "frame_interval_ms.median": 16.6745,
+      "frame_interval_ms.p95": 17.485400000000002,
+      "gpu_pass_ms.blit.median": 0.050208,
+      "gpu_pass_ms.blit.p95": 0.060448,
+      "gpu_pass_ms.upload.median": 0.310816,
+      "gpu_pass_ms.upload.p95": 0.312832
+    }
+  ]
+}
