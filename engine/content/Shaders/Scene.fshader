@@ -1,0 +1,51 @@
+{
+  "format": "fe.shader",
+  "schema_version": 1,
+  "guid": "55c24879-a7d1-4164-9bd8-5f1e6605be86",
+  "name": "Scene",
+  "notes": "GPU scene: delta upload, frustum culling into indirect draws, instanced draw (fe_render::scene_gpu).",
+  "source": "Scene.hlsl",
+  "max_permutations": 1,
+  "entries": [
+    {
+      "name": "clear",
+      "function": "clear",
+      "stage": "compute"
+    },
+    {
+      "name": "scatter",
+      "function": "scatter",
+      "stage": "compute"
+    },
+    {
+      "name": "cull_reset",
+      "function": "cull_reset",
+      "stage": "compute"
+    },
+    {
+      "name": "cull",
+      "function": "cull",
+      "stage": "compute"
+    },
+    {
+      "name": "vs",
+      "function": "vs",
+      "stage": "vertex"
+    },
+    {
+      "name": "ps",
+      "function": "ps",
+      "stage": "pixel"
+    },
+    {
+      "name": "background_vs",
+      "function": "background_vs",
+      "stage": "vertex"
+    },
+    {
+      "name": "background_ps",
+      "function": "background_ps",
+      "stage": "pixel"
+    }
+  ]
+}

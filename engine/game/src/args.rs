@@ -21,6 +21,8 @@ Options:
   --height <PX>         Client height for windowed/hidden (default 720).
   --project <DIR>       Project source directory (editor builds only; default: the
                         directory the game crate was built from).
+  --map <NAME>          Start on this map (logical name, e.g. Maps/Instances100k) instead of
+                        the project's startup map.
   --log <FILTER>        Log filter, e.g. 'info' or 'fe_game=debug' (overrides FE_LOG).
   --gpu <ADAPTER>       auto (default: first GPU meeting the hardware baseline), an adapter
                         index, warp (software; tests without a GPU) or none. Headless runs
@@ -72,6 +74,8 @@ pub struct LaunchArgs {
     pub agent_tier: String,
     pub crash_dir: Option<PathBuf>,
     pub perf_report: Option<PathBuf>,
+    /// `--map`: overrides the project's startup map.
+    pub map: Option<String>,
     pub crash_test: Option<CrashTest>,
     pub record: Option<PathBuf>,
     pub replay: Option<PathBuf>,
@@ -98,6 +102,7 @@ impl Default for LaunchArgs {
             agent_tier: "interact".to_owned(),
             crash_dir: None,
             perf_report: None,
+            map: None,
             crash_test: None,
             record: None,
             replay: None,
@@ -212,6 +217,9 @@ where
             "--record" => parsed.record = Some(PathBuf::from(value_for("--record")?)),
             "--replay" => parsed.replay = Some(PathBuf::from(value_for("--replay")?)),
             "--crash-dir" => parsed.crash_dir = Some(PathBuf::from(value_for("--crash-dir")?)),
+            "--map" => {
+                parsed.map = Some(value_for("--map")?);
+            }
             "--perf-report" => {
                 parsed.perf_report = Some(PathBuf::from(value_for("--perf-report")?));
             }

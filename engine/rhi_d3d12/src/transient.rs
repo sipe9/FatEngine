@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Direct3D12::{
 
 use crate::device::{Device, Shared};
 use crate::memory::{HeapRange, Memory};
-use crate::resource::{Buffer, BufferKind, Texture, buffer_desc, texture_desc};
+use crate::resource::{Buffer, BufferKind, Texture, buffer_desc, clear_value, texture_desc};
 use crate::util::{api, set_name};
 
 fn category(desc: &D3D12_RESOURCE_DESC) -> HeapCategory {
@@ -146,6 +146,7 @@ impl Device {
         heap: &TransientHeap,
         offset: u64,
         desc: &D3D12_RESOURCE_DESC,
+        clear: Option<windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_VALUE>,
         name: &str,
     ) -> Result<ID3D12Resource> {
         let range = heap.range.as_ref().expect("live heap");
@@ -159,7 +160,7 @@ impl Device {
                 range.offset() + offset,
                 &desc1,
                 D3D12_BARRIER_LAYOUT_UNDEFINED,
-                None,
+                clear.as_ref().map(std::ptr::from_ref),
                 None,
                 &mut resource,
             )
@@ -184,7 +185,7 @@ impl Device {
         name: &str,
     ) -> Result<Buffer> {
         let (desc, _) = buffer_desc(size, BufferKind::Memory(MemoryKind::Gpu));
-        let raw = self.create_placed(heap, offset, &desc, name)?;
+        let raw = self.create_placed(heap, offset, &desc, None, name)?;
         Ok(Buffer::aliased(&self.shared, raw, desc.Width))
     }
 
@@ -204,7 +205,7 @@ impl Device {
         name: &str,
     ) -> Result<Texture> {
         let desc = texture_desc(width, height, format, usage);
-        let raw = self.create_placed(heap, offset, &desc, name)?;
+        let raw = self.create_placed(heap, offset, &desc, clear_value(format, usage), name)?;
         Ok(Texture::aliased(
             &self.shared,
             raw,

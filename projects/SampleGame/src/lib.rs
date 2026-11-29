@@ -4,8 +4,10 @@
 //! state only advances in `simulate`, from the tick's `InputCommand` and tick time, never from
 //! devices or wall-clock time. `present` only reads state (rule N1).
 
+use fe_game::math::{Affine3A, Camera, Quat, Vec3};
 use fe_game::{
-    Game, GamepadAxis, InitContext, InputCommand, Key, LinearRgb, PresentContext, SimContext,
+    BuiltinMesh, Game, GamepadAxis, InitContext, InputCommand, InstanceDesc, InstanceField, Key,
+    LinearRgb, PresentContext, SimContext,
 };
 
 /// Boot map layout constants, shared with screenshot tests (and agents, M1.5).
@@ -46,7 +48,33 @@ pub struct SampleGame {
     /// Map and run mode names, for the on-screen header.
     pub map_name: String,
     pub mode: &'static str,
+    /// The map's instance field (3D maps such as `Instances100k`).
+    pub field: Option<InstanceField>,
     quit: bool,
+}
+
+/// Instances that spin every frame on 3D maps: a constant per-frame scene update, whatever the
+/// field size (the M2.7 perf gate checks CPU cost stays flat).
+pub const SPINNERS: u64 = 64;
+
+/// The scripted camera of 3D maps at `tick`: an orbit around the field's centre, a function of
+/// the simulation tick only (reproducible perf runs).
+pub fn flight_camera(field: &InstanceField, tick: u64) -> Camera {
+    let extent = field.extent();
+    let angle = tick as f32 * 0.004;
+    let radius = extent * 0.4 + 20.0;
+    Camera {
+        position: Vec3::new(
+            radius * angle.cos(),
+            extent * 0.06 + 12.0,
+            radius * angle.sin(),
+        ),
+        target: Vec3::new(0.0, 4.0, 0.0),
+        up: Vec3::Y,
+        fov_y: 60f32.to_radians(),
+        near: 0.5,
+        far: extent * 1.5 + 200.0,
+    }
 }
 
 /// Summary of recent input, for the Boot map's on-screen echo.
@@ -110,6 +138,11 @@ impl Game for SampleGame {
         self.clear_color = ctx.map.settings.clear_color;
         self.map_name = ctx.map.name.clone();
         self.mode = ctx.mode.as_str();
+        self.field = ctx.map.settings.instance_field.map(|f| InstanceField {
+            count: f.count,
+            seed: f.seed,
+            spacing: f.spacing,
+        });
     }
 
     fn simulate(&mut self, ctx: &SimContext<'_>) {
@@ -182,6 +215,10 @@ impl Game for SampleGame {
     }
 
     fn present(&self, ctx: &mut PresentContext<'_>) {
+        if let Some(field) = &self.field {
+            self.present_field(field, ctx);
+            return;
+        }
         let scale = ctx.scale.max(1.0);
         let text_size = (16.0 * scale) as u32;
         let line = (text_size as f32 * 1.45) as i32;
@@ -272,6 +309,61 @@ impl Game for SampleGame {
     }
 }
 
+impl SampleGame {
+    /// 3D maps: the scripted camera, the spinners, and a small header over the scene.
+    fn present_field(&self, field: &InstanceField, ctx: &mut PresentContext<'_>) {
+        let tick = ctx.tick.0;
+        ctx.scene.camera = flight_camera(field, tick);
+        for i in 0..SPINNERS {
+            let phase = i as f32 / SPINNERS as f32 * std::f32::consts::TAU;
+            let spin = Quat::from_rotation_y(tick as f32 * 0.03 + phase);
+            let position = Vec3::new(
+                phase.cos() * 12.0,
+                8.0 + (phase * 3.0).sin(),
+                phase.sin() * 12.0,
+            );
+            ctx.scene.set(
+                u64::MAX - i,
+                &InstanceDesc {
+                    mesh: BuiltinMesh::Cube.id(),
+                    transform: Affine3A::from_scale_rotation_translation(
+                        Vec3::splat(1.5),
+                        spin,
+                        position,
+                    ),
+                    color: ACCENT,
+                },
+            );
+        }
+        let scale = ctx.scale.max(1.0);
+        let text_size = (16.0 * scale) as u32;
+        let line = (text_size as f32 * 1.45) as i32;
+        let margin = (16.0 * scale) as i32;
+        let (width, _) = ctx.size;
+        ctx.draw
+            .rect(0, 0, width, (2 * line + 2 * margin) as u32, HEADER);
+        ctx.draw.text(
+            margin,
+            margin,
+            text_size,
+            ACCENT,
+            format!("FatEngine  ·  SampleGame  ·  {}", self.map_name),
+        );
+        ctx.draw.text(
+            margin,
+            margin + line,
+            text_size,
+            TEXT,
+            format!(
+                "instances {}   tick {}   mode {}",
+                ctx.scene.len(),
+                tick,
+                self.mode
+            ),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,13 +381,61 @@ mod tests {
 
     fn frame(game: &SampleGame) -> DrawList {
         let mut draw = DrawList::default();
+        let mut scene = fe_game::Scene::new();
         game.present(&mut PresentContext {
             size: (1280, 720),
             scale: 1.0,
             tick: Tick(0),
             draw: &mut draw,
+            scene: &mut scene,
         });
+        assert!(!scene.is_active(), "the Boot map is 2D");
         draw
+    }
+
+    #[test]
+    fn field_maps_fly_the_camera_and_spin_a_constant_set() {
+        let field = InstanceField {
+            count: 1000,
+            seed: 1,
+            spacing: 3.0,
+        };
+        let game = SampleGame {
+            field: Some(field),
+            map_name: "Instances1k".to_owned(),
+            ..SampleGame::default()
+        };
+        let mut scene = fe_game::Scene::new();
+        field.populate(&mut scene);
+        let mut updates = Vec::new();
+        scene.take_updates(usize::MAX, &mut updates);
+        let mut cameras = Vec::new();
+        for t in [0, 1, 2] {
+            let mut draw = DrawList::default();
+            game.present(&mut PresentContext {
+                size: (1280, 720),
+                scale: 1.0,
+                tick: Tick(t),
+                draw: &mut draw,
+                scene: &mut scene,
+            });
+            assert!(!draw.cmds.iter().any(|c| matches!(c, DrawCmd::Clear(_))));
+            assert_eq!(
+                scene.pending_updates() as u64,
+                SPINNERS,
+                "only the spinners change"
+            );
+            updates.clear();
+            scene.take_updates(usize::MAX, &mut updates);
+            cameras.push(scene.camera.position);
+        }
+        assert_eq!(scene.len() as u64, 1000 + SPINNERS);
+        assert_ne!(cameras[0], cameras[1], "the camera flies");
+        assert_eq!(
+            flight_camera(&field, 1).position,
+            cameras[1],
+            "a function of the tick"
+        );
     }
 
     fn indicator_color(draw: &DrawList) -> [f32; 3] {

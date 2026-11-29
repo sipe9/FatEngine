@@ -55,6 +55,88 @@ struct OverlayParams
     float2 reserved; // offset 24
 };
 
+// 96 bytes
+struct GpuInstance
+{
+    float3x4 transform; // offset 0
+    float4 color; // offset 48
+    float4 bounds; // offset 64
+    uint mesh; // offset 80
+    uint flags; // offset 84
+    uint2 reserved; // offset 88
+};
+
+// 112 bytes
+struct InstanceUpdate
+{
+    uint index; // offset 0
+    uint3 reserved; // offset 4
+    float3x4 transform; // offset 16
+    float4 color; // offset 64
+    float4 bounds; // offset 80
+    uint mesh; // offset 96
+    uint flags; // offset 100
+    uint2 reserved2; // offset 104
+};
+
+// 16 bytes
+struct GpuMesh
+{
+    uint first_vertex; // offset 0
+    uint vertex_count; // offset 4
+    uint2 reserved; // offset 8
+};
+
+// 24 bytes
+struct SceneVertex
+{
+    float3 position; // offset 0
+    float3 normal; // offset 12
+};
+
+// 20 bytes
+struct DrawArgs
+{
+    uint draw; // offset 0
+    uint vertex_count; // offset 4
+    uint instance_count; // offset 8
+    uint start_vertex; // offset 12
+    uint start_instance; // offset 16
+};
+
+// 64 bytes
+struct SceneParams
+{
+    uint instances; // offset 0
+    uint meshes; // offset 4
+    uint vertices; // offset 8
+    uint visible; // offset 12
+    uint args; // offset 16
+    uint updates; // offset 20
+    uint update_first; // offset 24
+    uint update_count; // offset 28
+    uint capacity; // offset 32
+    uint mesh_count; // offset 36
+    uint slots; // offset 40
+    uint reserved; // offset 44
+    uint3 reserved2; // offset 48
+    uint draw; // offset 60
+};
+
+// 192 bytes
+struct SceneFrame
+{
+    float4x4 view_projection; // offset 0
+    float4 plane0; // offset 64
+    float4 plane1; // offset 80
+    float4 plane2; // offset 96
+    float4 plane3; // offset 112
+    float4 plane4; // offset 128
+    float4 plane5; // offset 144
+    float4 light; // offset 160
+    float4 background; // offset 176
+};
+
 // 104 bytes
 struct LayoutProbe
 {

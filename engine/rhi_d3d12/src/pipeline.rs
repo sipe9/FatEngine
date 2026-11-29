@@ -189,6 +189,8 @@ pub struct GraphicsPipelineDesc<'a> {
     pub color_formats: &'a [Format],
     pub blend: BlendMode,
     pub cull: CullMode,
+    /// Depth testing (`None`: no depth buffer).
+    pub depth: Option<fe_rhi::DepthState>,
 }
 
 /// A graphics pipeline (vertex or mesh shading).
@@ -255,7 +257,8 @@ fn rasterizer(cull: CullMode) -> D3D12_RASTERIZER_DESC {
             CullMode::Back => D3D12_CULL_MODE_BACK,
             CullMode::Front => D3D12_CULL_MODE_FRONT,
         },
-        FrontCounterClockwise: false.into(),
+        // Counter-clockwise front faces (right-handed convention, like Vulkan and fe_render meshes).
+        FrontCounterClockwise: true.into(),
         DepthBias: 0,
         DepthBiasClamp: 0.0,
         SlopeScaledDepthBias: 0.0,
@@ -315,7 +318,110 @@ fn no_depth() -> D3D12_DEPTH_STENCIL_DESC {
     }
 }
 
+fn depth_desc(state: fe_rhi::DepthState) -> D3D12_DEPTH_STENCIL_DESC {
+    use fe_rhi::CompareOp;
+    D3D12_DEPTH_STENCIL_DESC {
+        DepthEnable: true.into(),
+        DepthWriteMask: if state.write {
+            windows::Win32::Graphics::Direct3D12::D3D12_DEPTH_WRITE_MASK_ALL
+        } else {
+            D3D12_DEPTH_WRITE_MASK_ZERO
+        },
+        DepthFunc: match state.compare {
+            CompareOp::Always => D3D12_COMPARISON_FUNC_ALWAYS,
+            CompareOp::Greater => {
+                windows::Win32::Graphics::Direct3D12::D3D12_COMPARISON_FUNC_GREATER
+            }
+            CompareOp::GreaterEqual => {
+                windows::Win32::Graphics::Direct3D12::D3D12_COMPARISON_FUNC_GREATER_EQUAL
+            }
+            CompareOp::Less => windows::Win32::Graphics::Direct3D12::D3D12_COMPARISON_FUNC_LESS,
+            CompareOp::LessEqual => {
+                windows::Win32::Graphics::Direct3D12::D3D12_COMPARISON_FUNC_LESS_EQUAL
+            }
+        },
+        StencilEnable: false.into(),
+        ..Default::default()
+    }
+}
+
+/// An `ExecuteIndirect` layout: per command, one root constant (`draw`, written to the root
+/// constants at a fixed dword) followed by `D3D12_DRAW_ARGUMENTS` (20 bytes per command).
+#[derive(Debug)]
+pub struct CommandSignature {
+    raw: Option<windows::Win32::Graphics::Direct3D12::ID3D12CommandSignature>,
+    shared: Arc<crate::device::Shared>,
+}
+
+impl CommandSignature {
+    /// Bytes per command.
+    pub const DRAW_STRIDE: u32 = 20;
+
+    pub fn raw(&self) -> &windows::Win32::Graphics::Direct3D12::ID3D12CommandSignature {
+        self.raw.as_ref().expect("live signature")
+    }
+}
+
+impl Drop for CommandSignature {
+    fn drop(&mut self) {
+        if let Some(raw) = self.raw.take() {
+            self.shared.retire(SendCom(raw));
+        }
+    }
+}
+
+/// A COM object moved to the retirement queue (released there, after the GPU is done).
+struct SendCom<T>(#[allow(dead_code, reason = "released on drop")] T);
+
+// SAFETY: D3D12 objects are free-threaded; the queue only drops it.
+unsafe impl<T> Send for SendCom<T> {}
+
 impl Device {
+    /// An indirect draw layout setting root constant dword `draw_constant` per command.
+    pub fn create_draw_signature(
+        &self,
+        draw_constant: u32,
+        name: &str,
+    ) -> Result<CommandSignature> {
+        let arguments = [
+            windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_DESC {
+                Type: windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT,
+                Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_DESC_0 {
+                    Constant:
+                        windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_DESC_0_1 {
+                            RootParameterIndex: ROOT_CONSTANTS,
+                            DestOffsetIn32BitValues: draw_constant,
+                            Num32BitValuesToSet: 1,
+                        },
+                },
+            },
+            windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_DESC {
+                Type: windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_DRAW,
+                ..Default::default()
+            },
+        ];
+        let desc = windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_SIGNATURE_DESC {
+            ByteStride: CommandSignature::DRAW_STRIDE,
+            NumArgumentDescs: arguments.len() as u32,
+            pArgumentDescs: arguments.as_ptr(),
+            NodeMask: 0,
+        };
+        let mut raw: Option<windows::Win32::Graphics::Direct3D12::ID3D12CommandSignature> = None;
+        // SAFETY: valid descriptor; the root signature matches the constant argument.
+        let created = unsafe { self.raw.CreateCommandSignature(&desc, &self.root, &mut raw) };
+        self.removal_aware(created.map_err(api("ID3D12Device::CreateCommandSignature")))?;
+        let raw = raw.ok_or_else(|| RhiError::Api {
+            call: "ID3D12Device::CreateCommandSignature",
+            code: 0,
+            message: "no signature".to_owned(),
+        })?;
+        set_name(&raw, name);
+        Ok(CommandSignature {
+            raw: Some(raw),
+            shared: Arc::clone(&self.shared),
+        })
+    }
+
     fn pso(&self, raw: ID3D12PipelineState, name: &str) -> Pso {
         set_name(&raw, name);
         fe_core::stat_add!("rhi.pipelines_created", 1);
@@ -406,11 +512,12 @@ impl Device {
         ));
         stream.push(sub(
             D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL,
-            no_depth(),
+            desc.depth.map_or_else(no_depth, depth_desc),
         ));
         stream.push(sub(
             D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT,
-            DXGI_FORMAT_UNKNOWN,
+            desc.depth
+                .map_or(DXGI_FORMAT_UNKNOWN, |d| dxgi_format(d.format)),
         ));
         stream.push(sub(
             D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS,

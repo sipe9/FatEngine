@@ -6,6 +6,7 @@
 //!   kept for simulation-only runs, servers and machines without a usable GPU.
 
 use fe_platform::{DrawList, Image, Surface, WindowMode};
+use fe_render::scene::Scene;
 
 use crate::RunError;
 use crate::args::LaunchArgs;
@@ -91,11 +92,13 @@ impl Presenter {
         }
     }
 
-    /// Presents one frame. A GPU failure (device removed, hang) ends the run.
+    /// Presents one frame: `scene` (if active and supported) under `list`. A GPU failure
+    /// (device removed, hang) ends the run.
     pub(crate) fn present(
         &mut self,
         surface: &mut dyn Surface,
         list: &DrawList,
+        scene: &mut Scene,
     ) -> Result<(), RunError> {
         match self {
             Presenter::Software => {
@@ -103,11 +106,55 @@ impl Presenter {
                 Ok(())
             }
             #[cfg(windows)]
-            Presenter::Gpu(p) => p.present(list, surface.client_size()).map_err(|e| {
-                fe_platform::crash::set_context("gpu_error", e.to_string());
-                RunError::Gpu(e.to_string())
-            }),
+            Presenter::Gpu(p) => p
+                .present_scene(list, Some(scene), surface.client_size())
+                .map_err(|e| {
+                    fe_platform::crash::set_context("gpu_error", e.to_string());
+                    RunError::Gpu(e.to_string())
+                }),
         }
+    }
+
+    /// Enables 3D rendering with `Engine/Shaders/Scene` on the GPU presenter. Without it (no
+    /// GPU, or the library is missing) an active scene is not drawn, with a warning.
+    pub(crate) fn enable_scene(
+        &mut self,
+        library: Option<&fe_asset::shader::ShaderLibrary>,
+        scene_active: bool,
+    ) {
+        match (&mut *self, library) {
+            #[cfg(windows)]
+            (Presenter::Gpu(p), Some(library)) => match p.enable_scene(library) {
+                Ok(()) => tracing::info!("scene rendering enabled"),
+                Err(e) => tracing::error!("scene rendering unavailable: {e}"),
+            },
+            _ if scene_active => tracing::warn!(
+                "the map has a 3D scene, but this presenter cannot draw it (needs --gpu and \
+                 Engine/Shaders/Scene)"
+            ),
+            _ => {}
+        }
+    }
+
+    /// Rebuilds the scene pipelines after `Engine/Shaders/Scene` was hot reloaded.
+    #[cfg_attr(not(windows), allow(dead_code, reason = "GPU presenter only"))]
+    pub(crate) fn reload_scene(&mut self, library: &fe_asset::shader::ShaderLibrary) {
+        #[cfg(windows)]
+        if let Presenter::Gpu(p) = self {
+            match p.reload_scene(library) {
+                Ok(true) => tracing::info!(
+                    library = fe_render::scene_gpu::SCENE_LIBRARY,
+                    count = 1,
+                    "pipelines rebuilt"
+                ),
+                Ok(false) => {}
+                Err(e) => tracing::error!(
+                    "scene pipeline rebuild failed, keeping the previous pipelines: {e}"
+                ),
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = library;
     }
 
     /// Rebuilds the overlay pipeline after `Engine/Shaders/Overlay` was hot reloaded.
@@ -184,11 +231,12 @@ impl Presenter {
     pub(crate) fn gpu_capture(
         &mut self,
         list: &DrawList,
+        scene: &mut Scene,
         dir: &std::path::Path,
     ) -> Result<serde_json::Value, String> {
         match self {
             Presenter::Software => {
-                let _ = (list, dir);
+                let _ = (list, scene, dir);
                 Err("GPU frame capture needs the GPU presenter (run with --gpu)".to_owned())
             }
             #[cfg(windows)]
@@ -197,7 +245,7 @@ impl Presenter {
                     return Err("no frame has been presented yet".to_owned());
                 }
                 let report = p
-                    .capture_gpu_frame(list, dir)
+                    .capture_gpu_frame(list, Some(scene), dir)
                     .map_err(|e| format!("GPU frame capture failed: {e}"))?;
                 let manifest: serde_json::Value = std::fs::read_to_string(&report.manifest)
                     .ok()

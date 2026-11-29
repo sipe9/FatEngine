@@ -28,6 +28,8 @@ use fe_rhi_d3d12::{
 use crate::graph::{CaptureReport, Executed, RenderGraph, TextureUse, TransientPool};
 use crate::overlay::OverlayRenderer;
 use crate::profiler::{GpuProfiler, PassTiming};
+use crate::scene::Scene;
+use crate::scene_gpu::SceneRenderer;
 
 /// Longest wait for a frame slot or a readback before the GPU counts as hung.
 const GPU_TIMEOUT_MS: u32 = 10_000;
@@ -104,6 +106,8 @@ pub struct GpuPresenter {
     occluded: u64,
     profiler: GpuProfiler,
     transients: TransientPool,
+    /// The 3D scene renderer (needs `Engine/Shaders/Scene`; see [`GpuPresenter::enable_scene`]).
+    scene: Option<SceneRenderer>,
 }
 
 impl GpuPresenter {
@@ -129,7 +133,7 @@ impl GpuPresenter {
         };
         let targets = Targets::create(&device, width, height)?;
         let slots = vec![0; desc.frames_in_flight.clamp(1, 3) as usize];
-        let profiler = GpuProfiler::new(&device, slots.len(), 8)?;
+        let profiler = GpuProfiler::new(&device, slots.len(), 16)?;
         let overlay = OverlayRenderer::new(&device, overlay_library, font, FRAME_FORMAT)?;
         let presenter = GpuPresenter {
             device,
@@ -143,6 +147,7 @@ impl GpuPresenter {
             occluded: 0,
             profiler,
             transients: TransientPool::new(),
+            scene: None,
         };
         tracing::info!(
             presenter = presenter.name(),
@@ -198,6 +203,36 @@ impl GpuPresenter {
         self.overlay.reload(&self.device, library)
     }
 
+    /// Enables 3D scene rendering with `Engine/Shaders/Scene` (uploads the built-in meshes).
+    pub fn enable_scene(&mut self, library: &ShaderLibrary) -> Result<()> {
+        self.scene = Some(SceneRenderer::new(
+            &self.device,
+            library,
+            FRAME_FORMAT,
+            self.slots.len(),
+        )?);
+        Ok(())
+    }
+
+    /// Whether [`GpuPresenter::enable_scene`] succeeded.
+    pub fn scene_enabled(&self) -> bool {
+        self.scene.is_some()
+    }
+
+    /// Rebuilds the scene pipelines from a reloaded `Engine/Shaders/Scene`; `Ok(false)` if
+    /// unchanged or the scene is not enabled.
+    pub fn reload_scene(&mut self, library: &ShaderLibrary) -> Result<bool> {
+        match &mut self.scene {
+            Some(scene) => scene.reload(&self.device, library),
+            None => Ok(false),
+        }
+    }
+
+    /// The scene renderer (tests, stats), if enabled.
+    pub fn scene_renderer(&self) -> Option<&SceneRenderer> {
+        self.scene.as_ref()
+    }
+
     fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         self.device.wait_idle(GPU_TIMEOUT_MS)?;
         if let Some(swapchain) = &mut self.swapchain {
@@ -214,6 +249,17 @@ impl GpuPresenter {
     /// Renders and presents one frame at `size` (the surface's client size). A zero-sized
     /// surface (minimized window) skips the frame.
     pub fn present(&mut self, list: &DrawList, size: (u32, u32)) -> Result<()> {
+        self.present_scene(list, None, size)
+    }
+
+    /// [`GpuPresenter::present`] with a 3D scene under the overlay (if the scene is active and
+    /// scene rendering is enabled).
+    pub fn present_scene(
+        &mut self,
+        list: &DrawList,
+        scene: Option<&mut Scene>,
+        size: (u32, u32),
+    ) -> Result<()> {
         fe_core::profile_scope!("gpu present");
         if size.0 == 0 || size.1 == 0 {
             return Ok(());
@@ -227,12 +273,15 @@ impl GpuPresenter {
         self.profiler.begin_frame(slot);
 
         let mut cmd = self.device.command_list(QueueKind::Graphics)?;
-        let executed = self.record_frame(&mut cmd, list, true, false)?;
+        let executed = self.record_frame(&mut cmd, list, scene, slot, true, false)?;
         self.profiler.end_frame(&mut cmd);
         let fence = self.device.submit(cmd)?;
         drop(executed);
         self.slots[slot] = fence;
         self.overlay.submitted(fence);
+        if let Some(scene) = &mut self.scene {
+            scene.submitted(fence);
+        }
 
         if let Some(swapchain) = &self.swapchain
             && swapchain.present(&self.device, self.vsync)? == PresentStatus::Occluded
@@ -251,9 +300,12 @@ impl GpuPresenter {
         &mut self,
         cmd: &mut CommandList,
         list: &DrawList,
+        scene: Option<&mut Scene>,
+        slot: usize,
         profile: bool,
         capture: bool,
     ) -> Result<Executed> {
+        let size = self.size;
         let GpuPresenter {
             device,
             swapchain,
@@ -261,8 +313,16 @@ impl GpuPresenter {
             overlay,
             profiler,
             transients,
+            scene: scene_renderer,
             ..
         } = self;
+        // The scene's uploads happen before the graph borrows the renderer.
+        let scene_frame = match (scene_renderer.as_mut(), scene) {
+            (Some(renderer), Some(scene)) if scene.is_active() => {
+                Some(renderer.prepare(device, scene, size, slot)?)
+            }
+            _ => None,
+        };
         let mut graph = RenderGraph::new();
         let frame = graph.import_texture(
             "frame",
@@ -272,10 +332,16 @@ impl GpuPresenter {
             TextureLayout::CopySource,
         );
         let device_ref: &Device = device;
+        let background = scene_frame.is_none();
+        if let (Some(renderer), Some(data)) = (scene_renderer.as_mut(), scene_frame) {
+            renderer.add_passes(&mut graph, frame, size, data, slot);
+        }
         graph
             .add_pass("overlay")
             .texture(frame, TextureUse::RenderTarget)
-            .execute(|ctx| overlay.record(device_ref, ctx.cmd, list, ctx.res.rtv(frame)));
+            .execute(move |ctx| {
+                overlay.record(device_ref, ctx.cmd, list, ctx.res.rtv(frame), background)
+            });
         if let Some(swapchain) = swapchain.as_ref() {
             let back = graph.import_texture(
                 "backbuffer",
@@ -309,12 +375,23 @@ impl GpuPresenter {
     /// the frame again with every graph resource read back after its last use, waits for the
     /// GPU, and writes `manifest.json` plus one file per resource into `dir`. Nothing is
     /// presented, and GPU timings are not affected.
-    pub fn capture_gpu_frame(&mut self, list: &DrawList, dir: &Path) -> Result<CaptureReport> {
+    pub fn capture_gpu_frame(
+        &mut self,
+        list: &DrawList,
+        scene: Option<&mut Scene>,
+        dir: &Path,
+    ) -> Result<CaptureReport> {
         fe_core::profile_scope!("gpu frame capture");
+        // Every frame slot is free (the scene reads its slot's statistics).
+        self.device.wait_idle(GPU_TIMEOUT_MS)?;
+        let slot = (self.frames % self.slots.len() as u64) as usize;
         let mut cmd = self.device.command_list(QueueKind::Graphics)?;
-        let executed = self.record_frame(&mut cmd, list, false, true)?;
+        let executed = self.record_frame(&mut cmd, list, scene, slot, false, true)?;
         let fence = self.device.submit(cmd)?;
         self.overlay.submitted(fence);
+        if let Some(scene) = &mut self.scene {
+            scene.submitted(fence);
+        }
         self.device
             .wait(QueueKind::Graphics, fence, GPU_TIMEOUT_MS)?;
         let info = self.device.info();

@@ -93,6 +93,7 @@ impl Memory {
         desc: &D3D12_RESOURCE_DESC,
         memory: MemoryKind,
         layout: D3D12_BARRIER_LAYOUT,
+        clear: Option<&windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_VALUE>,
         name: &str,
     ) -> Result<Placed> {
         let category = ResourceCategory::from(desc);
@@ -104,7 +105,7 @@ impl Memory {
                 resource_category: category,
                 resource_desc: desc,
                 castable_formats: &[],
-                clear_value: None,
+                clear_value: clear,
                 initial_state_or_layout: ResourceStateOrBarrierLayout::BarrierLayout(layout),
                 resource_type: &ResourceType::Placed,
             })

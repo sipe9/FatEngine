@@ -76,6 +76,128 @@ pub struct OverlayParams {
     pub reserved: [f32; 2],
 }
 
+/// Instance flag: the slot holds a live instance (zeroed slots are empty).
+pub const INSTANCE_ALIVE: u32 = 1;
+
+/// One instance of the GPU scene (`Engine/Shaders/Scene`), 96 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
+#[repr(C)]
+pub struct GpuInstance {
+    /// World transform, row-major 3×4 (`mul(transform, float4(p, 1))`).
+    pub transform: [[f32; 4]; 3],
+    /// Linear RGB, alpha unused.
+    pub color: [f32; 4],
+    /// World-space bounding sphere `[x, y, z, radius]`.
+    pub bounds: [f32; 4],
+    pub mesh: u32,
+    /// [`INSTANCE_ALIVE`].
+    pub flags: u32,
+    pub reserved: [u32; 2],
+}
+
+/// A scatter-upload item: write `instance` fields into slot `index` (112 bytes).
+#[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
+#[repr(C)]
+pub struct InstanceUpdate {
+    pub index: u32,
+    pub reserved: [u32; 3],
+    pub transform: [[f32; 4]; 3],
+    pub color: [f32; 4],
+    pub bounds: [f32; 4],
+    pub mesh: u32,
+    pub flags: u32,
+    pub reserved2: [u32; 2],
+}
+
+impl InstanceUpdate {
+    pub fn new(index: u32, instance: &GpuInstance) -> InstanceUpdate {
+        InstanceUpdate {
+            index,
+            reserved: [0; 3],
+            transform: instance.transform,
+            color: instance.color,
+            bounds: instance.bounds,
+            mesh: instance.mesh,
+            flags: instance.flags,
+            reserved2: [0; 2],
+        }
+    }
+}
+
+/// A mesh's range in the scene vertex buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
+#[repr(C)]
+pub struct GpuMesh {
+    pub first_vertex: u32,
+    pub vertex_count: u32,
+    pub reserved: [u32; 2],
+}
+
+/// A scene mesh vertex (non-indexed triangle lists).
+#[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
+#[repr(C)]
+pub struct SceneVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+}
+
+/// One indirect draw: the `draw` root constant (mesh index) and `D3D12_DRAW_ARGUMENTS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
+#[repr(C)]
+pub struct DrawArgs {
+    pub draw: u32,
+    pub vertex_count: u32,
+    pub instance_count: u32,
+    pub start_vertex: u32,
+    pub start_instance: u32,
+}
+
+/// Root constants of `Engine/Shaders/Scene` (all entries; 16 dwords, `draw` last because
+/// indirect draws write it per command).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct SceneParams {
+    /// `StructuredBuffer<GpuInstance>` (SRV, or UAV for the scatter upload).
+    pub instances: u32,
+    pub meshes: u32,
+    pub vertices: u32,
+    /// Visible instance indices: `capacity` slots per mesh.
+    pub visible: u32,
+    /// `DrawArgs` per mesh.
+    pub args: u32,
+    /// `StructuredBuffer<InstanceUpdate>` and the range of this frame's updates.
+    pub updates: u32,
+    pub update_first: u32,
+    pub update_count: u32,
+    /// Instance slots (also the per-mesh stride of `visible`).
+    pub capacity: u32,
+    pub mesh_count: u32,
+    /// Slots in use (culled); `capacity` is the buffer size.
+    pub slots: u32,
+    pub reserved: u32,
+    pub reserved2: [u32; 3],
+    /// Mesh index of the current indirect draw.
+    pub draw: u32,
+}
+
+/// Per-frame constants of `Engine/Shaders/Scene` (root CBV `b1`).
+#[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
+#[repr(C)]
+pub struct SceneFrame {
+    pub view_projection: [[f32; 4]; 4],
+    /// Frustum planes (left, right, bottom, top, near, far): `dot(n, p) + d >= 0` inside.
+    pub plane0: [f32; 4],
+    pub plane1: [f32; 4],
+    pub plane2: [f32; 4],
+    pub plane3: [f32; 4],
+    pub plane4: [f32; 4],
+    pub plane5: [f32; 4],
+    /// World-space direction towards the light (xyz), ambient (w).
+    pub light: [f32; 4],
+    /// Linear RGB background.
+    pub background: [f32; 4],
+}
+
 /// Layout parity probe: vectors, a matrix and scalars in the order that breaks naive packing
 /// (`float3` followed by `uint`, `float2` before a matrix). `Engine/Shaders/Test/LayoutProbe`
 /// fills these on the GPU and tests read them back as this Rust struct.
@@ -120,6 +242,13 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<AtomicsParams>(),
         info::<OverlayInstance>(),
         info::<OverlayParams>(),
+        info::<GpuInstance>(),
+        info::<InstanceUpdate>(),
+        info::<GpuMesh>(),
+        info::<SceneVertex>(),
+        info::<DrawArgs>(),
+        info::<SceneParams>(),
+        info::<SceneFrame>(),
         info::<LayoutProbe>(),
     ]
 }

@@ -757,6 +757,40 @@ def _shader_hot_reload(ctx: Context, report: Report, *, exe: Path, cwd: Path) ->
     report.add(label, problems)
 
 
+def _scene_run(report: Report, label: str, exe: Path, cwd: Path, scratch: Path) -> None:
+    report.add(
+        f"smoke: {label} renders a GPU-culled 3D scene (Instances1k, WARP)",
+        _scene_run_problems(exe, cwd, scratch),
+    )
+
+
+def _scene_run_problems(exe: Path, cwd: Path, scratch: Path) -> list[str]:
+    """`--map Maps/Instances1k` on WARP: the instance field is populated and drawn (sky plus
+    many instance colors), with no GPU validation errors."""
+    shot = scratch / "packaged-scene.png"
+    args = ["--frames", str(SMOKE_TICKS), *HEADLESS, *SHOT_SIZE, "--gpu", "warp"]
+    result = runner.run_game(exe, [*args, "--map", "Maps/Instances1k", *_shot_args(shot)], cwd=cwd)
+    problems = runner.clean_exit_problems(result, ticks=SMOKE_TICKS, expect_logs=True)
+    problems += runner.gpu_problems(result.output)
+    if "scene populated instances=1000" not in result.output:
+        problems.append("the map's instance field was not populated")
+    if "scene rendering enabled" not in result.output:
+        problems.append("scene rendering was not enabled")
+    try:
+        picture = pngdec.decode(shot.read_bytes())
+        # Below the header: the sky and many differently colored instances.
+        colors = {
+            picture.pixel(x, y)[:3]
+            for y in range(SHOT_HEIGHT // 3, SHOT_HEIGHT, 4)
+            for x in range(0, SHOT_WIDTH, 4)
+        }
+        if len(colors) < 50:
+            problems.append(f"the 3D scene looks empty ({len(colors)} distinct colors)")
+    except (OSError, FeError) as e:
+        problems.append(f"no scene screenshot: {e}")
+    return problems
+
+
 def _window_run_problems(output: str) -> list[str]:
     """A windowed run must create a window and present through the GPU without errors."""
     problems: list[str] = []
@@ -891,6 +925,8 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
         problems += _screenshot_problems(shot)
         report.add(f"smoke: {label} runs headless and captures a frame", problems)
 
+        _scene_run(report, label, copy_exe, copy, Path(scratch))
+
         _agent_session(
             report, label, exe=copy_exe, cwd=copy, scratch=Path(scratch), mode="packaged"
         )
@@ -930,6 +966,7 @@ def cook_suite(ctx: Context, report: Report) -> None:
         shaders = [
             out / "Engine" / "Shaders" / "Fill.cshader",
             out / "Engine" / "Shaders" / "Overlay.cshader",
+            out / "Engine" / "Shaders" / "Scene.cshader",
             out / "Engine" / "Fonts" / "Mono.cfont",
         ]
         report.add(

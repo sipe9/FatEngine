@@ -41,11 +41,19 @@ const ALL: TextureUsage = TextureUsage {
     sampled: true,
     storage: true,
     render_target: true,
+    depth_stencil: false,
 };
 const SAMPLED_STORAGE: TextureUsage = TextureUsage {
     sampled: true,
     storage: true,
     render_target: false,
+    depth_stencil: false,
+};
+const DEPTH: TextureUsage = TextureUsage {
+    sampled: false,
+    storage: false,
+    render_target: false,
+    depth_stencil: true,
 };
 const RAW: BufferView = BufferView::Raw;
 
@@ -302,6 +310,35 @@ fn disjoint_lifetimes_share_memory() {
             .iter()
             .any(|x| x.resource == b && x.aliasing)
     );
+}
+
+#[test]
+fn depth_buffers_get_depth_layouts_and_need_depth_usage() {
+    let mut g = RenderGraph::new();
+    let out = output(&mut g);
+    let depth = g.create_texture("depth", 64, 64, Format::D32Float, DEPTH);
+    g.add_pass("draw")
+        .texture(out, TextureUse::RenderTarget)
+        .texture(depth, TextureUse::DepthWrite)
+        .finish();
+    let c = g.compile(&Oracle).unwrap();
+    assert!(c.passes[0].barriers.contains(&Barrier {
+        resource: depth,
+        before: tex(TextureLayout::Undefined),
+        after: tex(TextureLayout::DepthWrite),
+        aliasing: true,
+    }));
+
+    let mut g = RenderGraph::new();
+    let not_depth = g.create_texture("color", 64, 64, Format::Rgba8Unorm, ALL);
+    g.add_pass("draw")
+        .texture(not_depth, TextureUse::DepthWrite)
+        .side_effect()
+        .finish();
+    assert!(matches!(
+        g.compile(&Oracle),
+        Err(GraphError::UsageNotAllowed { .. })
+    ));
 }
 
 #[test]

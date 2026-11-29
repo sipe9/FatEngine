@@ -46,6 +46,7 @@ fn render(device: &Device, mesh: bool) -> Vec<u8> {
             color_formats: &[Format::Rgba8Unorm],
             blend: BlendMode::Opaque,
             cull: CullMode::None,
+            depth: None,
         })
         .expect("pipeline");
     assert_eq!(pipeline.is_mesh(), mesh);

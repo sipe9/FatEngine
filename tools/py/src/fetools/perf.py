@@ -1,9 +1,16 @@
 """`fe perf`: reproducible performance runs and comparisons (TESTING.md → Performance gate).
 
-`fe perf run` packages a development build, runs it several times from an isolated copy with
-fixed settings and `--perf-report`, and writes the median of the runs to
-`perf/results/<date>-<commit>-<gpu>.json`. `fe perf compare A B` flags regressions >5% and
-fails above 10%, only between results of the same GPU and driver.
+`fe perf run` packages a development build, runs it several times per map from an isolated
+copy with fixed settings and `--perf-report`, and writes the median of the runs to
+`perf/results/<date>-<commit>-<gpu>.json`:
+- the startup map (Boot): metrics without a prefix, as since M2.4;
+- the M2.7 gate scenes `Maps/Instances1k|10k|100k` (`Instances1M` with `--stretch`): metrics
+  prefixed with the map name, e.g. `Instances100k.cpu_frame_ms.median`.
+
+Runs are interleaved (every map once, then again), so slow drift of the machine's state affects
+all maps alike. The **gate** (TESTING.md): median CPU frame time at 100k instances <= 1.10x the
+median at 1k, and <= 2.0 ms. `fe perf compare A B` flags regressions >5% and fails above 10%,
+only between results of the same GPU, driver and rendered size.
 """
 
 import json
@@ -21,11 +28,15 @@ from fetools import proc, runner
 from fetools.errors import FeError
 
 FORMAT = "fe.perf.result"
-VERSION = 1
+VERSION = 2
 FLAG_PERCENT = 5.0
 FAIL_PERCENT = 10.0
 DEFAULT_RUNS = 3
 DEFAULT_FRAMES = 720
+GATE_MAPS = ("Maps/Instances1k", "Maps/Instances10k", "Maps/Instances100k")
+STRETCH_MAP = "Maps/Instances1M"
+GATE_RATIO = 1.10
+GATE_ABSOLUTE_MS = 2.0
 
 
 @dataclass(frozen=True)
@@ -34,9 +45,12 @@ class RunSettings:
     frames: int = DEFAULT_FRAMES
     width: int = 1920
     height: int = 1080
+    # `None` = the project's startup map.
+    maps: tuple[str | None, ...] = (None, *GATE_MAPS)
 
-    def game_args(self, report: Path) -> list[str]:
+    def game_args(self, report: Path, map_name: str | None = None) -> list[str]:
         return [
+            *(["--map", map_name] if map_name else []),
             "--frames",
             str(self.frames),
             # Windowed with a fixed client size: borderless follows the monitor's resolution,
@@ -107,10 +121,42 @@ def _commit(root: Path) -> str:
     return f"{commit}-dirty" if dirty else commit
 
 
+def map_prefix(map_name: str | None) -> str:
+    """Metric prefix of a map: '' for the startup map, `Instances100k.` for `Maps/Instances100k`."""
+    return "" if map_name is None else map_name.rsplit("/", 1)[-1] + "."
+
+
+def gate(metrics_by_name: dict[str, float]) -> dict[str, Any] | None:
+    """The M2.7 flat-CPU gate from aggregated metrics (`None` without the gate maps)."""
+    low = metrics_by_name.get("Instances1k.cpu_frame_ms.median")
+    high = metrics_by_name.get("Instances100k.cpu_frame_ms.median")
+    if low is None or high is None or low <= 0:
+        return None
+    ratio = high / low
+    return {
+        "cpu_1k_ms": low,
+        "cpu_100k_ms": high,
+        "ratio": ratio,
+        "max_ratio": GATE_RATIO,
+        "max_ms": GATE_ABSOLUTE_MS,
+        "pass": ratio <= GATE_RATIO and high <= GATE_ABSOLUTE_MS,
+    }
+
+
 def build_result(
-    reports: list[dict[str, Any]], settings: RunSettings, commit: str
+    reports: dict[str | None, list[dict[str, Any]]], settings: RunSettings, commit: str
 ) -> dict[str, Any]:
-    first = reports[0]
+    first = next(iter(reports.values()))[0]
+    merged: dict[str, float] = {}
+    runs: dict[str, list[dict[str, float]]] = {}
+    for map_name, map_reports in reports.items():
+        prefix = map_prefix(map_name)
+        merged.update({prefix + k: v for k, v in aggregate(map_reports).items()})
+        runs[map_name or "startup"] = [metrics(r) for r in map_reports]
+    instances = {
+        (map_name or "startup"): _dict(r[0].get("context")).get("instances")
+        for map_name, r in reports.items()
+    }
     gpu = _dict(_dict(first.get("gpu")).get("adapter"))
     return {
         "format": FORMAT,
@@ -132,28 +178,36 @@ def build_result(
                 _dict(first.get("context")).get("height"),
             ],
             "warmup_frames": first.get("warmup_frames"),
+            "maps": [m or "startup" for m in reports],
+            "instances": instances,
         },
-        "metrics": aggregate(reports),
-        "runs": [metrics(r) for r in reports],
+        "metrics": merged,
+        "gate": gate(merged),
+        "runs": runs,
     }
 
 
-def run(root: Path, exe: Path, staged: Path, settings: RunSettings) -> Path:
-    """Runs the staged build `settings.runs` times and writes the aggregated result."""
-    reports: list[dict[str, Any]] = []
+def run(root: Path, exe: Path, staged: Path, settings: RunSettings) -> tuple[Path, bool]:
+    """Runs every map `settings.runs` times (interleaved) and writes the aggregated result.
+    Returns the result path and whether the gate passed (or did not apply)."""
+    reports: dict[str | None, list[dict[str, Any]]] = {m: [] for m in settings.maps}
     with tempfile.TemporaryDirectory(prefix="fe-perf-") as scratch:
         copy = runner.isolated_copy(staged, Path(scratch))
         copy_exe = copy / exe.name
         for index in range(settings.runs):
-            report_path = Path(scratch) / f"run{index}.json"
-            result = runner.run_game(
-                copy_exe, settings.game_args(report_path), cwd=copy, timeout=900
-            )
-            if result.returncode != 0 or not report_path.is_file():
-                raise FeError(
-                    f"perf run {index} failed (exit {result.returncode}):\n{result.output}"
+            for map_index, map_name in enumerate(settings.maps):
+                report_path = Path(scratch) / f"run{index}-{map_index}.json"
+                result = runner.run_game(
+                    copy_exe, settings.game_args(report_path, map_name), cwd=copy, timeout=900
                 )
-            reports.append(cast("dict[str, Any]", json.loads(report_path.read_text("utf-8"))))
+                if result.returncode != 0 or not report_path.is_file():
+                    raise FeError(
+                        f"perf run {index} of {map_name or 'the startup map'} failed "
+                        f"(exit {result.returncode}):\n{result.output}"
+                    )
+                reports[map_name].append(
+                    cast("dict[str, Any]", json.loads(report_path.read_text("utf-8")))
+                )
     result = build_result(reports, settings, _commit(root))
     gpu_name = str(_dict(_dict(result["machine"]).get("gpu")).get("name"))
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M")
@@ -161,9 +215,17 @@ def run(root: Path, exe: Path, staged: Path, settings: RunSettings) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
     for name, value in result["metrics"].items():
-        print(f"  {name:40} {value:9.4f} ms")
+        print(f"  {name:52} {value:9.4f} ms")
     print(f"fe perf: wrote {out}")
-    return out
+    verdict = cast("dict[str, Any] | None", result["gate"])
+    if verdict is None:
+        return out, True
+    print(
+        f"fe perf: gate {'PASS' if verdict['pass'] else 'FAIL'}: CPU frame median "
+        f"{verdict['cpu_100k_ms']:.4f} ms at 100k vs {verdict['cpu_1k_ms']:.4f} ms at 1k "
+        f"(x{verdict['ratio']:.3f}; limits x{GATE_RATIO:.2f} and {GATE_ABSOLUTE_MS:.1f} ms)"
+    )
+    return out, bool(verdict["pass"])
 
 
 @dataclass(frozen=True)
@@ -195,7 +257,7 @@ def compare(baseline: dict[str, Any], current: dict[str, Any]) -> Comparison:
         elif change > FLAG_PERCENT:
             flagged.append(name)
             mark = "  flag"
-        lines.append(f"{name:40} {before:9.4f} -> {after:9.4f} ms ({change:+6.1f}%){mark}")
+        lines.append(f"{name:52} {before:9.4f} -> {after:9.4f} ms ({change:+6.1f}%){mark}")
     return Comparison(lines, regressions, flagged, True)
 
 

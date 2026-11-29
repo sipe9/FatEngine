@@ -338,12 +338,21 @@ pub enum Format {
     R32Float,
     Rgba16Float,
     Rgba32Float,
+    /// 32-bit float depth (reversed: near = 1, far = 0; cleared to [`DEPTH_CLEAR`]).
+    D32Float,
 }
+
+/// The depth clear value: the far plane under reversed depth.
+pub const DEPTH_CLEAR: f32 = 0.0;
 
 impl Format {
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
-            Format::Bgra8Unorm | Format::Rgba8Unorm | Format::R32Uint | Format::R32Float => 4,
+            Format::Bgra8Unorm
+            | Format::Rgba8Unorm
+            | Format::R32Uint
+            | Format::R32Float
+            | Format::D32Float => 4,
             Format::R8Unorm => 1,
             Format::Rgba16Float => 8,
             Format::Rgba32Float => 16,
@@ -380,6 +389,8 @@ pub struct TextureUsage {
     pub storage: bool,
     /// Rendered to by graphics pipelines.
     pub render_target: bool,
+    /// A depth buffer (depth formats only).
+    pub depth_stencil: bool,
 }
 
 /// How a buffer is viewed by shaders (bindless descriptors).
@@ -412,6 +423,34 @@ pub enum CullMode {
     None,
     Back,
     Front,
+}
+
+/// Depth comparison of a graphics pipeline (passes if `new <op> stored`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CompareOp {
+    #[default]
+    Always,
+    Greater,
+    GreaterEqual,
+    Less,
+    LessEqual,
+}
+
+/// Depth testing of a graphics pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DepthState {
+    pub format: Format,
+    pub write: bool,
+    pub compare: CompareOp,
+}
+
+impl DepthState {
+    /// Reversed-depth test and write (`GreaterEqual`, [`Format::D32Float`]).
+    pub const REVERSED: DepthState = DepthState {
+        format: Format::D32Float,
+        write: true,
+        compare: CompareOp::GreaterEqual,
+    };
 }
 
 /// Color blending of a graphics pipeline.
@@ -451,6 +490,8 @@ pub enum TextureLayout {
     ShaderResource,
     /// Read/written in shaders (UAV).
     UnorderedAccess,
+    /// Depth test and write.
+    DepthWrite,
 }
 
 /// How a buffer is being accessed, which decides the synchronization of buffer barriers.

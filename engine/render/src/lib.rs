@@ -14,6 +14,8 @@
 //! The GPU scene arrives in M2.7.
 
 pub mod graph;
+pub mod mesh;
+pub mod scene;
 pub mod types;
 
 #[cfg(windows)]
@@ -24,6 +26,8 @@ mod pipelines;
 mod present;
 #[cfg(windows)]
 mod profiler;
+#[cfg(windows)]
+pub mod scene_gpu;
 #[cfg(windows)]
 pub mod selftest;
 

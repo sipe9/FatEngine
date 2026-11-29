@@ -196,6 +196,7 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
 
 ## D-016: Coordinate conventions — **Proposed**
 - Right-handed, Y-up, meters, −Z forward, reverse-Z depth. Importers convert from DCC conventions at import time.
+- In use since M2.7: `fe_math::Camera` is right-handed with reversed depth (near 1, far 0; depth clears to 0, tests `GreaterEqual`), and front faces are counter-clockwise.
 
 ## D-017: Profiling and diagnostics — **Accepted** (Tracy part implemented in M1.8)
 - Tracy for CPU and GPU profiling, PIX markers on Win64, D3D12 DRED plus breadcrumbs for GPU crash diagnosis, and minidumps for crash reports.

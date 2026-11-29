@@ -61,11 +61,20 @@ fn build_pipeline(
         color_formats: &[format],
         blend: BlendMode::Alpha,
         cull: CullMode::None,
+        depth: None,
     })
 }
 
 /// Lays a draw list out as overlay quads for a `width × height` target.
-pub fn layout(list: &DrawList, font: &FontAsset, size: (u32, u32), out: &mut Vec<OverlayInstance>) {
+/// Lays out `list` as quads. With `background`, the frame starts black and `Clear` commands
+/// fill it; without (drawing over the 3D scene), clears are skipped.
+pub fn layout(
+    list: &DrawList,
+    font: &FontAsset,
+    size: (u32, u32),
+    background: bool,
+    out: &mut Vec<OverlayInstance>,
+) {
     out.clear();
     let solid = |rect: [f32; 4], color: [f32; 3]| OverlayInstance {
         rect,
@@ -76,11 +85,15 @@ pub fn layout(list: &DrawList, font: &FontAsset, size: (u32, u32), out: &mut Vec
     };
     // Every frame starts black: a quad instead of a render target clear (no optimized clear
     // value needed, and draw lists usually begin with their own clear anyway).
-    out.push(solid([0.0, 0.0, size.0 as f32, size.1 as f32], [0.0; 3]));
+    if background {
+        out.push(solid([0.0, 0.0, size.0 as f32, size.1 as f32], [0.0; 3]));
+    }
     for cmd in &list.cmds {
         match cmd {
             DrawCmd::Clear(color) => {
-                out.push(solid([0.0, 0.0, size.0 as f32, size.1 as f32], *color));
+                if background {
+                    out.push(solid([0.0, 0.0, size.0 as f32, size.1 as f32], *color));
+                }
             }
             DrawCmd::Rect {
                 x,
@@ -229,9 +242,20 @@ impl OverlayRenderer {
         cmd: &mut CommandList,
         list: &DrawList,
         target: &RenderTargetView,
+        background: bool,
     ) -> Result<()> {
         cmd.begin_render(&[target], None);
-        layout(list, &self.font, target.size(), &mut self.scratch);
+        layout(
+            list,
+            &self.font,
+            target.size(),
+            background,
+            &mut self.scratch,
+        );
+        fe_core::stat_set!("render.overlay_quads", self.scratch.len() as i64);
+        if self.scratch.is_empty() {
+            return Ok(());
+        }
         let bytes = bytes_of(&self.scratch);
         let slice = self
             .ring
@@ -250,7 +274,6 @@ impl OverlayRenderer {
         })
         .map_err(|e| invalid(e.0))?;
         cmd.draw(6, self.scratch.len() as u32);
-        fe_core::stat_set!("render.overlay_quads", self.scratch.len() as i64);
         Ok(())
     }
 

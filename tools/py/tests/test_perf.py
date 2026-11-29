@@ -31,16 +31,17 @@ def test_aggregate_takes_the_median_of_runs() -> None:
 
 
 def test_result_records_machine_settings_and_runs() -> None:
-    result = perf.build_result([_report(1.0, 0.2)], perf.RunSettings(runs=1), "abc123")
+    result = perf.build_result({None: [_report(1.0, 0.2)]}, perf.RunSettings(runs=1), "abc123")
     assert result["machine"]["gpu"] == {"name": "GPU X", "driver": "1.2"}
     assert result["settings"]["actual_size"] == [1920, 1080]
     assert result["commit"] == "abc123"
-    assert len(result["runs"]) == 1
+    assert len(result["runs"]["startup"]) == 1
+    assert result["gate"] is None
 
 
 def test_compare_flags_and_fails_regressions() -> None:
-    base = perf.build_result([_report(1.00, 0.200)], perf.RunSettings(runs=1), "a")
-    slower = perf.build_result([_report(1.07, 0.230)], perf.RunSettings(runs=1), "b")
+    base = perf.build_result({None: [_report(1.00, 0.200)]}, perf.RunSettings(runs=1), "a")
+    slower = perf.build_result({None: [_report(1.07, 0.230)]}, perf.RunSettings(runs=1), "b")
     result = perf.compare(base, slower)
     assert result.comparable
     assert "cpu_frame_ms.median" in result.flagged  # +7%
@@ -50,7 +51,7 @@ def test_compare_flags_and_fails_regressions() -> None:
 
 
 def test_results_from_other_gpus_or_sizes_are_not_compared() -> None:
-    base = perf.build_result([_report(1.0, 0.2)], perf.RunSettings(runs=1), "a")
+    base = perf.build_result({None: [_report(1.0, 0.2)]}, perf.RunSettings(runs=1), "a")
     other = dict(base, machine={"gpu": {"name": "GPU Y", "driver": "9"}})
     assert not perf.compare(base, other).comparable
     resized = dict(base, settings={**base["settings"], "actual_size": [3840, 2160]})
@@ -64,4 +65,30 @@ def test_game_args_fix_every_setting() -> None:
     for flag in ("--frames", "--window", "--vsync", "--gpu-debug", "--perf-report"):
         assert flag in args
     assert args[args.index("--vsync") + 1] == "off"
+    assert "--map" not in args
+    with_map = perf.RunSettings().game_args(Path("r.json"), "Maps/Instances1k")
+    assert with_map[:2] == ["--map", "Maps/Instances1k"]
     assert perf.slug("NVIDIA GeForce RTX 5060 Ti") == "nvidia-geforce-rtx-5060-ti"
+
+
+def test_gate_maps_are_prefixed_and_gated() -> None:
+    reports: dict[str | None, list[dict[str, Any]]] = {
+        None: [_report(0.30, 0.02)],
+        "Maps/Instances1k": [_report(0.40, 0.05)],
+        "Maps/Instances100k": [_report(0.42, 0.50)],
+    }
+    result = perf.build_result(reports, perf.RunSettings(runs=1), "a")
+    assert result["metrics"]["cpu_frame_ms.median"] == 0.30
+    assert result["metrics"]["Instances100k.cpu_frame_ms.median"] == 0.42
+    assert result["metrics"]["Instances1k.gpu_pass_ms.upload.median"] == 0.05
+    gate = result["gate"]
+    assert gate["pass"] and abs(gate["ratio"] - 1.05) < 1e-9
+    assert set(result["runs"]) == {"startup", "Maps/Instances1k", "Maps/Instances100k"}
+
+    slow = {**reports, "Maps/Instances100k": [_report(0.50, 0.5)]}
+    assert not perf.build_result(slow, perf.RunSettings(runs=1), "b")["gate"]["pass"]  # x1.25
+    heavy: dict[str | None, list[dict[str, Any]]] = {
+        "Maps/Instances1k": [_report(2.5, 0.1)],
+        "Maps/Instances100k": [_report(2.6, 0.1)],
+    }
+    assert not perf.build_result(heavy, perf.RunSettings(runs=1), "c")["gate"]["pass"]  # > 2 ms

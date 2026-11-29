@@ -34,7 +34,26 @@ pub(crate) const fn dxgi_format(format: Format) -> DXGI_FORMAT {
         Format::R32Float => DXGI_FORMAT_R32_FLOAT,
         Format::Rgba16Float => DXGI_FORMAT_R16G16B16A16_FLOAT,
         Format::Rgba32Float => DXGI_FORMAT_R32G32B32A32_FLOAT,
+        Format::D32Float => windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_D32_FLOAT,
     }
+}
+
+/// The optimized clear value of a texture (depth buffers clear to [`fe_rhi::DEPTH_CLEAR`]).
+pub(crate) fn clear_value(
+    format: Format,
+    usage: TextureUsage,
+) -> Option<windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_VALUE> {
+    usage
+        .depth_stencil
+        .then(|| windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_VALUE {
+            Format: dxgi_format(format),
+            Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_VALUE_0 {
+                DepthStencil: windows::Win32::Graphics::Direct3D12::D3D12_DEPTH_STENCIL_VALUE {
+                    Depth: fe_rhi::DEPTH_CLEAR,
+                    Stencil: 0,
+                },
+            },
+        })
 }
 
 /// A resource and its heap range, released when the retirement queue drops it.
@@ -110,6 +129,16 @@ pub(crate) fn texture_desc(
     if usage.storage {
         flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     }
+    let mut dxgi = dxgi_format(format);
+    if usage.depth_stencil {
+        flags |= windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+        if usage.sampled {
+            // Typeless, so it can be viewed as depth (DSV) and as R32_FLOAT (SRV).
+            dxgi = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_TYPELESS;
+        } else {
+            flags |= windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+        }
+    }
     D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
         Alignment: 0,
@@ -117,7 +146,7 @@ pub(crate) fn texture_desc(
         Height: height.max(1),
         DepthOrArraySize: 1,
         MipLevels: 1,
-        Format: dxgi_format(format),
+        Format: dxgi,
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
             Quality: 0,
@@ -164,7 +193,13 @@ impl Buffer {
     ) -> Result<Buffer> {
         let (desc, memory_kind) = buffer_desc(size, kind);
         let size = desc.Width;
-        let placed = memory.create(&desc, memory_kind, D3D12_BARRIER_LAYOUT_UNDEFINED, name)?;
+        let placed = memory.create(
+            &desc,
+            memory_kind,
+            D3D12_BARRIER_LAYOUT_UNDEFINED,
+            None,
+            name,
+        )?;
         let raw = placed.raw().clone();
         set_name(&raw, name);
         let mapped: *mut u8 = if memory_kind == MemoryKind::Gpu {
@@ -295,12 +330,14 @@ impl Texture {
         let desc = texture_desc(width, height, format, usage);
         // Placed render-target / UAV textures must be initialized by a discarding barrier
         // before first use, so they start undefined; copy/sample-only textures start common.
-        let (layout, initial_layout) = if usage.render_target || usage.storage {
-            (D3D12_BARRIER_LAYOUT_UNDEFINED, TextureLayout::Undefined)
-        } else {
-            (D3D12_BARRIER_LAYOUT_COMMON, TextureLayout::Present)
-        };
-        let placed = memory.create(&desc, MemoryKind::Gpu, layout, name)?;
+        let (layout, initial_layout) =
+            if usage.render_target || usage.storage || usage.depth_stencil {
+                (D3D12_BARRIER_LAYOUT_UNDEFINED, TextureLayout::Undefined)
+            } else {
+                (D3D12_BARRIER_LAYOUT_COMMON, TextureLayout::Present)
+            };
+        let clear = clear_value(format, usage);
+        let placed = memory.create(&desc, MemoryKind::Gpu, layout, clear.as_ref(), name)?;
         let raw = placed.raw().clone();
         set_name(&raw, name);
         Ok(Texture {

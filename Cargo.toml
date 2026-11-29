@@ -5,6 +5,7 @@
 resolver = "3"
 members = [
     "engine/core",
+    "engine/math",
     "engine/platform",
     "engine/rhi",
     "engine/rhi_d3d12",
@@ -31,6 +32,7 @@ publish = false
 
 [workspace.dependencies]
 fe_core = { path = "engine/core" }
+fe_math = { path = "engine/math" }
 fe_platform = { path = "engine/platform" }
 fe_rhi = { path = "engine/rhi" }
 fe_rhi_d3d12 = { path = "engine/rhi_d3d12" }
@@ -50,6 +52,8 @@ blake3 = "1"
 crossbeam-deque = "0.8"
 fontdue = "0.9"
 getrandom = "0.4"
+# Math for presentation and rendering (fe_math re-exports it; D-014: f64 world types later).
+glam = { version = "0.30", default-features = false, features = ["std"] }
 # GPU heap suballocation (D-004). Resources are created by fe_rhi_d3d12 (placed, Enhanced
 # Barrier layouts); the allocator only hands out heap ranges.
 gpu-allocator = { version = "0.28", default-features = false, features = ["d3d12", "std"] }

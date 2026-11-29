@@ -87,6 +87,18 @@
 - **Aliasing barriers:** `texture_barrier_aliased` / `buffer_barrier_aliased` mark the first use of a resource in shared memory: `SYNC_ALL` → the new use, `NO_ACCESS`, `UNDEFINED` layout with discard.
 - **Render-target and storage textures** start `Undefined` (their first barrier discards). `RhiError::InvalidUsage` reports API misuse such as an invalid render graph.
 
+## Implemented (M2.7: depth and indirect draws)
+- **Depth buffers:**
+  - Format `D32Float` with usage `depth_stencil`. Sampled depth is created typeless and read as `R32_FLOAT`.
+  - Depth buffers are created with an optimized clear value of `fe_rhi::DEPTH_CLEAR` (0.0, reversed depth), placed or aliased alike.
+  - A CPU-only DSV heap backs `create_depth_stencil_view`, and there is a `DepthWrite` layout.
+  - `CommandList::begin_render_depth(colors, clear, depth, clear_depth)` binds and clears them.
+  - Graphics pipelines take `depth: Option<DepthState>` (format, write, compare). `DepthState::REVERSED` is the default for 3D.
+- **Indirect draws:**
+  - `Device::create_draw_signature(draw_constant)` creates an `ExecuteIndirect` layout of one root constant (written to the universal root signature's constants at a fixed dword) plus `D3D12_DRAW_ARGUMENTS`, 20 bytes per command.
+  - `CommandList::draw_indirect(signature, max, args, offset, count)` executes it.
+- **Front faces are counter-clockwise** (right-handed, D-016). A GPU test caught the D3D default (clockwise) drawing inside faces.
+
 ## Networking & replication
 Not applicable: the RHI is presentation-only. A dedicated server runs with `--gpu none` (and later a server build that does not link a backend at all, M13).
 

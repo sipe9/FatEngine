@@ -12,6 +12,7 @@ fe_cook.workspace = true
 fe_core.workspace = true
 fe_platform.workspace = true
 fe_gpu_types.workspace = true
+fe_math.workspace = true
 fe_render.workspace = true
 fe_rhi.workspace = true
 fe_shader.workspace = true

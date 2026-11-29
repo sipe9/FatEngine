@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use fe_platform::Image;
 use fe_rhi::{BufferAccess, BufferView, Format, MemoryKind, Result, RhiError, TextureLayout};
 use fe_rhi_d3d12::{
-    Buffer, CommandList, Descriptor, Device, Footprint, RenderTargetView, Texture, TransientHeap,
+    Buffer, CommandList, DepthStencilView, Descriptor, Device, Footprint, RenderTargetView,
+    Texture, TransientHeap,
 };
 
 use super::{
@@ -192,6 +193,7 @@ struct Entry {
     desc: ResourceDesc,
     resource: Resource,
     rtv: Option<RenderTargetView>,
+    dsv: Option<DepthStencilView>,
     srv: Option<Descriptor>,
     uav: Option<Descriptor>,
     buffer_views: Vec<(BufferUse, Descriptor)>,
@@ -308,6 +310,7 @@ impl TransientPool {
                         desc: resource.desc,
                         resource: created,
                         rtv: None,
+                        dsv: None,
                         srv: None,
                         uav: None,
                         buffer_views: Vec::new(),
@@ -460,6 +463,11 @@ fn bind_views(
                 {
                     entry.rtv = Some(device.create_render_target_view(t)?);
                 }
+                (Resource::Texture(t), Use::Texture(TextureUse::DepthWrite))
+                    if entry.dsv.is_none() =>
+                {
+                    entry.dsv = Some(device.create_depth_stencil_view(t)?);
+                }
                 (Resource::Texture(t), Use::Texture(TextureUse::Sampled))
                     if entry.srv.is_none() =>
                 {
@@ -563,6 +571,14 @@ impl Resources<'_> {
                 .and_then(|e| e.rtv.as_ref())
                 .expect("declared as a render target"),
         }
+    }
+
+    /// The depth-stencil view of a transient texture this pass declared as `DepthWrite`.
+    pub fn dsv(&self, id: ResourceId) -> &DepthStencilView {
+        self.pool
+            .entry(id)
+            .and_then(|e| e.dsv.as_ref())
+            .expect("a transient declared as DepthWrite")
     }
 
     fn descriptor(&self, id: ResourceId, use_: Use) -> u32 {

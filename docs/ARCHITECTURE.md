@@ -51,7 +51,7 @@ FatEngine/
 ├─ rust-toolchain.toml
 ├─ engine/                   # runtime crates (ship in the game)
 │  ├─ core/        fe_core        memory, jobs, containers, logging, cvars
-│  ├─ math/        fe_math        glam re-exports, f64 world types, bounds
+│  ├─ math/        fe_math        glam re-exports, bounds, frustum, camera (M2.7); f64 world types (D-014)
 │  ├─ reflect/     fe_reflect     derive-based reflection + serialization
 │  ├─ platform/    fe_platform    traits + win64 backend (others behind features)
 │  ├─ rhi/         fe_rhi         RHI traits and common types

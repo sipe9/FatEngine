@@ -81,6 +81,11 @@ const fn texture_state(
             D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
             D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS,
         ),
+        TextureLayout::DepthWrite => (
+            windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_SYNC_DEPTH_STENCIL,
+            windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE,
+            windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE,
+        ),
     }
 }
 
@@ -396,6 +401,31 @@ impl CommandList {
         unsafe { self.list.DrawInstanced(vertices, instances, 0, 0) };
     }
 
+    /// Up to `max_commands` draws from `args` (at `offset`; layout of the signature). With
+    /// `count`, the GPU-written `u32` there limits the number of draws.
+    pub fn draw_indirect(
+        &mut self,
+        signature: &crate::pipeline::CommandSignature,
+        max_commands: u32,
+        args: &Buffer,
+        offset: u64,
+        count: Option<(&Buffer, u64)>,
+    ) {
+        // SAFETY: recording list with a vertex graphics pipeline and targets bound; the
+        // buffers are in IndirectArgument access (caller), the signature matches the root
+        // signature bound at list creation.
+        unsafe {
+            self.list.ExecuteIndirect(
+                signature.raw(),
+                max_commands,
+                args.raw(),
+                offset,
+                count.map(|(b, _)| b.raw()),
+                count.map_or(0, |(_, o)| o),
+            );
+        }
+    }
+
     pub fn dispatch_mesh(&mut self, x: u32, y: u32, z: u32) {
         // SAFETY: recording list with a mesh pipeline and render targets bound.
         unsafe { self.list.DispatchMesh(x, y, z) };
@@ -404,16 +434,46 @@ impl CommandList {
     /// Binds render targets (in `RenderTarget` layout), optionally clears them, and sets the
     /// viewport and scissor to the first target's size.
     pub fn begin_render(&mut self, targets: &[&RenderTargetView], clear: Option<[f32; 4]>) {
+        self.begin_render_depth(targets, clear, None, None);
+    }
+
+    /// [`CommandList::begin_render`] with a depth buffer (in `DepthWrite` layout), optionally
+    /// cleared to `clear_depth`. With no color targets, the viewport follows the depth buffer.
+    pub fn begin_render_depth(
+        &mut self,
+        targets: &[&RenderTargetView],
+        clear: Option<[f32; 4]>,
+        depth: Option<&crate::descriptors::DepthStencilView>,
+        clear_depth: Option<f32>,
+    ) {
         let handles: Vec<_> = targets.iter().map(|t| t.descriptor.cpu()).collect();
-        let (width, height) = targets.first().map_or((1, 1), |t| t.size);
-        // SAFETY: recording list; handles are live RTVs; slices outlive the calls.
+        let (width, height) = targets
+            .first()
+            .map(|t| t.size)
+            .or(depth.map(|d| d.size))
+            .unwrap_or((1, 1));
+        let depth_handle = depth.map(|d| d.descriptor.cpu());
+        // SAFETY: recording list; handles are live views; slices outlive the calls.
         unsafe {
-            self.list
-                .OMSetRenderTargets(handles.len() as u32, Some(handles.as_ptr()), false, None);
+            self.list.OMSetRenderTargets(
+                handles.len() as u32,
+                (!handles.is_empty()).then_some(handles.as_ptr()),
+                false,
+                depth_handle.as_ref().map(std::ptr::from_ref),
+            );
             if let Some(color) = clear {
                 for handle in &handles {
                     self.list.ClearRenderTargetView(*handle, &color, None);
                 }
+            }
+            if let (Some(handle), Some(value)) = (depth_handle, clear_depth) {
+                self.list.ClearDepthStencilView(
+                    handle,
+                    windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_FLAG_DEPTH,
+                    value,
+                    0,
+                    None,
+                );
             }
             self.list.RSSetViewports(&[D3D12_VIEWPORT {
                 TopLeftX: 0.0,

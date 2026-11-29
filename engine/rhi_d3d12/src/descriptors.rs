@@ -37,6 +37,7 @@ pub const RESOURCE_DESCRIPTORS: u32 = 262_144;
 /// Shader-visible sampler heap size (the D3D12 maximum).
 pub const SAMPLER_DESCRIPTORS: u32 = 2048;
 const RENDER_TARGET_DESCRIPTORS: u32 = 1024;
+const DEPTH_STENCIL_DESCRIPTORS: u32 = 256;
 /// `D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING`.
 const DEFAULT_COMPONENT_MAPPING: u32 = 0x1688;
 
@@ -143,6 +144,7 @@ pub(crate) struct Descriptors {
     pub(crate) resources: Arc<DescriptorPool>,
     pub(crate) samplers: Arc<DescriptorPool>,
     pub(crate) render_targets: Arc<DescriptorPool>,
+    pub(crate) depth_stencils: Arc<DescriptorPool>,
 }
 
 impl Descriptors {
@@ -168,6 +170,13 @@ impl Descriptors {
                 RENDER_TARGET_DESCRIPTORS,
                 false,
                 "fe.descriptors.rtv",
+            )?),
+            depth_stencils: Arc::new(DescriptorPool::new(
+                device,
+                windows::Win32::Graphics::Direct3D12::D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
+                DEPTH_STENCIL_DESCRIPTORS,
+                false,
+                "fe.descriptors.dsv",
             )?),
         })
     }
@@ -230,6 +239,19 @@ impl RenderTargetView {
 
     pub fn format(&self) -> Format {
         self.format
+    }
+}
+
+/// A depth-stencil view (CPU-only heap) and the size of the texture it views.
+#[derive(Debug)]
+pub struct DepthStencilView {
+    pub(crate) descriptor: Descriptor,
+    pub(crate) size: (u32, u32),
+}
+
+impl DepthStencilView {
+    pub fn size(&self) -> (u32, u32) {
+        self.size
     }
 }
 
@@ -346,8 +368,15 @@ impl Device {
     /// A shader-readable view of a 2D texture (`Texture2D<T>`).
     pub fn create_texture_srv(&self, texture: &Texture) -> Result<Descriptor> {
         let descriptor = self.descriptor(&self.descriptors.resources)?;
+        let format = match texture.format() {
+            // Depth is read as its value.
+            fe_rhi::Format::D32Float => {
+                windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_FLOAT
+            }
+            other => dxgi_format(other),
+        };
         let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
-            Format: dxgi_format(texture.format()),
+            Format: format,
             ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
             Shader4ComponentMapping: DEFAULT_COMPONENT_MAPPING,
             Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
@@ -476,6 +505,35 @@ impl Device {
             descriptor,
             size: texture.size(),
             format: texture.format(),
+        })
+    }
+
+    /// A depth-stencil view of a texture created with `depth_stencil` usage.
+    pub fn create_depth_stencil_view(&self, texture: &Texture) -> Result<DepthStencilView> {
+        if !texture.usage().depth_stencil {
+            return Err(RhiError::Api {
+                call: "depth stencil view",
+                code: 0,
+                message: "the texture was not created as a depth buffer".to_owned(),
+            });
+        }
+        let descriptor = self.descriptor(&self.descriptors.depth_stencils)?;
+        let desc = windows::Win32::Graphics::Direct3D12::D3D12_DEPTH_STENCIL_VIEW_DESC {
+            Format: dxgi_format(texture.format()),
+            ViewDimension: windows::Win32::Graphics::Direct3D12::D3D12_DSV_DIMENSION_TEXTURE2D,
+            Flags: windows::Win32::Graphics::Direct3D12::D3D12_DSV_FLAG_NONE,
+            Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_DEPTH_STENCIL_VIEW_DESC_0 {
+                Texture2D: windows::Win32::Graphics::Direct3D12::D3D12_TEX2D_DSV { MipSlice: 0 },
+            },
+        };
+        // SAFETY: valid resource, descriptor and destination handle in our heap.
+        unsafe {
+            self.raw
+                .CreateDepthStencilView(texture.raw(), Some(&desc), descriptor.cpu());
+        }
+        Ok(DepthStencilView {
+            descriptor,
+            size: texture.size(),
         })
     }
 

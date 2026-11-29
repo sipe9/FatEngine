@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6) |
+| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6), GPU scene with GPU culling and indirect draws (M2.7) |
 | **Milestone** | M2 (graph, GPU scene) · M6 (materials, post, upscaling) |
 | **Crates** | `fe_render` |
 | **Depends on** | [RHI](rhi.md), [Shader pipeline](shader-pipeline.md) |
@@ -22,6 +22,39 @@
 - **Resize** follows the surface's client size: the presenter waits for the GPU, resizes the swapchain, and retires the old frame texture and upload buffers through deferred destruction. Minimized windows (size 0) skip frames.
 - **Vsync:** `--vsync on|off`. The default is on for visible windows and off for hidden windows and headless runs. Without vsync, frames tear where the display allows it.
 - `engine_info.presenter` reports `d3d12-swapchain`, `d3d12-offscreen` or `software`. Stats: `render.frames`, `render.occluded`, `render.upload_bytes`, `rhi.retired_pending`.
+
+## Implemented (M2.7: GPU scene, GPU culling, indirect draws)
+- **`fe_render::scene::Scene`** (CPU side, backend-neutral) is the scene the frame draws:
+  - **Instances:** each is a built-in mesh, a transform and a color, keyed by a caller-chosen `u64`.
+  - **Slots:** the GPU layout of every slot (`GpuInstance`, 96 bytes) is mirrored on the CPU, with a free list.
+  - **Change tracking:** every change marks its slot dirty, oldest first and deduplicated. Setting an identical instance changes nothing.
+  - **Frame settings:** the camera (`fe_math::Camera`), background and light.
+- **Instance fields:** a map's optional `instance_field` (count, seed, spacing) populates the scene procedurally, identically on every machine and at constant density. This is how the `Instances*` maps are built until scene assets exist (M3).
+- **Built-in meshes** (`fe_render::mesh`): cube, sphere and cone. They are non-indexed triangle lists with outward normals, counter-clockwise from outside; a test checks the winding and closed volumes.
+- **`fe_render::scene_gpu::SceneRenderer`** adds these passes to the render graph:
+  - `scene-clear` (new buffer only), then `scene-upload`: delta upload. Only dirty slots go up, at most 37,449 per frame (the rest follow next frame), and a scatter compute shader writes them into the persistent instance buffer. The buffer grows in powers of two.
+  - `cull-reset` → `cull`: one GPU thread per slot runs the frustum test on the instance's world-space bounding sphere, mirroring `fe_math::Frustum::intersects_sphere`.
+    - Visible instances are appended to their mesh's list (`capacity` slots per mesh), counted atomically in that mesh's `DrawArgs`.
+    - The draw args and visible lists are render-graph transients.
+  - `scene`: a full-screen background, then **one `ExecuteIndirect` with one draw per mesh**.
+    - The command signature writes the mesh index into a root constant; vertices are pulled bindlessly.
+    - Depth is a transient `D32_FLOAT`, reversed (cleared to 0, `GreaterEqual`), and back faces are culled.
+  - `scene-stats`: copies the draw args to a per-frame-slot readback buffer. Stat `render.visible_instances` (also `render.instances`, `render.instance_updates`).
+- **Per-frame CPU work does not depend on the instance count:**
+  - one dirty-list walk;
+  - the frame constants;
+  - six passes, with no per-instance CPU work.
+- **The overlay draws over the scene:** while the scene is active, the draw list's clears are ignored and the overlay starts transparent.
+- **Engine integration:**
+  - `PresentContext::scene` exposes the scene to games; it lives across frames.
+  - The map's `clear_color` is the background.
+  - `--map <name>` starts another map.
+  - `Engine/Shaders/Scene` hot reloads.
+  - SampleGame's 3D maps fly a scripted camera (a function of the tick) and spin 64 cubes every frame.
+- **Not yet:**
+  - **HZB occlusion culling** (two-pass): planned before M6 together with depth pyramids; frustum culling only for now.
+  - Mesh assets, materials and LODs (M3/M4/M6). Positions are `f32` (D-014 later).
+  - Previous-frame transforms (motion vectors, M6).
 
 ## Implemented (M2.6: render graph)
 - **`fe_render::graph::RenderGraph`** describes one frame:
@@ -113,8 +146,8 @@ GPU scene update
 ## Work breakdown
 1. ✅ Render graph core (+ tests without a GPU) (M2.6); async compute and parallel recording later
 2. ✅ Swapchain, frame pacing, frames-in-flight management
-3. GPU scene + instance culling + indirect draws (pre-virtual-geometry path)
-4. Two-pass HZB occlusion
+3. ✅ GPU scene + instance culling (frustum) + indirect draws (pre-virtual-geometry path) (M2.7)
+4. Two-pass HZB occlusion (needs depth pyramids; before M6)
 5. Visibility buffer + material classification + compute material shading
 6. Material graph → shader codegen
 7. Post stack + TAA + upscaler interface

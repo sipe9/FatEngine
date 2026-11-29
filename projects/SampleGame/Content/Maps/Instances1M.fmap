@@ -1,0 +1,19 @@
+{
+  "format": "fe.map",
+  "schema_version": 1,
+  "guid": "e5ea0faf-bec1-4c6e-bb3e-5d14aa9d703e",
+  "name": "Instances1M",
+  "notes": "M2.7 performance gate scene: 1,000,000 instances of the built-in meshes, GPU-culled; same seed and density in every Instances* map.",
+  "settings": {
+    "clear_color": [
+      0.32,
+      0.45,
+      0.62
+    ],
+    "instance_field": {
+      "count": 1000000,
+      "seed": 2027,
+      "spacing": 3.0
+    }
+  }
+}

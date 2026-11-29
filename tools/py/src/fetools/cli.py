@@ -46,6 +46,12 @@ def build_parser() -> argparse.ArgumentParser:
     _add_project(perf_run)
     perf_run.add_argument("--runs", type=int, default=3)
     perf_run.add_argument("--frames", type=int, default=720)
+    perf_run.add_argument(
+        "--stretch", action="store_true", help="also run Maps/Instances1M (a data point, not gated)"
+    )
+    perf_run.add_argument(
+        "--startup-only", action="store_true", help="only the startup map (no gate scenes)"
+    )
     perf_compare = perf_sub.add_parser(
         "compare", help="compare two results (default: the two newest)"
     )
@@ -153,9 +159,12 @@ def _perf(root: Path, args: argparse.Namespace) -> int:
     if args.perf_command == "run":
         ctx = suites.Context(root, project.load(root, args.project))
         staged, exe_name = suites.package_build(ctx, Config.DEVELOPMENT)
-        settings = perf.RunSettings(runs=args.runs, frames=args.frames)
-        perf.run(root, staged / exe_name, staged, settings)
-        return 0
+        maps: tuple[str | None, ...] = (None,)
+        if not args.startup_only:
+            maps = (None, *perf.GATE_MAPS, *((perf.STRETCH_MAP,) if args.stretch else ()))
+        settings = perf.RunSettings(runs=args.runs, frames=args.frames, maps=maps)
+        _, passed = perf.run(root, staged / exe_name, staged, settings)
+        return 0 if passed else 1
     files: list[Path] = list(args.files)
     if not files:
         available = sorted(perf.results_dir(root).glob("*.json"))

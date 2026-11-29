@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use fe_asset::Guid;
-use fe_asset::map::{MapAsset, MapSettings};
+use fe_asset::map::{InstanceFieldSettings, MapAsset, MapSettings};
 use serde::{Deserialize, Serialize};
 
 use crate::CookError;
@@ -32,7 +32,24 @@ pub struct MapSource {
 pub struct MapSettingsSource {
     /// Linear RGB, each channel in [0, 1].
     pub clear_color: [f32; 3],
+    /// Procedural instanced test content (see `fe_asset::map::InstanceFieldSettings`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_field: Option<InstanceFieldSource>,
 }
+
+/// Intermediate instance field settings.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceFieldSource {
+    /// 1 to 4,000,000 instances.
+    pub count: u32,
+    pub seed: u64,
+    /// Average distance between instances in metres (0.1 to 1,000).
+    pub spacing: f32,
+}
+
+/// Most instances an instance field may hold.
+pub const MAX_FIELD_INSTANCES: u32 = 4_000_000;
 
 impl MapSource {
     /// Reads and parses a map file.
@@ -94,11 +111,29 @@ impl MapSource {
                 "settings.clear_color channels must be in [0, 1]",
             ));
         }
+        if let Some(field) = &self.settings.instance_field
+            && (!(1..=MAX_FIELD_INSTANCES).contains(&field.count)
+                || !field.spacing.is_finite()
+                || !(0.1..=1000.0).contains(&field.spacing))
+        {
+            return Err(CookError::invalid(
+                path,
+                format!(
+                    "settings.instance_field: count must be 1..={MAX_FIELD_INSTANCES} and \
+                     spacing 0.1..=1000"
+                ),
+            ));
+        }
         Ok(MapAsset {
             guid: self.guid,
             name: self.name.clone(),
             settings: MapSettings {
                 clear_color: self.settings.clear_color,
+                instance_field: self.settings.instance_field.map(|f| InstanceFieldSettings {
+                    count: f.count,
+                    seed: f.seed,
+                    spacing: f.spacing,
+                }),
             },
         })
     }
@@ -117,6 +152,7 @@ mod tests {
             notes: None,
             settings: MapSettingsSource {
                 clear_color: [0.05, 0.07, 0.1],
+                instance_field: None,
             },
         }
     }
@@ -150,6 +186,31 @@ mod tests {
         let mut bad = source();
         bad.guid = Guid::NIL;
         assert!(bad.to_asset(path).is_err());
+
+        let field = |count, spacing| InstanceFieldSource {
+            count,
+            seed: 1,
+            spacing,
+        };
+        let mut good = source();
+        good.settings.instance_field = Some(field(100_000, 3.0));
+        let asset = good.to_asset(path).expect("valid field");
+        assert_eq!(
+            asset.settings.instance_field.map(|f| f.count),
+            Some(100_000)
+        );
+        let text = good.to_canonical_json();
+        assert_eq!(MapSource::parse(&text, path).expect("parses"), good);
+        for (count, spacing) in [
+            (0, 3.0),
+            (MAX_FIELD_INSTANCES + 1, 3.0),
+            (10, 0.0),
+            (10, f32::NAN),
+        ] {
+            let mut bad = source();
+            bad.settings.instance_field = Some(field(count, spacing));
+            assert!(bad.to_asset(path).is_err(), "{count} {spacing}");
+        }
     }
 
     #[test]

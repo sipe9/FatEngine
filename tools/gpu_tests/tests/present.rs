@@ -6,69 +6,13 @@
 
 mod common;
 
-use std::path::Path;
 use std::sync::Arc;
 
-use common::{assert_clean, compile, device};
-use fe_asset::Guid;
-use fe_asset::font::FontAsset;
-use fe_asset::shader::{ShaderEntry, ShaderLibrary, ShaderStage};
-use fe_cook::font_source::{FontSource, build_font};
+use common::{assert_clean, device, engine_font, presenter};
 use fe_platform::canvas::Canvas;
 use fe_platform::{DrawList, EventQueue, Image, RawSurfaceHandle, WindowConfig, WindowMode};
-use fe_render::{GpuPresenter, PresentTarget, PresenterDesc};
+use fe_render::PresentTarget;
 use fe_rhi::QueueKind;
-use fe_rhi_d3d12::Device;
-use fe_shader::Stage;
-
-fn overlay_library() -> ShaderLibrary {
-    let source = "Engine/Shaders/Overlay.hlsl";
-    let entry = |name: &str, stage, runtime| ShaderEntry {
-        name: name.to_owned(),
-        function: name.to_owned(),
-        stage: runtime,
-        permutation: 0,
-        bytecode: compile(source, name, stage, &[]),
-    };
-    ShaderLibrary {
-        guid: Guid::from_u128(7),
-        name: "Overlay".to_owned(),
-        compiler: "test".to_owned(),
-        features: Vec::new(),
-        entries: vec![
-            entry("ps", Stage::Pixel, ShaderStage::Pixel),
-            entry("vs", Stage::Vertex, ShaderStage::Vertex),
-        ],
-        digest: [7; 32],
-    }
-}
-
-fn engine_font() -> FontAsset {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/content/Fonts");
-    let text = std::fs::read_to_string(dir.join("Mono.ffont")).expect("descriptor");
-    let source = FontSource::parse(&text, Path::new("Mono.ffont")).expect("parse");
-    build_font(
-        &std::fs::read(dir.join(&source.source)).expect("ttf"),
-        &source,
-    )
-    .expect("font")
-}
-
-fn presenter(device: &Arc<Device>, target: PresentTarget, size: (u32, u32)) -> GpuPresenter {
-    GpuPresenter::new(
-        Arc::clone(device),
-        PresenterDesc {
-            target,
-            width: size.0,
-            height: size.1,
-            vsync: false,
-            frames_in_flight: 2,
-        },
-        &overlay_library(),
-        engine_font(),
-    )
-    .expect("presenter")
-}
 
 fn shapes(seed: i32) -> DrawList {
     let mut list = DrawList::default();
@@ -228,7 +172,7 @@ fn window_swapchain_presents_resizes_and_captures() {
     // Native GPU capture (D-025) of the last frame: the graph's passes and every resource.
     let dir = tempfile::tempdir().expect("dir");
     let report = p
-        .capture_gpu_frame(&shapes(7), dir.path())
+        .capture_gpu_frame(&shapes(7), None, dir.path())
         .expect("GPU capture");
     let manifest: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&report.manifest).expect("manifest"))

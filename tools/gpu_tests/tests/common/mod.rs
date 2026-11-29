@@ -4,6 +4,13 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
+
+use fe_asset::Guid;
+use fe_asset::font::FontAsset;
+use fe_asset::shader::{ShaderEntry, ShaderLibrary, ShaderStage};
+use fe_cook::font_source::{FontSource, build_font};
+use fe_render::{GpuPresenter, PresentTarget, PresenterDesc};
 
 use fe_rhi::{AdapterSelect, BufferAccess, DebugLevel, InstanceDesc, MemoryKind, QueueKind};
 use fe_rhi_d3d12::{Buffer, Device, Instance};
@@ -11,7 +18,8 @@ use fe_shader::{Dxc, EntryRequest, Stage, resolve};
 
 pub const TIMEOUT_MS: u32 = 10_000;
 
-/// A WARP device with the debug layer (where installed).
+/// A WARP device with the debug layer (where installed). `FE_TEST_GPU=hardware` uses the
+/// first adapter meeting the baseline instead (local runs on a real GPU).
 pub fn device() -> Device {
     // Validation messages go to stderr (shown for failing tests).
     let _ = fe_core::log::init(Some("warn"));
@@ -20,8 +28,14 @@ pub fn device() -> Device {
         dred: true,
     })
     .expect("factory")
-    .create_device(AdapterSelect::Warp)
-    .expect("WARP device")
+    .create_device(
+        if std::env::var("FE_TEST_GPU").as_deref() == Ok("hardware") {
+            AdapterSelect::Auto
+        } else {
+            AdapterSelect::Warp
+        },
+    )
+    .expect("test device")
 }
 
 pub fn assert_clean(device: &Device) {
@@ -106,4 +120,96 @@ pub fn repeat_word(value: u32, count: usize) -> Vec<u8> {
     std::iter::repeat_n(value.to_le_bytes(), count)
         .flatten()
         .collect()
+}
+
+pub fn overlay_library() -> ShaderLibrary {
+    let source = "Engine/Shaders/Overlay.hlsl";
+    let entry = |name: &str, stage, runtime| ShaderEntry {
+        name: name.to_owned(),
+        function: name.to_owned(),
+        stage: runtime,
+        permutation: 0,
+        bytecode: compile(source, name, stage, &[]),
+    };
+    ShaderLibrary {
+        guid: Guid::from_u128(7),
+        name: "Overlay".to_owned(),
+        compiler: "test".to_owned(),
+        features: Vec::new(),
+        entries: vec![
+            entry("ps", Stage::Pixel, ShaderStage::Pixel),
+            entry("vs", Stage::Vertex, ShaderStage::Vertex),
+        ],
+        digest: [7; 32],
+    }
+}
+
+pub fn engine_font() -> FontAsset {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/content/Fonts");
+    let text = std::fs::read_to_string(dir.join("Mono.ffont")).expect("descriptor");
+    let source = FontSource::parse(&text, Path::new("Mono.ffont")).expect("parse");
+    build_font(
+        &std::fs::read(dir.join(&source.source)).expect("ttf"),
+        &source,
+    )
+    .expect("font")
+}
+
+pub fn presenter(device: &Arc<Device>, target: PresentTarget, size: (u32, u32)) -> GpuPresenter {
+    GpuPresenter::new(
+        Arc::clone(device),
+        PresenterDesc {
+            target,
+            width: size.0,
+            height: size.1,
+            vsync: false,
+            frames_in_flight: 2,
+        },
+        &overlay_library(),
+        engine_font(),
+    )
+    .expect("presenter")
+}
+
+/// A shader library compiled from the repository's engine source (`name` → entry function).
+pub fn shader_library(
+    source: &str,
+    name: &str,
+    entries: &[(&str, Stage, ShaderStage)],
+) -> ShaderLibrary {
+    ShaderLibrary {
+        guid: Guid::from_u128(name.len() as u128 + 100),
+        name: name.to_owned(),
+        compiler: "test".to_owned(),
+        features: Vec::new(),
+        entries: entries
+            .iter()
+            .map(|&(entry, stage, runtime)| ShaderEntry {
+                name: entry.to_owned(),
+                function: entry.to_owned(),
+                stage: runtime,
+                permutation: 0,
+                bytecode: compile(source, entry, stage, &[]),
+            })
+            .collect(),
+        digest: [name.len() as u8; 32],
+    }
+}
+
+/// `Engine/Shaders/Scene` compiled from source.
+pub fn scene_library() -> ShaderLibrary {
+    shader_library(
+        "Engine/Shaders/Scene.hlsl",
+        "Scene",
+        &[
+            ("clear", Stage::Compute, ShaderStage::Compute),
+            ("scatter", Stage::Compute, ShaderStage::Compute),
+            ("cull_reset", Stage::Compute, ShaderStage::Compute),
+            ("cull", Stage::Compute, ShaderStage::Compute),
+            ("vs", Stage::Vertex, ShaderStage::Vertex),
+            ("ps", Stage::Pixel, ShaderStage::Pixel),
+            ("background_vs", Stage::Vertex, ShaderStage::Vertex),
+            ("background_ps", Stage::Pixel, ShaderStage::Pixel),
+        ],
+    )
 }

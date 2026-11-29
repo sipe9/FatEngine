@@ -47,8 +47,12 @@ pub use data::{DataError, DataRoots, PACKAGED_CONTENT_MANIFEST};
 pub use fe_asset;
 pub use fe_asset::map::MapAsset;
 pub use fe_core;
+/// Math for presentation (glam), re-exported for games.
+pub use fe_math as math;
 pub use fe_platform;
 pub use fe_platform::{DrawList, GamepadAxis, GamepadButton, Key, LinearRgb, MouseButton};
+pub use fe_render::mesh::{BuiltinMesh, MeshId};
+pub use fe_render::scene::{InstanceDesc, InstanceField, Scene};
 pub use gpu::GpuArg;
 pub use input::{GamepadState, InputAccumulator, InputCommand};
 pub use run_mode::RunMode;
@@ -144,8 +148,13 @@ pub struct PresentContext<'a> {
     pub scale: f32,
     /// Ticks simulated so far.
     pub tick: Tick,
-    /// The frame's draw list (temporary 2D presenter until the M2 renderer).
+    /// The frame's 2D draw list, drawn over the scene.
     pub draw: &'a mut DrawList,
+    /// The 3D scene (persistent across frames; a map's `instance_field` populates it). Change
+    /// only what changed: per-frame cost follows the number of changes. Its background is the
+    /// map's clear color; set the camera every frame you want it to move. While the scene is
+    /// active, the draw list's clears are ignored.
+    pub scene: &'a mut Scene,
 }
 
 /// A game built on FatEngine.
@@ -618,6 +627,8 @@ struct Services<'a> {
     presenter: present::Presenter,
     shaders: shaders::Shaders,
     content: &'a Content,
+    /// The 3D scene presented under the draw list.
+    scene: Scene,
     /// Compute pipelines from shader libraries (GPU runs).
     #[cfg(windows)]
     pipelines: Option<fe_render::PipelineCache>,
@@ -638,6 +649,9 @@ impl Services<'_> {
                         };
                         if name == fe_render::overlay::OVERLAY_LIBRARY {
                             self.presenter.reload_overlay(library);
+                        }
+                        if name == fe_render::scene_gpu::SCENE_LIBRARY {
+                            self.presenter.reload_scene(library);
                         }
                         match cache.refresh(&name, library) {
                             Ok(0) => {}
@@ -672,6 +686,7 @@ struct LoopAccess<'a, G: Game> {
     frame_times: &'a FrameTimes,
     /// The last presented draw list (GPU capture re-records it).
     draw: &'a DrawList,
+    scene: &'a mut Scene,
 }
 
 #[cfg(feature = "automation")]
@@ -690,7 +705,7 @@ impl<G: Game> fe_automation::FrameAccess for LoopAccess<'_, G> {
 
     fn gpu_capture(&mut self, label: Option<&str>) -> Result<serde_json::Value, String> {
         let dir = present::capture_dir(self.info.project.name, self.tick.0, label);
-        self.presenter.gpu_capture(self.draw, &dir)
+        self.presenter.gpu_capture(self.draw, self.scene, &dir)
     }
 
     fn game_state(&self) -> Option<serde_json::Value> {
@@ -777,7 +792,10 @@ pub fn run_in_mode<G: Game>(
         .ok_or(RunError::Config(ConfigError::InvalidTickRate))?;
 
     let content = Content::open(mode, &roots).map_err(RunError::Content)?;
-    let map_name = content.startup_map().to_owned();
+    let map_name = args
+        .map
+        .clone()
+        .unwrap_or_else(|| content.startup_map().to_owned());
     let map = content.load_map(&map_name).map_err(RunError::Content)?;
     fe_platform::crash::set_context("map", map_name.as_str());
     // Smoke tests compare this line across run modes (parity).
@@ -815,10 +833,32 @@ pub fn run_in_mode<G: Game>(
             .map(|(library, font)| (*library, font.clone())),
     )?;
     drop(overlay);
+    let mut scene = Scene::new();
+    scene.background = map.settings.clear_color;
+    if let Some(field) = map.settings.instance_field {
+        let started = std::time::Instant::now();
+        InstanceField {
+            count: field.count,
+            seed: field.seed,
+            spacing: field.spacing,
+        }
+        .populate(&mut scene);
+        tracing::info!(
+            instances = scene.len(),
+            ms = started.elapsed().as_secs_f64() * 1000.0,
+            "scene populated"
+        );
+    }
+    let mut presenter = presenter;
+    presenter.enable_scene(
+        shaders.get(fe_render::scene_gpu::SCENE_LIBRARY),
+        scene.is_active(),
+    );
     let mut services = Services {
         presenter,
         shaders,
         content: &content,
+        scene,
         #[cfg(windows)]
         pipelines: None,
         perf: args
@@ -898,6 +938,7 @@ pub fn run_in_mode<G: Game>(
             "mode": mode.as_str(),
             "build": BUILD.to_string(),
             "map": map_name,
+            "instances": services.scene.len(),
             "presenter": services.presenter.name(),
             "width": width,
             "height": height,
@@ -1068,6 +1109,7 @@ fn main_loop<G: Game>(
                 info,
                 frame_times: &frame_times,
                 draw: &draw,
+                scene: &mut services.scene,
             });
             if hub.quit_requested() {
                 return finish(tick, QuitReason::Automation);
@@ -1156,9 +1198,12 @@ fn main_loop<G: Game>(
                         scale: surface.scale_factor(),
                         tick,
                         draw: &mut draw,
+                        scene: &mut services.scene,
                     },
                 );
-                services.presenter.present(surface, &draw)?;
+                services
+                    .presenter
+                    .present(surface, &draw, &mut services.scene)?;
             }
             needs_present = false;
             let now = Instant::now();
@@ -1276,6 +1321,7 @@ mod tests {
             name: "Boot".to_owned(),
             settings: MapSettings {
                 clear_color: [0.1, 0.2, 0.3],
+                instance_field: None,
             },
         };
         fs::write(content.join("Maps/Boot.cmap"), fe_asset::map::encode(&map)).expect("map");

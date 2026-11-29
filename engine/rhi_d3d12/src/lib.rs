@@ -28,13 +28,14 @@ mod util;
 
 pub use command::{CommandList, ConstantsError};
 pub use descriptors::{
-    Descriptor, DescriptorUsage, RESOURCE_DESCRIPTORS, RenderTargetView, SAMPLER_DESCRIPTORS,
+    DepthStencilView, Descriptor, DescriptorUsage, RESOURCE_DESCRIPTORS, RenderTargetView,
+    SAMPLER_DESCRIPTORS,
 };
 pub use device::{Adapter, Device, Instance, Queue};
 pub use memory::MemoryReport;
 pub use pipeline::{
-    ComputePipeline, GraphicsPipeline, GraphicsPipelineDesc, GraphicsShaders, MAX_COLOR_TARGETS,
-    ROOT_CONSTANT_DWORDS,
+    CommandSignature, ComputePipeline, GraphicsPipeline, GraphicsPipelineDesc, GraphicsShaders,
+    MAX_COLOR_TARGETS, ROOT_CONSTANT_DWORDS,
 };
 pub use query::TimestampPool;
 pub use raytracing::{AccelerationStructureSizes, BlasTriangles, TlasInstance};

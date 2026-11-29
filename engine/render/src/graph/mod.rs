@@ -77,6 +77,8 @@ pub enum TextureUse {
     Storage,
     CopySource,
     CopyDest,
+    /// Depth test and write (depth buffers).
+    DepthWrite,
 }
 
 /// How a pass uses a buffer.
@@ -117,8 +119,12 @@ impl Use {
     pub fn writes(&self) -> bool {
         matches!(
             self,
-            Use::Texture(TextureUse::RenderTarget | TextureUse::Storage | TextureUse::CopyDest)
-                | Use::Buffer(BufferUse::Storage(_) | BufferUse::CopyDest)
+            Use::Texture(
+                TextureUse::RenderTarget
+                    | TextureUse::Storage
+                    | TextureUse::CopyDest
+                    | TextureUse::DepthWrite
+            ) | Use::Buffer(BufferUse::Storage(_) | BufferUse::CopyDest)
         )
     }
 
@@ -130,6 +136,7 @@ impl Use {
                 TextureUse::Storage => TextureLayout::UnorderedAccess,
                 TextureUse::CopySource => TextureLayout::CopySource,
                 TextureUse::CopyDest => TextureLayout::CopyDest,
+                TextureUse::DepthWrite => TextureLayout::DepthWrite,
             }),
             Use::Buffer(b) => State::Buffer(match b {
                 BufferUse::ShaderRead(_) => BufferAccess::ShaderRead,
@@ -462,6 +469,9 @@ fn compile(
                 (Use::Texture(TextureUse::Storage), ResourceDesc::Texture { usage, .. }) => {
                     usage.storage
                 }
+                (Use::Texture(TextureUse::DepthWrite), ResourceDesc::Texture { usage, .. }) => {
+                    usage.depth_stencil
+                }
                 _ => true,
             };
             if !allowed {
@@ -711,6 +721,7 @@ impl CompiledGraph {
                         "kind": "texture", "width": width, "height": height,
                         "format": format, "render_target": usage.render_target,
                         "storage": usage.storage, "sampled": usage.sampled,
+                        "depth_stencil": usage.depth_stencil,
                     }),
                     ResourceDesc::Buffer { size } => {
                         serde_json::json!({ "kind": "buffer", "size": size })
