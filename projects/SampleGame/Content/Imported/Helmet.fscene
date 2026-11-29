@@ -1,0 +1,28 @@
+{
+  "format": "fe.scene",
+  "schema_version": 1,
+  "guid": "084da671-a653-4c51-83c4-0bc9ee3befb7",
+  "name": "Helmet",
+  "nodes": [
+    {
+      "name": "HelmetMeshTriCentered",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "8bac2c8b-b1c8-4434-b5c7-d9db982f6f03"
+    }
+  ]
+}

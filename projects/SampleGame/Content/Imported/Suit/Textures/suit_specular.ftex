@@ -1,0 +1,24 @@
+{
+  "format": "fe.texture",
+  "schema_version": 1,
+  "guid": "70ff5fe4-2650-4124-b332-8923d80114c5",
+  "name": "suit_specular",
+  "image": {
+    "container": "png",
+    "width": 2048,
+    "height": 2048,
+    "channels": 4,
+    "bits": 8
+  },
+  "settings": {
+    "usage": "color",
+    "srgb": true,
+    "mips": true
+  },
+  "bulk": [
+    {
+      "file": "suit_specular.ftex.png",
+      "hash": "c022ef3aba82e8de345712e491c5c1f05834f12be37a30061253e7e05b70e709"
+    }
+  ]
+}

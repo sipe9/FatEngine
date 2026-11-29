@@ -1,0 +1,24 @@
+{
+  "format": "fe.texture",
+  "schema_version": 1,
+  "guid": "bd9097df-b571-4b5e-a4d1-240d6f6a72e5",
+  "name": "helmet_roughness",
+  "image": {
+    "container": "png",
+    "width": 4096,
+    "height": 4096,
+    "channels": 3,
+    "bits": 8
+  },
+  "settings": {
+    "usage": "linear",
+    "srgb": false,
+    "mips": true
+  },
+  "bulk": [
+    {
+      "file": "helmet_roughness.ftex.png",
+      "hash": "20dece6195e45c6daa2ca14e7157e457c923c2c6857a272d97ed6fe58e123baa"
+    }
+  ]
+}

@@ -1,0 +1,89 @@
+{
+  "format": "fe.import",
+  "schema_version": 1,
+  "source": "../../SourceArt/Helmet/HelmetMeshTriCentered.obj",
+  "importer": "fe.obj",
+  "importer_version": 1,
+  "settings": {
+    "scale": 1.0,
+    "up": "+y",
+    "forward": "-z",
+    "normals": "import",
+    "discover_textures": true
+  },
+  "inputs": {
+    "HelmetMeshTriCentered.mtl": "b09111f55859bbafb11b35cc8612e99e06afa22a5f58a0d9a73953b33f1574c2",
+    "HelmetMeshTriCentered.obj": "2d8ce17b74847bd41d70bdea3c9b68e245248d357265befc69b85f2963b38f68",
+    "helmet_ao.png": "afcaead2b5baf0bcaaf5ee31bf7ad8d4ec6b6b16195924c108b938ccdf7b8a5f",
+    "helmet_color.png": "da0f4d7ab73c66c9cd84d649fd4907d25b4596ff9017ae21a3b1ec3858c8dce1",
+    "helmet_normal.png": "dc9fe0e0ecedcdd7af34909c1547497852c5b9a8049cd4cc46dba25b92cc59da",
+    "helmet_roughness.png": "20dece6195e45c6daa2ca14e7157e457c923c2c6857a272d97ed6fe58e123baa"
+  },
+  "assets": {
+    "material/Base": {
+      "guid": "553e9556-4e34-4e50-8954-11d361ff9f52",
+      "files": [
+        "Imported/Helmet/Materials/Base.fmat"
+      ]
+    },
+    "material/Default": {
+      "guid": "78c037ad-629a-4fe4-8ba0-2ec691b8dc57",
+      "files": [
+        "Imported/Helmet/Materials/Default.fmat"
+      ]
+    },
+    "material/Neck": {
+      "guid": "e050ac68-6f81-412b-8ca4-c5aa90abf64f",
+      "files": [
+        "Imported/Helmet/Materials/Neck.fmat"
+      ]
+    },
+    "material/Wires": {
+      "guid": "1b3e9ac2-e71e-4a72-9dfb-56087e889bb5",
+      "files": [
+        "Imported/Helmet/Materials/Wires.fmat"
+      ]
+    },
+    "mesh/HelmetMeshTriCentered": {
+      "guid": "8bac2c8b-b1c8-4434-b5c7-d9db982f6f03",
+      "files": [
+        "Imported/Helmet/Meshes/Helmet.fmesh",
+        "Imported/Helmet/Meshes/Helmet.fmesh.bulk"
+      ]
+    },
+    "scene": {
+      "guid": "084da671-a653-4c51-83c4-0bc9ee3befb7",
+      "files": [
+        "Imported/Helmet.fscene"
+      ]
+    },
+    "texture/helmet_ao": {
+      "guid": "e7661af0-6f25-4dbd-8c28-ee12b8ec2dbb",
+      "files": [
+        "Imported/Helmet/Textures/helmet_ao.ftex",
+        "Imported/Helmet/Textures/helmet_ao.ftex.png"
+      ]
+    },
+    "texture/helmet_color": {
+      "guid": "642d9218-34b9-4817-8d99-a405fa9268ab",
+      "files": [
+        "Imported/Helmet/Textures/helmet_color.ftex",
+        "Imported/Helmet/Textures/helmet_color.ftex.png"
+      ]
+    },
+    "texture/helmet_normal": {
+      "guid": "5613e974-f988-42b1-81c2-4b935444a364",
+      "files": [
+        "Imported/Helmet/Textures/helmet_normal.ftex",
+        "Imported/Helmet/Textures/helmet_normal.ftex.png"
+      ]
+    },
+    "texture/helmet_roughness": {
+      "guid": "bd9097df-b571-4b5e-a4d1-240d6f6a72e5",
+      "files": [
+        "Imported/Helmet/Textures/helmet_roughness.ftex",
+        "Imported/Helmet/Textures/helmet_roughness.ftex.png"
+      ]
+    }
+  }
+}

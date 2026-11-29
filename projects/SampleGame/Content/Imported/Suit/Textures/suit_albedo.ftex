@@ -1,0 +1,24 @@
+{
+  "format": "fe.texture",
+  "schema_version": 1,
+  "guid": "719abd90-2102-4b6c-a5d4-57150fe2ecdb",
+  "name": "suit_albedo",
+  "image": {
+    "container": "png",
+    "width": 2048,
+    "height": 2048,
+    "channels": 4,
+    "bits": 8
+  },
+  "settings": {
+    "usage": "color",
+    "srgb": true,
+    "mips": true
+  },
+  "bulk": [
+    {
+      "file": "suit_albedo.ftex.png",
+      "hash": "a2d83dbf8462e893fd0347155ca9ce20916e7691af213e11a9e205155dba4c74"
+    }
+  ]
+}

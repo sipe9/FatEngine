@@ -1,0 +1,79 @@
+{
+  "format": "fe.import",
+  "schema_version": 1,
+  "source": "../../SourceArt/Suit/suit.obj",
+  "importer": "fe.obj",
+  "importer_version": 1,
+  "settings": {
+    "scale": 1.0,
+    "up": "+y",
+    "forward": "-z",
+    "normals": "import",
+    "discover_textures": true
+  },
+  "inputs": {
+    "suit.mtl": "d1387284f9d92f03abfc276b5c1ea71c29b786b4ae3bdc8dd00bd9845a94c505",
+    "suit.obj": "46af36404dc37f4f6f543f3828bb438f8b0fa2c5c13e9761d597aa6bed03e619",
+    "suit_albedo.png": "a2d83dbf8462e893fd0347155ca9ce20916e7691af213e11a9e205155dba4c74",
+    "suit_ao.png": "54ee876e5096293d3906e94dfef893a8f83906597d9292da3223131dbe92b7b4",
+    "suit_normal.png": "5b25da9e89d6f2c672e97124d3adb2859a4428479aa7b070f8f243f87137c4cd",
+    "suit_roughness.png": "659c66f330b6d83389a695d96330a21e93e08247e38eb52a044c25f6300abf44",
+    "suit_specular.png": "c022ef3aba82e8de345712e491c5c1f05834f12be37a30061253e7e05b70e709"
+  },
+  "assets": {
+    "material/Default_045lod1": {
+      "guid": "8f095bc1-33e4-4088-92fe-522c6131c3d8",
+      "files": [
+        "Imported/Suit/Materials/Default_045lod1.fmat"
+      ]
+    },
+    "mesh/suit": {
+      "guid": "d2e48220-2498-4b28-8e6d-5dfaf4682280",
+      "files": [
+        "Imported/Suit/Meshes/Suit.fmesh",
+        "Imported/Suit/Meshes/Suit.fmesh.bulk"
+      ]
+    },
+    "scene": {
+      "guid": "dcc53c6e-743c-4a2b-87ec-c55fb46ee6f2",
+      "files": [
+        "Imported/Suit.fscene"
+      ]
+    },
+    "texture/suit_albedo": {
+      "guid": "719abd90-2102-4b6c-a5d4-57150fe2ecdb",
+      "files": [
+        "Imported/Suit/Textures/suit_albedo.ftex",
+        "Imported/Suit/Textures/suit_albedo.ftex.png"
+      ]
+    },
+    "texture/suit_ao": {
+      "guid": "d5051200-ad84-469a-8113-de4be53a18de",
+      "files": [
+        "Imported/Suit/Textures/suit_ao.ftex",
+        "Imported/Suit/Textures/suit_ao.ftex.png"
+      ]
+    },
+    "texture/suit_normal": {
+      "guid": "bc282817-6c9b-4213-81f3-a95646d01f9a",
+      "files": [
+        "Imported/Suit/Textures/suit_normal.ftex",
+        "Imported/Suit/Textures/suit_normal.ftex.png"
+      ]
+    },
+    "texture/suit_roughness": {
+      "guid": "8162399a-ab36-4a8c-80e3-04db9a66b563",
+      "files": [
+        "Imported/Suit/Textures/suit_roughness.ftex",
+        "Imported/Suit/Textures/suit_roughness.ftex.png"
+      ]
+    },
+    "texture/suit_specular": {
+      "guid": "70ff5fe4-2650-4124-b332-8923d80114c5",
+      "files": [
+        "Imported/Suit/Textures/suit_specular.ftex",
+        "Imported/Suit/Textures/suit_specular.ftex.png"
+      ]
+    }
+  }
+}

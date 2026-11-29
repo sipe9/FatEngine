@@ -1,0 +1,49 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "d2e48220-2498-4b28-8e6d-5dfaf4682280",
+  "name": "Suit",
+  "vertex_count": 2642,
+  "index_count": 11670,
+  "bounds": {
+    "min": [
+      -6.44008,
+      -4.97869,
+      -2.68235
+    ],
+    "max": [
+      6.44008,
+      4.36137,
+      2.68235
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 31712
+    },
+    {
+      "attribute": "uv0",
+      "offset": 63424
+    }
+  ],
+  "index_offset": 84560,
+  "submeshes": [
+    {
+      "slot": "Default_045lod1",
+      "material": "8f095bc1-33e4-4088-92fe-522c6131c3d8",
+      "first_index": 0,
+      "index_count": 11670
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Suit.fmesh.bulk",
+      "hash": "cbdfb048ef54f4dd8f2fed180d3c3cc06cf639f40c004acafb1f590efb8d4b0f"
+    }
+  ]
+}

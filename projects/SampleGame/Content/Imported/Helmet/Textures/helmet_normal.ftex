@@ -1,0 +1,25 @@
+{
+  "format": "fe.texture",
+  "schema_version": 1,
+  "guid": "5613e974-f988-42b1-81c2-4b935444a364",
+  "name": "helmet_normal",
+  "image": {
+    "container": "png",
+    "width": 4096,
+    "height": 4096,
+    "channels": 3,
+    "bits": 8
+  },
+  "settings": {
+    "usage": "normal",
+    "srgb": false,
+    "mips": true,
+    "normal_green": "up"
+  },
+  "bulk": [
+    {
+      "file": "helmet_normal.ftex.png",
+      "hash": "dc9fe0e0ecedcdd7af34909c1547497852c5b9a8049cd4cc46dba25b92cc59da"
+    }
+  ]
+}

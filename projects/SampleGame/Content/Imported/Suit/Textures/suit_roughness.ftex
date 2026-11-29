@@ -1,0 +1,24 @@
+{
+  "format": "fe.texture",
+  "schema_version": 1,
+  "guid": "8162399a-ab36-4a8c-80e3-04db9a66b563",
+  "name": "suit_roughness",
+  "image": {
+    "container": "png",
+    "width": 2048,
+    "height": 2048,
+    "channels": 3,
+    "bits": 8
+  },
+  "settings": {
+    "usage": "linear",
+    "srgb": false,
+    "mips": true
+  },
+  "bulk": [
+    {
+      "file": "suit_roughness.ftex.png",
+      "hash": "659c66f330b6d83389a695d96330a21e93e08247e38eb52a044c25f6300abf44"
+    }
+  ]
+}

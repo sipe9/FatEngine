@@ -1,0 +1,28 @@
+{
+  "format": "fe.scene",
+  "schema_version": 1,
+  "guid": "dcc53c6e-743c-4a2b-87ec-c55fb46ee6f2",
+  "name": "Suit",
+  "nodes": [
+    {
+      "name": "suit",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "d2e48220-2498-4b28-8e6d-5dfaf4682280"
+    }
+  ]
+}

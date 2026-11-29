@@ -1,0 +1,9 @@
+# MTL written from Y:\Projects\Trials Evolution 2\Pre-Production\Prototypes\Physically_based_shading\assets\suit.obj
+newmtl Default_045lod1
+Kd 0.8 0.8 0.8
+Ns 256
+d 1
+illum 2
+Ka 0 0 0
+Ks 0.2 0.2 0.2
+map_Kd Y:\Projects\Trials FMX\Personal Files\Sipe\reppumies\textures\astronaut_torso_color.png

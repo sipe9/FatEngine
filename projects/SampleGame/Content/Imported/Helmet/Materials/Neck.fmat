@@ -1,0 +1,40 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "e050ac68-6f81-412b-8ca4-c5aa90abf64f",
+  "name": "Neck",
+  "base_color": [
+    1.0,
+    1.0,
+    1.0,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 1.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {
+    "base_color": {
+      "texture": "642d9218-34b9-4817-8d99-a405fa9268ab",
+      "uv": 0
+    },
+    "normal": {
+      "texture": "5613e974-f988-42b1-81c2-4b935444a364",
+      "uv": 0
+    },
+    "roughness": {
+      "texture": "bd9097df-b571-4b5e-a4d1-240d6f6a72e5",
+      "uv": 0
+    },
+    "occlusion": {
+      "texture": "e7661af0-6f25-4dbd-8c28-ee12b8ec2dbb",
+      "uv": 0
+    }
+  }
+}

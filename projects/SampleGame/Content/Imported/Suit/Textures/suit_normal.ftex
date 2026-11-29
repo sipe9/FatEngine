@@ -1,0 +1,25 @@
+{
+  "format": "fe.texture",
+  "schema_version": 1,
+  "guid": "bc282817-6c9b-4213-81f3-a95646d01f9a",
+  "name": "suit_normal",
+  "image": {
+    "container": "png",
+    "width": 2048,
+    "height": 2048,
+    "channels": 4,
+    "bits": 8
+  },
+  "settings": {
+    "usage": "normal",
+    "srgb": false,
+    "mips": true,
+    "normal_green": "up"
+  },
+  "bulk": [
+    {
+      "file": "suit_normal.ftex.png",
+      "hash": "5b25da9e89d6f2c672e97124d3adb2859a4428479aa7b070f8f243f87137c4cd"
+    }
+  ]
+}

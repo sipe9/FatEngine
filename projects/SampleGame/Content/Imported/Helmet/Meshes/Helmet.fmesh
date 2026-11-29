@@ -1,0 +1,67 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "8bac2c8b-b1c8-4434-b5c7-d9db982f6f03",
+  "name": "Helmet",
+  "vertex_count": 14085,
+  "index_count": 70074,
+  "bounds": {
+    "min": [
+      -4.02903,
+      -5.10551,
+      -4.37895
+    ],
+    "max": [
+      4.02903,
+      5.10551,
+      4.37895
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 169024
+    },
+    {
+      "attribute": "uv0",
+      "offset": 338048
+    }
+  ],
+  "index_offset": 450736,
+  "submeshes": [
+    {
+      "slot": "Default",
+      "material": "78c037ad-629a-4fe4-8ba0-2ec691b8dc57",
+      "first_index": 0,
+      "index_count": 13572
+    },
+    {
+      "slot": "Base",
+      "material": "553e9556-4e34-4e50-8954-11d361ff9f52",
+      "first_index": 13572,
+      "index_count": 25038
+    },
+    {
+      "slot": "Neck",
+      "material": "e050ac68-6f81-412b-8ca4-c5aa90abf64f",
+      "first_index": 38610,
+      "index_count": 5244
+    },
+    {
+      "slot": "Wires",
+      "material": "1b3e9ac2-e71e-4a72-9dfb-56087e889bb5",
+      "first_index": 43854,
+      "index_count": 26220
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Helmet.fmesh.bulk",
+      "hash": "899bfab9eaee35cfbe43dd354a196a6a9b65561f458086069b00d8012a952973"
+    }
+  ]
+}

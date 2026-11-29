@@ -177,7 +177,7 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
   - **Textures:** bound by name where the source names none.
   - **Records and reimport:** `.fimport` records keep GUIDs, settings and edited materials across reimports.
   - **Tools:** `fe import`.
-  - **Tried on the two test models in `workfiles/`:** both import in under 0.2 s. The registry reports no problems.
+  - **Test models:** the helmet and suit now live in `projects/SampleGame/SourceArt/` (Git LFS) and are imported as `Content/Imported/{Helmet,Suit}` (the M3.10 demo content). Each imports in under 0.2 s. The registry reports no problems.
     - **Helmet:** 23k triangles, 4 materials, 4K maps.
     - **Suit:** its MTL names a missing `Y:\` path, reported; the 5 PBR maps were found by name.
 - **2026-11-29**: M3 plan added (M3.1–M3.10). M3.1 done: the asset model and registry.

@@ -1,0 +1,24 @@
+{
+  "format": "fe.texture",
+  "schema_version": 1,
+  "guid": "e7661af0-6f25-4dbd-8c28-ee12b8ec2dbb",
+  "name": "helmet_ao",
+  "image": {
+    "container": "png",
+    "width": 4096,
+    "height": 4096,
+    "channels": 3,
+    "bits": 8
+  },
+  "settings": {
+    "usage": "linear",
+    "srgb": false,
+    "mips": true
+  },
+  "bulk": [
+    {
+      "file": "helmet_ao.ftex.png",
+      "hash": "afcaead2b5baf0bcaaf5ee31bf7ad8d4ec6b6b16195924c108b938ccdf7b8a5f"
+    }
+  ]
+}

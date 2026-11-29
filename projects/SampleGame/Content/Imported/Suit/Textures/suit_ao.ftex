@@ -1,0 +1,24 @@
+{
+  "format": "fe.texture",
+  "schema_version": 1,
+  "guid": "d5051200-ad84-469a-8113-de4be53a18de",
+  "name": "suit_ao",
+  "image": {
+    "container": "png",
+    "width": 2048,
+    "height": 2048,
+    "channels": 4,
+    "bits": 8
+  },
+  "settings": {
+    "usage": "linear",
+    "srgb": false,
+    "mips": true
+  },
+  "bulk": [
+    {
+      "file": "suit_ao.ftex.png",
+      "hash": "54ee876e5096293d3906e94dfef893a8f83906597d9292da3223131dbe92b7b4"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "format": "fe.texture",
+  "schema_version": 1,
+  "guid": "642d9218-34b9-4817-8d99-a405fa9268ab",
+  "name": "helmet_color",
+  "image": {
+    "container": "png",
+    "width": 4096,
+    "height": 4096,
+    "channels": 3,
+    "bits": 8
+  },
+  "settings": {
+    "usage": "color",
+    "srgb": true,
+    "mips": true
+  },
+  "bulk": [
+    {
+      "file": "helmet_color.ftex.png",
+      "hash": "da0f4d7ab73c66c9cd84d649fd4907d25b4596ff9017ae21a3b1ec3858c8dce1"
+    }
+  ]
+}

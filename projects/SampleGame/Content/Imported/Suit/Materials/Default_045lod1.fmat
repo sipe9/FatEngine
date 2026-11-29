@@ -1,0 +1,44 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "8f095bc1-33e4-4088-92fe-522c6131c3d8",
+  "name": "Default_045lod1",
+  "base_color": [
+    1.0,
+    1.0,
+    1.0,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 1.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {
+    "base_color": {
+      "texture": "719abd90-2102-4b6c-a5d4-57150fe2ecdb",
+      "uv": 0
+    },
+    "normal": {
+      "texture": "bc282817-6c9b-4213-81f3-a95646d01f9a",
+      "uv": 0
+    },
+    "roughness": {
+      "texture": "8162399a-ab36-4a8c-80e3-04db9a66b563",
+      "uv": 0
+    },
+    "occlusion": {
+      "texture": "d5051200-ad84-469a-8113-de4be53a18de",
+      "uv": 0
+    },
+    "specular": {
+      "texture": "70ff5fe4-2650-4124-b332-8923d80114c5",
+      "uv": 0
+    }
+  }
+}
