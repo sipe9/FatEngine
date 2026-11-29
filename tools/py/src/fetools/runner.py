@@ -2,12 +2,15 @@
 
 import re
 import shutil
+import subprocess
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from fetools import proc
+from fetools.errors import FeError
+from fetools.mcpclient import Discovery
 
 # Must match fe_game::exit_code.
 EXIT_OK = 0
@@ -61,6 +64,64 @@ def png_size(path: Path) -> tuple[int, int] | None:
     if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
         return None
     return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+
+
+@dataclass
+class AgentProcess:
+    """A game started with `--agent`, plus its discovery info."""
+
+    process: subprocess.Popen[bytes]
+    discovery: Discovery
+    discovery_path: Path
+    log_path: Path
+
+    def output(self) -> str:
+        return self.log_path.read_text(encoding="utf-8", errors="replace")
+
+    def wait(self, timeout: float) -> RunResult:
+        start = time.monotonic()
+        try:
+            code = self.process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+            raise FeError(f"game did not exit within {timeout}s") from None
+        return RunResult(code, self.output(), "", time.monotonic() - start)
+
+    def kill(self) -> None:
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+
+
+def launch_agent(
+    exe: Path,
+    args: Sequence[str],
+    *,
+    cwd: Path,
+    discovery_path: Path,
+    log_path: Path,
+    timeout: float = 60.0,
+) -> AgentProcess:
+    """Starts `exe` with the MCP agent server and waits for its discovery file."""
+    cmd = [str(exe), *args, "--agent", "--agent-file", str(discovery_path)]
+    proc.echo(cmd)
+    log = log_path.open("wb")
+    process = subprocess.Popen(cmd, cwd=cwd, stdout=log, stderr=subprocess.STDOUT)
+    log.close()  # the child keeps its own handle
+    deadline = time.monotonic() + timeout
+    while not discovery_path.is_file():
+        if process.poll() is not None:
+            text = log_path.read_text(encoding="utf-8", errors="replace")
+            raise FeError(
+                f"game exited ({process.returncode}) before the agent server started:\n{text}"
+            )
+        if time.monotonic() > deadline:
+            process.kill()
+            process.wait()
+            raise FeError(f"agent server did not start within {timeout}s")
+        time.sleep(0.05)
+    return AgentProcess(process, Discovery.load(discovery_path), discovery_path, log_path)
 
 
 def isolated_copy(staged: Path, scratch: Path) -> Path:

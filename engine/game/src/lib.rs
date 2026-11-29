@@ -46,6 +46,7 @@ pub use fe_platform;
 pub use fe_platform::{DrawList, Key, LinearRgb, MouseButton};
 pub use input::{InputAccumulator, InputCommand};
 pub use run_mode::RunMode;
+pub use serde_json;
 
 /// Process exit codes shared with the test tooling (`tools/py/src/fetools`).
 pub mod exit_code {
@@ -157,6 +158,11 @@ pub trait Game {
         ctx.draw.clear([0.0, 0.0, 0.0]);
     }
 
+    /// Game state exposed to agents and tests (`game_state` tool). Read-only, JSON.
+    fn debug_state(&self) -> Option<serde_json::Value> {
+        None
+    }
+
     /// Called once after the last tick.
     fn shutdown(&mut self) {}
 }
@@ -170,6 +176,8 @@ pub enum QuitReason {
     CloseRequested,
     /// [`Game::wants_quit`] returned true.
     Game,
+    /// An agent or test asked to quit (automation builds).
+    Automation,
 }
 
 impl QuitReason {
@@ -178,6 +186,7 @@ impl QuitReason {
             QuitReason::Frames => "frames",
             QuitReason::CloseRequested => "close-requested",
             QuitReason::Game => "game",
+            QuitReason::Automation => "automation",
         }
     }
 }
@@ -244,12 +253,14 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
         return ExitCode::from(exit_code::OK);
     }
 
-    if args.screenshot_on_exit.is_some() && !BUILD.automation {
-        eprintln!(
-            "{}: --screenshot-on-exit requires a build with automation",
-            project.name
-        );
-        return ExitCode::from(exit_code::USAGE);
+    for (requested, flag) in [
+        (args.screenshot_on_exit.is_some(), "--screenshot-on-exit"),
+        (args.agent, "--agent"),
+    ] {
+        if requested && !BUILD.automation {
+            eprintln!("{}: {flag} requires a build with automation", project.name);
+            return ExitCode::from(exit_code::USAGE);
+        }
     }
 
     fe_core::log::init(args.log_filter.as_deref());
@@ -262,8 +273,34 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
         }
     };
 
+    #[allow(unused_mut, reason = "only automation builds attach hooks")]
+    let mut hooks = Hooks::default();
+    #[cfg(feature = "automation")]
+    let _agent_server = if args.agent {
+        match start_agent_server(&project, &args) {
+            Ok((server, hub)) => {
+                hooks.automation = Some(hub);
+                Some(server)
+            }
+            Err(e) => {
+                tracing::error!("cannot start the agent server: {e}");
+                return ExitCode::from(exit_code::USAGE);
+            }
+        }
+    } else {
+        None
+    };
+
     let queue = EventQueue::new();
-    match run_in_mode(game, &project, &args, RunMode::current(), &exe_dir, &queue) {
+    match run_in_mode(
+        game,
+        &project,
+        &args,
+        RunMode::current(),
+        &exe_dir,
+        &queue,
+        hooks,
+    ) {
         Ok(summary) => {
             tracing::info!(
                 ticks = summary.ticks,
@@ -279,6 +316,139 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
     }
 }
 
+/// Starts the MCP agent server (D-020) and returns it with the main-loop side of automation.
+#[cfg(feature = "automation")]
+fn start_agent_server(
+    project: &ProjectInfo,
+    args: &LaunchArgs,
+) -> Result<(fe_mcp::McpServer, fe_automation::AutomationHub), String> {
+    let tier = fe_automation::Tier::parse(&args.agent_tier)
+        .ok_or_else(|| format!("unknown --agent-tier '{}'", args.agent_tier))?;
+    let (hub, handle) = fe_automation::channel();
+    let server = fe_mcp::start(
+        handle,
+        fe_mcp::McpConfig {
+            port: args.agent_port,
+            tier,
+            discovery_file: args.agent_file.clone(),
+            project: project.name.to_owned(),
+            mode: RunMode::current().as_str().to_owned(),
+        },
+    )?;
+    // The token is in the discovery file only; never log it.
+    tracing::info!(
+        url = %server.url,
+        discovery = %server.discovery_file.display(),
+        tier = tier.as_str(),
+        "agent server listening"
+    );
+    Ok((server, hub))
+}
+
+/// Optional services attached to a run.
+#[derive(Debug, Default)]
+pub struct Hooks {
+    /// Agent/test automation (D-020): commands run at the frame's automation point.
+    #[cfg(feature = "automation")]
+    pub automation: Option<fe_automation::AutomationHub>,
+}
+
+impl Hooks {
+    fn automation_active(&self) -> bool {
+        #[cfg(feature = "automation")]
+        {
+            self.automation.is_some()
+        }
+        #[cfg(not(feature = "automation"))]
+        {
+            false
+        }
+    }
+
+    /// Ticks allowed now (`None` = unlimited; `Some(n)` while stepping).
+    fn allowed_ticks(&self) -> Option<u64> {
+        #[cfg(feature = "automation")]
+        {
+            self.automation
+                .as_ref()
+                .and_then(fe_automation::AutomationHub::allowed_ticks)
+        }
+        #[cfg(not(feature = "automation"))]
+        {
+            None
+        }
+    }
+
+    fn on_tick(&mut self, _tick: Tick) {
+        #[cfg(feature = "automation")]
+        if let Some(hub) = &mut self.automation {
+            hub.on_tick(_tick.0);
+        }
+    }
+}
+
+/// Static facts about a run, reported to automation.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(feature = "automation"),
+    allow(dead_code, reason = "read by automation only")
+)]
+struct RunInfo<'a> {
+    project: &'a ProjectInfo,
+    mode: RunMode,
+    map_name: &'a str,
+    map: &'a MapAsset,
+    step: FixedStep,
+}
+
+/// What automation sees of the running loop (built fresh at each automation point).
+#[cfg(feature = "automation")]
+struct LoopAccess<'a, G: Game> {
+    tick: Tick,
+    queue: &'a EventQueue,
+    surface: &'a mut dyn Surface,
+    game: &'a G,
+    info: &'a RunInfo<'a>,
+}
+
+#[cfg(feature = "automation")]
+impl<G: Game> fe_automation::FrameAccess for LoopAccess<'_, G> {
+    fn tick(&self) -> u64 {
+        self.tick.0
+    }
+
+    fn inject(&mut self, event: fe_platform::InputEvent) {
+        self.queue.synthetic().send(event);
+    }
+
+    fn capture(&mut self) -> Option<fe_platform::Image> {
+        self.surface.capture()
+    }
+
+    fn game_state(&self) -> Option<serde_json::Value> {
+        G::debug_state(self.game)
+    }
+
+    fn info(&self) -> serde_json::Value {
+        let (width, height) = self.surface.client_size();
+        serde_json::json!({
+            "engine": env!("CARGO_PKG_VERSION"),
+            "project": self.info.project.name,
+            "mode": self.info.mode.as_str(),
+            "build": BUILD.to_string(),
+            "tick": self.tick.0,
+            "tick_rate_hz": self.info.step.rate_hz(),
+            "surface": {
+                "kind": self.surface.kind(),
+                "width": width,
+                "height": height,
+                "scale": self.surface.scale_factor(),
+            },
+            "map": { "name": self.info.map_name, "guid": self.info.map.guid.to_string() },
+        })
+    }
+}
+
 /// Runs `game` in an explicit run mode with an explicit event queue (tests and automation
 /// inject input through `queue.synthetic()`).
 pub fn run_in_mode<G: Game>(
@@ -288,6 +458,7 @@ pub fn run_in_mode<G: Game>(
     mode: RunMode,
     exe_dir: &Path,
     queue: &EventQueue,
+    mut hooks: Hooks,
 ) -> Result<RunSummary, RunError> {
     tracing::info!(
         engine = env!("CARGO_PKG_VERSION"),
@@ -340,7 +511,14 @@ pub fn run_in_mode<G: Game>(
         step,
         map: &map,
     });
-    let summary = main_loop(&mut game, surface.as_mut(), queue, step, args);
+    let info = RunInfo {
+        project,
+        mode,
+        map_name: &map_name,
+        map: &map,
+        step,
+    };
+    let summary = main_loop(&mut game, surface.as_mut(), queue, args, &info, &mut hooks);
     game.shutdown();
     if let Some(path) = &args.screenshot_on_exit {
         save_screenshot(surface.as_mut(), path)?;
@@ -383,16 +561,21 @@ fn create_surface(
     fe_platform::create_window(&config, queue.clone()).map_err(RunError::Platform)
 }
 
-/// Pump → events → fixed ticks. With a window, ticks are paced to real time; headless runs one
-/// tick per iteration as fast as possible (the tick count, not wall time, defines a run).
+/// Pump → automation point → events → fixed ticks → present.
+///
+/// With a window (or an attached agent), ticks are paced to real time; plain headless runs go
+/// one tick per iteration as fast as possible (the tick count, not wall time, defines a run).
+/// In automation step mode, ticks run only as stepped (unpaced, so steps return quickly).
 fn main_loop<G: Game>(
     game: &mut G,
     surface: &mut dyn Surface,
     queue: &EventQueue,
-    step: FixedStep,
     args: &LaunchArgs,
+    info: &RunInfo<'_>,
+    hooks: &mut Hooks,
 ) -> RunSummary {
-    let paced = !args.headless;
+    let step = info.step;
+    let paced_by_default = !args.headless || hooks.automation_active();
     let tick_duration = Duration::from_secs_f64(step.dt());
     let mut input = InputAccumulator::default();
     let mut draw = DrawList::default();
@@ -407,6 +590,26 @@ fn main_loop<G: Game>(
 
     loop {
         surface.pump();
+
+        #[cfg(feature = "automation")]
+        if let Some(hub) = &mut hooks.automation {
+            hub.process(&mut LoopAccess {
+                tick,
+                queue,
+                surface: &mut *surface,
+                game: &*game,
+                info,
+            });
+            if hub.quit_requested() {
+                return finish(tick, QuitReason::Automation);
+            }
+        }
+
+        let allowed = hooks.allowed_ticks();
+        let paused = allowed == Some(0);
+        let stepping = allowed.is_some_and(|n| n > 0);
+        let paced = paced_by_default && !stepping;
+
         for event in queue.drain() {
             match event {
                 PlatformEvent::Input { event, .. } => input.apply(&event),
@@ -421,7 +624,10 @@ fn main_loop<G: Game>(
         }
 
         let mut ran = 0;
-        while ran < MAX_TICKS_PER_FRAME && (!paced || Instant::now() >= next_tick_at) {
+        while ran < MAX_TICKS_PER_FRAME
+            && hooks.allowed_ticks() != Some(0)
+            && (!paced || Instant::now() >= next_tick_at)
+        {
             if args.frames.is_some_and(|limit| tick.0 >= limit) {
                 return finish(tick, QuitReason::Frames);
             }
@@ -437,11 +643,14 @@ fn main_loop<G: Game>(
             tick = tick.next();
             ran += 1;
             next_tick_at += tick_duration;
+            hooks.on_tick(tick);
             if G::wants_quit(game) {
                 return finish(tick, QuitReason::Game);
             }
             if !paced {
-                break; // headless: interleave one pump/drain per tick
+                // Headless and step mode: one tick per iteration, so the automation point
+                // (scheduled input, e.g. key releases) and event draining happen between ticks.
+                break;
             }
         }
 
@@ -460,7 +669,12 @@ fn main_loop<G: Game>(
             needs_present = false;
         }
 
-        if paced {
+        if paused {
+            // Step mode, nothing to simulate: idle without spinning, and do not accumulate a
+            // real-time backlog to catch up on when resumed.
+            std::thread::sleep(Duration::from_millis(1));
+            next_tick_at = Instant::now();
+        } else if paced {
             let now = Instant::now();
             if ran == MAX_TICKS_PER_FRAME && next_tick_at < now {
                 next_tick_at = now; // stalled: drop the backlog instead of fast-forwarding
@@ -468,6 +682,8 @@ fn main_loop<G: Game>(
             if next_tick_at > now {
                 std::thread::sleep(next_tick_at - now);
             }
+        } else if stepping {
+            next_tick_at = Instant::now();
         }
     }
 }
@@ -580,7 +796,122 @@ mod tests {
         staged: &Path,
         queue: &EventQueue,
     ) -> Result<RunSummary, RunError> {
-        run_in_mode(game, &PROJECT, args, RunMode::Packaged, staged, queue)
+        run_in_mode(
+            game,
+            &PROJECT,
+            args,
+            RunMode::Packaged,
+            staged,
+            queue,
+            Hooks::default(),
+        )
+    }
+
+    /// Drives a real main loop through the automation hub from another thread, the way the
+    /// MCP server does: step mode, a key press, state and screenshot queries, quit.
+    #[cfg(feature = "automation")]
+    #[test]
+    fn automation_drives_the_loop_deterministically() {
+        use fe_automation::{Actuation, Command, Reply};
+
+        #[derive(Default)]
+        struct Probe {
+            held_w: bool,
+            ticks: u64,
+        }
+        impl Game for Probe {
+            fn simulate(&mut self, ctx: &SimContext<'_>) {
+                self.ticks += 1;
+                self.held_w = ctx.input.held(Key::W);
+            }
+            fn present(&self, ctx: &mut PresentContext<'_>) {
+                let color = if self.held_w {
+                    [0.0, 1.0, 0.0]
+                } else {
+                    [0.0, 0.0, 0.0]
+                };
+                ctx.draw.clear(color);
+            }
+            fn debug_state(&self) -> Option<serde_json::Value> {
+                Some(serde_json::json!({ "held_w": self.held_w, "ticks": self.ticks }))
+            }
+        }
+
+        let staged = staged_dir();
+        let (hub, handle) = fe_automation::channel();
+        let agent = std::thread::spawn(move || {
+            let quit_handle = handle.clone();
+            // Always quit, even if an assertion fails, so a failure cannot hang the loop.
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                agent_script(&handle);
+            }));
+            let _ = quit_handle.call(Command::Quit, Duration::from_secs(10));
+            if let Err(panic) = outcome {
+                std::panic::resume_unwind(panic);
+            }
+        });
+
+        fn agent_script(handle: &fe_automation::AutomationHandle) {
+            let call = |command| handle.call(command, Duration::from_secs(10));
+            let state = |call: &dyn Fn(Command) -> fe_automation::Response| match call(
+                Command::GameState,
+            ) {
+                Ok(Reply::GameState(v)) => v,
+                other => panic!("state: {other:?}"),
+            };
+            call(Command::StepMode(true)).expect("step mode");
+            let paused_at = state(&call)["ticks"].as_u64().expect("ticks");
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(state(&call)["ticks"].as_u64(), Some(paused_at), "paused");
+
+            call(Command::Key {
+                key: Key::W,
+                actuation: Actuation::Press { hold_frames: 3 },
+            })
+            .expect("press");
+            assert_eq!(
+                call(Command::Step(1)).expect("step"),
+                Reply::Done {
+                    tick: paused_at + 1
+                }
+            );
+            let s = state(&call);
+            assert_eq!(s["held_w"], true);
+            assert_eq!(s["ticks"].as_u64(), Some(paused_at + 1));
+            let Ok(Reply::Screenshot(image)) = call(Command::Screenshot) else {
+                panic!("screenshot")
+            };
+            assert_eq!(
+                image.pixel(0, 0),
+                [0, 255, 0, 255],
+                "frame shows the held key"
+            );
+
+            call(Command::Step(4)).expect("step");
+            assert_eq!(state(&call)["held_w"], false, "released after hold_frames");
+        }
+
+        let args = LaunchArgs {
+            headless: true,
+            width: 64,
+            height: 48,
+            ..LaunchArgs::default()
+        };
+        let hooks = Hooks {
+            automation: Some(hub),
+        };
+        let summary = run_in_mode(
+            Probe::default(),
+            &PROJECT,
+            &args,
+            RunMode::Packaged,
+            staged.path(),
+            &EventQueue::new(),
+            hooks,
+        )
+        .expect("runs");
+        agent.join().expect("agent assertions");
+        assert_eq!(summary.reason, QuitReason::Automation);
     }
 
     #[test]

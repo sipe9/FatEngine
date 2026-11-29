@@ -114,6 +114,20 @@ mod tests {
     }
 
     #[test]
+    fn key_names_parse() {
+        assert_eq!(Key::from_name("w"), Some(Key::W));
+        assert_eq!(Key::from_name("Escape"), Some(Key::Escape));
+        assert_eq!(Key::from_name("esc"), Some(Key::Escape));
+        assert_eq!(Key::from_name("7"), Some(Key::Digit7));
+        assert_eq!(Key::from_name("leftshift"), Some(Key::LeftShift));
+        assert_eq!(Key::from_name("ArrowUp"), Some(Key::Up));
+        assert_eq!(Key::from_name("nope"), None);
+        for key in Key::ALL {
+            assert_eq!(Key::from_name(&format!("{key:?}")), Some(*key), "{key:?}");
+        }
+    }
+
+    #[test]
     fn extended_navigation_keys_differ_from_numpad() {
         assert_eq!(key_from_scancode(0x48, true), Key::Up);
         assert_eq!(key_from_scancode(0x48, false), Key::Other(0x48)); // numpad 8

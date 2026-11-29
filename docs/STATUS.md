@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M1, Foundation (M1.1–M1.4 done; next is M1.5, MCP automation and agent control)
+**Current phase:** M1, Foundation (M1.1–M1.5 done; next is M1.6, the `fe-mcp` broker and `.mcp.json`)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0 is complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
@@ -105,7 +105,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | M1.2 | `fe_platform` Win64: window (per-monitor-v2 DPI, windowed/borderless/hidden), message pump, Raw Input keyboard/mouse (physical scancode keys), UTF-16 text, release-on-focus-loss, **platform input event queue with a synthetic source** | ✅ |
 | M1.3 | Interactive main loop: fixed-step ticks paced to real time (unpaced when `--headless`), input → per-tick `InputCommand` (N2), quit on close / `Game::wants_quit` / `--frames` | ✅ |
 | M1.4 | `Boot` map presentation: clear color + input echo + input indicator. `Game::present(&self)` builds a 2D draw list; a temporary GDI presenter rasterizes it offscreen (window, hidden and headless), so every frame can be captured. `--screenshot-on-exit` (automation builds only) | ✅ |
-| M1.5 | `fe_automation` + `fe_mcp` (rmcp): input injection, screenshot, logs, `wait_frames`, step mode, quit | ⬜ |
+| M1.5 | `fe_automation` + `fe_mcp` (rmcp 3.x Streamable HTTP, 127.0.0.1 + token, discovery file): input injection, screenshot, logs, game state, `wait_frames`, step mode, quit, observe/interact tiers. Tested end to end over HTTP in both run modes | ✅ |
 | M1.6 | `fe mcp` broker (Python MCP SDK) + `fe test` driving smoke tests over MCP + project `.mcp.json` | ⬜ |
 | M1.7 | Job system (work stealing, job graph, `parallel_for`) | ⬜ |
 | M1.8 | Tracy profiling + stats counters | ⬜ |
@@ -132,6 +132,15 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M1.5. MCP agent control is built in:
+  - `fe_automation`: a command hub at the frame's automation point, with scheduled input, frame waits, step mode and tiers.
+  - `fe_mcp`: an rmcp 3.12 Streamable HTTP server on 127.0.0.1 with a bearer token and a discovery file. Shutdown drains in-flight replies.
+  - `fe_game`: `--agent*` options, `Game::debug_state`, and a log ring buffer in `fe_core`.
+  - 13 tools: info, logs, screenshot, game state, key, text, mouse move/button/wheel, wait, step mode, step, quit.
+  - `fe test smoke` drives SampleGame over MCP in editor-standalone and packaged modes and verifies screenshot pixels. The observe tier is checked as well.
+  - Shipping links no automation crates (firewall check).
+
+  `fe ci`: 36/36.
 - **2026-11-29**: M1.4. Presentation path:
   - Games implement `Game::present(&self)`. It can only read simulation state (N1) and fills a 2D draw list (clear, rect, text).
   - A temporary GDI presenter in `fe_platform` rasterizes into an offscreen DIB, then blits it to the window and repaints on `WM_PAINT`.

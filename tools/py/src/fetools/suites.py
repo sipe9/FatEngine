@@ -6,8 +6,9 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from fetools import cargo, cook, firewall, package, proc, runner
+from fetools import cargo, cook, firewall, mcpclient, package, pngdec, proc, runner
 from fetools.buildcfg import BuildSpec, Config, Target
+from fetools.errors import FeError
 from fetools.paths import staged_root, target_root
 from fetools.project import Project
 from fetools.report import Report
@@ -19,6 +20,126 @@ WINDOW = ["--window", "hidden"]
 HEADLESS = ["--headless"]
 SHOT_WIDTH, SHOT_HEIGHT = 640, 360
 SHOT_SIZE = ["--width", str(SHOT_WIDTH), "--height", str(SHOT_HEIGHT)]
+
+
+EXPECTED_TOOLS = frozenset(
+    {
+        "engine_info",
+        "engine_logs",
+        "capture_screenshot",
+        "game_state",
+        "input_key",
+        "input_text",
+        "input_mouse_move",
+        "input_mouse_button",
+        "input_mouse_wheel",
+        "sync_wait_frames",
+        "sync_step_mode",
+        "sync_step",
+        "app_quit",
+    }
+)
+# Centre of SampleGame's Boot input indicator for a SHOT_WIDTH-wide surface at scale 1
+# (projects/SampleGame/src/lib.rs, boot_layout: 24 px square, 16 px margin, top-right).
+INDICATOR_CENTER = (SHOT_WIDTH - 16 - 12, 16 + 12)
+
+
+def _agent_session(  # noqa: PLR0915 - a linear end-to-end scenario reads best in one place
+    report: Report, label: str, *, exe: Path, cwd: Path, scratch: Path, mode: str
+) -> None:
+    """Drives a game over MCP exactly like an agent: real input → state → screenshot → quit."""
+    name = label.replace("/", "-")
+    problems: list[str] = []
+    try:
+        agent = runner.launch_agent(
+            exe,
+            [*HEADLESS, *SHOT_SIZE],
+            cwd=cwd,
+            discovery_path=scratch / f"{name}-agent.json",
+            log_path=scratch / f"{name}-agent.log",
+        )
+    except FeError as e:
+        report.add(f"agent: {label} driven over MCP", [str(e)])
+        return
+    try:
+        client = mcpclient.connect(agent.discovery)
+        missing = EXPECTED_TOOLS - set(client.list_tools())
+        if missing:
+            problems.append(f"missing tools: {sorted(missing)}")
+
+        info = client.call_ok("engine_info").json()
+        if info.get("mode") != mode or info.get("map", {}).get("name") != "Maps/Boot":
+            problems.append(f"unexpected engine_info: {info}")
+
+        client.call_ok("sync_step_mode", {"enabled": True})
+        client.call_ok("input_key", {"key": "W", "action": "down"})
+        client.call_ok("sync_step", {"ticks": 1})
+        state = client.call_ok("game_state").json()
+        if "W" not in state["echo"]["keys_held"] or not state["indicator_active"]:
+            problems.append(f"held W not visible in game state: {state['echo']}")
+        shot = pngdec.decode(client.call_ok("capture_screenshot").image_png())
+        r, g, _, _ = shot.pixel(*INDICATOR_CENTER)
+        if not (g > 200 and r < 120):
+            problems.append(f"indicator not lit in screenshot: rgb {shot.pixel(*INDICATOR_CENTER)}")
+
+        client.call_ok("input_key", {"key": "W", "action": "up"})
+        client.call_ok("input_text", {"text": "hi"})
+        client.call_ok("sync_step", {"ticks": 1})
+        state = client.call_ok("game_state").json()
+        if state["indicator_active"] or not state["echo"]["text"].endswith("hi"):
+            problems.append(f"release/text not reflected: {state['echo']}")
+        shot = pngdec.decode(client.call_ok("capture_screenshot").image_png())
+        if shot.pixel(*INDICATOR_CENTER)[1] > 80:
+            problems.append(f"indicator still lit: rgb {shot.pixel(*INDICATOR_CENTER)}")
+
+        try:
+            mcpclient.McpClient(agent.discovery.url, None, timeout=10).initialize()
+            problems.append("server accepted a request without the token")
+        except mcpclient.HttpStatusError as e:
+            if e.status != 401:
+                problems.append(f"tokenless request got HTTP {e.status}, expected 401")
+
+        client.call_ok("app_quit")
+        result = agent.wait(30)
+        if result.returncode != 0 or 'reason="automation"' not in result.output:
+            problems.append(f"quit over MCP failed (exit {result.returncode})")
+        if agent.discovery_path.exists():
+            problems.append("discovery file not removed on shutdown")
+    except FeError as e:
+        problems.append(str(e))
+    finally:
+        agent.kill()
+    report.add(f"agent: {label} driven over MCP (input -> state -> screenshot -> quit)", problems)
+
+
+def _agent_observe_tier(report: Report, label: str, exe: Path, cwd: Path, scratch: Path) -> None:
+    """An observe-tier session may look but not touch."""
+    name = label.replace("/", "-")
+    problems: list[str] = []
+    try:
+        agent = runner.launch_agent(
+            exe,
+            [*HEADLESS, "--agent-tier", "observe"],
+            cwd=cwd,
+            discovery_path=scratch / f"{name}-observe.json",
+            log_path=scratch / f"{name}-observe.log",
+        )
+    except FeError as e:
+        report.add(f"agent: {label} observe tier", [str(e)])
+        return
+    try:
+        client = mcpclient.connect(agent.discovery)
+        client.call_ok("engine_info")
+        denied = client.call("input_key", {"key": "W"})
+        if not denied.is_error or "tier" not in denied.text():
+            problems.append("observe tier was allowed to inject input")
+        if not client.call("app_quit").is_error:
+            problems.append("observe tier was allowed to quit the game")
+    except FeError as e:
+        problems.append(str(e))
+    finally:
+        agent.kill()
+    report.add(f"agent: {label} observe tier cannot inject input or quit", problems)
 
 
 def _shot_args(path: Path) -> list[str]:
@@ -168,6 +289,9 @@ def _smoke_editor_standalone(ctx: Context, report: Report) -> str | None:
                 result, exit_code=runner.EXIT_DATA, needle="required directory missing"
             ),
         )
+        _agent_session(
+            report, "editor-standalone", exe=exe, cwd=cwd, scratch=cwd, mode="editor-standalone"
+        )
     return signature
 
 
@@ -225,6 +349,11 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
             problems.append("headless run created a window")
         problems += _screenshot_problems(shot)
         report.add(f"smoke: {label} runs headless and captures a frame", problems)
+
+        _agent_session(
+            report, label, exe=copy_exe, cwd=copy, scratch=Path(scratch), mode="packaged"
+        )
+        _agent_observe_tier(report, label, copy_exe, copy, Path(scratch))
 
         result = runner.run_game(
             copy_exe, ["--frames", "1", *HEADLESS, "--project", scratch], cwd=copy

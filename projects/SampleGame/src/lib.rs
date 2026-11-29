@@ -109,6 +109,27 @@ impl Game for SampleGame {
         self.quit
     }
 
+    fn debug_state(&self) -> Option<fe_game::serde_json::Value> {
+        let echo = &self.echo;
+        Some(fe_game::serde_json::json!({
+            "map": self.map_name,
+            "mode": self.mode,
+            "ticks": self.ticks_simulated,
+            "sim_time": self.sim_time,
+            "indicator_active": echo.active(),
+            "echo": {
+                "keys_held": echo.keys_held.iter().map(|k| format!("{k:?}")).collect::<Vec<_>>(),
+                "last_key": echo.last_key.map(|k| format!("{k:?}")),
+                "keys_pressed": echo.keys_pressed,
+                "text": echo.text,
+                "cursor": echo.cursor.map(|(x, y)| [x, y]),
+                "buttons_held": echo.buttons_held,
+                "buttons_pressed": echo.buttons_pressed,
+                "wheel": echo.wheel,
+            },
+        }))
+    }
+
     fn present(&self, ctx: &mut PresentContext<'_>) {
         let scale = ctx.scale.max(1.0);
         let text_size = (18.0 * scale) as u32;

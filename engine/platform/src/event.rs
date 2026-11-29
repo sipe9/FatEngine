@@ -91,6 +91,120 @@ pub enum Key {
     Other(u16),
 }
 
+impl Key {
+    /// Every named key (excludes [`Key::Other`]).
+    pub const ALL: &'static [Key] = &[
+        Key::A,
+        Key::B,
+        Key::C,
+        Key::D,
+        Key::E,
+        Key::F,
+        Key::G,
+        Key::H,
+        Key::I,
+        Key::J,
+        Key::K,
+        Key::L,
+        Key::M,
+        Key::N,
+        Key::O,
+        Key::P,
+        Key::Q,
+        Key::R,
+        Key::S,
+        Key::T,
+        Key::U,
+        Key::V,
+        Key::W,
+        Key::X,
+        Key::Y,
+        Key::Z,
+        Key::Digit0,
+        Key::Digit1,
+        Key::Digit2,
+        Key::Digit3,
+        Key::Digit4,
+        Key::Digit5,
+        Key::Digit6,
+        Key::Digit7,
+        Key::Digit8,
+        Key::Digit9,
+        Key::F1,
+        Key::F2,
+        Key::F3,
+        Key::F4,
+        Key::F5,
+        Key::F6,
+        Key::F7,
+        Key::F8,
+        Key::F9,
+        Key::F10,
+        Key::F11,
+        Key::F12,
+        Key::Escape,
+        Key::Enter,
+        Key::Space,
+        Key::Tab,
+        Key::Backspace,
+        Key::CapsLock,
+        Key::Insert,
+        Key::Delete,
+        Key::Home,
+        Key::End,
+        Key::PageUp,
+        Key::PageDown,
+        Key::Left,
+        Key::Right,
+        Key::Up,
+        Key::Down,
+        Key::LeftShift,
+        Key::RightShift,
+        Key::LeftControl,
+        Key::RightControl,
+        Key::LeftAlt,
+        Key::RightAlt,
+        Key::Minus,
+        Key::Equals,
+        Key::LeftBracket,
+        Key::RightBracket,
+        Key::Backslash,
+        Key::Semicolon,
+        Key::Apostrophe,
+        Key::Grave,
+        Key::Comma,
+        Key::Period,
+        Key::Slash,
+    ];
+
+    /// Parses a key name (case-insensitive): variant names (`W`, `Escape`, `LeftShift`),
+    /// single digits (`1`), and common aliases (`Esc`, `Return`, `Shift`, `Ctrl`, `Alt`).
+    pub fn from_name(name: &str) -> Option<Key> {
+        let lower = name.trim().to_ascii_lowercase();
+        let alias = match lower.as_str() {
+            "esc" => Some(Key::Escape),
+            "return" => Some(Key::Enter),
+            "shift" => Some(Key::LeftShift),
+            "ctrl" | "control" => Some(Key::LeftControl),
+            "alt" => Some(Key::LeftAlt),
+            "arrowleft" => Some(Key::Left),
+            "arrowright" => Some(Key::Right),
+            "arrowup" => Some(Key::Up),
+            "arrowdown" => Some(Key::Down),
+            d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
+                Key::from_name(&format!("Digit{d}"))
+            }
+            _ => None,
+        };
+        alias.or_else(|| {
+            Key::ALL
+                .iter()
+                .copied()
+                .find(|k| format!("{k:?}").eq_ignore_ascii_case(&lower))
+        })
+    }
+}
+
 /// A mouse button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum MouseButton {
@@ -99,6 +213,20 @@ pub enum MouseButton {
     Middle,
     Back,
     Forward,
+}
+
+impl MouseButton {
+    /// Parses `left`, `right`, `middle`, `back` or `forward` (case-insensitive).
+    pub fn from_name(name: &str) -> Option<MouseButton> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "left" => Some(MouseButton::Left),
+            "right" => Some(MouseButton::Right),
+            "middle" => Some(MouseButton::Middle),
+            "back" => Some(MouseButton::Back),
+            "forward" => Some(MouseButton::Forward),
+            _ => None,
+        }
+    }
 }
 
 /// User input.

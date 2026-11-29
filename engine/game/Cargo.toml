@@ -10,15 +10,18 @@ publish.workspace = true
 # Build-flavour features (docs/features/build-targets.md). Game crates forward these.
 editor = ["dep:fe_cook", "fe_core/editor"]
 dev_tools = ["fe_core/dev_tools"]
-automation = ["fe_core/automation"]
+automation = ["dep:fe_automation", "dep:fe_mcp", "fe_core/automation"]
 profiling = ["fe_core/profiling"]
 
 [dependencies]
 fe_asset.workspace = true
+fe_automation = { workspace = true, optional = true }
 fe_core.workspace = true
 fe_cook = { workspace = true, optional = true }
+fe_mcp = { workspace = true, optional = true }
 fe_platform.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 toml.workspace = true
 tracing.workspace = true
 

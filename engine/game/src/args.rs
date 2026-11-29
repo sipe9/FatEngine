@@ -20,6 +20,11 @@ Options:
   --log <FILTER>        Log filter, e.g. 'info' or 'fe_game=debug' (overrides FE_LOG).
   --screenshot-on-exit <PNG>
                         Save the last presented frame (automation builds only).
+  --agent               Start the MCP agent server (automation builds only): 127.0.0.1,
+                        token-protected; URL and token go to the discovery file.
+  --agent-port <PORT>   Agent server port (default 0 = any free port).
+  --agent-file <PATH>   Discovery file path (default: <temp>/FatEngine/agents/<project>-<pid>.json).
+  --agent-tier <TIER>   observe or interact (default interact).
   -h, --help            Show this help.";
 
 /// Parsed command line.
@@ -34,6 +39,12 @@ pub struct LaunchArgs {
     pub project_dir: Option<PathBuf>,
     pub log_filter: Option<String>,
     pub screenshot_on_exit: Option<PathBuf>,
+    /// Start the MCP agent server.
+    pub agent: bool,
+    pub agent_port: u16,
+    pub agent_file: Option<PathBuf>,
+    /// `observe` or `interact`; validated when the server starts.
+    pub agent_tier: String,
     pub help: bool,
 }
 
@@ -48,6 +59,10 @@ impl Default for LaunchArgs {
             project_dir: None,
             log_filter: None,
             screenshot_on_exit: None,
+            agent: false,
+            agent_port: 0,
+            agent_file: None,
+            agent_tier: "interact".to_owned(),
             help: false,
         }
     }
@@ -120,6 +135,12 @@ where
             "--height" => parsed.height = number("--height", value_for("--height")?)?,
             "--project" => parsed.project_dir = Some(PathBuf::from(value_for("--project")?)),
             "--log" => parsed.log_filter = Some(value_for("--log")?),
+            "--agent" => parsed.agent = true,
+            "--agent-port" => {
+                parsed.agent_port = number("--agent-port", value_for("--agent-port")?)?
+            }
+            "--agent-file" => parsed.agent_file = Some(PathBuf::from(value_for("--agent-file")?)),
+            "--agent-tier" => parsed.agent_tier = value_for("--agent-tier")?,
             "--screenshot-on-exit" => {
                 parsed.screenshot_on_exit = Some(PathBuf::from(value_for("--screenshot-on-exit")?));
             }

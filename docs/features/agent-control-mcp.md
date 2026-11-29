@@ -82,6 +82,25 @@
 - **Permission tiers:** `observe` (captures, queries, logs) → `interact` (input, client commands) → `edit` (editor commands that modify assets) → `destructive` (delete, source control commit/push, mass operations). The higher tiers require opt-in per session, and `destructive` additionally shows a confirmation in the editor UI unless `--agent-allow-destructive` is passed.
 - **Visibility:** the editor shows an "Agent connected" indicator. Agent actions are written to the editor log and the undo history with an `[agent]` tag.
 
+## Implementation status (M1.5)
+- **Crates:**
+  - `fe_automation` (sync): commands, the thread-safe `AutomationHandle`, and the main-loop `AutomationHub`. The hub handles scheduled input (key releases), frame waits and step mode.
+  - `fe_mcp`: an `rmcp` 3.x Streamable HTTP server on its own thread with a current-thread Tokio runtime and axum. It binds 127.0.0.1 only and checks a bearer-token middleware.
+  - Both are optional dependencies of `fe_game` behind the `automation` feature, so shipping links neither (firewall-checked).
+- **Starting it:** `--agent` (plus `--agent-port`, `--agent-file`, `--agent-tier observe|interact`). In M1 the server starts only when asked, in every mode. The editor (M9) will start it by default.
+- **Discovery file:** default `<temp>/FatEngine/agents/<project>-<pid>.json` containing URL, token, PID, project, mode and tier. It is written atomically and removed on shutdown. The token never appears in logs.
+- **Main-loop integration:**
+  - Commands run at the automation point: after the pump, before the event drain.
+  - Agent-attached runs are paced to real time even when headless.
+  - In step mode the simulation runs only stepped ticks, one tick per loop iteration, so scheduled input lands on exact ticks.
+- **Shutdown:** in-flight responses are drained (up to 2 s) before sessions close, so `app_quit` gets its reply.
+- **Tools implemented** (MCP names use `_`):
+  - `engine_info`, `engine_logs` (from the `fe_core` log ring buffer), `capture_screenshot` (PNG image content), `game_state` (`Game::debug_state`)
+  - `input_key`, `input_text`, `input_mouse_move`, `input_mouse_button`, `input_mouse_wheel`
+  - `sync_wait_frames`, `sync_step_mode`, `sync_step`, `app_quit`
+- **Tested end to end** (`fe test smoke`): editor-standalone and packaged builds are driven over HTTP by the `fetools` MCP client. The test checks input → game state → screenshot pixel → release/text → token rejection (401) → quit → discovery cleanup, plus the observe-tier restrictions.
+- **Next (M1.6):** the `fe-mcp` broker and the project `.mcp.json`, so Claude Code and other MCP hosts attach without handling ports or tokens. OS-level `SendInput`, recording/replay (M1.10) and UI trees come later.
+
 ## Work breakdown
 1. M1: `fe_automation` core (registry, frame-queued execution, schema generation), `fe_mcp` server (rmcp, Streamable HTTP, discovery, token)
 2. M1: input injection at the platform event queue (keyboard, mouse, gamepad, sequences) + screenshot + logs + `wait_frames` + step mode

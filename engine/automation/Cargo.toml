@@ -1,0 +1,16 @@
+[package]
+name = "fe_automation"
+description = "FatEngine automation core (D-020): commands from agents/tests executed at a defined point of the main loop. Transport-agnostic; never linked into shipping builds."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+fe_core.workspace = true
+fe_platform.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
