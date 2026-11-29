@@ -1,0 +1,96 @@
+# Automation & Agent Control (MCP)
+
+| | |
+|---|---|
+| **Status** | Not started |
+| **Milestone** | M1 (client: input, capture, logs, sync; `fe-mcp` launcher) · M2–M8 (each feature adds its tools) · M9 (editor: commands, UI tree, PIE) |
+| **Crates / tools** | `fe_automation` (capability registry, input injection, recording), `fe_mcp` (MCP server, Rust `rmcp` SDK), `fe-mcp` launcher/broker (Python, in `fetools`) |
+| **Depends on** | [Core](core.md) (reflection), [Platform](platform.md) (input event layer), [Build targets & run modes](build-targets.md) |
+| **Tests** | [TESTING.md → Automation & agent control](../TESTING.md#automation--agent-control) |
+
+## Goals
+- Let AI agents (Claude Code or any MCP client) **fully control the editor, editor-standalone clients and packaged test builds, the same way a user would**: see the screen, press keys, move and click the mouse, use a gamepad, and read what happened.
+- Build this **into the engine from the start**, not add it later. Every feature exposes its observable state and actions as it is built.
+- Use **one protocol for agents and for automated tests.** MCP (Model Context Protocol) is *the* automation protocol (D-020). The `fe test` runner is an MCP client, so whatever an agent can do, a test can do, and the reverse.
+- Make agent sessions **reproducible**: deterministic stepping, plus recording that turns any agent session into a replayable regression test.
+- **Safe by construction:** localhost-only, authenticated, permission tiers, and compiled out of shipping builds.
+
+## Non-goals
+- Remote control over the network (beyond localhost), and control of shipping builds.
+- Replacing the editor's Python scripting. MCP tools and Python scripts call the same command layer, so they complement each other.
+
+## Architecture
+```
+ Agent (Claude Code, other MCP clients)           fe test runner (pytest + MCP client)
+          │ stdio                                            │
+          ▼                                                  ▼
+ ┌─────────────────────────────────────────────────────────────────────┐
+ │ fe-mcp  (launcher/broker MCP server, Python/fetools)                │
+ │  build · cook · package · launch editor/editor-standalone/packaged  │
+ │  list/attach instances · proxy tool calls · collect artifacts       │
+ └──────────────┬──────────────────────┬──────────────────────┬────────┘
+                │ Streamable HTTP (localhost + per-session token)
+                ▼                      ▼                      ▼
+     ┌───────────────────┐  ┌────────────────────┐  ┌────────────────────┐
+     │ fe-editor          │  │ editor-standalone  │  │ packaged (test cfg)│
+     │ fe_mcp server      │  │ fe_mcp server      │  │ fe_mcp server      │
+     │ editor + game tools│  │ client tools       │  │ client tools       │
+     └─────────┬─────────┘  └─────────┬──────────┘  └─────────┬──────────┘
+               └──────────── fe_automation (shared) ───────────┘
+                 capability registry · input injection · capture
+                 · state queries (reflection) · sync · recording
+```
+- **In-process server (`fe_mcp`)**: each running instance (editor, editor-standalone, packaged `test`/`development`) hosts an MCP server using the official Rust SDK (`rmcp`), over **Streamable HTTP on 127.0.0.1**. It writes a discovery file (`Saved/Agent/<instance>.json`: PID, port, token, mode, project) for the broker. It also supports stdio when the process is launched directly by an MCP host.
+- **Broker (`fe-mcp`)**: the single MCP server an agent registers (a project-level `.mcp.json` → `uv run fe mcp`). It provides build/launch/lifecycle tools and **proxies** tools from the instances it attaches to, so agents never deal with ports or tokens. It is in Python because it orchestrates `fetools` (build, cook, package).
+- **`fe_automation`**: transport-agnostic capability layer. Tools are registered from Rust with typed parameters, and the JSON schemas are generated through `fe_reflect`. Features register their own tools (renderer, streaming, GI, …) behind the `automation` Cargo feature.
+- **Main-thread safety:** tool calls are queued and run at a defined point in the frame (after input polling, before simulation), so agent actions are frame-coherent and race-free.
+
+## Tool surface
+
+### 1. Real input (as if from the user)
+- `input.key` (down/up/press, with modifiers), `input.text`, `input.mouse_move` / `mouse_button` / `mouse_drag` / `mouse_wheel` (window pixels or normalized coordinates), `input.gamepad` (buttons, sticks, triggers, per pad), `input.sequence` (a timed script: "hold W for 30 frames while moving the mouse right").
+- **Injection point:** synthetic events enter the **platform input event queue**, the same queue that Raw Input and GameInput feed (see [platform.md](platform.md)). Everything downstream is the real path: action mapping, UI focus, gizmos, the camera, gameplay. This works when the window has no focus and on headless CI runners.
+- **OS-level mode** (`os_level: true`): uses `SendInput` for true end-to-end tests of the platform layer itself. It needs window focus, so it is used only in dedicated tests.
+- **Editor web UI:** clicks and keys reach the UI through the browser engine's input pipeline (Chromium DevTools protocol `Input.dispatch*`, the same mechanism Playwright uses), so the UI behaves as it would for a person. Viewport input goes into the engine queue as above.
+- Frame-accurate timing: actions can be scheduled on frame N or after condition X.
+
+### 2. Observation
+- `capture.screenshot` (the whole window, an editor panel, or a viewport) returned as an MCP image. `capture.render_target` (dev: any named render-graph resource, e.g. depth, GI probes, VT residency) and `capture.debug_view`.
+- `ui.snapshot`: a structured tree of UI elements (role, name, stable test ID, bounds, enabled/checked/value). In the editor it comes from the web UI accessibility tree, with stable `data-fe-id` attributes on all interactive elements. In the game it comes from the game UI widget tree. `ui.click(id)` resolves the element's bounds and injects a *real* click there.
+- `world.query`: entities and components through reflection (filter by type, name, tag, bounds), `world.inspect(entity)`, `world.project(entity) → screen position`, so an agent can click on an object in the viewport.
+- `engine.stats` (frame time, render graph pass timings, memory budgets, streaming state), `engine.logs` (tail, filtered by level or category, plus MCP log notifications), `engine.cvars` (get/set in dev configs).
+
+### 3. Commands
+- **Editor:** every editor `Command` (D-007 architecture) is exposed as a tool automatically: open/create/rename/move assets, import, place/transform entities, set properties, undo/redo, save, validate, cook, start/stop PIE, **Play → Standalone**, and source control status/lock. Agents and users share one command/undo stack, so every agent edit can be undone in the editor.
+- **Client (both standalone modes):** load map, console commands (dev configs), teleport/set camera, time scale, pause, quit.
+
+### 4. Synchronization and determinism
+- `sync.wait_frames(n)`, `sync.wait_until(condition)` (map loaded, streaming idle, PIE running, shaders compiled, GI converged), with timeouts.
+- `sync.step_mode(on)` + `sync.step(n)`: fixed timestep with frame-by-frame advance, so observe → act → observe loops are deterministic.
+
+### 5. Recording and replay
+- Every session can be **recorded** (inputs and commands with frame stamps, plus checkpoints of screenshots and state hashes) to a `.fereplay` file.
+- `fe test replay <file>` replays the session and checks the checkpoints. An exploratory agent session therefore becomes a regression test with one command.
+
+### 6. Launcher/broker tools (`fe-mcp`)
+- `build`, `cook`, `package`, `launch(mode: editor|editor-standalone|packaged, project, map, config, window options, --emulate-profile)`, `instances.list`, `instances.attach`, `instances.stop`, `artifacts.get` (logs, captures, perf JSON, crash dumps).
+
+## Security and safety
+- Server is compiled in only with the `automation` feature (debug, development and `test` configs). **It does not exist in shipping builds** (the dependency firewall check verifies this).
+- The server binds to localhost only, and each session gets a random token, readable only through the discovery file in the user's `Saved/` directory.
+- The packaged `test` config starts the server only with an explicit `--agent` flag. Editor and editor-standalone builds start it by default (configurable).
+- **Permission tiers:** `observe` (captures, queries, logs) → `interact` (input, client commands) → `edit` (editor commands that modify assets) → `destructive` (delete, source control commit/push, mass operations). The higher tiers require opt-in per session, and `destructive` additionally shows a confirmation in the editor UI unless `--agent-allow-destructive` is passed.
+- **Visibility:** the editor shows an "Agent connected" indicator. Agent actions are written to the editor log and the undo history with an `[agent]` tag.
+
+## Work breakdown
+1. M1: `fe_automation` core (registry, frame-queued execution, schema generation), `fe_mcp` server (rmcp, Streamable HTTP, discovery, token)
+2. M1: input injection at the platform event queue (keyboard, mouse, gamepad, sequences) + screenshot + logs + `wait_frames` + step mode
+3. M1: `fe-mcp` broker (Python `mcp` SDK): launch, attach, proxy, artifacts. Project `.mcp.json`. `fe test` switches to the MCP client
+4. M1: recording + replay
+5. M2–M8: feature tools (render targets, stats, streaming state, GI convergence, world queries) added as each feature lands
+6. M9: editor command tools (auto-exposed), UI snapshot + `data-fe-id` convention, web UI input via CDP, PIE / Play → Standalone tools, permission tiers + editor indicator
+7. M10: gameplay state tools, game UI widget tree
+
+## Open questions
+- Should agents get a **video/frame stream** (e.g. low-res frames at an interval as MCP resources with subscriptions) in addition to on-demand screenshots? Useful for gameplay agents. Measure cost first.
+- When MCP spec revisions arrive, the protocol version is pinned per release and upgrades are tested against both SDKs (Rust server, Python client).

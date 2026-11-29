@@ -1,0 +1,292 @@
+# Automated Testing Strategy
+
+Every feature ships with automated tests. A milestone is done only when its feature tests are green in CI (see [STATUS.md](STATUS.md)). This document defines the test types, the infrastructure and the required tests for each feature.
+
+## Principles
+1. **Tests run headless.** No test requires a visible window or user interaction.
+2. **Test what ships.** Runtime behaviour is tested in the packaged standalone build as well as the editor builds, from M1 (see [Build targets under test](#build-targets-under-test)).
+3. **CPU first.** Logic that can be tested without a GPU (DAG building, page tables, cell assignment, LOD selection math) must be. GPU tests cover integration and correctness of the shaders themselves.
+4. **Deterministic inputs.** Fixed seeds, fixed camera paths, fixed timesteps and procedurally generated test content. Tests never depend on wall-clock time.
+5. **CI, local runs and agents use the same path.** Everything runs through `fe test <suite>` (see [python-tooling.md](features/python-tooling.md)), and drives the engine over the same MCP tools that agents use.
+6. **Fast feedback.** Pre-merge suites must finish in ≤ 15 minutes. Longer suites (soak, full perf, full cook) run nightly.
+7. **Flakiness policy.** A flaky test is quarantined within 24 h, gets an owner and a ticket, and must be fixed or deleted within 2 weeks. Quarantined tests still run and report, but do not block merges.
+
+## Test types
+
+| Type | Tool | Where it runs | Gate |
+|---|---|---|---|
+| **Unit** | `cargo test` (+ `proptest` for property tests) | Every CI runner | Pre-merge |
+| **Python unit** | `pytest` | Every CI runner | Pre-merge |
+| **Static checks** | `rustfmt`, `clippy -D warnings`, `cargo-deny`, `ruff`, `pyright`, `tsc --noEmit`, ESLint, Prettier; generated TS types up to date | Every CI runner | Pre-merge |
+| **Editor UI unit** | Vitest + React Testing Library (component tests against mocked core state) | Every CI runner | Pre-merge |
+| **LFS hygiene** | Check that no LFS-pattern file is committed as a plain blob and that no file over 1 MiB is committed outside LFS | Every CI runner | Pre-merge |
+| **Benchmarks (CPU micro)** | `criterion` | Perf runner | Nightly (tracked) |
+| **GPU functional** | Custom harness (`fe_test_gpu`): headless device, compute/readback asserts | GPU runner (+ WARP where supported) | Pre-merge (smoke) / nightly (full) |
+| **Golden image** | Render scene → compare with reference using **FLIP** (perceptual) + max-pixel-error thresholds | GPU runners, per vendor | Pre-merge (smoke set) / nightly (full) |
+| **Performance regression** | Scripted camera paths → render graph pass timings + frame stats JSON → `fe perf compare` | Dedicated, fixed-hardware perf runners | Nightly; >5% regression flags, >10% fails |
+| **Memory budget** | Tracked allocation categories + GPU memory stats against budgets | GPU runner | Nightly |
+| **Streaming soak** | Long flythroughs of procedural large worlds (1–8 h) | GPU runner | Nightly / weekly |
+| **Cook** | Cook determinism, incremental correctness, DDC behavior | CPU runner | Pre-merge (small project) / nightly (full) |
+| **Fuzzing** | `cargo-fuzz` (libFuzzer) on importers, package reader, deserializers | CPU runner | Nightly (time-boxed), crashes become regression tests |
+| **Editor automation** | Headless editor driven over MCP (+ Python scripting API) | GPU runner | Pre-merge (smoke, from M9) / nightly |
+| **Run-mode tests** | SampleGame in editor-standalone + packaged (+ PIE from M9), driven over MCP | GPU runner | Pre-merge (boot + smoke maps) / nightly (all maps) |
+| **Replay tests** | Recorded agent/test sessions (`.fereplay`) replayed with checkpoint verification | GPU runner | Nightly |
+| **Validation layers** | D3D12 debug layer + GPU-based validation on all GPU tests; any validation error = test failure | GPU runner | Every GPU test |
+
+## Infrastructure
+- **Test content:**
+  - A procedural generator in `fetools` (instanced fields, high-poly meshes, texture-heavy scenes, large terrain worlds, light-heavy scenes).
+  - A small set of public scenes whose licenses we have checked, stored in Git LFS or the content store.
+  - Scenes are versioned and their hashes are checked before tests run.
+- **GPU test harness (`fe_test_gpu`):**
+  - Creates a headless device (real adapter or WARP).
+  - Runs a render graph, reads back buffers and textures, and compares results to CPU reference implementations where they exist.
+  - Debug layer + GBV are on by default. DRED is captured on device removal.
+- **Golden images:**
+  - References are stored per `(test, vendor-class, quality tier)`.
+  - `fe golden diff` produces an HTML report with FLIP error maps. `fe golden update` requires approval in review.
+  - TAA/temporal tests render N warm-up frames with fixed jitter sequences before capture.
+- **Reference path tracer:** a GPU path tracer that uses the same scene and materials. It provides ground truth for GI, shadows and materials, and is compared with FLIP using looser thresholds.
+- **Perf runners:** fixed GPU/driver/OS image, locked clocks where possible (e.g. `nvidia-smi --lock-gpu-clocks`). Results go into a time series store, with dashboards later.
+- **Reports:** JUnit XML for CI, plus JSON and an HTML summary from `fe test`.
+
+## Build targets under test
+
+All runtime-facing tests run against **[SampleGame](../projects/SampleGame/README.md)** in several run modes (D-019, [build-targets.md](features/build-targets.md)). Every mode is driven through the **same MCP tools** (D-020, [agent-control-mcp.md](features/agent-control-mcp.md)), so one test script covers all modes.
+
+| Mode | Build | Data | From | Gate |
+|---|---|---|---|---|
+| **Editor-standalone** | editor build (`editor` feature), `development` config; own window, client flow | Intermediate, cooked on demand | M1 | Pre-merge |
+| **Packaged standalone** | game build, `test` config, staged and run from a temp dir outside the repo | Staged cooked (loose ≤ M3, `.fpak` after) | M1 | Pre-merge |
+| **Packaged shipping** | game build, `shipping` config | Staged cooked | M1 | Pre-merge (boot smoke only, no automation: exit code + log) |
+| **PIE** | `fe-editor` | Editor world in memory | M9 | Pre-merge (smoke) / nightly |
+
+**Rules**
+- **Unit tests** are mode-agnostic and run once.
+- **Integration, GPU functional, golden, perf, soak and replay tests** run in **editor-standalone and packaged**, and also in PIE from M9. Tests that only make sense in one mode are tagged `[editor-only]` or `[packaged-only]`.
+- **Perf numbers of record** come from packaged standalone (`test` config). Editor-standalone perf is tracked separately, to catch editor-build-only regressions.
+- **Parity:** the same map, camera path and seed must produce matching golden captures in every mode (strict FLIP threshold). A mismatch means the modes behave differently, which is a bug.
+- A feature counts as done only when its tests pass in every applicable mode.
+
+## CI pipeline
+```
+pre-merge:  static checks → unit (Rust + Python + UI) → build all configs (dev/release/test/shipping)
+            → dependency firewall (packaged has no editor/tool/MCP-in-shipping crates)
+            → fe package SampleGame (test + shipping) → run-mode smoke: Boot + smoke maps in
+              editor-standalone + packaged (+ PIE from M9), driven over MCP
+            → GPU smoke (functional + golden smoke set) → small-project cook (determinism)
+nightly:    full GPU functional + full golden (per vendor, all modes + parity) → perf regression
+            (packaged test config) → memory budgets → full cook + DDC warm → fuzzing (time-boxed)
+            → editor automation → replay suite → streaming soak (short)
+weekly:     long streaming soak (8 h) → full fuzz corpus → cross-vendor golden refresh review
+            → clean-VM packaged smoke (from M3)
+```
+
+---
+
+# Per-feature tests
+
+Each section lists the **required** tests. The `[M#]` tag shows the milestone in which each test must exist. Unless a test is tagged otherwise, integration, GPU, golden and perf tests run in all applicable run modes (see [Build targets under test](#build-targets-under-test)).
+
+## Build targets
+- **Dependency firewall:** the packaged standalone dependency graph contains none of `fe_cook`, `fe_import`, `fe_ddc`, `fe_py`, `fe_editor*` or the shader compiler. Shipping builds also contain neither `fe_mcp` nor `fe_automation`. [M0]
+- **Separate builds:** a packaged build after a workspace-wide editor build gives the same binary as a clean packaged build (detects feature unification leaks). [M1]
+- **Boot smoke:** SampleGame `Boot` map in editor-standalone, packaged `test` and packaged `shipping`: starts, renders N frames and exits with code 0 and no errors in the log. [M1]
+- **Packaged isolation:** run from a temp copy outside the repo. The file access log shows no opens outside the mounts, and the build fails cleanly (with a clear error) if content is missing. [M1]
+- **Editor-standalone client behaviour:** window options (`--resolution`, `--fullscreen`, `--window-mode`) apply; startup flow matches packaged (same sequence of startup events logged); saves go to `Saved/EditorStandalone/`. [M1]
+- **Editor-standalone does not cook up front:** launching on a map with modified intermediate assets triggers only the on-demand cooks needed, and no package step happens. [M3]
+- **Editor-only data guard:** a fixture where game code reads cooker-stripped data → warning in development, test failure under automation. [M3]
+- **Parity:** golden captures of each SampleGame map match across editor-standalone and packaged (and PIE from M9) within a strict threshold. [M3+]
+- **`--emulate-profile`:** running editor-standalone with `win64-low` applies that profile's texture formats and LOD bias, and enforces its memory budgets (a test asset that exceeds the budget triggers the budget warning). [M3+]
+- **Editor entry points:** **Play → Standalone** and `fe-editor --game` produce identical startup logs and captures to `SampleGame --features editor`. Live link hot reload: an asset saved in the editor shows up in the running client within N frames. [M9]
+
+## Automation & agent control
+- Unit: tool registry schemas generated from Rust types are valid JSON Schema and match the parameters (round trip of every tool's parameters). [M1]
+- Unit: frame-queued execution (tool calls run at the defined frame point, in order; no call runs during simulation). [M1]
+- **Input injection end-to-end:** on `Boot` (which echoes input on screen), inject key/mouse/gamepad/text over MCP, then screenshot. The echo matches, and the action mapping fired the expected actions. Must work without window focus and headless, in both standalone modes. [M1]
+- **OS-level input:** a `SendInput` path test on a focused window (dedicated runner session). [M1]
+- **Sync/determinism:** in step mode, the same sequence of `input` + `step` calls gives an identical state hash and capture across runs. [M1]
+- **Record → replay:** record a scripted session, replay it, and verify all checkpoints. Corrupting one input makes the replay fail at the expected checkpoint. [M1]
+- **Broker (`fe-mcp`):** pytest with a fake instance (discovery file, token auth, proxying, instance crash → clean error + artifacts collected). Launch → attach → stop, for every run mode. [M1]
+- **Security:** connections without the token or from a non-loopback address are rejected; `test`-config packaged builds don't open the server without `--agent`; shipping binaries contain no MCP symbols (firewall check); permission tiers reject out-of-tier tools. [M1]
+- **Editor (M9):**
+  - Every editor command is exposed as a tool (registry vs command list diff).
+  - An agent edit appears in the undo history tagged `[agent]` and undoes correctly.
+  - `ui.snapshot` contains a `data-fe-id` for every interactive element (lint over the UI tree of all panels).
+  - `ui.click(id)` on every toolbar and menu item triggers the same command as a real click.
+  - A destructive tool requires confirmation unless explicitly allowed. [M9]
+- **Agent scenario suite (nightly):** scripted MCP scenarios that act like a user. Examples: "import a glTF via the UI, place it, save, Play → Standalone, walk forward with W for 2 s, screenshot". Each is checked with captures and state queries. [M9]
+
+## Networking readiness
+These tests enforce the ground rules in [networking.md](features/networking.md) (D-021) long before networking is implemented.
+- **Simulation-only build (N1/N10):** the SampleGame gameplay crate plus its simulation dependencies build and run N ticks of `PlayableSlice` (and earlier maps) headless, with **no renderer, audio, window or UI crates linked** (dependency firewall + a headless tick test). [M1, extended each milestone]
+- **Component classification lint (N5):** every component in engine gameplay crates and in SampleGame has a replication classification. Unclassified components fail CI in engine crates and warn in game crates. [M8]
+- **Time/RNG lint (N3):** no wall-clock time or unseeded RNG in simulation systems (static check over gameplay crates). [M1]
+- **Input command path (N2):** simulation driven only by recorded `InputCommand` streams produces an identical state hash to the live run (shares the replay machinery). [M1/M10]
+- **Stable identity (N4):** loading the same map twice gives identical `EntityGuid`s for map-placed entities. Runtime spawns all go through the spawn API (lint). [M8]
+- **Physics rollback (N9):** snapshot → simulate N steps → restore → re-simulate gives identical state. [M10]
+- **Replication attribute round trip:** `#[replicate]` components serialize and deserialize through the bit-packed binary path with the declared quantization error bounds. [M1]
+
+## Core
+- Unit: job system dependencies, `parallel_for` correctness, stress tests (millions of tiny jobs), no deadlocks under random dependency graphs (proptest). [M1]
+- Unit: frame allocator reset/alignment, pool allocator reuse, memory tracking category totals. [M1]
+- Unit: math (`f64`↔camera-relative `f32` conversions, bounds/frustum intersection vs brute force, packing round trips: octahedral normals, quantization error bounds). [M1]
+- Unit: cvars (set/get/flags, layered config precedence). [M1]
+- Property: reflection serialization round trip (text and binary) for random values of all derived types. Schema migration from every stored old version (fixture files kept in the repo). [M1]
+- Benchmarks: job scheduling overhead, allocator throughput. [M1]
+- Sanitizers: Miri on `unsafe`-heavy core modules (containers, allocators) where feasible. [M1]
+
+## Platform
+- Unit: path/mount resolution, async file read/write, cancellation. [M1]
+- Integration: create a hidden window, resize, DPI change simulation, fullscreen mode switch (on a GPU runner session). [M1]
+- Integration: input action mapping driven by synthetic input events (injected at the platform event layer). [M1]
+- Crash handling: intentionally crash a child process and verify a minidump with the expected stack frames is produced. [M1]
+
+## Python tooling
+- pytest: every `fe` subcommand has tests using a temp workspace (argument parsing, command construction, error paths). [M0]
+- pytest: golden comparison (FLIP wrapper) with synthetic images of known differences. [M1]
+- pytest: perf compare with synthetic time series (regression detection, noise tolerance). [M1]
+- Integration: `fe_py` bindings smoke test (open asset DB, query, edit, save, cook one asset). [M3]
+- Blender add-on: headless Blender export of a test scene, imported and validated. [M3+]
+
+## RHI
+- GPU functional: buffer/texture create, upload and readback round trip for all supported formats. [M2]
+- GPU functional: compute dispatch correctness (prefix sum, reduction), bindless indexing (random descriptor indices), root constants. [M2]
+- GPU functional: barrier correctness tests (write → read hazards across queues: graphics/compute/copy). Validation layer must report zero errors. [M2]
+- GPU functional: mesh shader pipeline draws a known pattern (checked against a golden image). [M2]
+- GPU functional: 64-bit atomic `InterlockedMax` correctness under contention. [M2]
+- GPU functional: ray query against a known BLAS/TLAS returns the expected hits. AS compaction and update work correctly. [M2]
+- Stress: create/destroy 100k resources across frames, and check that deferred destruction does not leak (GPU memory stats return to baseline). [M2]
+- Device removal: injected TDR/removal produces DRED breadcrumbs and a clean error report. [M2]
+
+## Shader pipeline
+- Unit: `GpuStruct` layout parity. Generated shader struct sizes and offsets match Rust (`static_assert` in shader + Rust test) for every shared struct. [M2]
+- Unit: cache key stability (the same inputs give the same key; changing any include, define or compiler version changes the key). [M2]
+- Integration: compile all shaders for all targets in CI. Warnings are errors. The permutation count stays within budget. [M2]
+- Integration: hot reload swaps a pipeline while the device is running, without validation errors. [M2]
+- Integration: the PSO pre-warm list covers 100% of the PSOs created during the automated playthrough (no runtime PSO creation hitches). [M6]
+
+## Renderer
+- Unit (mock backend): render graph compilation (pass ordering, culling of unused passes, barrier generation, transient aliasing never overlaps live resources, checked by proptest on random graphs). [M2]
+- GPU functional: GPU scene delta upload is consistent with a CPU mirror after random add/remove/update sequences. [M2]
+- GPU functional: instance culling matches a CPU reference (frustum). HZB occlusion has no false negatives (an object is visible in the reference render ⇒ it is drawn). [M2]
+- Golden: basic scenes (materials sphere grid, Cornell box direct-only, alpha-masked foliage, all debug views). [M2/M6]
+- Golden: TAA/upscaler stability (a static camera converges; a moving camera shows no ghosting beyond the threshold, compared against a reference). [M6]
+- Perf: 100k instance scene CPU frame cost (must not scale with instance count) and GPU pass timings. [M2]
+
+## Asset pipeline
+- Unit: GUID stability, reference resolution, registry incremental update after file add/move/delete/rename. [M3]
+- Unit: importers (glTF conformance sample models; FBX via ufbx samples) produce expected vertex counts, materials, hierarchy and unit/axis conversion. [M3]
+- **Cook determinism:** cook the test project twice (also on different machines in nightly runs). Outputs must be byte-identical. [M3]
+- **Incremental correctness:** modify one asset → only the asset and its dependents are recooked (checked against the cook graph). The result is identical to a clean cook. [M3]
+- DDC: same key ⇒ cache hit, changed processor version ⇒ miss, corrupted DDC entry detected and rebuilt. [M3]
+- Validation rules: each rule has positive and negative fixture assets. [M3]
+- Fuzzing: glTF/FBX/image importers and intermediate deserializers (no panics or UB on malformed input). [M3]
+- Intermediate text files: round trip load → save is byte-identical (stable ordering, no spurious diffs). [M3]
+
+## Runtime I/O & Packaging
+- Unit: container writer/reader round trip with random chunk sets, alignments and compression types. [M3]
+- Unit: I/O scheduler priority ordering, deadlines and cancellation (simulated backend with injected latency). [M3]
+- Integration: DirectStorage + GDeflate GPU decompression output matches CPU decompression (byte-identical). [M3]
+- Integration: patch mount priority overrides the correct chunks. [M3]
+- Fuzzing: package reader / TOC parser. [M3]
+- Perf: sustained throughput and p99 latency for 64 KiB random reads (benchmark per runner). [M3]
+
+## Virtual geometry
+- Unit (CPU builder):
+  - DAG invariants: every cluster's parent error ≥ its own error (monotonic), group boundaries are locked, and the root is reached.
+  - **Crack-free test:** for random τ, the CPU LOD cut produces a watertight mesh when the source is watertight (no open edges introduced).
+  - Simplification error stays within the stored error bound (Hausdorff sampling).
+  - Encoding round trip: quantization error is within tolerance and indices/materials are exact. [M4]
+- Unit: page packing respects page size. Every group's dependencies are satisfiable (root pages are self-contained). [M4]
+- GPU functional: GPU LOD selection/culling matches the CPU reference cut for fixed views (identical cluster sets, frustum culling only). [M4]
+- GPU functional: the SW raster and HW raster give the same visibility buffer for the same clusters (tolerance limited to edge pixels per fill rule). [M4]
+- Golden: high-poly scenes at multiple distances. LOD transition sequences show no popping beyond the FLIP threshold between consecutive frames of a slow dolly. [M4]
+- Streaming: camera-cut test with a constrained pool, which must never render holes (only ancestor fallbacks are allowed, verified by comparing against an "all resident" render using a coverage mask). It converges to the full-resident image within N frames. [M4]
+- Streaming: eviction under pressure keeps resident memory ≤ budget, and root pages are never evicted. [M4]
+- Perf: 1-billion-triangle instanced scene culling + raster timings against the targets in the feature doc. [M4]
+
+## Virtual texturing
+- Unit (cooker): tile borders match their neighbours' texels (filtering continuity). The mip tail packs correctly. BCn encode error is within the threshold. [M5]
+- Unit: page table update logic (CPU model). Every mapped entry points at a resident tile or a valid parent fallback. LRU eviction order. [M5]
+- GPU functional: the feedback buffer collects the expected tiles for a fixed view (compared with CPU-computed expected requests). Compaction deduplicates correctly. [M5]
+- GPU functional: page table GPU update matches the CPU model after random request/evict sequences. [M5]
+- Golden: VT scene vs the same scene rendered with fully resident non-virtual textures, within the FLIP threshold. This catches border and filtering seams. [M5]
+- Streaming: camera cut with a small cache gives no "hole" texels (only lower-mip fallback). Converges within N frames. [M5]
+- Perf: feedback + update GPU cost, tiles streamed per second, and upload budget compliance per frame. [M5]
+- RVT: tile invalidation after a terrain edit regenerates exactly the overlapping tiles. [M8]
+
+## Lighting & shadows
+- Unit: light unit conversions, BRDF energy conservation (white furnace test, CPU and GPU). [M6]
+- GPU functional: clustered light lists match a brute-force CPU assignment for random light sets. [M6]
+- GPU functional: VSM page marking requests the expected pages for fixed views. Cached pages are invalidated exactly when overlapping instances move. [M6]
+- Golden: shadow test scenes (thin geometry, contact shadows, large view distance), compared to the reference path tracer's direct lighting (looser FLIP threshold). [M6]
+- Golden: sky/atmosphere at fixed times of day. Volumetric fog with shadowed lights. [M6]
+- Perf: VSM static cached, VSM fast rotation, and 1,000 local lights, against the targets in the feature doc. [M6]
+
+## Global illumination
+- Unit: probe clipmap addressing, scrolling (probe indices remain consistent when the camera moves), irradiance encoding round trip. [M7]
+- GPU functional: probe update for an analytic scene (uniform sky, no geometry → the expected irradiance within tolerance; white furnace inside a closed box → energy converges as expected). [M7]
+- **Ground truth comparison:** Cornell box, interior with a small window (leak test), and an outdoor scene. The converged GI result is compared to the reference path tracer, with FLIP thresholds per tier. [M7]
+- **Dynamic response:** turning off a light or opening a door → GI converges to the new reference within N frames (measured with FLIP over time). [M7]
+- **Leak test:** a thin-wall scene with bright exterior and dark interior. Interior luminance must stay below the threshold. [M7]
+- **Temporal stability:** a static scene with a static camera → frame-to-frame FLIP variance below the threshold (no flicker or crawling). [M7]
+- TLAS management: instance budget respected, BLAS memory budget respected, streamed-in meshes get BLAS within N frames. [M7]
+- Perf: each quality tier against the GPU cost targets in the feature doc. [M7/M11]
+- v2: ReSTIR and screen probes have the same ground truth and stability tests, with tighter thresholds. [M11]
+
+## World streaming
+- Unit: cell assignment from bounds (edge cases at cell borders, huge entities → correct grid), data layer filtering. [M8]
+- Unit: cell state machine (proptest of random source movements: never activates unloaded cells, never leaks cells, unloads fully). [M8]
+- Unit: render origin rebasing keeps camera-relative positions exact (`f64` → `f32` error bounds at 100 km from the origin). [M8]
+- Integration: cross-cell GUID references resolve when the target loads and are cleared when it unloads. [M8]
+- **Soak:** a scripted 300 m/s flythrough of the procedural 16 × 16 km world. Assert no frame exceeds budget + 2 ms because of streaming, memory stays within budget, there are no missing cells within the radius, and there are no leaks after returning to the start position (memory matches the baseline). [M8]
+- HLOD: golden comparison of the HLOD distant view vs the full-detail render (looser threshold). HLOD build is deterministic. [M8]
+- Perf: activation time per frame (≤ 1.0 ms) and I/O throughput during the flythrough. [M8]
+
+## Terrain
+- Unit: heightfield tile seams (shared edge heights identical across tiles and mips), CDLOD morph continuity. [M8]
+- GPU functional: terrain patch selection matches the CPU reference for fixed views. [M8]
+- Golden: terrain at various distances with layer blending (through RVT). [M8]
+- Integration: physics heightfield matches the rendered height within tolerance at random sample points. [M8]
+
+## Editor
+- Unit (editor model): **undo/redo property test**. Random command sequences, undone fully, give a state identical to the initial one. Redone fully, they give the final state. [M9]
+- Unit: transaction grouping, dirty tracking, autosave/recovery after a simulated crash. [M9]
+- Integration (headless editor driven over MCP + Python API): open SampleGame → import asset → place in world → edit properties → save → reload → verify. [M9]
+- Integration: save produces byte-identical files when nothing changed (no spurious source control diffs). [M9]
+- Integration: PIE start/stop leaves the editor world unchanged (deep compare before and after). [M9]
+- Integration: cook from the editor gives the same output as a CLI cook. [M9]
+- IPC contract: the generated TypeScript types match the Rust message types (codegen diff check in CI). Round trip of every message type through serialization in both directions. [M9]
+- UI components (Vitest): inspector renders correct widgets from generated property schemas, outliner/asset browser virtualization with 100k items, and command dispatch from user actions. [M9]
+- UI end-to-end: **Playwright** drives the real editor UI (attached over the Chromium DevTools protocol, which both WebView2 and CEF support) against a running headless editor core. Every panel opens and closes without console errors. Golden screenshots of key panels (loose threshold). [M9]
+- Viewport compositing: a popup overlapping a viewport renders correctly (golden). Viewport input latency ≤ 1 frame (measured with synthetic input). [M9; first version during the D-018 spike]
+- UI process recovery: kill the browser engine process → the UI reloads and restores layout and state from the core with no data loss. [M9]
+- Source control: an LFS lock is acquired when a lockable asset is edited, and editing a file locked by someone else shows a warning (tested against a local test LFS server). [M9]
+- Perf: open a large world (100k entities, partial load) within the time budget. Inspector with 1,000 selected entities stays responsive. [M9]
+
+## Gameplay framework
+- Unit: ECS facade (spawn/despawn, queries, change detection, events), transform propagation vs a CPU reference. [M8]
+- Facade boundary: a CI check that no crate outside `fe_world` depends on `bevy_ecs` directly. [M8]
+- Benchmark: system scheduling with the `bevy_ecs` executor vs `fe_core::jobs` (thread oversubscription and frame-time variance), as input to the D-006 executor decision. [M8]
+- Unit: fixed-step loop determinism (same inputs → same state hash after N steps). [M10]
+- Unit: save/load round trip for a world snapshot (state hash equal). [M10]
+- Integration: hot reload of a gameplay crate keeps the world state and runs new code. [M10]
+- Replay test: recorded input sequence → identical end-state hash (same platform/build). [M10]
+
+## Physics
+- Unit: query correctness against analytic shapes (raycast/sweep/overlap). [M10]
+- Determinism: N-step simulation of a stack/ragdoll scene → identical state hash across runs. [M10]
+- Integration: streaming add/remove of cell bodies during the flythrough soak gives no stalls above budget and no orphaned bodies. [M10]
+- Character controller scenarios (stairs, slopes, moving platforms) with scripted inputs and asserted end positions. [M10]
+
+## Animation
+- Unit: compression error within bounds per bone. Blending/additive math vs reference. [M10]
+- GPU functional: GPU skinning matches CPU skinning within tolerance. [M10]
+- Golden: skinned character with motion vectors under TAA (no ghosting beyond the threshold). [M10]
+- Integration: animation graph state transitions driven by scripted parameters, asserting the expected states and events. [M10]
+
+## Audio
+- Unit: mixer output for known inputs (bit-exact, or within tolerance, against reference buffers), attenuation curves, voice virtualization priority. [M10]
+- Integration: streaming playback with no underruns under I/O load (simulated latency). [M10]
+- Offline render test: a 3D scene rendered to a WAV with a fixed listener path, compared to a reference (spectral tolerance). [M10]

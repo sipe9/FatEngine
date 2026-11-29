@@ -1,0 +1,130 @@
+# Decision Log
+
+Short architecture decision records. Each entry is **Accepted**, **Proposed** (a recommendation waiting for sign-off) or **Open** (options are listed, but no recommendation is final yet). To change an accepted decision, add a new entry that supersedes it.
+
+---
+
+## D-001: Rust for runtime, editor and cooker; Python for tooling — **Accepted**
+- The runtime, editor, cooker and asset processors are written in Rust. Python handles build/CI orchestration, test reporting, DCC plugins, batch scripting and editor automation.
+- Python never ships in the game runtime.
+- Performance-critical processing stays in Rust and is exposed to Python through PyO3 (`fe_py`).
+- Amended by D-007: the editor **UI frontend** is TypeScript. TypeScript is limited to `editor/ui`; all editor logic stays in Rust.
+
+## D-002: Win64 / D3D12 is the first platform — **Accepted**
+- Vulkan (Linux), Metal (macOS) and console backends come in M12. The RHI is designed with these backends in mind from day one.
+
+## D-003: Minimum hardware baseline is DirectX 12 Ultimate — **Accepted** (2026-11-29)
+- D3D12 feature level 12_2, Shader Model 6.6+ (dynamic resource indexing, 64-bit atomics), mesh shaders, DXR 1.1 inline ray queries and sampler feedback (optional use).
+- This roughly means NVIDIA Turing (RTX 20) / AMD RDNA2 / Intel Arc and newer. All current-generation consoles meet the equivalent bar.
+- **Why:** virtual geometry (64-bit atomics, mesh shaders) and the GI design (hardware RT) both depend on it. Supporting older hardware would double the renderer.
+- **Consequence:** no non-RT GI fallback in v1. Low-end machines get a reduced GI tier (see D-009).
+
+## D-004: Custom RHI, not wgpu — **Proposed**
+- A thin, explicit, bindless-first RHI with D3D12, Vulkan and Metal backends.
+- **Why:** we need mesh shaders, ray queries, bindless heaps, 64-bit atomics, async compute and console backends. A general-purpose portability layer either doesn't expose these features or adds overhead and validation we don't want.
+- Use `gpu-allocator` for memory suballocation and the `windows` crate for D3D12.
+
+## D-005: Shader language — **Proposed: Slang**, with HLSL compatibility as a fallback
+- Slang compiles to DXIL, SPIR-V and Metal, has modules and generics, and accepts most HLSL.
+- Fallback: if Slang proves unsuitable, plain HLSL with DXC (+ metal-shaderconverter). Shader sources avoid Slang-only features in hot paths until the choice is confirmed in M2.
+
+## D-006: ECS is `bevy_ecs`, used standalone behind the `fe_world` facade — **Accepted** (2026-11-29)
+- **Considered:** (a) `bevy_ecs` as a standalone crate; (b) a custom archetype ECS; (c) an actor/component model without ECS.
+- **Why (a):** it is mature, fast archetype/sparse-set storage with change detection, queries, events and declared system access, all of it battle-tested. Writing our own would take months and give little in return at this stage.
+- **How we use it:**
+  - Engine and gameplay code use only the `fe_world` facade, never `bevy_ecs` types directly. The exceptions are `Component`/`Resource` derives, which the facade re-exports.
+  - The `bevy_ecs` version is pinned. Upgrades are deliberate tasks.
+  - System scheduling: v1 uses its schedule executor. If that conflicts with `fe_core::jobs` (thread oversubscription, priorities), we write a custom executor that runs systems on our job system using the access metadata `bevy_ecs` provides.
+- **Revisit if:** upgrade churn costs more than about one week per quarter, or profiling shows that ECS overhead blocks our targets. The facade keeps option (b) open.
+
+## D-007: Editor UI is a web-technology frontend (TypeScript + React) over a Rust editor core — **Accepted** (2026-11-29)
+- **Considered:** (a) `egui`; (b) Slint; (c) web UI with the Rust core; (d) Qt.
+- **Why (c):** this is the most capable and flexible modern UI stack. It also matches how current professional desktop tools are built (VS Code, Figma, many DCC and game tools):
+  - A large component ecosystem: docking layouts, node graph editors (e.g. React Flow) for materials, animation graphs and scripting, virtualized trees and tables for outliners and asset browsers with 100k+ items, curve editors, charts.
+  - Professional look and full theming. Accessibility and high-DPI handled by the browser engine.
+  - Fast iteration (hot module reload of UI without restarting the editor).
+  - Easy to hire for and to extend: tool UIs can be added by technical artists.
+  - Future options open up: browser-based remote editing, and multi-user sessions, since the UI already talks to the core over messages.
+- **Architecture:**
+  - The **Rust editor core** (`fe_editor`) owns everything: documents, commands/undo, asset DB, world, the renderer and Python scripting.
+  - The **UI** (`editor/ui`, TypeScript + React + Vite) holds no authoritative state. It sends commands and renders the state the core sends back.
+  - IPC: typed messages. TypeScript types are **generated from Rust** (`fe_reflect` → `.d.ts`), so the two sides cannot drift apart. Bulk data (thumbnails, previews) is served through a custom URL scheme (`fe://`).
+  - **Viewports** are native D3D12 swapchains rendered by the engine and composited with the web UI. The UI never renders 3D.
+- **Costs we accept:** a third language (TypeScript, limited to the UI) and a web toolchain (Node/pnpm) in the editor build. Viewport/UI compositing also needs careful engineering (D-018).
+- **Rejected:** egui (fast to build, but limited in widget richness, theming and the polished UX we want); Slint (declarative and good, but a much smaller ecosystem, with no mature docking or node graph components); Qt (professional, but Rust bindings are clumsy and it adds licensing considerations).
+
+## D-019: Three run modes, with packaged and editor-standalone tested from day one — **Accepted** (2026-11-29)
+- **PIE** (game inside the editor, M9). **Editor-standalone**: the editor build running the game as a separate client process with its own window and the real startup flow, using uncooked intermediate data cooked on demand. No cook/package step. Available from M1, and from M9 also via the editor's **Play → Standalone** / `fe-editor --game`. **Packaged standalone**: game code only, staged cooked data, isolated from the source tree (M1). See [build-targets.md](features/build-targets.md).
+- The packaged build has no editor or tool code (enforced by a dependency firewall check). It is built with a separate Cargo invocation to avoid feature unification.
+- A `test` configuration (shipping optimizations + automation hooks) is the basis for packaged CI and the official performance numbers.
+- Every runtime integration, GPU, golden, perf and soak test runs in **editor-standalone and packaged** modes (and in PIE from M9) unless marked otherwise. Image parity between modes is itself tested.
+- The tests run against **SampleGame** ([projects/SampleGame](../projects/SampleGame/README.md)), a dummy game project in its own Cargo workspace that uses only the public engine API. Each milestone's exit demo is a SampleGame map.
+
+## D-020: MCP is the automation and agent-control protocol, built in from M1 — **Accepted** (2026-11-29)
+- Every run mode (editor, editor-standalone, packaged `test`/`development`) hosts an in-process **MCP server** (Rust `rmcp`, Streamable HTTP on localhost with a per-session token). A **`fe-mcp` broker** (Python, stdio) is the single entry point agents register. It builds, launches, attaches to and proxies instances. See [agent-control-mcp.md](features/agent-control-mcp.md).
+- Agents control the engine **like a user**: input is injected into the platform input event queue (the real input path), and the editor web UI receives browser-level input. Agents observe through screenshots, UI trees and reflection-based state queries.
+- **One protocol for agents and tests.** `fe test` is an MCP client, and agent sessions can be recorded and replayed as regression tests.
+- **Safety:** compiled out of shipping builds; permission tiers (observe / interact / edit / destructive); agent edits go through the normal undo stack and are tagged in the logs.
+- **Why built in from the start:** retrofitting observability and input injection later is expensive. Building it in now also gives agent-assisted development and testing from the first milestone.
+
+## D-021: Networking-ready from day one; implementation deferred — **Accepted** (2026-11-29)
+- Target model: server-authoritative state replication with client-side prediction, using listen and dedicated servers. Implementation in M13.
+- **From M1, all code follows the ground rules N1–N11** in [networking.md](features/networking.md), among them:
+  - Simulation and presentation are separate.
+  - Input reaches the simulation as per-tick input commands.
+  - Gameplay uses tick-based time and seeded RNG only.
+  - Entity identity is stable.
+  - Every component is classified for replication through reflection attributes.
+  - Shared gameplay state changes through events/commands.
+  - Physics state can be snapshotted and rolled back.
+  - Systems declare where they run.
+- Every feature doc carries a "Networking & replication" section (see the [template](features/README.md)).
+- **Why:** retrofitting replication into a single-player architecture is one of the most expensive rewrites in engine development. These rules cost little now and also improve determinism, replays and testing.
+
+## D-018: Editor UI host / viewport compositing — **Open** (spike in M2–M3)
+- Options:
+  - (a) **WebView2 in composition mode** (Win64). Engine swapchains and the web UI are composited as DirectComposition visuals, so web popups can overlap viewports. Lightweight, since it uses the system WebView2. macOS and Linux need a separate host (WKWebView / WebKitGTK), which means different browser engines.
+  - (b) **CEF off-screen rendering** with accelerated shared textures. The engine composites the UI texture itself. The Chromium engine is identical on every desktop platform and there are no overlap problems, but the editor gets ~150 MB larger and input forwarding is more complex.
+- **Spike:** a docking UI with two 3D viewports, a dropdown overlapping a viewport, a resize stress test, input latency of ≤ 1 frame, and 4K at 144 Hz. Done early so the editor schedule is not at risk.
+
+## D-008: Intermediate asset format — **Proposed**
+- Each asset is a **text metadata file** (RON or JSON; pick one) with a stable GUID, plus optional **binary sidecar** files for bulk data (vertices, pixels).
+- Assets refer to each other by GUID, never by path. Worlds use **one file per entity/actor** to reduce merge conflicts.
+- Text files must diff and merge cleanly in source control.
+
+## D-009: GI strategy — **Proposed**
+- Hardware-RT-first. v1: an RT-updated irradiance probe clipmap (DDGI-style) plus RT reflections. v2: a screen-space probe final gather with ReSTIR GI, using the probe clipmap as the far field / cache.
+- Low tier: probe GI at reduced update rate and SSAO, with no RT reflections.
+- No software SDF tracing in v1. It can be reconsidered if a target platform lacks HW RT.
+
+## D-010: Virtual texturing uses software indirection — **Proposed**
+- A page table texture plus a physical tile cache, instead of hardware tiled/reserved resources.
+- **Why:** portable across all backends, predictable cost, no tile-mapping API overhead.
+
+## D-011: Physics engine — **Open**
+- Options: (a) Jolt Physics via C bindings; (b) Rapier (pure Rust); (c) custom.
+- Leaning towards (a): proven in shipped games, fast, deterministic mode, good character controllers. (b) is the fallback if FFI/platform cost becomes a problem.
+
+## D-012: Source control is Git + Git LFS — **Accepted** (2026-11-29, "for now")
+- Code, docs, intermediate **text** assets and world files go in regular Git, where they diff and merge (D-008).
+- Binary content goes in **Git LFS**: DCC source files, binary sidecars (`*.bulk`), source images/audio, golden image references and test content. The patterns are in [/.gitattributes](../.gitattributes).
+- **Locking:** binary types that cannot be merged are marked `lockable` (Git LFS file locking). The editor shows lock state and acquires locks on edit (see [editor.md](features/editor.md)).
+- **Never committed:** cooked output, the DDC, build output. The DDC is shared through its own server/bucket, not Git.
+- Tools still access source control through an interface, so Perforce could be added later if content size or team size demands it.
+
+## D-013: Gameplay scripting — **Open**
+- Programmers: Rust gameplay crates with hot reload (dylib in dev builds, static in shipping).
+- Designers: options are (a) a visual scripting graph compiled to bytecode; (b) an embedded language (Luau, Rhai, or WASM-hosted); (c) data-driven only (no scripting) at first.
+- Decide before M10.
+
+## D-014: Large world coordinates — **Proposed**
+- World-space transforms use `f64`. The renderer works camera-relative in `f32`, using a per-frame camera origin. The GPU never sees absolute `f64` positions.
+
+## D-015: Console code isolation — **Proposed**
+- Console platform and RHI backends live in separate private repositories, plugged in through Cargo features and path/git dependencies. No NDA material goes into this repository.
+
+## D-016: Coordinate conventions — **Proposed**
+- Right-handed, Y-up, meters, −Z forward, reverse-Z depth. Importers convert from DCC conventions at import time.
+
+## D-017: Profiling and diagnostics — **Proposed**
+- Tracy for CPU and GPU profiling, PIX markers on Win64, D3D12 DRED plus breadcrumbs for GPU crash diagnosis, and minidumps for crash reports.

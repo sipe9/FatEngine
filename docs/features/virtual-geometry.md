@@ -1,0 +1,74 @@
+# Virtual Geometry (Cluster LOD + Streaming)
+
+| | |
+|---|---|
+| **Status** | Not started |
+| **Milestone** | M4 (v1) · later: masked, deformation, foliage, RT clusters |
+| **Crates** | `fe_vgeo` (runtime), `fe_vgeo_build` (cooker processor) |
+| **Depends on** | [Renderer](renderer.md) (GPU scene, visibility buffer, HZB), [Runtime I/O](runtime-io-and-packaging.md), [Asset pipeline](asset-pipeline.md) |
+| **Tests** | [TESTING.md → Virtual geometry](../TESTING.md#virtual-geometry) |
+
+## Goals
+- Render film-quality meshes (millions of triangles each, billions in the scene) with roughly **pixel-sized triangles** at a cost bounded by screen resolution, not by scene complexity.
+- Use **continuous LOD with no popping or cracks**, by selecting clusters from a precomputed DAG with a monotonic error metric.
+- **Stream** geometry on demand. Only pages needed for the current view are resident, and the memory budget is fixed.
+- Make it the default path for static opaque and masked geometry. Content authors should not need to make LODs manually.
+
+## Non-goals (v1)
+- Skinned or deforming meshes. They use the traditional path until "v-next".
+- Translucent geometry, which always uses the forward path with traditional LODs.
+- Vertex animation / world position offset (planned later, with conservative bounds).
+
+## Design
+
+### Offline build (cooker processor)
+1. **Clusterize** the source mesh into clusters of ≤128 triangles / ≤128 (or 256) vertices (`meshopt` meshlet builder, tuned for spatial compactness).
+2. **Group** neighbouring clusters (4–32 per group) with graph partitioning (METIS-style, minimizing shared boundary edges).
+3. **Simplify** each group to about 50% of its triangles (`meshopt` simplify with **locked group boundaries**), then re-split into clusters. Repeat until only one root cluster group is left. The result is a **DAG** of cluster groups.
+4. **Error metric:** each cluster stores its own simplification error and its parent group's error, both as world-space bounding sphere + error. The errors are forced to be **monotonic** up the DAG, so LOD selection is a purely local decision: draw a cluster if `error(cluster) ≤ τ < error(parent)`.
+5. Build a **BVH over cluster groups** for hierarchical culling.
+6. **Encode:** quantized positions (per-cluster offset + bit width), octahedral normals, tangents, UVs (quantized per cluster), per-triangle material index, and compact index encoding (strips or local 7–8-bit indices).
+7. **Paginate:** pack groups into **streaming pages** (~128 KiB) in DAG order. A small **root page set** (coarsest LODs) is always resident.
+8. Build a **fallback/proxy mesh** (e.g. 1–5% of the triangles) for ray tracing, physics/collision helpers, and the non-virtual path.
+
+### Runtime
+- **Culling** (compute, each frame):
+  - Instances: frustum + two-pass HZB (shared with [renderer.md](renderer.md)).
+  - BVH traversal: a persistent-thread work queue in compute (or multi-pass dispatch for portability). Nodes are culled by frustum, HZB and LOD error.
+  - Clusters: LOD test (screen-space projected error vs. τ ≈ 1 px), frustum, backface cone (optional), and HZB.
+- **Rasterization into the visibility buffer** (64-bit: depth 32 + cluster/instance ID 25 + triangle ID 7):
+  - **Software raster** (compute) for clusters with small triangles. Writes use 64-bit `InterlockedMax` on an R64_UINT UAV (SM 6.6 int64 atomics).
+  - **Hardware raster** (mesh shaders) for clusters with large triangles.
+  - The choice is made per cluster, based on its screen-space edge-length estimate.
+  - **Two-pass occlusion:** pass 1 draws clusters visible last frame, the HZB is rebuilt, and pass 2 re-tests the rest.
+- **Masked materials:** the SW/HW raster evaluates alpha with a reduced material shader, which costs extra. Masked clusters are flagged and binned separately.
+- **Streaming:**
+  - Culling writes **page requests** to a GPU buffer: pages needed but not resident, plus a priority from screen-space error.
+  - The CPU reads the requests back (with 1–2 frames latency), deduplicates and prioritizes them, and issues I/O requests (GDeflate, decompressed on the GPU).
+  - A **GPU page table** maps page → resident slot. It is updated through compute after uploads complete, including fix-ups to parent/child links.
+  - LRU eviction under a fixed pool budget (e.g. 512 MiB on high, configurable). Root pages are never evicted.
+  - When a page is missing, LOD selection falls back to the nearest resident ancestor. This is always valid because of the DAG structure.
+- **Integration:** virtual shadow maps (see [lighting-and-shadows.md](lighting-and-shadows.md)) reuse the same culling and raster with per-page views.
+
+### Ray tracing relationship
+- v1: the BLAS is built from the **proxy mesh**. GI and reflections trace against the proxies. Shadows use VSM, so they do not depend on the proxies.
+- Later: evaluate cluster-level acceleration structures (vendor/API extensions, if they become standard) to trace streamed clusters directly.
+
+## Performance targets (v1, RTX 3070-class GPU at 1440p)
+- Culling + raster ≤ 3.0 ms for a 1-billion-triangle (instanced) test scene.
+- Streaming catches up within ≤ 4 frames after a camera cut in the test scene, with no visible holes (the fallback ancestor is always drawn).
+
+## Work breakdown
+1. Offline builder: clusterize, group, simplify, DAG, error metric (CPU only, unit tested)
+2. Non-streaming runtime: all pages resident, HW raster only, LOD selection debug views
+3. BVH traversal culling + two-pass HZB
+4. Software raster path + HW/SW binning
+5. Encoding/compression + paging + streaming + eviction
+6. Masked material support
+7. VSM integration
+8. Proxy mesh generation + BLAS
+9. Optimization pass (wave intrinsics, persistent-thread tuning, vendor-specific paths)
+
+## Open questions
+- Should the cluster size be 128 or 64 triangles? Mesh shader sweet spots differ by vendor. Make it a cooker setting and measure.
+- Do we need a voxel or imposter representation for extreme distances and foliage? Revisit with HLOD in [world-streaming.md](world-streaming.md).

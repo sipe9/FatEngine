@@ -1,0 +1,63 @@
+# Normalize text line endings
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# ---------------------------------------------------------------------------
+# Git LFS (D-012). "lockable" = binary that cannot be merged; take an LFS lock
+# before editing. Intermediate *text* assets (.fmesh, .ftex, .fmat, world entity
+# files, ...) stay in plain Git so they diff and merge.
+# ---------------------------------------------------------------------------
+
+# Engine intermediate binary sidecars
+*.bulk      filter=lfs diff=lfs merge=lfs -text lockable
+
+# DCC source files
+*.blend     filter=lfs diff=lfs merge=lfs -text lockable
+*.fbx       filter=lfs diff=lfs merge=lfs -text lockable
+*.obj       filter=lfs diff=lfs merge=lfs -text lockable
+*.glb       filter=lfs diff=lfs merge=lfs -text lockable
+*.usd       filter=lfs diff=lfs merge=lfs -text lockable
+*.usdc      filter=lfs diff=lfs merge=lfs -text lockable
+*.usdz      filter=lfs diff=lfs merge=lfs -text lockable
+*.abc       filter=lfs diff=lfs merge=lfs -text lockable
+*.ma        filter=lfs diff=lfs merge=lfs -text lockable
+*.mb        filter=lfs diff=lfs merge=lfs -text lockable
+*.max       filter=lfs diff=lfs merge=lfs -text lockable
+*.hip       filter=lfs diff=lfs merge=lfs -text lockable
+*.hipnc     filter=lfs diff=lfs merge=lfs -text lockable
+*.ztl       filter=lfs diff=lfs merge=lfs -text lockable
+*.spp       filter=lfs diff=lfs merge=lfs -text lockable
+*.sbs       filter=lfs diff=lfs merge=lfs -text lockable
+*.sbsar     filter=lfs diff=lfs merge=lfs -text lockable
+
+# Images
+*.psd       filter=lfs diff=lfs merge=lfs -text lockable
+*.png       filter=lfs diff=lfs merge=lfs -text lockable
+*.jpg       filter=lfs diff=lfs merge=lfs -text lockable
+*.jpeg      filter=lfs diff=lfs merge=lfs -text lockable
+*.tga       filter=lfs diff=lfs merge=lfs -text lockable
+*.tif       filter=lfs diff=lfs merge=lfs -text lockable
+*.tiff      filter=lfs diff=lfs merge=lfs -text lockable
+*.exr       filter=lfs diff=lfs merge=lfs -text lockable
+*.hdr       filter=lfs diff=lfs merge=lfs -text lockable
+*.dds       filter=lfs diff=lfs merge=lfs -text lockable
+*.ktx2      filter=lfs diff=lfs merge=lfs -text lockable
+
+# Audio / video
+*.wav       filter=lfs diff=lfs merge=lfs -text lockable
+*.flac      filter=lfs diff=lfs merge=lfs -text lockable
+*.ogg       filter=lfs diff=lfs merge=lfs -text lockable
+*.mp3       filter=lfs diff=lfs merge=lfs -text lockable
+*.mp4       filter=lfs diff=lfs merge=lfs -text lockable
+*.mov       filter=lfs diff=lfs merge=lfs -text lockable
+
+# Fonts and misc binaries
+*.ttf       filter=lfs diff=lfs merge=lfs -text
+*.otf       filter=lfs diff=lfs merge=lfs -text
+*.zip       filter=lfs diff=lfs merge=lfs -text
+*.7z        filter=lfs diff=lfs merge=lfs -text
+
+# Golden image references for tests
+tests/golden/**   filter=lfs diff=lfs merge=lfs -text

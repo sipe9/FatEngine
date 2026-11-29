@@ -1,0 +1,43 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Editor UI (TypeScript)
+node_modules/
+editor/ui/dist/
+
+# Engine generated data: never committed (D-012)
+/Cooked/
+/Staged/
+/DerivedDataCache/
+/Saved/
+/Intermediate/
+**/Cooked/
+**/DerivedDataCache/
+**/Saved/
+
+# Test outputs
+/test-results/
+/tests/output/
+
+# Crash dumps, captures, profiles
+*.dmp
+*.pix
+*.wpix
+*.tracy
+*.rdc
+
+# IDE / OS
+.vs/
+.idea/
+*.user
+.DS_Store
+Thumbs.db

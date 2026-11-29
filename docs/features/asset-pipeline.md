@@ -1,0 +1,80 @@
+# Asset Pipeline (Import → Intermediate → Cook)
+
+| | |
+|---|---|
+| **Status** | Not started |
+| **Milestone** | M3 (v1), extended by every content feature |
+| **Crates** | `fe_import`, `fe_cook`, `fe_ddc`, `fe_asset` (shared asset model), `fe_py` (scripting) |
+| **Depends on** | [Core](core.md) (reflection/serialization), [Python tooling](python-tooling.md) |
+| **Used by** | [Editor](editor.md), [Runtime I/O](runtime-io-and-packaging.md), every content type |
+| **Tests** | [TESTING.md → Asset pipeline](../TESTING.md#asset-pipeline) |
+
+## Goals
+- Keep three clearly separated data states:
+  1. **Source**: DCC files (`.blend`, `.fbx`, `.gltf/.glb`, `.usd`, `.psd`, `.png`, `.exr`, `.wav`, …).
+  2. **Intermediate**: engine-owned assets that the editor reads and writes. They are diffable and mergeable, and refer to each other by GUID (D-008).
+  3. **Cooked**: platform-specific binary data, optimized for loading and streaming.
+- **Incremental and deterministic** cooking. The same inputs always produce byte-identical output.
+- A content-addressed **Derived Data Cache (DDC)** shared by the team and CI, so nobody processes the same asset twice.
+- A designer-friendly workflow: hot reload of cooked changes into a running game or editor, clear errors, and validation rules.
+
+## Design
+
+### Asset model
+- Every asset has a **GUID**, a **type**, **metadata** (text, reflection-serialized) and optional **bulk data** (binary sidecars, content-hashed).
+- Example layout on disk:
+  ```
+  Content/Props/Rock01.fmesh          # text: GUID, import settings, material slots, refs
+  Content/Props/Rock01.fmesh.bulk     # binary: imported vertex/index data (content hash in meta)
+  Content/Props/Rock01.source.json    # optional: source file path + hash for reimport
+  ```
+- References are `AssetRef<T>(GUID)`. Paths exist only for display and organization, so renaming or moving an asset never breaks a reference.
+- **Asset registry:** an index of GUID → path, type, dependencies and tags. It is rebuilt incrementally by a file watcher and queried by the editor and the cooker.
+- **Redirectors** are not needed, because references never use paths.
+
+### Import
+- Importers are plugins: `Importer { extensions, import(source, settings) -> IntermediateAsset }`.
+- v1 importers:
+  - **glTF 2.0** (`gltf` crate): meshes, materials, textures, skins, animations.
+  - **FBX** via `ufbx` bindings.
+  - **Images** via the `image` crate (PNG, TGA, JPEG) and the `exr` crate (EXR). PSD is flattened.
+  - **Audio**: WAV/FLAC.
+- **USD:** via Python (OpenUSD bindings) in `fetools` at first, writing intermediate assets. A native import path can come later.
+- Reimport keeps user-edited settings and remaps material slots by name.
+- Units and axis conversion happen at import (D-016).
+
+### Cooking
+- `fe-cook` CLI, also callable as a library from the editor (cook-on-the-fly).
+- **Cook graph:** asset → processor → derived outputs. Dependencies are tracked explicitly (including transitive and soft references).
+- **Processors** for each asset type and target platform, for example:
+  - Mesh → [virtual geometry](virtual-geometry.md) cluster DAG + streaming pages + RT proxy mesh
+  - Texture → BC1/3/4/5/6H/7 encode, mip generation, [VT](virtual-texturing.md) tile split
+  - Material → shader compile ([shader pipeline](shader-pipeline.md))
+  - World → partitioned cells, HLOD ([world streaming](world-streaming.md))
+- **DDC key** = hash(processor ID + processor version + input asset content hashes + settings + target platform). Local DDC on disk, plus a shared DDC (HTTP or S3-compatible) filled by CI.
+- **Target profiles:** `win64-high`, `win64-low` and later the console profiles. Profiles control texture formats, LOD bias, quality tiers and compression.
+- Output goes to the package/container format described in [runtime-io-and-packaging.md](runtime-io-and-packaging.md).
+
+### Validation
+- Rules are pluggable (Rust built-ins plus Python rules): texture size/format, missing references, naming conventions, triangle/material budgets per asset type, and so on.
+- They run at save time in the editor, at cook time, and in CI on every content change.
+
+### Source control (D-012: Git + Git LFS)
+- **Git (text):** asset metadata (`.fmesh`, `.ftex`, `.fmat`, …), per-entity world files, data tables. These must stay merge-friendly, with stable field ordering and one value per line where practical.
+- **Git LFS (binary):** `*.bulk` sidecars, DCC sources (`.blend`, `.fbx`, `.psd`, `.exr`, …), audio sources, golden images. Non-mergeable types are `lockable`.
+- Since sidecar files are content-hashed, the metadata records the hash. A mismatch (e.g. a missing `git lfs pull`) is caught by validation instead of failing at cook time.
+- Tools access Git through an interface (status, lock/unlock, who-locked), so the editor and the CLI share the same behaviour.
+
+## Work breakdown
+1. Asset model, GUIDs, intermediate serialization, registry
+2. Importer framework + glTF + image importers
+3. Cook graph + DDC (local) + deterministic output
+4. Mesh and texture processors (simple path before virtual geometry / VT exist)
+5. Shared DDC + CI DDC warming
+6. Validation framework
+7. FBX (ufbx) and USD (Python) importers
+8. Cook-on-the-fly + hot reload into a running game
+
+## Open questions
+- ~~Where are bulk sidecars stored?~~ Resolved by D-012: next to the metadata, in Git LFS.
+- If the LFS repo grows too large, consider a partial clone / sparse checkout policy per role (e.g. designers skip DCC sources).

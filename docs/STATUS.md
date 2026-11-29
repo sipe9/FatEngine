@@ -1,0 +1,119 @@
+# Project Status
+
+_Last updated: 2026-11-29_
+
+**Current phase:** M0, Project bootstrap (planning)
+**Primary platform:** Win64 (D3D12)
+**Overall health:** 🟢 On track. Planning is done; M0 setup comes next.
+
+Legend: ⬜ Not started · 🟨 In progress · ✅ Done · ⏸ Blocked/deferred
+
+---
+
+## Milestones
+
+Milestones are mostly sequential, but some can overlap: tooling and asset pipeline work can run alongside rendering work. Each milestone ends with a **demo** and a **green CI gate**, as defined in [TESTING.md](TESTING.md).
+- Every exit demo is a **[SampleGame](../projects/SampleGame/README.md) map**. It must pass in **editor-standalone and packaged standalone** modes, plus **PIE** from M9.
+- Every demo must also be drivable by an agent over **MCP**.
+
+| # | Milestone | Main features | Exit demo (SampleGame map) | Status |
+|---|---|---|---|---|
+| M0 | Bootstrap | Repo, docs, decisions, Cargo workspace, Python tools skeleton, SampleGame skeleton, CI | `fe build` (editor + standalone targets) + `fe test` in CI on Windows; dependency firewall check | 🟨 |
+| M1 | Foundation | [Core](features/core.md), [Platform (Win64)](features/platform.md), [Python tooling](features/python-tooling.md), [Build targets & run modes](features/build-targets.md), [Agent control (MCP)](features/agent-control-mcp.md) | `Boot`: window, input, jobs, Tracy, logging, crash dumps. Runs as editor-standalone **and** a staged packaged build; an agent drives it over MCP (inject input → screenshot) | ⬜ |
+| M2 | Rendering bring-up | [RHI](features/rhi.md) (D3D12), [Shader pipeline](features/shader-pipeline.md), [Renderer](features/renderer.md) (render graph, GPU scene) | `Instances100k`: GPU-culled, bindless rendering of 100k instanced meshes. Also the D-018 UI host spike starts | ⬜ |
+| M3 | Asset pipeline v1 | [Asset pipeline](features/asset-pipeline.md), [Runtime I/O](features/runtime-io-and-packaging.md) | `ImportedScene`: glTF → intermediate → cooked on demand (editor-standalone) and packaged in `.fpak` (packaged), with parity between the two | ⬜ |
+| M4 | Virtual geometry v1 | [Virtual geometry](features/virtual-geometry.md) | `VGeoField`: cluster-LOD DAG, GPU culling, HW + SW raster, page streaming | ⬜ |
+| M5 | Virtual texturing v1 | [Virtual texturing](features/virtual-texturing.md) | `VTGallery`: feedback-driven streamed VT, no visible holes | ⬜ |
+| M6 | Lighting | [Lighting & shadows](features/lighting-and-shadows.md), materials | `LightingLab`: material shading, VSM, clustered lights, sky, TAA/upscaler | ⬜ |
+| M7 | Global illumination v1 | [Global illumination](features/global-illumination.md) | `GICornell` / `GIInterior` / `GIOutdoor`: RT probe clipmap GI + RT reflections | ⬜ |
+| M8 | Large worlds | [World streaming](features/world-streaming.md), [Terrain](features/terrain.md) | `OpenWorld16k`: flythrough with no hitches above budget, HLOD, f64 coordinates | ⬜ |
+| M9 | Editor v1 | [Editor](features/editor.md) | Open, edit, save and cook SampleGame. Undo/redo, PIE, **Play → Standalone**, Python scripting, full MCP editor control | ⬜ |
+| M10 | Gameplay | [Gameplay framework](features/gameplay-framework.md), [Physics](features/physics.md), [Animation](features/animation.md), [Audio](features/audio.md) | `PlayableSlice`: small playable vertical slice | ⬜ |
+| M11 | GI v2 & polish | GI final gather, ReSTIR, performance pass | GI quality and performance targets met (see the GI doc) | ⬜ |
+| M12 | Platform expansion | Vulkan (Linux), Metal (macOS), console backends | SampleGame running on Linux and macOS | ⬜ |
+| M13 | Networking v1 | [Networking & replication](features/networking.md) | `PlayableSlice` with 4 clients on a dedicated server (+ listen server) with network emulation | ⬜ |
+
+The design rules for networking ([networking.md](features/networking.md) N1–N11) and MCP agent control apply **from M1**, even though networking is implemented in M13.
+
+---
+
+## Feature status
+
+| Feature | Doc | Milestone | Status |
+|---|---|---|---|
+| Core (memory, jobs, math, logging, profiling, reflection) | [core.md](features/core.md) | M1 | ⬜ |
+| Platform abstraction (Win64 first) | [platform.md](features/platform.md) | M1 / M12 | ⬜ |
+| Python tooling (`fe` CLI, `fe-mcp` broker) | [python-tooling.md](features/python-tooling.md) | M0–M1 | ⬜ |
+| Build targets, run modes & packaging | [build-targets.md](features/build-targets.md) | M0 / M1 / M3 / M9 | ⬜ |
+| Automation & agent control (MCP) | [agent-control-mcp.md](features/agent-control-mcp.md) | M1 → M9 | ⬜ |
+| RHI | [rhi.md](features/rhi.md) | M2 | ⬜ |
+| Shader pipeline | [shader-pipeline.md](features/shader-pipeline.md) | M2 | ⬜ |
+| Renderer (render graph, GPU-driven) | [renderer.md](features/renderer.md) | M2 / M6 | ⬜ |
+| Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 | ⬜ |
+| Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 | ⬜ |
+| Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 | ⬜ |
+| Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 | ⬜ |
+| Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 | ⬜ |
+| Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
+| World streaming & large worlds | [world-streaming.md](features/world-streaming.md) | M8 | ⬜ |
+| Terrain | [terrain.md](features/terrain.md) | M8 | ⬜ |
+| Editor (web UI over Rust core) | [editor.md](features/editor.md) | M9 (UI host spike M2–M3) | ⬜ |
+| Gameplay framework (ECS, scripting) | [gameplay-framework.md](features/gameplay-framework.md) | M8 / M10 | ⬜ |
+| Physics | [physics.md](features/physics.md) | M10 | ⬜ |
+| Animation | [animation.md](features/animation.md) | M10 | ⬜ |
+| Audio | [audio.md](features/audio.md) | M10 | ⬜ |
+| Networking & replication | [networking.md](features/networking.md) | Rules from M1 · implementation M13 | ⬜ |
+
+---
+
+## Decisions
+
+**Accepted:**
+- D-003: ray-tracing-capable GPUs required
+- D-006: `bevy_ecs` behind the `fe_world` facade
+- D-007: web-technology editor UI (TypeScript + React) over a Rust core
+- D-012: Git + Git LFS
+- D-019: three run modes; packaged + editor-standalone tested from M1 via SampleGame
+- D-020: MCP agent and automation control built in
+- D-021: networking-ready ground rules from M1
+
+**Still to resolve:**
+- D-005: shader language; confirm in M2
+- D-018: editor UI host; spike in M2–M3
+- D-011: physics; before M10
+- D-013: designer scripting; before M10
+- Proposed defaults D-004, D-008, D-009, D-010, D-014–D-017: unless objected to, these are treated as accepted when the relevant work starts
+
+## Next actions (M0)
+
+1. ✅ Resolve the main M0 decisions: D-003, D-006, D-007, D-012, D-019, D-020, D-021.
+2. ✅ Add Git LFS configuration (`.gitattributes` with lockable binary patterns) and `.gitignore`.
+3. ⬜ Create the Cargo workspace skeleton that matches the layout in [ARCHITECTURE.md](ARCHITECTURE.md), with features `editor` / `dev_tools` / `automation` / `profiling` and profiles `dev` / `release` / `test-pkg` / `shipping`.
+4. ⬜ Create the **SampleGame** skeleton (own workspace, project file, launcher, empty `Boot` map) in `projects/SampleGame/`.
+5. ⬜ Create the `tools/py` package (`fetools`) with uv, the `fe` CLI (`setup`, `build --target editor|standalone`, `package`, `test`, `mcp`, `doctor`), ruff, pyright and pytest.
+6. ⬜ Set up CI: Windows runner with build of all configs, the dependency firewall, clippy, rustfmt, `cargo test`, pytest, LFS hygiene, and (from M1) run-mode smoke tests over MCP. GPU runner later.
+7. ⬜ Add `rust-toolchain.toml` (pinned stable), `.editorconfig`, `rustfmt.toml`, `clippy.toml`, `deny.toml` (cargo-deny for licenses and advisories).
+8. ⬜ Add a project `.mcp.json` registering the `fe-mcp` broker, once `fe mcp` exists (M1). It is not added earlier, because a missing server would fail at agent startup.
+9. ⬜ Choose test content: a procedural test-scene generator plus a list of public scenes whose licenses we have checked.
+10. ⬜ Choose an LFS host and enable LFS file locking on it.
+
+## Top risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Virtual geometry + VT + GI scope is very large | Schedule | Ship each in tiers (v1 = correct and simple, v2 = fast). Every milestone produces a working demo |
+| Rust on consoles requires custom targets and NDA SDK bindings | Platform reach | Keep platform code behind traits and console code in separate private repos. Prototype a console target early, once devkits are available |
+| Ray tracing against virtual geometry (RT needs real triangles) | GI quality | Coarse proxy meshes for the BLAS in v1. Evaluate cluster acceleration structures later |
+| Compositing the web UI with native engine viewports (popups over viewports, input latency, resize) | Editor quality | D-018 spike in M2–M3, well before editor work. Core stays authoritative, so the UI host can be swapped |
+| Git LFS repository growth with large art content | Clone times, storage cost | Per-role sparse checkout, LFS pruning policy. The source control interface leaves room to move to Perforce later |
+| Run-mode test matrix (editor-standalone × packaged × PIE) multiplies CI time | CI speed | Pre-merge runs only boot + smoke maps per mode. Full matrix runs nightly. Parity tests catch divergence cheaply |
+| MCP agent control becomes an attack surface | Security | Localhost + per-session token, permission tiers, compiled out of shipping (firewall-checked) |
+| Networking rules (N1–N11) erode before networking is implemented | Costly retrofit in M13 | Lints and the simulation-only headless build enforce them in CI from M1. Every feature doc has a networking section |
+| GPU-dependent tests are flaky across vendors and drivers | CI trust | Perceptual (FLIP) thresholds, per-vendor references, quarantine policy (see TESTING.md) |
+| Shader language / toolchain churn | Rework | Thin wrapper around the compiler, with shader sources kept compatible with plain HLSL where possible |
+
+## Change log
+
+- **2026-11-29**: Project started. Initial planning docs created.
+- **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: Added D-019 (three run modes: PIE, editor-standalone, packaged; tested from M1) and the SampleGame dummy project. Added D-020 (MCP agent/automation control built in) and D-021 (networking-ready ground rules, implementation M13). New docs: [build-targets.md](features/build-targets.md), [agent-control-mcp.md](features/agent-control-mcp.md), [networking.md](features/networking.md), [SampleGame](../projects/SampleGame/README.md).
