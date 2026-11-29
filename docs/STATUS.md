@@ -49,6 +49,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | RHI | [rhi.md](features/rhi.md) | M2 | 🟨 |
 | Shader pipeline | [shader-pipeline.md](features/shader-pipeline.md) | M2 | 🟨 |
 | Renderer (render graph, GPU-driven) | [renderer.md](features/renderer.md) | M2 / M6 | 🟨 |
+| Automated GPU frame capture (native manifest, PIX, RenderDoc) | [gpu-capture.md](features/gpu-capture.md) | M2.6 (native) · before M6 (PIX/RenderDoc) · M12 | ⬜ |
 | Ground-truth validation (reference path tracer, CPU reference, brute-force modes) | [reference-validation.md](features/reference-validation.md) | M2 (harness) · M3–M5 track (path tracers) · M6+ | ⬜ |
 | Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 | ⬜ |
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 | ⬜ |
@@ -79,6 +80,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 - D-021: networking-ready ground rules from M1
 - D-022 / D-023: incremental cook with full dependency tracking; parallel cook (threads now; processes and machines by design)
 - D-005: HLSL 2021 + DXC through M11; cross-platform shader language revisited at the start of M12
+- D-025: automated GPU frame capture: native manifest (render graph), PIX on D3D12, RenderDoc for Vulkan
 - D-024: rendering validated against ground truth: analytic → CPU reference → GPU reference path tracer → brute-force modes
 
 **Still to resolve:**
@@ -127,7 +129,7 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 | M2.3 | Shader pipeline: confirm D-005 (Slang vs DXC), `fe_shader` compiler wrapper, `GpuStruct` derive + layout parity tests, DDC shader cache, cooked shader library, hot reload. D-005 decided: HLSL + DXC until M12 | ✅ |
 | M2.4 | Resources + pipelines: GPU allocator, buffers / textures / views, bindless heaps, upload ring, graphics / compute / mesh PSOs, enhanced barriers, timestamps, PIX markers, ray query smoke test. **Perf baseline:** `fe perf` harness (fixed camera path, results JSON with CPU frame times + per-pass GPU timestamps) and a first measurement on the reference GPU (TESTING.md → Performance gate) | ✅ |
 | M2.5 | GPU 2D + text overlay: the `DrawList` rendered on the GPU (GDI presenter retired) | ⬜ |
-| M2.6 | Render graph: passes, automatic barriers, transient aliasing, culling (mock-backend proptests, then D3D12) | ⬜ |
+| M2.6 | Render graph: passes, automatic barriers, transient aliasing, culling (mock-backend proptests, then D3D12). Includes the native GPU capture manifest + MCP `gpu_capture` (D-025) | ⬜ |
 | M2.7 | GPU scene + GPU culling + indirect / mesh shader draws: `Instances100k` SampleGame map, per-pass GPU timings, CPU cost flat in instance count, gated by the reproducible performance gate (TESTING.md → Performance gate; reference GPU, not hosted WARP CI) | ⬜ |
 | M2.8 | Image compare harness (D-024 groundwork): RGBA32F readback, EXR, `fetools.golden` (FLIP + relMSE, HTML diff, thresholds), first golden tests | ⬜ |
 | M2.9 | D-018 editor UI host spike (WebView2 composition vs CEF) | ⬜ |

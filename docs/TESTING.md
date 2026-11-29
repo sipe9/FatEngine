@@ -203,6 +203,11 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 - Golden: TAA/upscaler stability (a static camera converges; a moving camera shows no ghosting beyond the threshold, compared against a reference). [M6]
 - Perf: 100k instance scene CPU frame cost (must not scale with instance count) and GPU pass timings, measured by the performance gate below. [M2.4 baseline, M2.7 gate]
 
+## GPU capture
+- Native capture of the SampleGame boot frame: the manifest lists the expected passes and resources with names, formats and sizes; the exported final target equals the presented frame. [M2.6]
+- `gpu_capture` over MCP returns a capture directory and images in both run modes. [M2.6]
+- PIX programmatic capture + `pixtool` export on GPU runners with PIX installed: events, timings and requested resources are exported in the common layout. [before M6]
+
 ## Ground-truth validation
 - Unit: the compare harness. relMSE and FLIP on synthetic images with known error; the noise correction removes the expected bias for a reference with known variance; EXR write/read round trip. [M2]
 - Analytic (CPU + GPU path tracer): **white furnace** for every BSDF and parameter sweep (albedo 1 → radiance = environment, within noise); uniform sky over a Lambertian plane (E = π·L); point light inverse-square + cosine falloff; diffuse sphere in a uniformly emitting sphere. [M3–M5 track]

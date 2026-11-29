@@ -135,6 +135,15 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
 - **Why:** golden images only catch change, not error. GI, shadows and streaming approximations can be wrong from their first commit, and a golden image would bless that. A path tracer that shares the real scene and BSDF code makes "how wrong is this?" measurable. The CPU reference and analytic tests stop us from trusting a buggy reference.
 - **Schedule:** the compare harness lands in M2, and path tracer v1 on a parallel track during M3–M5, so it is trusted **before** lighting (M6) and GI (M7) are built against it. It also becomes the editor's reference viewport in M9.
 
+## D-025: Automated GPU frame capture — **Accepted** (2026-11-29): native capture manifest + PIX (D3D12) + RenderDoc (Vulkan)
+- **Goal:** agents and tests capture a frame and automatically get every pass, draw/dispatch, pipeline state, buffer, texture and barrier exported as JSON + images, with no human in a GPU debugger ([gpu-capture.md](features/gpu-capture.md)).
+- **Layers:**
+  1. an **engine-native capture** from the render graph (pass/resource manifest, direct resource dumps), available everywhere including WARP CI;
+  2. **PIX for Windows** for full D3D12 captures (programmatic capture through `WinPixGpuCapturer.dll`, headless export through `pixtool`);
+  3. **RenderDoc** (in-app API + Python replay API) for Vulkan in M12, and on D3D12 where its feature coverage suffices.
+- **Why:** only PIX keeps up with every D3D12 feature D-003 relies on (DXR, mesh shaders, Enhanced Barriers). RenderDoc has the best scripting API and is the Vulkan standard. The native layer makes common questions cheap and tool-independent, and names everything for the external tools.
+- **Schedule:** native layer with the render graph (M2.6); PIX/RenderDoc automation before M6 (lighting and GI debugging need it); RenderDoc/Vulkan with M12.
+
 ## D-018: Editor UI host / viewport compositing — **Open** (spike in M2–M3)
 - Options:
   - (a) **WebView2 in composition mode** (Win64). Engine swapchains and the web UI are composited as DirectComposition visuals, so web popups can overlap viewports. Lightweight, since it uses the system WebView2. macOS and Linux need a separate host (WKWebView / WebKitGTK), which means different browser engines.
