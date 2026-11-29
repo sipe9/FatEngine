@@ -10,7 +10,8 @@ use std::sync::Once;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    BeginPaint, BitBlt, EndPaint, GetDC, GetMonitorInfoW, HDC, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MonitorFromWindow, PAINTSTRUCT, ReleaseDC, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -30,12 +31,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEMOVE, WM_NCCREATE, WM_SETFOCUS, WM_SIZE, WM_SYSCOMMAND, WNDCLASSEXW, WS_EX_APPWINDOW,
     WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
+use windows::Win32::UI::WindowsAndMessaging::{WM_ERASEBKGND, WM_PAINT};
 use windows::core::{HSTRING, w};
 
+use crate::canvas::Canvas;
 use crate::keymap::key_from_scancode;
 use crate::{
-    EventQueue, InputEvent, Key, MouseButton, PlatformError, PlatformEvent, RawSurfaceHandle,
-    Surface, WindowConfig, WindowEvent, WindowMode,
+    DrawList, EventQueue, Image, InputEvent, Key, MouseButton, PlatformError, PlatformEvent,
+    RawSurfaceHandle, Surface, WindowConfig, WindowEvent, WindowMode,
 };
 
 const CLASS_NAME: windows::core::PCWSTR = w!("FatEngineWindow");
@@ -49,9 +52,32 @@ struct WindowState {
     held_keys: BTreeSet<Key>,
     held_buttons: BTreeSet<MouseButton>,
     high_surrogate: Option<u16>,
+    /// Last presented frame (temporary GDI presenter); also repaints on WM_PAINT.
+    canvas: Option<Canvas>,
 }
 
 impl WindowState {
+    /// Copies the last frame to the window's device context.
+    fn blit(&self, hdc: HDC) {
+        if let Some(canvas) = &self.canvas {
+            let (w, h) = canvas.size();
+            // SAFETY: both DCs are valid for the duration of the call.
+            let _ = unsafe {
+                BitBlt(
+                    hdc,
+                    0,
+                    0,
+                    w as i32,
+                    h as i32,
+                    Some(canvas.dc()),
+                    0,
+                    0,
+                    SRCCOPY,
+                )
+            };
+        }
+    }
+
     fn push_input(&self, event: InputEvent) {
         self.queue.push_device_input(event);
     }
@@ -124,6 +150,7 @@ impl Win32Window {
             held_keys: BTreeSet::new(),
             held_buttons: BTreeSet::new(),
             high_surrogate: None,
+            canvas: None,
         }));
         let title = HSTRING::from(config.title.as_str());
         // SAFETY: the class is registered; `state` stays valid until `Drop`, which destroys the
@@ -312,6 +339,41 @@ impl Surface for Win32Window {
     fn kind(&self) -> &'static str {
         "window"
     }
+
+    fn present(&mut self, list: &DrawList) {
+        let (width, height) = self.state().client_size;
+        // SAFETY: as in `state()`; no Win32 call that re-enters the window procedure is made
+        // while this exclusive reference is alive (GetDC/BitBlt/ReleaseDC do not send messages
+        // to this window).
+        let state = unsafe { &mut *self.state };
+        let canvas = match &mut state.canvas {
+            Some(canvas) => {
+                if canvas.resize(width, height).is_err() {
+                    return;
+                }
+                canvas
+            }
+            None => match Canvas::new(width, height) {
+                Ok(canvas) => state.canvas.insert(canvas),
+                Err(_) => return,
+            },
+        };
+        canvas.render(list);
+        // SAFETY: window DC of our own window, released right after use.
+        unsafe {
+            let hdc = GetDC(Some(self.hwnd));
+            if !hdc.is_invalid() {
+                state.blit(hdc);
+                ReleaseDC(Some(self.hwnd), hdc);
+            }
+        }
+    }
+
+    fn capture(&mut self) -> Option<Image> {
+        // SAFETY: as in `present`.
+        let state = unsafe { &mut *self.state };
+        state.canvas.as_mut().map(Canvas::capture)
+    }
 }
 
 impl Drop for Win32Window {
@@ -401,6 +463,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let x = loword(lparam.0 as usize) as u16 as i16 as i32;
             let y = hiword(lparam.0 as usize) as u16 as i16 as i32;
             state.push_input(InputEvent::MouseMove { x, y });
+            return LRESULT(0);
+        }
+        WM_ERASEBKGND => return LRESULT(1), // the presenter covers the whole client area
+        WM_PAINT => {
+            let mut paint = PAINTSTRUCT::default();
+            // SAFETY: standard paint bracket for this window; repaints the last frame.
+            unsafe {
+                let hdc = BeginPaint(hwnd, &mut paint);
+                state.blit(hdc);
+                let _ = EndPaint(hwnd, &paint);
+            }
             return LRESULT(0);
         }
         WM_SYSCOMMAND if (wparam.0 & 0xFFF0) == SC_KEYMENU as usize => {
@@ -551,6 +624,20 @@ mod tests {
     }
 
     #[test]
+    fn hidden_window_presents_and_captures_frames() {
+        // Above the Windows minimum window width (smaller client widths get clamped up).
+        let (mut window, _) = hidden(320, 180);
+        assert!(window.capture().is_none());
+        let mut list = DrawList::default();
+        list.clear([0.0, 1.0, 0.0]);
+        list.text(4, 4, 16, [1.0, 1.0, 1.0], "hello");
+        window.present(&list);
+        let image = window.capture().expect("frame");
+        assert_eq!((image.width, image.height), (320, 180));
+        assert_eq!(image.pixel(310, 170), [0, 255, 0, 255]);
+    }
+
+    #[test]
     fn close_request_is_an_event_not_a_destroy() {
         let (mut window, queue) = hidden(320, 200);
         queue.drain();
@@ -625,6 +712,7 @@ mod tests {
             held_keys: BTreeSet::new(),
             held_buttons: BTreeSet::new(),
             high_surrogate: None,
+            canvas: None,
         };
         handle_char(&mut state, 0xD83D);
         handle_char(&mut state, 0xDE00); // U+1F600
@@ -654,6 +742,7 @@ mod tests {
             held_keys: [Key::W, Key::LeftShift].into_iter().collect(),
             held_buttons: [MouseButton::Left].into_iter().collect(),
             high_surrogate: None,
+            canvas: None,
         };
         state.release_all();
         let events = state.queue.drain();

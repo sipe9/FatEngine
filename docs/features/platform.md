@@ -56,6 +56,7 @@
   - On focus loss, held keys and buttons are released. Alt does not open the system menu.
   - Close is a request event, not a destroy.
   - The platform event queue with its synthetic input source. Automation uses it from M1.5.
+- Done in M1.4: a **temporary presenter**. `DrawList` (clear, rect, text) is rasterized into a GDI memory DIB: fills are written directly, text uses `TextOutW` with Consolas. The result is blitted to the window and repainted on `WM_PAINT`. Headless surfaces rasterize offscreen. Every surface supports `capture()` → `Image` (sRGB RGBA, PNG encoding). The M2 swapchain replaces the GDI path; the draw list stays as the debug overlay API, and capture moves to GPU readback.
 - **Known limitation:** while the user drags or resizes the window, Win32 runs a modal loop inside `DefWindowProc`, so the main loop stalls until the drag ends. The fix comes with the M2 swapchain: either keep ticking and presenting from `WM_TIMER` / `WM_PAINT` during the modal loop, or move window ownership to a dedicated platform thread.
 - Not done yet: GameInput gamepads (M1.11), cursor capture/confinement, IME composition events, high-precision pointer/pen.
 

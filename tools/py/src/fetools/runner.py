@@ -11,7 +11,7 @@ from fetools import proc
 
 # Must match fe_game::exit_code.
 EXIT_OK = 0
-EXIT_USAGE = 2
+EXIT_USAGE = 2  # also "feature not in this build" (e.g. automation flags in shipping)
 EXIT_DATA = 3
 EXIT_CONFIG = 4
 
@@ -50,6 +50,17 @@ def tree_bytes(root: Path) -> dict[str, bytes]:
         for p in sorted(root.rglob("*"))
         if p.is_file()
     }
+
+
+def png_size(path: Path) -> tuple[int, int] | None:
+    """(width, height) of a PNG file from its IHDR chunk, or None if it is not a PNG."""
+    try:
+        head = path.read_bytes()[:24]
+    except OSError:
+        return None
+    if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+        return None
+    return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
 
 
 def isolated_copy(staged: Path, scratch: Path) -> Path:

@@ -4,10 +4,14 @@
 //! - [`queue`]: the **platform event queue**. OS devices and the **synthetic input source**
 //!   (automation/agents, D-020) feed the same queue, so injected input takes exactly the path real
 //!   input takes.
-//! - [`surface`]: what the engine renders into and pumps events from: a native window or a
+//! - [`surface`]: what the engine pumps events from and presents to: a native window or a
 //!   headless surface (tests, CI, servers).
+//! - [`draw`] / [`canvas`]: the frame's 2D draw list and the temporary CPU/GDI presenter that
+//!   rasterizes it (and makes frames capturable) until the M2 swapchain.
 //! - Win64 backend (`win32`): Win32 window, per-monitor-v2 DPI, Raw Input keyboard/mouse.
 
+pub mod canvas;
+pub mod draw;
 pub mod event;
 pub mod keymap;
 pub mod queue;
@@ -16,6 +20,7 @@ pub mod surface;
 #[cfg(windows)]
 mod win32;
 
+pub use draw::{DrawCmd, DrawList, Image, LinearRgb};
 pub use event::{InputEvent, InputOrigin, Key, MouseButton, PlatformEvent, WindowEvent};
 pub use queue::{EventQueue, SyntheticInput};
 pub use surface::{

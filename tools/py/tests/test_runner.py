@@ -1,15 +1,33 @@
+from pathlib import Path
+
 from fetools.runner import (
     EXIT_DATA,
     RunResult,
     clean_exit_problems,
     failure_problems,
     map_signature,
+    png_size,
 )
 
 MAP_LINE = (
     "2026-11-29T12:00:00Z  INFO fe_game: map loaded map=Maps/Boot "
     "guid=d6eaf7e1-21bb-4cc1-b6b4-7c95d4fb8be5 clear_color=[0.05, 0.07, 0.1]\n"
 )
+
+
+def test_png_size(tmp_path: Path) -> None:
+    png = tmp_path / "a.png"
+    png.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + b"\x00\x00\x00\x0dIHDR"
+        + (640).to_bytes(4, "big")
+        + (360).to_bytes(4, "big")
+    )
+    assert png_size(png) == (640, 360)
+    other = tmp_path / "b.png"
+    other.write_bytes(b"not a png at all, definitely not")
+    assert png_size(other) is None
+    assert png_size(tmp_path / "missing.png") is None
 
 
 def test_map_signature() -> None:

@@ -18,6 +18,8 @@ Options:
   --project <DIR>       Project source directory (editor builds only; default: the
                         directory the game crate was built from).
   --log <FILTER>        Log filter, e.g. 'info' or 'fe_game=debug' (overrides FE_LOG).
+  --screenshot-on-exit <PNG>
+                        Save the last presented frame (automation builds only).
   -h, --help            Show this help.";
 
 /// Parsed command line.
@@ -31,6 +33,7 @@ pub struct LaunchArgs {
     pub height: u32,
     pub project_dir: Option<PathBuf>,
     pub log_filter: Option<String>,
+    pub screenshot_on_exit: Option<PathBuf>,
     pub help: bool,
 }
 
@@ -44,6 +47,7 @@ impl Default for LaunchArgs {
             height: 720,
             project_dir: None,
             log_filter: None,
+            screenshot_on_exit: None,
             help: false,
         }
     }
@@ -116,6 +120,9 @@ where
             "--height" => parsed.height = number("--height", value_for("--height")?)?,
             "--project" => parsed.project_dir = Some(PathBuf::from(value_for("--project")?)),
             "--log" => parsed.log_filter = Some(value_for("--log")?),
+            "--screenshot-on-exit" => {
+                parsed.screenshot_on_exit = Some(PathBuf::from(value_for("--screenshot-on-exit")?));
+            }
             "-h" | "--help" => parsed.help = true,
             _ => return Err(ArgError::Unknown(arg)),
         }

@@ -43,7 +43,7 @@ pub use fe_asset;
 pub use fe_asset::map::MapAsset;
 pub use fe_core;
 pub use fe_platform;
-pub use fe_platform::{Key, MouseButton};
+pub use fe_platform::{DrawList, Key, LinearRgb, MouseButton};
 pub use input::{InputAccumulator, InputCommand};
 pub use run_mode::RunMode;
 
@@ -124,6 +124,19 @@ pub struct SimContext<'a> {
     pub input: &'a InputCommand,
 }
 
+/// Information available when presenting a frame.
+#[derive(Debug)]
+pub struct PresentContext<'a> {
+    /// Surface size in physical pixels.
+    pub size: (u32, u32),
+    /// DPI scale (1.0 = 96 DPI); scale UI sizes by this.
+    pub scale: f32,
+    /// Ticks simulated so far.
+    pub tick: Tick,
+    /// The frame's draw list (temporary 2D presenter until the M2 renderer).
+    pub draw: &'a mut DrawList,
+}
+
 /// A game built on FatEngine.
 pub trait Game {
     /// Called once after data roots, config and the startup map are loaded.
@@ -136,6 +149,12 @@ pub trait Game {
     /// Checked after every tick; returning `true` ends the run cleanly.
     fn wants_quit(&self) -> bool {
         false
+    }
+
+    /// Describes the frame to show, from the current simulation state. Presentation only:
+    /// `&self` means it cannot change simulation state (networking rule N1).
+    fn present(&self, ctx: &mut PresentContext<'_>) {
+        ctx.draw.clear([0.0, 0.0, 0.0]);
     }
 
     /// Called once after the last tick.
@@ -223,6 +242,14 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
             RunMode::current().as_str()
         );
         return ExitCode::from(exit_code::OK);
+    }
+
+    if args.screenshot_on_exit.is_some() && !BUILD.automation {
+        eprintln!(
+            "{}: --screenshot-on-exit requires a build with automation",
+            project.name
+        );
+        return ExitCode::from(exit_code::USAGE);
     }
 
     fe_core::log::init(args.log_filter.as_deref());
@@ -315,7 +342,27 @@ pub fn run_in_mode<G: Game>(
     });
     let summary = main_loop(&mut game, surface.as_mut(), queue, step, args);
     game.shutdown();
+    if let Some(path) = &args.screenshot_on_exit {
+        save_screenshot(surface.as_mut(), path)?;
+    }
     Ok(summary)
+}
+
+fn save_screenshot(surface: &mut dyn Surface, path: &Path) -> Result<(), RunError> {
+    let Some(image) = surface.capture() else {
+        tracing::warn!("no frame was presented; screenshot not written");
+        return Ok(());
+    };
+    image
+        .save_png(path)
+        .map_err(|e| RunError::Environment(format!("cannot write {}: {e}", path.display())))?;
+    tracing::info!(
+        path = %path.display(),
+        width = image.width,
+        height = image.height,
+        "screenshot saved"
+    );
+    Ok(())
 }
 
 fn create_surface(
@@ -325,10 +372,7 @@ fn create_surface(
     queue: &EventQueue,
 ) -> Result<Box<dyn Surface>, RunError> {
     if args.headless {
-        return Ok(Box::new(HeadlessSurface {
-            width: args.width,
-            height: args.height,
-        }));
+        return Ok(Box::new(HeadlessSurface::new(args.width, args.height)));
     }
     let config = WindowConfig {
         title: format!("{} ({})", project.name, mode.as_str()),
@@ -351,8 +395,10 @@ fn main_loop<G: Game>(
     let paced = !args.headless;
     let tick_duration = Duration::from_secs_f64(step.dt());
     let mut input = InputAccumulator::default();
+    let mut draw = DrawList::default();
     let mut tick = Tick::ZERO;
     let mut next_tick_at = Instant::now();
+    let mut needs_present = true;
 
     let finish = |tick: Tick, reason| RunSummary {
         ticks: tick.0,
@@ -367,7 +413,10 @@ fn main_loop<G: Game>(
                 PlatformEvent::Window(WindowEvent::CloseRequested) => {
                     return finish(tick, QuitReason::CloseRequested);
                 }
-                PlatformEvent::Window(event) => tracing::debug!(?event, "window event"),
+                PlatformEvent::Window(event) => {
+                    needs_present |= matches!(event, WindowEvent::Resized { .. });
+                    tracing::debug!(?event, "window event");
+                }
             }
         }
 
@@ -377,20 +426,38 @@ fn main_loop<G: Game>(
                 return finish(tick, QuitReason::Frames);
             }
             let command = input.take_tick();
-            game.simulate(&SimContext {
-                tick,
-                dt: step.dt(),
-                input: &command,
-            });
+            G::simulate(
+                game,
+                &SimContext {
+                    tick,
+                    dt: step.dt(),
+                    input: &command,
+                },
+            );
             tick = tick.next();
             ran += 1;
             next_tick_at += tick_duration;
-            if game.wants_quit() {
+            if G::wants_quit(game) {
                 return finish(tick, QuitReason::Game);
             }
             if !paced {
                 break; // headless: interleave one pump/drain per tick
             }
+        }
+
+        if ran > 0 || needs_present {
+            draw.reset();
+            G::present(
+                game,
+                &mut PresentContext {
+                    size: surface.client_size(),
+                    scale: surface.scale_factor(),
+                    tick,
+                    draw: &mut draw,
+                },
+            );
+            surface.present(&draw);
+            needs_present = false;
         }
 
         if paced {
@@ -457,6 +524,9 @@ mod tests {
         }
         fn wants_quit(&self) -> bool {
             (**self).wants_quit()
+        }
+        fn present(&self, ctx: &mut PresentContext<'_>) {
+            (**self).present(ctx);
         }
         fn shutdown(&mut self) {
             (**self).shutdown();
@@ -615,6 +685,41 @@ mod tests {
             elapsed >= Duration::from_millis(75),
             "ran too fast: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn headless_frames_are_presented_and_saved_as_screenshot() {
+        struct Painter;
+        impl Game for Painter {
+            fn simulate(&mut self, _: &SimContext<'_>) {}
+            fn present(&self, ctx: &mut PresentContext<'_>) {
+                ctx.draw.clear([0.0, 0.0, 1.0]);
+                ctx.draw.rect(0, 0, 4, 4, [1.0, 1.0, 1.0]);
+            }
+        }
+        let staged = staged_dir();
+        let shot = staged.path().join("shot.png");
+        let args = LaunchArgs {
+            width: 64,
+            height: 48,
+            screenshot_on_exit: Some(shot.clone()),
+            ..LaunchArgs::headless_ticks(2)
+        };
+        run_packaged(Painter, &args, staged.path(), &EventQueue::new()).expect("runs");
+
+        let decoder =
+            png::Decoder::new(std::io::BufReader::new(fs::File::open(&shot).expect("png")));
+        let mut reader = decoder.read_info().expect("png header");
+        let mut pixels = vec![0; reader.output_buffer_size().expect("size")];
+        let info = reader.next_frame(&mut pixels).expect("png data");
+        assert_eq!((info.width, info.height), (64, 48));
+        assert_eq!(
+            &pixels[..4],
+            &[255, 255, 255, 255],
+            "white rect at the origin"
+        );
+        let last = pixels.len() - 4;
+        assert_eq!(&pixels[last..], &[0, 0, 255, 255], "blue clear elsewhere");
     }
 
     #[test]

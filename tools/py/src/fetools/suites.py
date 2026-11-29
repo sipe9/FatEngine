@@ -17,6 +17,21 @@ SMOKE_TICKS = 60
 # windows on developer desktops; one extra run per mode is headless.
 WINDOW = ["--window", "hidden"]
 HEADLESS = ["--headless"]
+SHOT_WIDTH, SHOT_HEIGHT = 640, 360
+SHOT_SIZE = ["--width", str(SHOT_WIDTH), "--height", str(SHOT_HEIGHT)]
+
+
+def _shot_args(path: Path) -> list[str]:
+    return ["--screenshot-on-exit", str(path)]
+
+
+def _screenshot_problems(path: Path) -> list[str]:
+    size = runner.png_size(path)
+    if size is None:
+        return [f"no valid screenshot at {path.name}"]
+    if size != (SHOT_WIDTH, SHOT_HEIGHT):
+        return [f"screenshot is {size[0]}x{size[1]}, expected {SHOT_WIDTH}x{SHOT_HEIGHT}"]
+    return []
 
 
 class Mode(StrEnum):
@@ -123,8 +138,12 @@ def _smoke_editor_standalone(ctx: Context, report: Report) -> str | None:
     exe = cargo.build(spec, ctx.project, ctx.target_root)
     with tempfile.TemporaryDirectory(prefix="fe-smoke-") as scratch:
         cwd = Path(scratch)
-        result = runner.run_game(exe, ["--frames", str(SMOKE_TICKS), *WINDOW], cwd=cwd)
+        shot = cwd / "editor-standalone.png"
+        result = runner.run_game(
+            exe, ["--frames", str(SMOKE_TICKS), *WINDOW, *SHOT_SIZE, *_shot_args(shot)], cwd=cwd
+        )
         problems = runner.clean_exit_problems(result, ticks=SMOKE_TICKS, expect_logs=True)
+        problems += _screenshot_problems(shot)
         if 'mode="editor-standalone"' not in result.output:
             problems.append("run mode is not editor-standalone")
         if "cook-on-the-fly linked" not in result.output:
@@ -185,13 +204,27 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
         report.add(f"smoke: {label} boots from an isolated copy and exits cleanly", problems)
 
         if config is Config.SHIPPING:
+            shot = Path(scratch) / "shipping.png"
+            result = runner.run_game(copy_exe, ["--frames", "1", *_shot_args(shot)], cwd=copy)
+            problems = runner.failure_problems(
+                result, exit_code=runner.EXIT_USAGE, needle="requires a build with automation"
+            )
+            if shot.exists():
+                problems.append("shipping build wrote a screenshot")
+            report.add(f"smoke: {label} has no automation (rejects --screenshot-on-exit)", problems)
             return signature
 
-        result = runner.run_game(copy_exe, ["--frames", str(SMOKE_TICKS), *HEADLESS], cwd=copy)
+        shot = Path(scratch) / "packaged-headless.png"
+        result = runner.run_game(
+            copy_exe,
+            ["--frames", str(SMOKE_TICKS), *HEADLESS, *SHOT_SIZE, *_shot_args(shot)],
+            cwd=copy,
+        )
         problems = runner.clean_exit_problems(result, ticks=SMOKE_TICKS, expect_logs=True)
         if 'surface="headless"' not in result.output:
             problems.append("headless run created a window")
-        report.add(f"smoke: {label} runs headless", problems)
+        problems += _screenshot_problems(shot)
+        report.add(f"smoke: {label} runs headless and captures a frame", problems)
 
         result = runner.run_game(
             copy_exe, ["--frames", "1", *HEADLESS, "--project", scratch], cwd=copy
