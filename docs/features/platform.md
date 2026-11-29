@@ -49,5 +49,16 @@
 5. Crash handler hook-up (minidump), DRED integration hooks
 6. Dynamic library loading (gameplay hot reload in dev builds)
 
+## Implementation status (Win64)
+- Done in M1.2:
+  - Window: per-monitor-v2 DPI, windowed, borderless and hidden modes.
+  - Raw Input keyboard and mouse. Keys are physical (scancode-based), so WASD stays in place on every keyboard layout. Text comes separately, through WM_CHAR with surrogate-pair handling.
+  - On focus loss, held keys and buttons are released. Alt does not open the system menu.
+  - Close is a request event, not a destroy.
+  - The platform event queue with its synthetic input source. Automation uses it from M1.5.
+- **Known limitation:** while the user drags or resizes the window, Win32 runs a modal loop inside `DefWindowProc`, so the main loop stalls until the drag ends. The fix comes with the M2 swapchain: either keep ticking and presenting from `WM_TIMER` / `WM_PAINT` during the modal loop, or move window ownership to a dedicated platform thread.
+- Not done yet: GameInput gamepads (M1.11), cursor capture/confinement, IME composition events, high-precision pointer/pen.
+
 ## Open questions
 - Should SDL3 serve as a stopgap backend for Linux/macOS before the native backends exist? It would speed up early porting.
+- Should window and event handling run on a dedicated platform thread (no modal-loop stalls, and input timestamps unaffected by frame time), or stay on the main thread? Decide in M2.

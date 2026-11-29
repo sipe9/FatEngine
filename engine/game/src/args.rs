@@ -3,22 +3,32 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use fe_platform::WindowMode;
+
 /// Command-line usage text.
 pub const USAGE: &str = "\
 Usage: <game> [options]
 
 Options:
-  --frames <N>        Number of simulation ticks to run before exiting (default 60).
-                      M0 runs headless; an interactive window arrives in M1.
-  --project <DIR>     Project source directory (editor builds only; default: the
-                      directory the game crate was built from).
-  --log <FILTER>      Log filter, e.g. 'info' or 'fe_game=debug' (overrides FE_LOG).
-  -h, --help          Show this help.";
+  --frames <N>          Exit after N simulation ticks (default: run until closed).
+  --window <MODE>       windowed (default), borderless or hidden.
+  --headless            No OS window at all; runs unpaced (tests, CI, servers).
+  --width <PX>          Client width for windowed/hidden (default 1280).
+  --height <PX>         Client height for windowed/hidden (default 720).
+  --project <DIR>       Project source directory (editor builds only; default: the
+                        directory the game crate was built from).
+  --log <FILTER>        Log filter, e.g. 'info' or 'fe_game=debug' (overrides FE_LOG).
+  -h, --help            Show this help.";
 
 /// Parsed command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchArgs {
-    pub frames: u64,
+    /// Stop after this many ticks; `None` = run until a quit is requested.
+    pub frames: Option<u64>,
+    pub window: WindowMode,
+    pub headless: bool,
+    pub width: u32,
+    pub height: u32,
     pub project_dir: Option<PathBuf>,
     pub log_filter: Option<String>,
     pub help: bool,
@@ -27,10 +37,25 @@ pub struct LaunchArgs {
 impl Default for LaunchArgs {
     fn default() -> Self {
         LaunchArgs {
-            frames: 60,
+            frames: None,
+            window: WindowMode::Windowed,
+            headless: false,
+            width: 1280,
+            height: 720,
             project_dir: None,
             log_filter: None,
             help: false,
+        }
+    }
+}
+
+impl LaunchArgs {
+    /// Headless arguments for tests: no window, a fixed number of ticks.
+    pub fn headless_ticks(frames: u64) -> LaunchArgs {
+        LaunchArgs {
+            frames: Some(frames),
+            headless: true,
+            ..LaunchArgs::default()
         }
     }
 }
@@ -57,6 +82,13 @@ impl fmt::Display for ArgError {
 
 impl std::error::Error for ArgError {}
 
+fn number<T: std::str::FromStr>(flag: &str, value: String) -> Result<T, ArgError> {
+    value.parse().map_err(|_| ArgError::InvalidValue {
+        flag: flag.to_owned(),
+        value,
+    })
+}
+
 /// Parses arguments (without the program name).
 pub fn parse<I>(args: I) -> Result<LaunchArgs, ArgError>
 where
@@ -70,13 +102,18 @@ where
                 .ok_or_else(|| ArgError::MissingValue(flag.to_owned()))
         };
         match arg.as_str() {
-            "--frames" => {
-                let value = value_for("--frames")?;
-                parsed.frames = value.parse().map_err(|_| ArgError::InvalidValue {
-                    flag: "--frames".to_owned(),
-                    value,
-                })?;
+            "--frames" => parsed.frames = Some(number("--frames", value_for("--frames")?)?),
+            "--window" => {
+                let value = value_for("--window")?;
+                parsed.window =
+                    WindowMode::parse(&value).ok_or_else(|| ArgError::InvalidValue {
+                        flag: "--window".to_owned(),
+                        value,
+                    })?;
             }
+            "--headless" => parsed.headless = true,
+            "--width" => parsed.width = number("--width", value_for("--width")?)?,
+            "--height" => parsed.height = number("--height", value_for("--height")?)?,
             "--project" => parsed.project_dir = Some(PathBuf::from(value_for("--project")?)),
             "--log" => parsed.log_filter = Some(value_for("--log")?),
             "-h" | "--help" => parsed.help = true,
@@ -95,8 +132,12 @@ mod tests {
     }
 
     #[test]
-    fn defaults() {
-        assert_eq!(parse_strs(&[]), Ok(LaunchArgs::default()));
+    fn defaults_run_interactively_in_a_window() {
+        let args = parse_strs(&[]).expect("valid");
+        assert_eq!(args, LaunchArgs::default());
+        assert_eq!(args.frames, None);
+        assert_eq!(args.window, WindowMode::Windowed);
+        assert!(!args.headless);
     }
 
     #[test]
@@ -104,6 +145,13 @@ mod tests {
         let args = parse_strs(&[
             "--frames",
             "10",
+            "--window",
+            "hidden",
+            "--headless",
+            "--width",
+            "640",
+            "--height",
+            "360",
             "--project",
             "C:/p",
             "--log",
@@ -111,7 +159,10 @@ mod tests {
             "-h",
         ])
         .expect("valid");
-        assert_eq!(args.frames, 10);
+        assert_eq!(args.frames, Some(10));
+        assert_eq!(args.window, WindowMode::Hidden);
+        assert!(args.headless);
+        assert_eq!((args.width, args.height), (640, 360));
         assert_eq!(args.project_dir, Some(PathBuf::from("C:/p")));
         assert_eq!(args.log_filter.as_deref(), Some("debug"));
         assert!(args.help);
@@ -123,13 +174,14 @@ mod tests {
             parse_strs(&["--frames"]),
             Err(ArgError::MissingValue("--frames".to_owned()))
         );
-        assert_eq!(
+        assert!(matches!(
             parse_strs(&["--frames", "x"]),
-            Err(ArgError::InvalidValue {
-                flag: "--frames".to_owned(),
-                value: "x".to_owned()
-            })
-        );
+            Err(ArgError::InvalidValue { .. })
+        ));
+        assert!(matches!(
+            parse_strs(&["--window", "fullscreen"]),
+            Err(ArgError::InvalidValue { .. })
+        ));
         assert_eq!(
             parse_strs(&["--bogus"]),
             Err(ArgError::Unknown("--bogus".to_owned()))

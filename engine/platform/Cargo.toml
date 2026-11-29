@@ -1,0 +1,16 @@
+[package]
+name = "fe_platform"
+description = "FatEngine platform layer: windows, input, the platform event queue (Win64 first)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+
+[lints]
+workspace = true

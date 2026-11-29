@@ -13,6 +13,10 @@ from fetools.project import Project
 from fetools.report import Report
 
 SMOKE_TICKS = 60
+# Smoke runs use a real (hidden) window so the platform layer is exercised without popping up
+# windows on developer desktops; one extra run per mode is headless.
+WINDOW = ["--window", "hidden"]
+HEADLESS = ["--headless"]
 
 
 class Mode(StrEnum):
@@ -119,7 +123,7 @@ def _smoke_editor_standalone(ctx: Context, report: Report) -> str | None:
     exe = cargo.build(spec, ctx.project, ctx.target_root)
     with tempfile.TemporaryDirectory(prefix="fe-smoke-") as scratch:
         cwd = Path(scratch)
-        result = runner.run_game(exe, ["--frames", str(SMOKE_TICKS)], cwd=cwd)
+        result = runner.run_game(exe, ["--frames", str(SMOKE_TICKS), *WINDOW], cwd=cwd)
         problems = runner.clean_exit_problems(result, ticks=SMOKE_TICKS, expect_logs=True)
         if 'mode="editor-standalone"' not in result.output:
             problems.append("run mode is not editor-standalone")
@@ -128,10 +132,17 @@ def _smoke_editor_standalone(ctx: Context, report: Report) -> str | None:
         signature = runner.map_signature(result.output)
         if signature is None:
             problems.append("startup map not loaded (no 'map loaded' line)")
-        report.add("smoke: editor-standalone boots, cooks on the fly and exits cleanly", problems)
+        if 'surface="window"' not in result.output:
+            problems.append("no native window was created")
+        report.add(
+            "smoke: editor-standalone opens a window, cooks on the fly and exits cleanly",
+            problems,
+        )
 
         missing = cwd / "NoSuchProject"
-        result = runner.run_game(exe, ["--frames", "1", "--project", str(missing)], cwd=cwd)
+        result = runner.run_game(
+            exe, ["--frames", "1", *HEADLESS, "--project", str(missing)], cwd=cwd
+        )
         report.add(
             "smoke: editor-standalone fails cleanly on a missing project",
             runner.failure_problems(
@@ -159,7 +170,7 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
         copy = runner.isolated_copy(staged, Path(scratch))
         copy_exe = copy / exe_name
         expect_logs = config is not Config.SHIPPING
-        result = runner.run_game(copy_exe, ["--frames", str(SMOKE_TICKS)], cwd=copy)
+        result = runner.run_game(copy_exe, ["--frames", str(SMOKE_TICKS), *WINDOW], cwd=copy)
         problems = runner.clean_exit_problems(result, ticks=SMOKE_TICKS, expect_logs=expect_logs)
         if expect_logs:
             if 'mode="packaged"' not in result.output:
@@ -167,6 +178,8 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
             signature = runner.map_signature(result.output)
             if signature is None:
                 problems.append("startup map not loaded (no 'map loaded' line)")
+            if 'surface="window"' not in result.output:
+                problems.append("no native window was created")
         if "cook-on-the-fly" in result.output:
             problems.append("packaged build reports the cooker")
         report.add(f"smoke: {label} boots from an isolated copy and exits cleanly", problems)
@@ -174,14 +187,22 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
         if config is Config.SHIPPING:
             return signature
 
-        result = runner.run_game(copy_exe, ["--frames", "1", "--project", scratch], cwd=copy)
+        result = runner.run_game(copy_exe, ["--frames", str(SMOKE_TICKS), *HEADLESS], cwd=copy)
+        problems = runner.clean_exit_problems(result, ticks=SMOKE_TICKS, expect_logs=True)
+        if 'surface="headless"' not in result.output:
+            problems.append("headless run created a window")
+        report.add(f"smoke: {label} runs headless", problems)
+
+        result = runner.run_game(
+            copy_exe, ["--frames", "1", *HEADLESS, "--project", scratch], cwd=copy
+        )
         report.add(
             f"smoke: {label} rejects --project",
             runner.failure_problems(result, exit_code=runner.EXIT_DATA, needle="not allowed"),
         )
 
         (copy / "Content" / package.CONTENT_MANIFEST).unlink()
-        result = runner.run_game(copy_exe, ["--frames", "1"], cwd=copy)
+        result = runner.run_game(copy_exe, ["--frames", "1", *HEADLESS], cwd=copy)
         report.add(
             f"smoke: {label} fails cleanly when content is missing",
             runner.failure_problems(

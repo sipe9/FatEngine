@@ -13,21 +13,27 @@
 //!   data from its source directory, cooked on the fly by `fe_cook`.
 //! - **packaged**: built without `editor`; reads only staged cooked data next to the executable.
 //!
-//! Both modes load the startup map in its cooked form. The loop is headless for a fixed number
-//! of ticks until the window arrives (M1.2).
+//! The main loop pumps the [`Surface`] (window or headless), folds platform events into one
+//! [`InputCommand`] per fixed tick (networking rule N2) and runs the simulation at the configured
+//! tick rate: paced in real time with a window, unpaced when headless.
 
 mod args;
 mod config;
 mod content;
 mod data;
+mod input;
 mod run_mode;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use fe_core::build_info::BUILD;
 use fe_core::time::{FixedStep, Tick};
+use fe_platform::{
+    EventQueue, HeadlessSurface, PlatformError, PlatformEvent, Surface, WindowConfig, WindowEvent,
+};
 
 pub use args::{ArgError, LaunchArgs, USAGE};
 pub use config::{ConfigError, GameConfig};
@@ -36,6 +42,9 @@ pub use data::{DataError, DataRoots, PACKAGED_CONTENT_MANIFEST};
 pub use fe_asset;
 pub use fe_asset::map::MapAsset;
 pub use fe_core;
+pub use fe_platform;
+pub use fe_platform::{Key, MouseButton};
+pub use input::{InputAccumulator, InputCommand};
 pub use run_mode::RunMode;
 
 /// Process exit codes shared with the test tooling (`tools/py/src/fetools`).
@@ -50,7 +59,13 @@ pub mod exit_code {
     pub const CONFIG: u8 = 4;
     /// The process environment could not be queried (e.g. executable path).
     pub const ENVIRONMENT: u8 = 5;
+    /// The platform layer failed (e.g. the window could not be created).
+    pub const PLATFORM: u8 = 6;
 }
+
+/// Most ticks run back to back in one frame before the loop gives up catching up (a long stall
+/// then slows the simulation down instead of fast-forwarding it).
+const MAX_TICKS_PER_FRAME: u32 = 8;
 
 /// Static description of the game project, created with [`project!`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,31 +113,61 @@ pub struct InitContext<'a> {
 
 /// Information available to one simulation step.
 ///
-/// Simulation must use only this for time (networking rule N3), never wall-clock time.
+/// Simulation must use only this for time and input (networking rules N2/N3): never wall-clock
+/// time, never devices.
 #[derive(Debug, Clone, Copy)]
-pub struct SimContext {
+pub struct SimContext<'a> {
     pub tick: Tick,
     /// Fixed step length in seconds.
     pub dt: f64,
+    /// The input of this tick.
+    pub input: &'a InputCommand,
 }
 
 /// A game built on FatEngine.
 pub trait Game {
-    /// Called once after data roots and config are resolved, before the first tick.
+    /// Called once after data roots, config and the startup map are loaded.
     fn init(&mut self, _ctx: &InitContext<'_>) {}
 
     /// One fixed simulation step. Simulation only: no rendering, audio or device access
     /// (networking rule N1).
-    fn simulate(&mut self, ctx: &SimContext);
+    fn simulate(&mut self, ctx: &SimContext<'_>);
+
+    /// Checked after every tick; returning `true` ends the run cleanly.
+    fn wants_quit(&self) -> bool {
+        false
+    }
 
     /// Called once after the last tick.
     fn shutdown(&mut self) {}
+}
+
+/// Why the main loop ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitReason {
+    /// `--frames N` reached.
+    Frames,
+    /// The window (or automation) requested close.
+    CloseRequested,
+    /// [`Game::wants_quit`] returned true.
+    Game,
+}
+
+impl QuitReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            QuitReason::Frames => "frames",
+            QuitReason::CloseRequested => "close-requested",
+            QuitReason::Game => "game",
+        }
+    }
 }
 
 /// Result of a completed run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunSummary {
     pub ticks: u64,
+    pub reason: QuitReason,
 }
 
 /// Why a run could not start.
@@ -131,6 +176,7 @@ pub enum RunError {
     Data(DataError),
     Content(ContentError),
     Config(ConfigError),
+    Platform(PlatformError),
     Environment(String),
 }
 
@@ -140,6 +186,7 @@ impl RunError {
         match self {
             RunError::Data(_) | RunError::Content(_) => exit_code::DATA,
             RunError::Config(_) => exit_code::CONFIG,
+            RunError::Platform(_) => exit_code::PLATFORM,
             RunError::Environment(_) => exit_code::ENVIRONMENT,
         }
     }
@@ -151,6 +198,7 @@ impl fmt::Display for RunError {
             RunError::Data(e) => write!(f, "{e}"),
             RunError::Content(e) => write!(f, "{e}"),
             RunError::Config(e) => write!(f, "{e}"),
+            RunError::Platform(e) => write!(f, "{e}"),
             RunError::Environment(e) => write!(f, "environment error: {e}"),
         }
     }
@@ -187,9 +235,14 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
         }
     };
 
-    match run_in_mode(game, &project, &args, RunMode::current(), &exe_dir) {
+    let queue = EventQueue::new();
+    match run_in_mode(game, &project, &args, RunMode::current(), &exe_dir, &queue) {
         Ok(summary) => {
-            tracing::info!(ticks = summary.ticks, "shutdown complete");
+            tracing::info!(
+                ticks = summary.ticks,
+                reason = summary.reason.as_str(),
+                "shutdown complete"
+            );
             ExitCode::from(exit_code::OK)
         }
         Err(e) => {
@@ -199,13 +252,15 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
     }
 }
 
-/// Runs `game` in an explicit run mode. Used by [`run`] and by tests.
+/// Runs `game` in an explicit run mode with an explicit event queue (tests and automation
+/// inject input through `queue.synthetic()`).
 pub fn run_in_mode<G: Game>(
     mut game: G,
     project: &ProjectInfo,
     args: &LaunchArgs,
     mode: RunMode,
     exe_dir: &Path,
+    queue: &EventQueue,
 ) -> Result<RunSummary, RunError> {
     tracing::info!(
         engine = env!("CARGO_PKG_VERSION"),
@@ -243,24 +298,111 @@ pub fn run_in_mode<G: Game>(
         "map loaded"
     );
 
+    let mut surface = create_surface(project, mode, args, queue)?;
+    tracing::info!(
+        surface = surface.kind(),
+        size = ?surface.client_size(),
+        scale = surface.scale_factor(),
+        tick_rate_hz = step.rate_hz(),
+        "surface ready"
+    );
+
     game.init(&InitContext {
         mode,
         project,
         step,
         map: &map,
     });
-
-    let mut tick = Tick::ZERO;
-    for _ in 0..args.frames {
-        game.simulate(&SimContext {
-            tick,
-            dt: step.dt(),
-        });
-        tick = tick.next();
-    }
-
+    let summary = main_loop(&mut game, surface.as_mut(), queue, step, args);
     game.shutdown();
-    Ok(RunSummary { ticks: tick.0 })
+    Ok(summary)
+}
+
+fn create_surface(
+    project: &ProjectInfo,
+    mode: RunMode,
+    args: &LaunchArgs,
+    queue: &EventQueue,
+) -> Result<Box<dyn Surface>, RunError> {
+    if args.headless {
+        return Ok(Box::new(HeadlessSurface {
+            width: args.width,
+            height: args.height,
+        }));
+    }
+    let config = WindowConfig {
+        title: format!("{} ({})", project.name, mode.as_str()),
+        width: args.width,
+        height: args.height,
+        mode: args.window,
+    };
+    fe_platform::create_window(&config, queue.clone()).map_err(RunError::Platform)
+}
+
+/// Pump → events → fixed ticks. With a window, ticks are paced to real time; headless runs one
+/// tick per iteration as fast as possible (the tick count, not wall time, defines a run).
+fn main_loop<G: Game>(
+    game: &mut G,
+    surface: &mut dyn Surface,
+    queue: &EventQueue,
+    step: FixedStep,
+    args: &LaunchArgs,
+) -> RunSummary {
+    let paced = !args.headless;
+    let tick_duration = Duration::from_secs_f64(step.dt());
+    let mut input = InputAccumulator::default();
+    let mut tick = Tick::ZERO;
+    let mut next_tick_at = Instant::now();
+
+    let finish = |tick: Tick, reason| RunSummary {
+        ticks: tick.0,
+        reason,
+    };
+
+    loop {
+        surface.pump();
+        for event in queue.drain() {
+            match event {
+                PlatformEvent::Input { event, .. } => input.apply(&event),
+                PlatformEvent::Window(WindowEvent::CloseRequested) => {
+                    return finish(tick, QuitReason::CloseRequested);
+                }
+                PlatformEvent::Window(event) => tracing::debug!(?event, "window event"),
+            }
+        }
+
+        let mut ran = 0;
+        while ran < MAX_TICKS_PER_FRAME && (!paced || Instant::now() >= next_tick_at) {
+            if args.frames.is_some_and(|limit| tick.0 >= limit) {
+                return finish(tick, QuitReason::Frames);
+            }
+            let command = input.take_tick();
+            game.simulate(&SimContext {
+                tick,
+                dt: step.dt(),
+                input: &command,
+            });
+            tick = tick.next();
+            ran += 1;
+            next_tick_at += tick_duration;
+            if game.wants_quit() {
+                return finish(tick, QuitReason::Game);
+            }
+            if !paced {
+                break; // headless: interleave one pump/drain per tick
+            }
+        }
+
+        if paced {
+            let now = Instant::now();
+            if ran == MAX_TICKS_PER_FRAME && next_tick_at < now {
+                next_tick_at = now; // stalled: drop the backlog instead of fast-forwarding
+            }
+            if next_tick_at > now {
+                std::thread::sleep(next_tick_at - now);
+            }
+        }
+    }
 }
 
 fn executable_dir() -> Result<PathBuf, RunError> {
@@ -274,6 +416,7 @@ fn executable_dir() -> Result<PathBuf, RunError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fe_platform::InputEvent;
     use std::fs;
 
     #[derive(Default)]
@@ -281,17 +424,42 @@ mod tests {
         inits: u32,
         ticks: Vec<u64>,
         shutdowns: u32,
+        inputs: Vec<InputCommand>,
+        quit_on_escape: bool,
+        quit: bool,
     }
 
     impl Game for CountingGame {
         fn init(&mut self, _ctx: &InitContext<'_>) {
             self.inits += 1;
         }
-        fn simulate(&mut self, ctx: &SimContext) {
+        fn simulate(&mut self, ctx: &SimContext<'_>) {
             self.ticks.push(ctx.tick.0);
+            self.inputs.push(ctx.input.clone());
+            if self.quit_on_escape && ctx.input.pressed(Key::Escape) {
+                self.quit = true;
+            }
+        }
+        fn wants_quit(&self) -> bool {
+            self.quit
         }
         fn shutdown(&mut self) {
             self.shutdowns += 1;
+        }
+    }
+
+    impl<G: Game> Game for &mut G {
+        fn init(&mut self, ctx: &InitContext<'_>) {
+            (**self).init(ctx);
+        }
+        fn simulate(&mut self, ctx: &SimContext<'_>) {
+            (**self).simulate(ctx);
+        }
+        fn wants_quit(&self) -> bool {
+            (**self).wants_quit()
+        }
+        fn shutdown(&mut self) {
+            (**self).shutdown();
         }
     }
 
@@ -336,6 +504,119 @@ mod tests {
         dir
     }
 
+    fn run_packaged<G: Game>(
+        game: G,
+        args: &LaunchArgs,
+        staged: &Path,
+        queue: &EventQueue,
+    ) -> Result<RunSummary, RunError> {
+        run_in_mode(game, &PROJECT, args, RunMode::Packaged, staged, queue)
+    }
+
+    #[test]
+    fn headless_run_executes_exact_tick_count() {
+        let staged = staged_dir();
+        let mut game = CountingGame::default();
+        let summary = run_packaged(
+            &mut game,
+            &LaunchArgs::headless_ticks(5),
+            staged.path(),
+            &EventQueue::new(),
+        )
+        .expect("run succeeds");
+        assert_eq!(
+            summary,
+            RunSummary {
+                ticks: 5,
+                reason: QuitReason::Frames
+            }
+        );
+        assert_eq!(game.ticks, vec![0, 1, 2, 3, 4]);
+        assert_eq!((game.inits, game.shutdowns), (1, 1));
+    }
+
+    #[test]
+    fn synthetic_input_reaches_the_simulation_as_tick_commands() {
+        let staged = staged_dir();
+        let queue = EventQueue::new();
+        queue.synthetic().send(InputEvent::KeyDown {
+            key: Key::W,
+            repeat: false,
+        });
+        let mut game = CountingGame::default();
+        run_packaged(
+            &mut game,
+            &LaunchArgs::headless_ticks(3),
+            staged.path(),
+            &queue,
+        )
+        .expect("runs");
+        assert!(game.inputs[0].pressed(Key::W));
+        assert!(!game.inputs[1].pressed(Key::W) && game.inputs[1].held(Key::W));
+        assert!(game.inputs[2].held(Key::W));
+    }
+
+    #[test]
+    fn game_can_request_quit() {
+        let staged = staged_dir();
+        let queue = EventQueue::new();
+        queue.synthetic().send(InputEvent::KeyDown {
+            key: Key::Escape,
+            repeat: false,
+        });
+        let mut game = CountingGame {
+            quit_on_escape: true,
+            ..CountingGame::default()
+        };
+        let args = LaunchArgs {
+            headless: true,
+            ..LaunchArgs::default()
+        };
+        let summary = run_packaged(&mut game, &args, staged.path(), &queue).expect("runs");
+        assert_eq!(summary.reason, QuitReason::Game);
+        assert_eq!(summary.ticks, 1);
+    }
+
+    #[test]
+    fn close_request_ends_an_unbounded_run() {
+        let staged = staged_dir();
+        let queue = EventQueue::new();
+        queue.synthetic().send_window(WindowEvent::CloseRequested);
+        let args = LaunchArgs {
+            headless: true,
+            ..LaunchArgs::default()
+        };
+        let summary =
+            run_packaged(CountingGame::default(), &args, staged.path(), &queue).expect("runs");
+        assert_eq!(summary.reason, QuitReason::CloseRequested);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hidden_window_run_is_paced_to_the_tick_rate() {
+        let staged = staged_dir();
+        let args = LaunchArgs {
+            frames: Some(6),
+            window: fe_platform::WindowMode::Hidden,
+            ..LaunchArgs::default()
+        };
+        let start = Instant::now();
+        let summary = run_packaged(
+            CountingGame::default(),
+            &args,
+            staged.path(),
+            &EventQueue::new(),
+        )
+        .expect("runs");
+        let elapsed = start.elapsed();
+        assert_eq!(summary.ticks, 6);
+        // 6 ticks at 60 Hz: the 6th tick starts 5 steps (~83 ms) after the first.
+        assert!(
+            elapsed >= Duration::from_millis(75),
+            "ran too fast: {elapsed:?}"
+        );
+    }
+
     #[test]
     fn packaged_run_loads_the_startup_map() {
         #[derive(Default)]
@@ -344,16 +625,15 @@ mod tests {
             fn init(&mut self, ctx: &InitContext<'_>) {
                 self.0 = Some(ctx.map.name.clone());
             }
-            fn simulate(&mut self, _: &SimContext) {}
+            fn simulate(&mut self, _: &SimContext<'_>) {}
         }
         let staged = staged_dir();
         let mut game = MapGame::default();
-        run_in_mode(
+        run_packaged(
             &mut game,
-            &PROJECT,
-            &LaunchArgs::default(),
-            RunMode::Packaged,
+            &LaunchArgs::headless_ticks(1),
             staged.path(),
+            &EventQueue::new(),
         )
         .expect("runs");
         assert_eq!(game.0.as_deref(), Some("Boot"));
@@ -363,30 +643,14 @@ mod tests {
     fn packaged_run_with_corrupt_map_fails_with_data_error() {
         let staged = staged_dir();
         fs::write(staged.path().join("Content/Maps/Boot.cmap"), b"garbage").expect("corrupt");
-        let err = run_in_mode(
+        let err = run_packaged(
             CountingGame::default(),
-            &PROJECT,
-            &LaunchArgs::default(),
-            RunMode::Packaged,
+            &LaunchArgs::headless_ticks(1),
             staged.path(),
+            &EventQueue::new(),
         )
         .expect_err("must fail");
         assert_eq!(err.exit_code(), exit_code::DATA);
-    }
-
-    #[test]
-    fn packaged_run_executes_exact_tick_count() {
-        let staged = staged_dir();
-        let args = LaunchArgs {
-            frames: 5,
-            ..LaunchArgs::default()
-        };
-        let mut game = CountingGame::default();
-        let summary = run_in_mode(&mut game, &PROJECT, &args, RunMode::Packaged, staged.path())
-            .expect("run succeeds");
-        assert_eq!(summary.ticks, 5);
-        assert_eq!(game.ticks, vec![0, 1, 2, 3, 4]);
-        assert_eq!((game.inits, game.shutdowns), (1, 1));
     }
 
     #[test]
@@ -399,12 +663,11 @@ mod tests {
                 .join(PACKAGED_CONTENT_MANIFEST),
         )
         .expect("remove manifest");
-        let err = run_in_mode(
+        let err = run_packaged(
             CountingGame::default(),
-            &PROJECT,
-            &LaunchArgs::default(),
-            RunMode::Packaged,
+            &LaunchArgs::headless_ticks(1),
             staged.path(),
+            &EventQueue::new(),
         )
         .expect_err("must fail");
         assert_eq!(err.exit_code(), exit_code::DATA);
@@ -418,26 +681,13 @@ mod tests {
             "[game]\ntick_rate_hz = 0\n",
         )
         .expect("write config");
-        let err = run_in_mode(
+        let err = run_packaged(
             CountingGame::default(),
-            &PROJECT,
-            &LaunchArgs::default(),
-            RunMode::Packaged,
+            &LaunchArgs::headless_ticks(1),
             staged.path(),
+            &EventQueue::new(),
         )
         .expect_err("must fail");
         assert_eq!(err.exit_code(), exit_code::CONFIG);
-    }
-
-    impl<G: Game> Game for &mut G {
-        fn init(&mut self, ctx: &InitContext<'_>) {
-            (**self).init(ctx);
-        }
-        fn simulate(&mut self, ctx: &SimContext) {
-            (**self).simulate(ctx);
-        }
-        fn shutdown(&mut self) {
-            (**self).shutdown();
-        }
     }
 }

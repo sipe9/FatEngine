@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M1, Foundation (M1.1 done; next is M1.2, the Win64 platform layer)
+**Current phase:** M1, Foundation (M1.1–M1.3 done; next is M1.4, the Boot map presentation)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0 is complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
@@ -102,8 +102,8 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Step | Work | Status |
 |---|---|---|
 | M1.1 | D-008 (JSON) + `fe_asset` runtime types + **incremental cook with full dependency tracking (D-022)** + **parallel cook (D-023: threads now; process/remote executors designed in)**: `Boot.fmap` → cooked `.cmap` + content manifest + cook DB. Editor-standalone cooks on the fly through the same processors; packaged loads cooked data. Parity checked in smoke tests | ✅ |
-| M1.2 | `fe_platform` Win64: window (DPI-aware, windowed/borderless), message pump, Raw Input keyboard/mouse, **platform input event queue with a synthetic source** | ⬜ |
-| M1.3 | Interactive main loop: fixed-step accumulator with real-time pacing, input → per-tick `InputCommand` (N2), quit handling, `--headless` | ⬜ |
+| M1.2 | `fe_platform` Win64: window (per-monitor-v2 DPI, windowed/borderless/hidden), message pump, Raw Input keyboard/mouse (physical scancode keys), UTF-16 text, release-on-focus-loss, **platform input event queue with a synthetic source** | ✅ |
+| M1.3 | Interactive main loop: fixed-step ticks paced to real time (unpaced when `--headless`), input → per-tick `InputCommand` (N2), quit on close / `Game::wants_quit` / `--frames` | ✅ |
 | M1.4 | `Boot` map presentation: clear color + input echo (temporary GDI presenter until the M2 swapchain) | ⬜ |
 | M1.5 | `fe_automation` + `fe_mcp` (rmcp): input injection, screenshot, logs, `wait_frames`, step mode, quit | ⬜ |
 | M1.6 | `fe mcp` broker (Python MCP SDK) + `fe test` driving smoke tests over MCP + project `.mcp.json` | ⬜ |
@@ -132,6 +132,12 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M1.2 + M1.3. New `fe_platform` crate:
+  - Win32 window: per-monitor-v2 DPI; windowed, borderless and hidden modes.
+  - Raw Input keyboard (physical scancode keys) and mouse, UTF-16 text, keys released on focus loss.
+  - Platform event queue with a synthetic input source for automation.
+
+  `fe_game` main loop: real-time paced fixed ticks (unpaced when headless), per-tick `InputCommand` (N2), quit by window close, by the game (`Game::wants_quit`) or by `--frames`. New options: `--window`, `--headless`, `--width`, `--height`. SampleGame records an input echo and quits on Escape. Smoke tests use hidden windows plus a headless run. `fe ci`: 32/32.
 - **2026-11-29**: M1.1. D-008 accepted (JSON intermediate format, canonical form). New `fe_asset` runtime crate (GUIDs, cooked framing, map, content manifest). `fe_cook` cooker:
   - incremental, with complete dependency tracking (D-022);
   - parallel, using threads; job, input and output seams are in place for process and multi-machine executors (D-023).
