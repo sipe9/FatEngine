@@ -156,10 +156,23 @@ impl Shaders {
                 return;
             }
         };
+        // Libraries whose asset is gone (listing succeeded, so this is a real deletion).
+        let removed: Vec<String> = self
+            .libraries
+            .keys()
+            .filter(|known| !names.contains(known))
+            .cloned()
+            .collect();
+        for name in removed {
+            self.libraries.remove(&name);
+            self.reloads += 1;
+            tracing::info!(name = %name, "shader library removed");
+        }
         for name in names {
             match content.load_shader_library(&name) {
+                // The complete library decides (features and names matter, not only bytecode).
                 Ok(library) => match self.libraries.get_mut(&name) {
-                    Some(loaded) if loaded.library.digest == library.digest => {}
+                    Some(loaded) if loaded.library == library => {}
                     Some(loaded) => {
                         loaded.library = library;
                         loaded.generation += 1;

@@ -1,7 +1,9 @@
 """Staging of packaged builds (docs/features/build-targets.md)."""
 
 import shutil
+import tomllib
 from pathlib import Path
+from typing import Any, cast
 
 from fetools.buildcfg import BuildSpec, Target
 from fetools.errors import FeError
@@ -35,5 +37,24 @@ def stage(project: Project, spec: BuildSpec, exe: Path, cooked: Path, staged_roo
     else:
         (dest / "Config").mkdir()
 
-    shutil.copytree(cooked, dest / "Content")
+    for rel in content_files(cooked):
+        target = dest / "Content" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(cooked / rel, target)
     return dest
+
+
+def content_files(cooked: Path) -> list[str]:
+    """The manifest and every file it lists: exactly what a packaged build may read. Anything
+    else in the cooked directory (the cooker's output ledger, stray files) is not staged."""
+    data = tomllib.loads((cooked / CONTENT_MANIFEST).read_text(encoding="utf-8"))
+    assets = cast("list[dict[str, Any]]", data.get("assets", []))
+    files = [CONTENT_MANIFEST]
+    for asset in assets:
+        rel = str(asset["file"])
+        if rel.startswith(("/", "\\")) or ".." in rel.split("/"):
+            raise FeError(f"manifest entry '{rel}' escapes the cooked directory")
+        if not (cooked / rel).is_file():
+            raise FeError(f"cooked file missing: {cooked / rel} (run `fe cook`)")
+        files.append(rel)
+    return files

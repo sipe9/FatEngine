@@ -9,7 +9,7 @@
 | **Tests** | [TESTING.md → Shader pipeline](../TESTING.md#shader-pipeline) |
 
 ## Goals
-- Use one shader source language for all backends (D-005: Slang proposed).
+- Use one shader source language for all backends (D-005: HLSL 2021 + DXC through M11; the cross-platform choice, Slang or HLSL → SPIR-V/Metal, is made at the start of M12).
 - Share struct definitions between Rust and shaders so their layouts cannot drift apart.
 - Make compilation fast and cached, with **hot reload** in development builds.
 - Precompile everything at cook time and pre-warm PSOs, so shipping builds never compile shaders at runtime.
@@ -27,7 +27,7 @@
 - **Debug info:** separate PDBs (DXIL) for PIX/RenderDoc, stored in a symbol store keyed by hash.
 
 ## Implemented (M2.3)
-- **Language and compiler (D-005, interim):** HLSL 2021, SM 6.6, DXC from the newest Windows SDK (or `FE_DXC`). Flags: `-HV 2021 -WX -Zpr -Qstrip_debug -Qstrip_reflect`. The output must be a **signed** DXIL container; unsigned DXIL would fail at pipeline creation and is rejected at compile time.
+- **Language and compiler (D-005):** HLSL 2021, SM 6.6, DXC from the newest Windows SDK (or `FE_DXC`). Flags: `-HV 2021 -WX -Zpr -Qstrip_debug -Qstrip_reflect`. The output must be a **signed** DXIL container; unsigned DXIL would fail at pipeline creation and is rejected at compile time.
 - **Tracked includes (D-022):** `fe_shader::resolve` follows `#include "relative"` and `#include <Engine/...>` through the cooker's `CookContext`, also inside inactive `#if` blocks, so every source file is a recorded dependency. Macro-built includes are rejected: an include the resolver cannot follow would be an untracked input.
 - **Sandboxed compiles (D-023):** DXC runs in a temporary directory that holds exactly the resolved files. A shader cannot read anything that was not tracked, and the sandbox is the unit a remote cook worker would receive.
 - **Diagnostics:** `path:line:col: severity: message`, mapped back to logical paths (`Engine/Shaders/Fill.hlsl:12:5`). Warnings are errors.

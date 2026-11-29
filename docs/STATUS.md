@@ -78,10 +78,10 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 - D-020: MCP agent and automation control built in
 - D-021: networking-ready ground rules from M1
 - D-022 / D-023: incremental cook with full dependency tracking; parallel cook (threads now; processes and machines by design)
+- D-005: HLSL 2021 + DXC through M11; cross-platform shader language revisited at the start of M12
 - D-024: rendering validated against ground truth: analytic → CPU reference → GPU reference path tracer → brute-force modes
 
 **Still to resolve:**
-- D-005: shader language; interim HLSL + DXC (M2.3), Slang evaluation needs approval to run its toolchain
 - D-018: editor UI host; spike in M2–M3
 - D-011: physics; before M10
 - D-013: designer scripting; before M10
@@ -124,11 +124,11 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 |---|---|---|
 | M2.1 | RHI device bring-up: `fe_rhi` (backend-neutral types) + `fe_rhi_d3d12`. Adapter selection (`--gpu auto\|<index>\|warp`), D-003 capability check (FL 12_2, SM 6.6, mesh shaders, DXR 1.1, 64-bit atomics, bindless tier 3, enhanced barriers), clear error + exit 5 when unmet. Debug layer / GPU-based validation / DRED, validation messages into the log, device-removed report into the crash context. Graphics/compute/copy queues + timeline fences. `fe-gpu info` + `fe doctor` GPU report; GPU in `engine_info`. Tests on WARP (CI) and the hardware adapter (local) | ✅ |
 | M2.2 | Swapchain present: flip model, frames in flight, resize, vsync / tearing, command lists, deferred destruction. Presenting moves from GDI to D3D12. Screenshots via GPU readback (MCP `screenshot` unchanged) | ✅ |
-| M2.3 | Shader pipeline: confirm D-005 (Slang vs DXC), `fe_shader` compiler wrapper, `GpuStruct` derive + layout parity tests, DDC shader cache, cooked shader library, hot reload. Done on DXC/HLSL; the Slang evaluation waits for approval to run its toolchain (D-005) | ✅ |
-| M2.4 | Resources + pipelines: GPU allocator, buffers / textures / views, bindless heaps, upload ring, graphics / compute / mesh PSOs, enhanced barriers, timestamps, PIX markers, ray query smoke test | ⬜ |
+| M2.3 | Shader pipeline: confirm D-005 (Slang vs DXC), `fe_shader` compiler wrapper, `GpuStruct` derive + layout parity tests, DDC shader cache, cooked shader library, hot reload. D-005 decided: HLSL + DXC until M12 | ✅ |
+| M2.4 | Resources + pipelines: GPU allocator, buffers / textures / views, bindless heaps, upload ring, graphics / compute / mesh PSOs, enhanced barriers, timestamps, PIX markers, ray query smoke test. **Perf baseline:** `fe perf` harness (fixed camera path, results JSON with CPU frame times + per-pass GPU timestamps) and a first measurement on the reference GPU (TESTING.md → Performance gate) | ⬜ |
 | M2.5 | GPU 2D + text overlay: the `DrawList` rendered on the GPU (GDI presenter retired) | ⬜ |
 | M2.6 | Render graph: passes, automatic barriers, transient aliasing, culling (mock-backend proptests, then D3D12) | ⬜ |
-| M2.7 | GPU scene + GPU culling + indirect / mesh shader draws: `Instances100k` SampleGame map, per-pass GPU timings, CPU cost flat in instance count | ⬜ |
+| M2.7 | GPU scene + GPU culling + indirect / mesh shader draws: `Instances100k` SampleGame map, per-pass GPU timings, CPU cost flat in instance count, gated by the reproducible performance gate (TESTING.md → Performance gate; reference GPU, not hosted WARP CI) | ⬜ |
 | M2.8 | Image compare harness (D-024 groundwork): RGBA32F readback, EXR, `fetools.golden` (FLIP + relMSE, HTML diff, thresholds), first golden tests | ⬜ |
 | M2.9 | D-018 editor UI host spike (WebView2 composition vs CEF) | ⬜ |
 
@@ -151,6 +151,13 @@ CI runs once, when M2 is done (`milestone-m2` tag); `fe ci` runs locally for eac
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: Independent review ([REVIEW.md](REVIEW.md)): all findings accepted and fixed.
+  - **Cooker output ownership:** the cooker no longer deletes its output directory on first or forced cooks. An output directory must not overlap the inputs. A ledger (`.fecook`) records what the cooker wrote, and only those files are ever pruned. Unowned non-empty directories are refused, and staging copies only manifest-listed files.
+  - **`GpuType` is an `unsafe trait`:** readback validity is part of an audited contract, with a compile-fail doctest.
+  - **Shader hot reload:** it compares complete libraries (the digest covers features, name, GUID and compiler), removes deleted libraries, and the smoke test covers a renamed feature and a deletion.
+  - **Smoke parsing:** the shader log parser accepts quoted values and has a captured-line fixture.
+  - **Broker test:** it uses a unique discovery file per run and cleans up inside the temp directory's lifetime.
+  - **Plan:** D-005 is decided (HLSL + DXC until M12, by the project owner), and the M2.7 performance gate is defined with a baseline in M2.4.
 - **2026-11-29**: M2.3 done: shader pipeline on HLSL 2021 / SM 6.6 / DXC (D-005 interim; Slang evaluation pending approval). `fe_shader` compiles in a sandbox that holds only include-resolved, cook-tracked files, maps diagnostics to logical paths and requires signed DXIL. `.fshader` assets with permutations + budgets cook into `.cshader` libraries; the compiler version is a cook dependency. The local DDC (`fe_ddc`) caches every entry point. Engine content is mounted as `Engine/...` in every cook. `#[derive(GpuStruct)]` checks layouts at compile time, generates `GpuTypes.hlsl` (lint-checked) and is verified on the GPU. Both run modes load shader libraries (parity on digests). Editor builds hot reload shaders. `fe shader`, DXC check in `fe doctor`.
   Fix found along the way: `launch_agent` could read a stale discovery file left by a crashed earlier run, so the broker test attached to a dead pid. Stale files are now removed before launch.
 - **2026-11-29**: M2.2 done: frames go to the screen through D3D12. `fe_rhi_d3d12` gained pooled command lists, committed buffers and textures (Enhanced Barrier layouts), texture barriers and copies, a flip-model swapchain (tearing, resize, occlusion) and deferred destruction. The new `fe_render` crate's `GpuPresenter` uploads the (still CPU-rasterized) draw list into a persistent frame texture with 2 frames in flight, copies it to the back buffer and presents. Screenshots are GPU readbacks, pixel-identical to the CPU raster in tests. Headless GPU runs present offscreen; GPU-less runs keep the software presenter. `--vsync`.

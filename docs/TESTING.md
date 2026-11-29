@@ -189,7 +189,7 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 - GPU functional: instance culling matches a CPU reference (frustum). HZB occlusion has no false negatives (an object is visible in the reference render ⇒ it is drawn). [M2]
 - Golden: basic scenes (materials sphere grid, Cornell box direct-only, alpha-masked foliage, all debug views). [M2/M6]
 - Golden: TAA/upscaler stability (a static camera converges; a moving camera shows no ghosting beyond the threshold, compared against a reference). [M6]
-- Perf: 100k instance scene CPU frame cost (must not scale with instance count) and GPU pass timings. [M2]
+- Perf: 100k instance scene CPU frame cost (must not scale with instance count) and GPU pass timings, measured by the performance gate below. [M2.4 baseline, M2.7 gate]
 
 ## Ground-truth validation
 - Unit: the compare harness. relMSE and FLIP on synthetic images with known error; the noise correction removes the expected bias for a reference with known variance; EXR write/read round trip. [M2]
@@ -199,6 +199,20 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 - Reference quality guard: a test refuses to compare against a reference whose estimated noise exceeds its threshold allowance. [M3–M5 track]
 - Brute-force parity: virtual geometry vs full-detail mesh (≤ 1 px error), VT vs fully resident textures, occlusion culling vs no culling (identical), streaming vs full world (within HLOD budget). [M4 / M5 / M8]
 - Feature suites against the path tracer: shadows (*direct only*), GI (*indirect*), reflections (*specular*), materials (full). Thresholds live in the per-feature sections of this doc. [M6 / M7]
+
+### Performance gate (M2.7: flat CPU cost with instance count)
+Reproducible by construction: every input that affects timing is fixed and recorded with the result.
+
+| | |
+|---|---|
+| **Reference hardware** | NVIDIA GeForce RTX 5060 Ti (16 GB) on Windows 11 (build 26200). Driver version, CPU model and OS build are written into every result file; results from other machines are never compared with the reference |
+| **Where it runs** | `fe perf run` on the reference workstation until a self-hosted GPU runner joins (planned with M2.7, runs on milestone tags). Hosted CI runs on WARP: functional checks only, never performance gates |
+| **Build** | `development` configuration, standalone packaged build, `--vsync off`, borderless 1920×1080, `--gpu-debug off`, Tracy off |
+| **Scene** | `Instances100k` SampleGame map family: the same mesh set and a fixed placement seed at **N = 1,000 / 10,000 / 100,000** instances (1,000,000 recorded as a stretch data point) |
+| **Camera** | a fixed scripted flight path driven by a committed `.fereplay` (600 ticks at 60 Hz). The first 120 presented frames are warm-up and discarded |
+| **Statistics** | CPU frame time (`frame.cpu_us`, main thread): median and p95 over the path. GPU: total frame time and the median of every render graph pass from timestamp queries. Three runs per N, and the median of the three medians is reported |
+| **Gate** | median CPU frame time at N = 100,000 ≤ **1.10 ×** the median at N = 1,000 (flat CPU cost), and ≤ 2.0 ms absolute. GPU timings are recorded and compared, but not gated until the M2.4 baseline exists |
+| **Results** | JSON per run (`perf/results/<date>-<commit>-<machine>.json`). `fe perf compare` flags a >5% regression and fails at >10%, against the last accepted result on the same machine |
 
 ## Asset pipeline
 - Unit: GUID stability, reference resolution, registry incremental update after file add/move/delete/rename. [M3]

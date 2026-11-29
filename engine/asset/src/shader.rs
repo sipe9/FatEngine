@@ -49,8 +49,9 @@ pub struct ShaderLibrary {
     pub features: Vec<String>,
     /// Sorted by (name, permutation).
     pub entries: Vec<ShaderEntry>,
-    /// BLAKE3 of all entries (names, stages, permutations, bytecode): equal digests mean
-    /// identical libraries. Used for parity checks and hot reload change detection.
+    /// BLAKE3 over the whole library (name, GUID, compiler, features, and every entry's name,
+    /// stage, permutation and bytecode): equal digests mean identical libraries. Used for
+    /// parity checks.
     pub digest: [u8; 32],
 }
 

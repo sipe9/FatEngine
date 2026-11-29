@@ -82,7 +82,10 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             assert!(::core::mem::align_of::<#name>() == 4, #align_message);
         };
 
-        impl ::fe_gpu_types::GpuType for #name {
+        // SAFETY: every field is a `GpuType` (plain data, valid for every bit pattern, by that
+        // trait's unsafe contract), the struct is #[repr(C)], and the const block above proves
+        // there is no padding and 4-byte alignment.
+        unsafe impl ::fe_gpu_types::GpuType for #name {
             const SIZE: usize = ::core::mem::size_of::<#name>();
             fn hlsl_decl(name: &str) -> ::std::string::String {
                 ::std::format!("{} {}", #name_str, name)

@@ -19,35 +19,64 @@ pub use fe_gpu_types_derive::GpuStruct;
 // The derive names `::fe_gpu_types`; this lets it work inside this crate too (tests).
 extern crate self as fe_gpu_types;
 
-/// A type with a fixed HLSL equivalent.
-pub trait GpuType: Copy + 'static {
+/// A type with a fixed HLSL equivalent that is plain data.
+///
+/// # Safety
+/// Implementors guarantee that the type
+/// - is exactly `SIZE` bytes with no padding (every byte is initialized),
+/// - is valid for **every** bit pattern (GPU readbacks construct it from arbitrary bytes via
+///   [`from_bytes`]),
+/// - has 4-byte alignment and the HLSL structured-buffer layout `hlsl_decl` describes.
+///
+/// Only this crate (32-bit scalars, vectors, matrices) and `#[derive(GpuStruct)]` implement it.
+/// Code outside cannot opt a restricted-value type in without writing `unsafe`:
+///
+/// ```compile_fail,E0200
+/// #[derive(Clone, Copy)]
+/// #[repr(transparent)]
+/// struct Flag(bool); // 1 byte, only 0 and 1 are valid: must never come from GPU bytes
+///
+/// impl fe_gpu_types::GpuType for Flag {
+///     const SIZE: usize = 4;
+///     fn hlsl_decl(name: &str) -> String {
+///         format!("uint {name}")
+///     }
+/// }
+/// ```
+pub unsafe trait GpuType: Copy + 'static {
     /// Size in bytes in HLSL structured-buffer layout (equal to the Rust size).
     const SIZE: usize;
     /// HLSL declaration of a field of this type, e.g. `float3 position`.
     fn hlsl_decl(name: &str) -> String;
 }
 
+// SAFETY (all impls below): 32-bit integers and floats and arrays of them have no padding,
+// accept every bit pattern and are 4-byte aligned; sizes match HLSL.
 macro_rules! scalar {
     ($rust:ty, $hlsl:literal) => {
-        impl GpuType for $rust {
+        // SAFETY: see the comment above the macro.
+        unsafe impl GpuType for $rust {
             const SIZE: usize = 4;
             fn hlsl_decl(name: &str) -> String {
                 format!(concat!($hlsl, " {}"), name)
             }
         }
-        impl GpuType for [$rust; 2] {
+        // SAFETY: see the comment above the macro.
+        unsafe impl GpuType for [$rust; 2] {
             const SIZE: usize = 8;
             fn hlsl_decl(name: &str) -> String {
                 format!(concat!($hlsl, "2 {}"), name)
             }
         }
-        impl GpuType for [$rust; 3] {
+        // SAFETY: see the comment above the macro.
+        unsafe impl GpuType for [$rust; 3] {
             const SIZE: usize = 12;
             fn hlsl_decl(name: &str) -> String {
                 format!(concat!($hlsl, "3 {}"), name)
             }
         }
-        impl GpuType for [$rust; 4] {
+        // SAFETY: see the comment above the macro.
+        unsafe impl GpuType for [$rust; 4] {
             const SIZE: usize = 16;
             fn hlsl_decl(name: &str) -> String {
                 format!(concat!($hlsl, "4 {}"), name)
@@ -60,14 +89,16 @@ scalar!(f32, "float");
 scalar!(u32, "uint");
 scalar!(i32, "int");
 
-impl GpuType for [[f32; 4]; 3] {
+// SAFETY: 12 f32s: no padding, every bit pattern valid, 4-byte aligned.
+unsafe impl GpuType for [[f32; 4]; 3] {
     const SIZE: usize = 48;
     fn hlsl_decl(name: &str) -> String {
         format!("float3x4 {name}")
     }
 }
 
-impl GpuType for [[f32; 4]; 4] {
+// SAFETY: 16 f32s: no padding, every bit pattern valid, 4-byte aligned.
+unsafe impl GpuType for [[f32; 4]; 4] {
     const SIZE: usize = 64;
     fn hlsl_decl(name: &str) -> String {
         format!("float4x4 {name}")
@@ -87,8 +118,9 @@ pub struct GpuField {
 /// A struct shared with shaders. Implemented by `#[derive(GpuStruct)]` only.
 ///
 /// # Safety
-/// Implementors are `#[repr(C)]`, contain only [`GpuType`] fields (plain 32-bit data, every bit
-/// pattern valid) and have no padding; the derive verifies this at compile time.
+/// Implementors are `#[repr(C)]`, contain only [`GpuType`] fields (whose `unsafe` contract
+/// makes them plain data valid for every bit pattern) and have no padding; the derive verifies
+/// the layout at compile time and relies on the field contracts for validity.
 pub unsafe trait GpuStruct: GpuType {
     const NAME: &'static str;
     fn fields() -> Vec<GpuField>;

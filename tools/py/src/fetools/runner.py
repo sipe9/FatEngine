@@ -51,7 +51,10 @@ def map_signature(output: str) -> str | None:
     return match[1] if match else None
 
 
-_SHADER_LOADED = re.compile(r"shader library loaded name=(\S+) entries=(\d+) digest=(\S+)")
+# Values may be quoted (tracing quotes `&str` fields that are not logged with `%`).
+_SHADER_LOADED = re.compile(
+    r'shader library loaded name="?([^"\s]+)"? entries="?(\d+)"? digest="?([0-9a-f]+)"?'
+)
 
 
 def shader_signatures(output: str) -> list[str]:

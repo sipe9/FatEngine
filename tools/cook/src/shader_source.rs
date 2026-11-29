@@ -175,7 +175,7 @@ impl Processor for ShaderProcessor {
     }
 
     fn version(&self) -> u32 {
-        1
+        2 // 2: the library digest covers name, GUID, compiler and features too
     }
 
     fn format_version(&self) -> u32 {
@@ -227,7 +227,21 @@ impl Processor for ShaderProcessor {
         let mut entries_sorted: Vec<&EntrySource> = source.entries.iter().collect();
         entries_sorted.sort_by(|a, b| a.name.cmp(&b.name));
         let mut entries = Vec::new();
+        // The digest identifies the whole library: everything the runtime sees, not only the
+        // bytecode (a renamed feature with identical bytecode is still a different library).
         let mut digest = blake3::Hasher::new();
+        for part in [
+            source.name.as_bytes(),
+            source.guid.to_string().as_bytes(),
+            dxc.identity().as_bytes(),
+        ] {
+            digest.update(&(part.len() as u64).to_le_bytes());
+            digest.update(part);
+        }
+        for feature in &source.features {
+            digest.update(&(feature.len() as u64).to_le_bytes());
+            digest.update(feature.as_bytes());
+        }
         for entry in entries_sorted {
             for mask in 0..source.permutation_count() {
                 let defines: BTreeMap<String, String> = source

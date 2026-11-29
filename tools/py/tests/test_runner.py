@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from fetools import runner
 from fetools.runner import (
     EXIT_DATA,
     RunResult,
@@ -61,3 +62,33 @@ def test_failure_expectations() -> None:
     assert failure_problems(result, exit_code=EXIT_DATA, needle="content missing") == []
     panicked = RunResult(101, "thread 'main' panicked at x", "", 0.1)
     assert len(failure_problems(panicked, exit_code=EXIT_DATA, needle="content")) == 3
+
+
+# Captured from SampleGame (editor-standalone) startup logs, plus the quoted form tracing uses
+# for `&str` fields.
+CAPTURED = (
+    "2026-11-29T15:17:00.120000Z  INFO fe_game::shaders: shader library loaded "
+    "name=Engine/Shaders/Fill entries=2 digest=9c41d2a07b3e5f18\n"
+    "2026-11-29T15:17:00.130000Z  INFO fe_game::shaders: shader library loaded "
+    'name="Engine/Shaders/Test/LayoutProbe" entries=1 digest=04aa61b2c3d4e5f6\n'
+    "2026-11-29T15:17:00.100000Z  INFO fe_game: map loaded map=Maps/Boot "
+    "guid=fd635dd1-2ec4-4b0d-aedf-6f2f98f34942 clear_color=[0.02, 0.05, 0.1]\n"
+)
+
+
+def test_shader_signatures_parse_plain_and_quoted_names() -> None:
+    assert runner.shader_signatures(CAPTURED) == [
+        "Engine/Shaders/Fill:2:9c41d2a07b3e5f18",
+        "Engine/Shaders/Test/LayoutProbe:1:04aa61b2c3d4e5f6",
+    ]
+
+
+def test_content_signature_combines_map_and_shaders() -> None:
+    signature = runner.content_signature(CAPTURED)
+    assert signature is not None
+    assert signature.startswith("map=Maps/Boot guid=")
+    assert signature.endswith(
+        "shaders: Engine/Shaders/Fill:2:9c41d2a07b3e5f18, "
+        "Engine/Shaders/Test/LayoutProbe:1:04aa61b2c3d4e5f6"
+    )
+    assert runner.content_signature("no map line") is None

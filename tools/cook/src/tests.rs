@@ -301,12 +301,91 @@ fn corrupt_or_foreign_db_falls_back_to_full_cook() {
 }
 
 #[test]
-fn stale_untracked_files_are_removed() {
+fn files_the_cooker_did_not_write_survive_every_kind_of_cook() {
+    let fx = Fixture::new().with_graph();
+    let out = fx.dir.path().join("out");
+    fx.cook("out");
+    fs::write(out.join("notes.txt"), b"mine").expect("unrelated file");
+    fs::create_dir_all(out.join("Nodes")).expect("dir");
+    fs::write(out.join("Nodes/mine.bin"), b"mine too").expect("unrelated file");
+
+    fx.cook("out"); // incremental
+    fs::remove_file(db::default_path(&out)).expect("drop db"); // full cook (no database)
+    fx.cook("out");
+    let mut forced = fx.request("out");
+    forced.force = true;
+    cook_project_with(&forced, &[&MapProcessor, &TestProcessor]).expect("forced");
+    fs::remove_file(fx.project().join("Content/Nodes/Other.ftest")).expect("remove asset");
+    let report = fx.cook("out"); // prunes the removed asset's output
+
+    assert_eq!(report.removed, names(&["Nodes/Other"]));
+    assert!(!out.join("Nodes/Other.ctest").exists(), "stale output kept");
+    assert_eq!(fs::read(out.join("notes.txt")).expect("survives"), b"mine");
+    assert_eq!(
+        fs::read(out.join("Nodes/mine.bin")).expect("survives"),
+        b"mine too"
+    );
+}
+
+#[test]
+fn first_cook_refuses_a_directory_it_does_not_own() {
     let fx = Fixture::new();
+    let out = fx.dir.path().join("out");
+    fs::create_dir_all(&out).expect("dir");
+    fs::write(out.join("precious.txt"), b"keep").expect("file");
+    for force in [false, true] {
+        let mut request = fx.request("out");
+        request.force = force;
+        let err = cook_project(&request).expect_err("must refuse");
+        assert!(matches!(err, CookError::OutputNotOwned(_)), "{err}");
+    }
+    assert_eq!(
+        fs::read(out.join("precious.txt")).expect("untouched"),
+        b"keep"
+    );
+    assert_eq!(
+        fs::read_dir(&out).expect("dir").count(),
+        1,
+        "nothing written"
+    );
+}
+
+#[test]
+fn legacy_output_without_a_ledger_is_recognized_by_its_manifest() {
+    let fx = Fixture::new();
+    let out = fx.dir.path().join("out");
     fx.cook("out");
-    fs::write(fx.dir.path().join("out/junk.bin"), b"x").expect("junk");
+    fs::remove_file(out.join(LEDGER_FILE)).expect("simulate pre-ledger output");
+    fs::write(out.join("unrelated.txt"), b"x").expect("file");
     fx.cook("out");
-    assert!(!fx.dir.path().join("out/junk.bin").exists());
+    assert!(out.join(LEDGER_FILE).is_file());
+    assert!(out.join("unrelated.txt").is_file());
+}
+
+#[test]
+fn output_directories_overlapping_inputs_are_rejected() {
+    let fx = Fixture::new();
+    let engine = fx.dir.path().join("engine");
+    fs::create_dir_all(&engine).expect("dir");
+    for (out, engine_content) in [
+        (fx.project().join("Content"), None),
+        (fx.project().join("Content/Cooked"), None),
+        (fx.project(), None),
+        (fx.dir.path().to_path_buf(), None),
+        (engine.join("Out"), Some(engine.clone())),
+    ] {
+        let mut request = CookRequest::new(&fx.project(), &out, "Win64", "test");
+        request.engine_content = engine_content;
+        let err = cook_project(&request).expect_err("overlap");
+        assert!(
+            err.to_string().contains("output directory"),
+            "{}: {err}",
+            out.display()
+        );
+    }
+    // A sibling of Content inside the project is fine.
+    let ok = CookRequest::new(&fx.project(), &fx.project().join("Cooked"), "Win64", "test");
+    cook_project(&ok).expect("output next to Content");
 }
 
 #[test]

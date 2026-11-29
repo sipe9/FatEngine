@@ -18,7 +18,11 @@ def _project(tmp_path: Path) -> Project:
 def _cooked(tmp_path: Path) -> Path:
     cooked = tmp_path / "Cooked" / "Game" / "Win64-test"
     (cooked / "Maps").mkdir(parents=True)
-    (cooked / package.CONTENT_MANIFEST).write_text("format_version = 1\n", encoding="utf-8")
+    (cooked / package.CONTENT_MANIFEST).write_text(
+        'format_version = 1\n[[assets]]\nguid = "00000000-0000-0000-0000-000000000002"\n'
+        'kind = "map"\nname = "Maps/Boot"\nfile = "Maps/Boot.cmap"\n',
+        encoding="utf-8",
+    )
     (cooked / "Maps" / "Boot.cmap").write_bytes(b"FEMAP")
     return cooked
 
@@ -40,6 +44,17 @@ def test_stage_lays_out_a_shipped_game(tmp_path: Path) -> None:
     assert (dest / "Config" / "Game.toml").is_file()
     assert (dest / "Content" / package.CONTENT_MANIFEST).is_file()
     assert (dest / "Content" / "Maps" / "Boot.cmap").read_bytes() == b"FEMAP"
+
+
+def test_staging_skips_files_the_manifest_does_not_list(tmp_path: Path) -> None:
+    cooked = _cooked(tmp_path)
+    (cooked / ".fecook").write_text("{}", encoding="utf-8")
+    (cooked / "stray.txt").write_text("x", encoding="utf-8")
+    spec = BuildSpec(Target.STANDALONE, Config.TEST)
+    dest = package.stage(_project(tmp_path), spec, _exe(tmp_path), cooked, tmp_path / "Staged")
+    content = dest / "Content"
+    staged = sorted(p.relative_to(content).as_posix() for p in content.rglob("*") if p.is_file())
+    assert staged == ["Maps/Boot.cmap", package.CONTENT_MANIFEST]
 
 
 def test_restaging_replaces_previous_output(tmp_path: Path) -> None:

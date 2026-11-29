@@ -28,11 +28,18 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
 - Use `gpu-allocator` for memory suballocation and the `windows` crate for D3D12.
 - **Dispatch (M2.1):** static, one backend per build. `fe_rhi` holds the backend-neutral types (adapters, capabilities, baseline, errors); `fe_rhi_d3d12` is the D3D12 backend. The renderer selects the backend with a `cfg`-gated type alias, so there are no trait objects on hot paths. A `dyn` test wrapper is added only if a mock backend needs it (render graph tests, M2.6).
 
-## D-005: Shader language — **Interim (M2.3): HLSL 2021 + DXC**; Slang still proposed, evaluation pending
-- **M2.3 status:** engine shaders are HLSL 2021 at SM 6.6, compiled to signed DXIL by DXC from the Windows SDK (1.8.2502 here). DXC handles everything D-003 needs: SM 6.6 bindless (`ResourceDescriptorHeap`), 64-bit atomics, mesh shaders and inline ray queries, in 15–30 ms per entry point. Sources avoid Slang-incompatible constructs.
-- **Slang evaluation is blocked on approval:** running the downloaded Slang toolchain (v2026.23) needs the project owner's go-ahead. Slang also emits DXIL through DXC's `dxcompiler.dll`/`dxil.dll`, so the DXC pipeline stays either way. Adopting Slang would add a `slangc` backend to `fe_shader` (same sandbox, includes, DDC and cook keys) and matters most for SPIR-V/Metal output in M12.
-- Slang compiles to DXIL, SPIR-V and Metal, has modules and generics, and accepts most HLSL.
-- Fallback: if Slang proves unsuitable, plain HLSL with DXC (+ metal-shaderconverter). Shader sources avoid Slang-only features in hot paths until the choice is confirmed in M2.
+## D-005: Shader language — **Accepted** (2026-11-29): HLSL 2021 + DXC through M11; cross-platform language revisited at the start of M12
+- **Decision:** engine shaders are HLSL 2021 at Shader Model 6.6, compiled to signed DXIL by DXC from the Windows SDK. This is the shader language and compiler for all D3D12 work (M2–M11), not only bring-up. The cooked format stores DXIL.
+- **Evidence (M2.3):**
+  - DXC 1.8.2502 compiles everything D-003 requires (SM 6.6 `ResourceDescriptorHeap` bindless, 64-bit atomics, mesh shaders, inline ray queries) to signed DXIL in 15–30 ms per entry point.
+  - Compiles are deterministic, so cook-on-the-fly and packaged libraries are byte-identical.
+  - Slang (the earlier proposal) also produces DXIL through DXC's `dxcompiler.dll`/`dxil.dll`, so it would add nothing for D3D12.
+  - Running the downloaded Slang toolchain was not approved for evaluation, and the project owner chose to stay on HLSL + DXC until M12.
+- **Revisit at the start of M12** (Vulkan for Linux, Metal for macOS), before any backend work:
+  - (a) Slang for all targets;
+  - (b) HLSL with DXC's SPIR-V output plus `metal-shaderconverter` (DXIL → Metal).
+  - Criteria: SPIR-V and Metal output quality for the then-existing shaders (virtual geometry raster, GI, materials), compile speed, mesh shader and ray query support per target, and how much source divergence each option needs.
+- **Keeping the door open until then:** sources avoid constructs Slang cannot read. `fe_shader` isolates the compiler behind one wrapper (sandbox, includes, DDC keys, cook `Tool` dependency), so another backend is an addition rather than a rewrite.
 
 ## D-006: ECS is `bevy_ecs`, used standalone behind the `fe_world` facade — **Accepted** (2026-11-29)
 - **Considered:** (a) `bevy_ecs` as a standalone crate; (b) a custom archetype ECS; (c) an actor/component model without ECS.
@@ -99,6 +106,7 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
   - If the database is missing, incompatible or corrupt, the cook falls back to a full cook.
   - If an output file is missing or modified, that asset is recooked.
   - Assets that were removed have their outputs deleted.
+  - **The cooker deletes only files it wrote** (review, 2026-11-29). The output directory must not overlap the inputs. A ledger (`.fecook`) in it lists the last cook's outputs, and only those are pruned, after a successful cook. A non-empty directory the cooker does not own is refused, also with `--force`. Staging copies only the manifest and the files it lists.
 - **Cook-on-the-fly** (editor-standalone) runs the same processors through the same context, so both paths track dependencies the same way.
 - **Why now:** retrofitting dependency tracking onto processors that read files freely is error-prone. Builds then go stale silently, or teams fall back to always doing full cooks.
 

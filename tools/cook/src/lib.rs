@@ -15,6 +15,7 @@ pub mod db;
 mod error;
 pub mod hash;
 pub mod map_source;
+mod output;
 pub mod processors;
 pub mod project;
 mod session;
@@ -31,6 +32,7 @@ use fe_asset::shader::{self as shader_asset, ShaderLibrary};
 pub use db::CookDb;
 pub use error::CookError;
 pub use map_source::MapSource;
+pub use output::LEDGER_FILE;
 pub use project::ProjectFile;
 pub use session::{
     CookContext, CookJob, CookedAsset, InputSource, JobResult, LocalInput, Outcome, Processor,
@@ -137,6 +139,14 @@ pub fn cook_project_with(
     processors: &[&dyn Processor],
 ) -> Result<CookReport, CookError> {
     let project = ProjectFile::load(&request.project_dir)?;
+    let content_dir = request.project_dir.join("Content");
+    let mut inputs: Vec<&Path> = vec![&content_dir];
+    if let Some(engine) = &request.engine_content {
+        inputs.push(engine);
+    }
+    // Nothing is deleted before the cook has succeeded, and then only files a previous cook
+    // wrote (output.rs).
+    let previous_outputs = output::claim(&request.out_dir, &request.project_dir, &inputs)?;
 
     let (old, full_cook_reason) = if request.force {
         (None, Some("forced".to_owned()))
@@ -151,9 +161,6 @@ pub fn cook_project_with(
             Err(e) => (None, Some(format!("cook database unreadable ({e})"))),
         }
     };
-    if old.is_none() && request.out_dir.exists() {
-        fs::remove_dir_all(&request.out_dir).map_err(|e| CookError::io(&request.out_dir, e))?;
-    }
     fs::create_dir_all(&request.out_dir).map_err(|e| CookError::io(&request.out_dir, e))?;
     let previous: BTreeSet<String> = old
         .as_ref()
@@ -211,11 +218,12 @@ pub fn cook_project_with(
     let manifest_path = request.out_dir.join(manifest::FILE_NAME);
     fs::write(&manifest_path, manifest.to_toml()).map_err(|e| CookError::io(&manifest_path, e))?;
 
-    // Anything in the output dir that is not a current output is stale: delete it, so an
-    // incremental cook leaves exactly the same files as a clean one.
+    // Outputs of assets that no longer exist are stale: delete them (only files the cooker wrote),
+    // so an incremental cook leaves the same outputs as a clean one.
     let mut expected: BTreeSet<String> = records.values().map(|r| r.output.file.clone()).collect();
     expected.insert(manifest::FILE_NAME.to_owned());
-    remove_unexpected(&request.out_dir, &request.out_dir, &expected)?;
+    output::prune(&request.out_dir, &previous_outputs, &expected)?;
+    output::write_ledger(&request.out_dir, &expected)?;
 
     let mut report = CookReport {
         manifest,
@@ -364,30 +372,6 @@ fn relative_path(root: &Path, path: &Path) -> Option<String> {
 pub(crate) fn logical_name(content_dir: &Path, path: &Path) -> Result<String, CookError> {
     relative_path(content_dir, &path.with_extension(""))
         .ok_or_else(|| CookError::invalid(path, "outside the content directory"))
-}
-
-/// Deletes files under `dir` whose `root`-relative path is not in `expected`, and empty dirs.
-fn remove_unexpected(
-    root: &Path,
-    dir: &Path,
-    expected: &BTreeSet<String>,
-) -> Result<(), CookError> {
-    for entry in fs::read_dir(dir).map_err(|e| CookError::io(dir, e))? {
-        let path = entry.map_err(|e| CookError::io(dir, e))?.path();
-        if path.is_dir() {
-            remove_unexpected(root, &path, expected)?;
-            let empty = fs::read_dir(&path)
-                .map_err(|e| CookError::io(&path, e))?
-                .next()
-                .is_none();
-            if empty {
-                fs::remove_dir(&path).map_err(|e| CookError::io(&path, e))?;
-            }
-        } else if !relative_path(root, &path).is_some_and(|rel| expected.contains(&rel)) {
-            fs::remove_file(&path).map_err(|e| CookError::io(&path, e))?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

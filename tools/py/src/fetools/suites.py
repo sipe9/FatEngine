@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 import tempfile
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -246,25 +248,35 @@ def broker_suite(ctx: Context, report: Report) -> None:  # noqa: PLR0915 - linea
         editor = cargo.build(
             BuildSpec(Target.EDITOR, Config.DEVELOPMENT), ctx.project, ctx.target_root
         )
+        # Unique per run: overlapping broker suites must not see each other's discovery file.
+        discovery = (
+            AGENTS_DIR / f"{ctx.project.name}-broker-test-{os.getpid()}-{uuid.uuid4().hex}.json"
+        )
         with tempfile.TemporaryDirectory(prefix="fe-broker-") as scratch:
             external = runner.launch_agent(
                 editor,
                 [*HEADLESS],
                 cwd=Path(scratch),
-                discovery_path=AGENTS_DIR / f"{ctx.project.name}-broker-test.json",
+                discovery_path=discovery,
                 log_path=Path(scratch) / "external.log",
             )
-            listed = client.call_ok("fe_instances").json()
-            available = [a["pid"] for a in listed["available"]]
-            if external.discovery.pid not in available:
-                problems.append(f"external instance not discoverable: {listed}")
-            attached = client.call_ok("fe_attach", {"pid": external.discovery.pid}).json()
-            mode = client.call_ok("engine_info", {"instance": attached["instance"]}).json()["mode"]
-            if mode != "editor-standalone":
-                problems.append(f"attached instance reports mode {mode}")
-            client.call_ok("fe_stop", {"instance": attached["instance"]})
-            external.wait(30)
-            external = None
+            try:
+                listed = client.call_ok("fe_instances").json()
+                available = [a["pid"] for a in listed["available"]]
+                if external.discovery.pid not in available:
+                    problems.append(f"external instance not discoverable: {listed}")
+                attached = client.call_ok("fe_attach", {"pid": external.discovery.pid}).json()
+                info = client.call_ok("engine_info", {"instance": attached["instance"]}).json()
+                if info["mode"] != "editor-standalone":
+                    problems.append(f"attached instance reports mode {info['mode']}")
+                client.call_ok("fe_stop", {"instance": attached["instance"]})
+                external.wait(30)
+            finally:
+                # Inside the temporary directory's lifetime: the child must release its log
+                # before the directory is removed, or cleanup errors mask the real failure.
+                external.kill()
+                discovery.unlink(missing_ok=True)
+                external = None
 
         client.call_ok("fe_stop", {"instance": instance})
         listed = client.call_ok("fe_instances").json()
@@ -595,13 +607,17 @@ def _shader_problems(output: str) -> list[str]:
     return [f"shader libraries not loaded: {missing}"] if missing else []
 
 
-def _fill_library(client: mcpclient.McpClient) -> dict[str, Any]:
+def _libraries(client: mcpclient.McpClient) -> dict[str, dict[str, Any]]:
     info = client.call_ok("engine_info").json()
     libraries: list[dict[str, Any]] = info.get("shaders", {}).get("libraries", [])
-    for library in libraries:
-        if library.get("name") == "Engine/Shaders/Fill":
-            return library
-    raise FeError(f"Engine/Shaders/Fill missing from engine_info: {info.get('shaders')}")
+    return {str(lib.get("name")): lib for lib in libraries}
+
+
+def _fill_library(client: mcpclient.McpClient) -> dict[str, Any]:
+    libraries = _libraries(client)
+    if "Engine/Shaders/Fill" not in libraries:
+        raise FeError(f"Engine/Shaders/Fill missing from engine_info: {sorted(libraries)}")
+    return libraries["Engine/Shaders/Fill"]
 
 
 def _wait_for(client: mcpclient.McpClient, done: Callable[[], bool], seconds: float) -> bool:
@@ -613,10 +629,39 @@ def _wait_for(client: mcpclient.McpClient, done: Callable[[], bool], seconds: fl
     return done()
 
 
+def _reload_rename_and_delete(
+    client: mcpclient.McpClient, engine: Path, original: str
+) -> list[str]:
+    """Hot reload of library-level changes: a renamed feature (same bytecode) and a deleted
+    asset must both show up in the running game."""
+    problems: list[str] = []
+    source = engine / "Shaders" / "Fill.hlsl"
+    # Renaming a feature (descriptor + HLSL) keeps the bytecode but changes the library.
+    descriptor = engine / "Shaders" / "Fill.fshader"
+    source.write_text(original.replace("FILL_SQUARES", "FILL_SQUARED"))
+    descriptor.write_text(
+        descriptor.read_text(encoding="utf-8").replace("FILL_SQUARES", "FILL_SQUARED")
+    )
+    renamed = lambda: _fill_library(client).get("features") == ["FILL_SQUARED"]  # noqa: E731
+    if not _wait_for(client, renamed, 30):
+        problems.append(f"renamed feature not reported: {_fill_library(client)}")
+
+    # Deleting a shader asset removes its library from the running game.
+    (engine / "Shaders" / "Test" / "LayoutProbe.fshader").unlink()
+    probe = "Engine/Shaders/Test/LayoutProbe"
+    if not _wait_for(client, lambda: probe not in _libraries(client), 30):
+        problems.append(f"deleted library still registered: {sorted(_libraries(client))}")
+
+    return problems
+
+
 def _shader_hot_reload(ctx: Context, report: Report, *, exe: Path, cwd: Path) -> None:
     """Editor builds recompile edited shaders while running, keep the old version when an edit
     does not compile, and pick up the fix (engine content copied to a scratch dir)."""
-    label = "shaders: editor-standalone hot reloads edited shaders and survives broken ones"
+    label = (
+        "shaders: editor-standalone hot reloads edits, renames and deletions and survives "
+        "broken shaders"
+    )
     engine = cwd / "engine-content"
     shutil.copytree(ctx.root / "engine" / "content", engine)
     source = engine / "Shaders" / "Fill.hlsl"
@@ -658,6 +703,8 @@ def _shader_hot_reload(ctx: Context, report: Report, *, exe: Path, cwd: Path) ->
             problems.append(f"fixed shader not reloaded: {_fill_library(client)}")
         elif _fill_library(client).get("digest") != before.get("digest"):
             problems.append("restored source does not give the original bytecode")
+
+        problems += _reload_rename_and_delete(client, engine, original)
 
         client.call_ok("app_quit")
         result = agent.wait(30)

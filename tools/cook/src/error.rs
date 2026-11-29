@@ -19,6 +19,8 @@ pub enum CookError {
         message: String,
     },
     MissingStartupMap(String),
+    /// The output directory holds files the cooker did not write (nothing was changed).
+    OutputNotOwned(PathBuf),
     /// An asset that does not exist was requested.
     UnknownAsset(String),
     /// An asset declared a dependency on an asset that does not exist.
@@ -61,6 +63,12 @@ impl fmt::Display for CookError {
             CookError::Io { path, error } => write!(f, "{}: {error}", path.display()),
             CookError::Parse { path, error } => write!(f, "{}: {error}", path.display()),
             CookError::Invalid { path, message } => write!(f, "{}: {message}", path.display()),
+            CookError::OutputNotOwned(path) => write!(
+                f,
+                "output directory {} is not empty and was not written by fe-cook; use an empty \
+                 directory or a previous fe-cook output (nothing was changed)",
+                path.display()
+            ),
             CookError::MissingStartupMap(name) => {
                 write!(f, "startup map '{name}' does not exist in Content/")
             }
