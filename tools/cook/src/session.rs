@@ -4,16 +4,19 @@
 //! 1. **Plan** (sequential, cheap): every asset declares the assets it depends on (through the
 //!    tracking context, or reused from the cook DB when none of its files changed). This builds
 //!    a DAG; cycles are reported with their full path.
-//! 2. **Execute** (parallel): worker threads take assets whose dependencies are finished,
-//!    decide reuse vs. cook, and run the processor. A unit of work is fully described by
-//!    (asset name, processor, dependency keys), so a multi-process executor can slot in later.
+//! 2. **Execute** (parallel): the plan becomes a `JobGraph` on the engine job system
+//!    (`fe_core::jobs`); each node decides reuse vs. cook and runs the processor. A unit of
+//!    work is fully described by (asset name, processor, dependency keys), so a multi-process
+//!    executor can slot in later.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use fe_asset::Guid;
 use fe_asset::manifest::AssetKind;
+use fe_core::jobs::{JobGraph, JobSystem, NodeId};
 
 use crate::CookError;
 use crate::db::{AssetRecord, CookDb, Dependency, OutputRecord};
@@ -280,102 +283,58 @@ impl<'p> Session<'p> {
         Ok(nodes)
     }
 
-    /// Plans and executes `roots` (and their dependencies) on up to `jobs` worker threads.
+    /// Plans and executes `roots` (and their dependencies) as a [`JobGraph`] on the engine job
+    /// system with up to `jobs` workers.
     pub(crate) fn run(&self, roots: &[String], jobs: usize) -> Result<Results, CookError> {
         let nodes = self.plan(roots)?;
-        let mut dependents = vec![Vec::new(); nodes.len()];
-        for (i, node) in nodes.iter().enumerate() {
-            for &dep in &node.deps {
-                dependents[dep].push(i);
-            }
+        let system = JobSystem::new(jobs.clamp(1, nodes.len().max(1)));
+        let keys: Vec<OnceLock<ContentHash>> = nodes.iter().map(|_| OnceLock::new()).collect();
+        let results = Mutex::new(Results::new());
+        let errors = Mutex::new(Vec::<(String, CookError)>::new());
+        let failed = AtomicBool::new(false);
+
+        let mut graph = JobGraph::new();
+        let mut ids: Vec<Option<NodeId>> = vec![None; nodes.len()];
+        for index in topological_order(&nodes) {
+            let deps: Vec<NodeId> = nodes[index].deps.iter().filter_map(|&d| ids[d]).collect();
+            let (nodes, keys, results, errors, failed) =
+                (&nodes, &keys, &results, &errors, &failed);
+            ids[index] = Some(graph.add(&deps, move || {
+                // After a failure no new assets start (dependents of a failed asset could not
+                // run anyway: they lack its key).
+                if failed.load(Ordering::Acquire) {
+                    return;
+                }
+                let node = &nodes[index];
+                let dep_keys: Option<BTreeMap<String, ContentHash>> = node
+                    .deps
+                    .iter()
+                    .map(|&d| keys[d].get().map(|k| (nodes[d].name.clone(), *k)))
+                    .collect();
+                let Some(dep_keys) = dep_keys else {
+                    return;
+                };
+                match self.process(node, dep_keys) {
+                    Ok((record, outcome)) => {
+                        let _ = keys[index].set(record.key);
+                        lock(results).insert(node.name.clone(), (record, outcome));
+                    }
+                    Err(e) => {
+                        failed.store(true, Ordering::Release);
+                        lock(errors).push((node.name.clone(), e));
+                    }
+                }
+            }));
         }
-        let state = Mutex::new(ExecState {
-            waiting_on: nodes.iter().map(|n| n.deps.len()).collect(),
-            ready: (0..nodes.len())
-                .filter(|&i| nodes[i].deps.is_empty())
-                .collect(),
-            keys: vec![None; nodes.len()],
-            results: BTreeMap::new(),
-            in_flight: 0,
-            errors: Vec::new(),
-        });
-        let wake = Condvar::new();
-        let workers = jobs.clamp(1, nodes.len().max(1));
+        graph.run(&system);
 
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                scope.spawn(|| self.worker(&nodes, &dependents, &state, &wake));
-            }
-        });
-
-        let mut state = state
-            .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !state.errors.is_empty() {
+        let mut errors = errors.into_inner().unwrap_or_else(PoisonError::into_inner);
+        if !errors.is_empty() {
             // Deterministic error reporting regardless of thread timing.
-            state.errors.sort_by(|a, b| a.0.cmp(&b.0));
-            return Err(state.errors.swap_remove(0).1);
+            errors.sort_by(|a, b| a.0.cmp(&b.0));
+            return Err(errors.swap_remove(0).1);
         }
-        Ok(state.results)
-    }
-
-    fn worker(
-        &self,
-        nodes: &[Node],
-        dependents: &[Vec<usize>],
-        state: &Mutex<ExecState>,
-        wake: &Condvar,
-    ) {
-        loop {
-            let (index, dep_keys) = {
-                let mut guard = lock(state);
-                loop {
-                    if !guard.errors.is_empty() {
-                        return;
-                    }
-                    if let Some(index) = guard.ready.pop_front() {
-                        guard.in_flight += 1;
-                        let dep_keys: BTreeMap<String, ContentHash> = nodes[index]
-                            .deps
-                            .iter()
-                            .map(|&d| {
-                                (
-                                    nodes[d].name.clone(),
-                                    guard.keys[d].expect("dependency done"),
-                                )
-                            })
-                            .collect();
-                        break (index, dep_keys);
-                    }
-                    if guard.in_flight == 0 {
-                        return; // nothing ready and nothing running: all done
-                    }
-                    guard = wake
-                        .wait(guard)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                }
-            };
-
-            let node = &nodes[index];
-            let result = self.process(node, dep_keys);
-
-            let mut guard = lock(state);
-            guard.in_flight -= 1;
-            match result {
-                Ok((record, outcome)) => {
-                    guard.keys[index] = Some(record.key);
-                    guard.results.insert(node.name.clone(), (record, outcome));
-                    for &dependent in &dependents[index] {
-                        guard.waiting_on[dependent] -= 1;
-                        if guard.waiting_on[dependent] == 0 {
-                            guard.ready.push_back(dependent);
-                        }
-                    }
-                }
-                Err(e) => guard.errors.push((node.name.clone(), e)),
-            }
-            wake.notify_all();
-        }
+        Ok(results.into_inner().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Phase 2 for one asset: reuse the previous result or cook.
@@ -412,14 +371,25 @@ impl<'p> Session<'p> {
     }
 }
 
-#[derive(Debug)]
-struct ExecState {
-    waiting_on: Vec<usize>,
-    ready: VecDeque<usize>,
-    keys: Vec<Option<ContentHash>>,
-    results: Results,
-    in_flight: usize,
-    errors: Vec<(String, CookError)>,
+/// Node indices ordered so that every node comes after its dependencies (the graph is
+/// acyclic; `check_cycles` ran during planning).
+fn topological_order(nodes: &[Node]) -> Vec<usize> {
+    fn visit(i: usize, nodes: &[Node], seen: &mut [bool], order: &mut Vec<usize>) {
+        if seen[i] {
+            return;
+        }
+        seen[i] = true;
+        for &dep in &nodes[i].deps {
+            visit(dep, nodes, seen, order);
+        }
+        order.push(i);
+    }
+    let mut seen = vec![false; nodes.len()];
+    let mut order = Vec::with_capacity(nodes.len());
+    for i in 0..nodes.len() {
+        visit(i, nodes, &mut seen, &mut order);
+    }
+    order
 }
 
 fn check_cycles(nodes: &[Node]) -> Result<(), CookError> {

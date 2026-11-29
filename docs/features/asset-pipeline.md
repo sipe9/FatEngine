@@ -94,7 +94,7 @@
 ```
 - Processors don't know which executor runs them. Adding an executor is transport work only.
 - Remote agents never need a project checkout: every read goes through `InputSource` and is verified against the content hash.
-- The thread executor uses `std::thread::scope` for now and moves to the engine job system (M1.7) once it exists.
+- The thread executor runs the plan as a `JobGraph` on the engine job system (`fe_core::jobs`, M1.7).
 
 ### Validation
 - Rules are pluggable (Rust built-ins plus Python rules): texture size/format, missing references, naming conventions, triangle/material budgets per asset type, and so on.

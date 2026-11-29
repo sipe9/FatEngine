@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M1, Foundation (M1.1–M1.6 done; next is M1.7, the job system)
+**Current phase:** M1, Foundation (M1.1–M1.7 done; next is M1.8, Tracy profiling)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0 is complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
@@ -107,7 +107,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | M1.4 | `Boot` map presentation: clear color + input echo + input indicator. `Game::present(&self)` builds a 2D draw list; a temporary GDI presenter rasterizes it offscreen (window, hidden and headless), so every frame can be captured. `--screenshot-on-exit` (automation builds only) | ✅ |
 | M1.5 | `fe_automation` + `fe_mcp` (rmcp 3.x Streamable HTTP, 127.0.0.1 + token, discovery file): input injection, screenshot, logs, game state, `wait_frames`, step mode, quit, observe/interact tiers. Tested end to end over HTTP in both run modes | ✅ |
 | M1.6 | `fe mcp` broker (Python MCP SDK 2.3, stdio): build/cook/package/launch/attach/stop, proxies instance tools with an `instance` argument, `tools/list_changed`; project `.mcp.json`; `fe test broker` end to end | ✅ |
-| M1.7 | Job system (work stealing, job graph, `parallel_for`) | ⬜ |
+| M1.7 | Job system (`fe_core::jobs`): work stealing, priorities, helping waits with bounded nesting, scoped jobs, `parallel_for(_mut)`, `JobGraph`, panic propagation; cooker moved onto it | ✅ |
 | M1.8 | Tracy profiling + stats counters | ⬜ |
 | M1.9 | Crash handler + minidumps | ⬜ |
 | M1.10 | Session recording / replay (`.fereplay`) | ⬜ |
@@ -132,6 +132,14 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M1.7. Job system in `fe_core::jobs`:
+  - Work-stealing pool (crossbeam-deque) with High, Normal and Background priorities.
+  - Helping waits with bounded nesting. The stress test found an unbounded-helping stack overflow, now fixed.
+  - Scoped jobs, `parallel_for` / `parallel_for_mut`, `JobGraph`, panic propagation, drain on drop, stats.
+  - Idle spinning cut the single-producer overhead from about 3.6 µs to about 0.5 µs per job.
+  - The cooker's executor now runs on `JobGraph`.
+
+  Job tests passed 120/120 stress runs. `fe ci`: 37/37.
 - **2026-11-29**: M1.6. The `fe mcp` broker (Python MCP SDK 2.3, stdio) is registered by the project `.mcp.json`.
   - Broker tools: build, cook, package, launch (editor-standalone, or packaged from an isolated copy), list and attach instances, stop.
   - It proxies every instance tool with an optional `instance` argument, sends `tools/list_changed`, and passes screenshots through as images.

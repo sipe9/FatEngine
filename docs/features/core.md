@@ -29,6 +29,15 @@
 - No fibers in v1. Waiting threads execute other jobs while they wait, so no thread sits idle.
 - Priorities: High (frame-critical), Normal, Background (streaming decompression, asset processing).
 - Tools may use `rayon` internally, but runtime code uses only `fe_core::jobs`.
+- **Implemented (M1.7):**
+  - `JobSystem` (per-worker `crossbeam-deque` work stealing, 8 MB worker stacks).
+  - Priorities: High first at every job boundary, then the worker's own deque, stealing, Normal, Background.
+  - Waits that help, with bounded nesting: past depth 8 a waiting thread only runs its own LIFO children, so stack use is bounded.
+  - Scoped jobs that borrow the caller's stack, `parallel_for`, `parallel_for_mut`, and an acyclic-by-construction `JobGraph`.
+  - Panics are re-raised in the waiting thread; the pool survives. Detached jobs are drained on drop. Execution and steal counters are exposed.
+  - Idle workers spin briefly before parking. That cut the single-producer case from 3.6 µs to about 0.5 µs per tiny job (1 M jobs, 23 workers).
+  - First user: the cooker runs its dependency graph as a `JobGraph` (D-023).
+  - Later: batched spawn for single-producer floods, per-priority waiting, Tracy zones per job (M1.8), and pinning or reserving threads for render and I/O.
 
 ### Math (`fe_math`)
 - `glam` for SIMD `f32` vector, matrix and quaternion types. `DVec3`/`DMat4` for world-space positions (see D-014).

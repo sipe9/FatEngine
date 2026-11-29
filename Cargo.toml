@@ -31,6 +31,7 @@ fe_cook = { path = "tools/cook" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 base64 = "0.22"
 blake3 = "1"
+crossbeam-deque = "0.8"
 getrandom = "0.4"
 png = "0.18"
 rmcp = { version = "3.12", default-features = false, features = [
