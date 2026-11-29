@@ -2,10 +2,14 @@
 # (docs/TESTING.md). GPU runners join in M2.
 name: CI
 
+#
+# Triggers (temporarily not on every push, to save CI time): push a milestone tag
+#   git tag milestone-m2 && git push origin milestone-m2
+# or start it by hand from the Actions tab ("Run workflow"). Locally, `fe ci` runs the same.
 on:
   push:
-    branches: [main]
-  pull_request:
+    tags: ["milestone-*"]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}

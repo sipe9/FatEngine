@@ -132,6 +132,8 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: Fix: SampleGame ignored the gamepad right stick and left trigger. The engine read them correctly (verified in dev and shipping profiles), but SampleGame's echo, `game_state` and checkpoint only tracked the left stick and right trigger. All six axes are now shown and checkpointed. The smoke tests assert both sticks and both triggers; `boot_input.fereplay` was re-recorded.
+- **2026-11-29**: GitHub CI no longer runs on every push. It runs on `milestone-*` tags (pushed per major milestone) or manual dispatch; `fe ci` is the local gate.
 - **2026-11-29**: M1.11 and **M1 complete**.
   - Gamepads: platform events, deadzones, per-tick `GamepadState` in `InputCommand` (included in replays), MCP `input_gamepad`, SampleGame pad echo and checkpoint.
   - XInput backend; GameInput deferred (no bindings, unstable COM ABI).

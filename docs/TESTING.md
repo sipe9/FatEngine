@@ -69,6 +69,9 @@ All runtime-facing tests run against **[SampleGame](../projects/SampleGame/READM
 - A feature counts as done only when its tests pass in every applicable mode.
 
 ## CI pipeline
+
+**Current trigger policy (temporary):** GitHub Actions runs on `milestone-*` tags (pushed at each major milestone) and on manual dispatch, not on every push. Developers run `fe ci` locally before pushing; it executes the same steps. Per-push and per-PR triggers come back once runner capacity allows.
+
 ```
 pre-merge:  static checks → unit (Rust + Python + UI) → build all configs (dev/release/test/shipping)
             → dependency firewall (packaged has no editor/tool/MCP-in-shipping crates)
