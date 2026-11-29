@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use fe_automation::{Actuation, AutomationHandle, Command, Reply, Tier};
-use fe_platform::{Key, MouseButton};
+use fe_platform::{GamepadAxis, GamepadButton, Key, MouseButton};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig};
@@ -18,7 +18,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
 const INSTRUCTIONS: &str = "FatEngine game instance. Inject input as a user would \
-(input_key, input_text, input_mouse_*), observe with capture_screenshot, game_state, \
+(input_key, input_text, input_mouse_*, input_gamepad), observe with capture_screenshot, game_state, \
 engine_info and engine_logs. For deterministic interaction enable sync_step_mode and advance \
 with sync_step; otherwise use sync_wait_frames. Input takes effect on the next simulated tick.";
 
@@ -77,6 +77,23 @@ pub struct ButtonArgs {
 pub struct WheelArgs {
     /// Wheel notches; positive scrolls away from the user.
     pub delta: f32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GamepadArgs {
+    /// Gamepad slot 0-3 (default 0).
+    pub pad: Option<u8>,
+    /// Button: A, B, X, Y, LeftShoulder, RightShoulder, View (Back), Menu (Start), LeftStick,
+    /// RightStick, DPadUp, DPadDown, DPadLeft, DPadRight.
+    pub button: Option<String>,
+    /// For button: "press" (default), "down" or "up".
+    pub action: Option<String>,
+    /// For "press": ticks to hold before releasing (default 1).
+    pub hold_frames: Option<u32>,
+    /// Axis: LeftX, LeftY, RightX, RightY (-1..1, +Y up), LeftTrigger, RightTrigger (0..1).
+    pub axis: Option<String>,
+    /// Axis value (clamped to the axis range); persists until changed.
+    pub value: Option<f32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -278,6 +295,57 @@ impl FeTools {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(Command::MouseWheel(args.delta), CALL_TIMEOUT)
             .await
+    }
+
+    #[tool(
+        description = "Gamepad input as from a real controller: press/hold/release a button \
+                          and/or set an axis (sticks, triggers). Give `button`, `axis` + `value`, \
+                          or both."
+    )]
+    async fn input_gamepad(
+        &self,
+        Parameters(args): Parameters<GamepadArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let pad = args.pad.unwrap_or(0);
+        if pad > 3 {
+            return Err(ErrorData::invalid_params("pad must be 0-3", None));
+        }
+        if args.button.is_none() && args.axis.is_none() {
+            return Err(ErrorData::invalid_params(
+                "give `button` and/or `axis`",
+                None,
+            ));
+        }
+        let mut result = None;
+        if let Some(axis) = &args.axis {
+            let axis = GamepadAxis::from_name(axis)
+                .ok_or_else(|| ErrorData::invalid_params(format!("unknown axis '{axis}'"), None))?;
+            let value = args
+                .value
+                .ok_or_else(|| ErrorData::invalid_params("`axis` needs `value`", None))?;
+            result = Some(
+                self.run(Command::GamepadAxis { pad, axis, value }, CALL_TIMEOUT)
+                    .await?,
+            );
+        }
+        if let Some(button) = &args.button {
+            let button = GamepadButton::from_name(button).ok_or_else(|| {
+                ErrorData::invalid_params(format!("unknown button '{button}'"), None)
+            })?;
+            let actuation = actuation(args.action.as_deref(), args.hold_frames)?;
+            result = Some(
+                self.run(
+                    Command::GamepadButton {
+                        pad,
+                        button,
+                        actuation,
+                    },
+                    CALL_TIMEOUT,
+                )
+                .await?,
+            );
+        }
+        Ok(result.expect("button or axis handled"))
     }
 
     #[tool(

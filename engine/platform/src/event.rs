@@ -229,6 +229,101 @@ impl MouseButton {
     }
 }
 
+/// A gamepad button (Xbox layout names; other pads map onto the same positions).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum GamepadButton {
+    A,
+    B,
+    X,
+    Y,
+    LeftShoulder,
+    RightShoulder,
+    /// "Back"/"Select" on older pads.
+    View,
+    /// "Start" on older pads.
+    Menu,
+    LeftStick,
+    RightStick,
+    DPadUp,
+    DPadDown,
+    DPadLeft,
+    DPadRight,
+}
+
+impl GamepadButton {
+    pub const ALL: [GamepadButton; 14] = [
+        GamepadButton::A,
+        GamepadButton::B,
+        GamepadButton::X,
+        GamepadButton::Y,
+        GamepadButton::LeftShoulder,
+        GamepadButton::RightShoulder,
+        GamepadButton::View,
+        GamepadButton::Menu,
+        GamepadButton::LeftStick,
+        GamepadButton::RightStick,
+        GamepadButton::DPadUp,
+        GamepadButton::DPadDown,
+        GamepadButton::DPadLeft,
+        GamepadButton::DPadRight,
+    ];
+
+    /// Parses a button name (case-insensitive; `back`/`start` alias `View`/`Menu`).
+    pub fn from_name(name: &str) -> Option<GamepadButton> {
+        let lower = name.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "back" | "select" => return Some(GamepadButton::View),
+            "start" => return Some(GamepadButton::Menu),
+            _ => {}
+        }
+        GamepadButton::ALL
+            .iter()
+            .copied()
+            .find(|b| format!("{b:?}").eq_ignore_ascii_case(&lower))
+    }
+}
+
+/// A gamepad axis. Sticks report -1..1 (deadzone applied, +Y up); triggers 0..1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum GamepadAxis {
+    LeftX,
+    LeftY,
+    RightX,
+    RightY,
+    LeftTrigger,
+    RightTrigger,
+}
+
+impl GamepadAxis {
+    pub const ALL: [GamepadAxis; 6] = [
+        GamepadAxis::LeftX,
+        GamepadAxis::LeftY,
+        GamepadAxis::RightX,
+        GamepadAxis::RightY,
+        GamepadAxis::LeftTrigger,
+        GamepadAxis::RightTrigger,
+    ];
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn from_name(name: &str) -> Option<GamepadAxis> {
+        GamepadAxis::ALL
+            .iter()
+            .copied()
+            .find(|a| format!("{a:?}").eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// Valid value range of the axis.
+    pub fn range(self) -> (f32, f32) {
+        match self {
+            GamepadAxis::LeftTrigger | GamepadAxis::RightTrigger => (0.0, 1.0),
+            _ => (-1.0, 1.0),
+        }
+    }
+}
+
 /// User input.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum InputEvent {
@@ -261,6 +356,28 @@ pub enum InputEvent {
     /// Wheel motion in notches (positive = away from the user).
     MouseWheel {
         delta: f32,
+    },
+    /// Gamepad slot `pad` connected.
+    GamepadConnected {
+        pad: u8,
+    },
+    /// Gamepad slot `pad` disconnected (preceded by releases of everything it held).
+    GamepadDisconnected {
+        pad: u8,
+    },
+    GamepadButtonDown {
+        pad: u8,
+        button: GamepadButton,
+    },
+    GamepadButtonUp {
+        pad: u8,
+        button: GamepadButton,
+    },
+    /// New value of an axis (see [`GamepadAxis`] for ranges).
+    GamepadAxisMoved {
+        pad: u8,
+        axis: GamepadAxis,
+        value: f32,
     },
 }
 

@@ -34,7 +34,7 @@
 
 | Platform | Graphics | Window/Input | Milestone |
 |---|---|---|---|
-| Win64 | D3D12 | Win32 + GameInput | M1 |
+| Win64 | D3D12 | Win32 + Raw Input + XInput (GameInput planned) | M1 |
 | Linux | Vulkan | Wayland (X11 fallback), evdev/SDL gamepad | M12 |
 | macOS (Apple silicon) | Metal | AppKit via `objc2`, GameController | M12 |
 | Xbox Series | D3D12 (GDK) | GDK | Post-M12 (private repo) |
@@ -58,7 +58,12 @@
   - The platform event queue with its synthetic input source. Automation uses it from M1.5.
 - Done in M1.4: a **temporary presenter**. `DrawList` (clear, rect, text) is rasterized into a GDI memory DIB: fills are written directly, text uses `TextOutW` with Consolas. The result is blitted to the window and repainted on `WM_PAINT`. Headless surfaces rasterize offscreen. Every surface supports `capture()` → `Image` (sRGB RGBA, PNG encoding). The M2 swapchain replaces the GDI path; the draw list stays as the debug overlay API, and capture moves to GPU readback.
 - **Known limitation:** while the user drags or resizes the window, Win32 runs a modal loop inside `DefWindowProc`, so the main loop stalls until the drag ends. The fix comes with the M2 swapchain: either keep ticking and presenting from `WM_TIMER` / `WM_PAINT` during the modal loop, or move window ownership to a dedicated platform thread.
-- Not done yet: GameInput gamepads (M1.11), cursor capture/confinement, IME composition events, high-precision pointer/pen.
+- Done in M1.11: **gamepads**.
+  - Platform events: connect, disconnect, button down/up, axis moved. Sticks run -1..1 with radial deadzones and +Y up; triggers 0..1 with a threshold. A disconnect releases everything that was held.
+  - Per-tick `GamepadState` in `InputCommand` (rule N2), so recordings and replays include gamepads.
+  - MCP `input_gamepad` tool (buttons and axes). SampleGame echoes pad 0 and checkpoints it.
+  - **Backend: XInput** (4 slots, Xbox-compatible controllers; empty slots probed once per second). GameInput was planned, but it has no bindings in the `windows` crate and its COM interfaces changed between SDK versions. The engine-side model doesn't depend on the backend, so a GameInput backend can replace XInput later (GDK and Xbox work, wider device support) without changing games.
+- Not done yet: GameInput backend, non-Xbox pads (DualSense etc. through GameInput or Steam Input), rumble and haptics, cursor capture/confinement, IME composition events, high-precision pointer/pen.
 
 ## Open questions
 - Should SDL3 serve as a stopgap backend for Linux/macOS before the native backends exist? It would speed up early porting.

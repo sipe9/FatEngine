@@ -38,6 +38,7 @@ EXPECTED_TOOLS = frozenset(
         "input_mouse_move",
         "input_mouse_button",
         "input_mouse_wheel",
+        "input_gamepad",
         "sync_wait_frames",
         "sync_step_mode",
         "sync_step",
@@ -97,6 +98,14 @@ def _agent_session(  # noqa: PLR0915 - a linear end-to-end scenario reads best i
             problems.append(f"indicator not lit in screenshot: rgb {shot.pixel(*INDICATOR_CENTER)}")
 
         client.call_ok("input_key", {"key": "W", "action": "up"})
+        client.call_ok(
+            "input_gamepad", {"button": "A", "action": "down", "axis": "LeftX", "value": 0.5}
+        )
+        client.call_ok("sync_step", {"ticks": 1})
+        pad = client.call_ok("game_state").json()["echo"]["pad"]
+        if pad["buttons_held"] != ["A"] or pad["left_stick"][0] != 0.5 or not pad["connected"]:
+            problems.append(f"gamepad input not reflected: {pad}")
+        client.call_ok("input_gamepad", {"button": "A", "action": "up"})
         client.call_ok("input_text", {"text": "hi"})
         client.call_ok("sync_step", {"ticks": 1})
         state = client.call_ok("game_state").json()
@@ -282,6 +291,11 @@ def record_agent_session(exe: Path, cwd: Path, scratch: Path, path: Path) -> Non
             ("input_mouse_button", {"button": "left", "hold_frames": 2}),
             ("sync_step", {"ticks": 10}),
             ("input_mouse_wheel", {"delta": 2.0}),
+            (
+                "input_gamepad",
+                {"button": "X", "hold_frames": 3, "axis": "RightTrigger", "value": 0.75},
+            ),
+            ("sync_step", {"ticks": 4}),
             ("input_key", {"key": "Space"}),
             ("sync_step", {"ticks": 4}),
         ]
@@ -321,6 +335,26 @@ def _tampered(recording: Path, out: Path) -> Path:
         raise FeError("recording has no text input to tamper with")
     out.write_text(json.dumps(data), encoding="utf-8")
     return out
+
+
+# Committed regression replays and the scripted session that (re)creates each of them.
+COMMITTED_REPLAYS = {"boot_input.fereplay": record_agent_session}
+
+
+def update_committed_replays(ctx: Context, report: Report) -> None:
+    """Re-records committed replays (after an intentional change to simulation/checkpoints),
+    then verifies them in both run modes."""
+    editor = cargo.build(BuildSpec(Target.EDITOR, Config.DEVELOPMENT), ctx.project, ctx.target_root)
+    target_dir = replays_dir(ctx.project)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for name, record in COMMITTED_REPLAYS.items():
+        with tempfile.TemporaryDirectory(prefix="fe-rerecord-") as scratch:
+            try:
+                record(editor, Path(scratch), Path(scratch), target_dir / name)
+                report.add(f"replay: re-recorded {name}", [])
+            except FeError as e:
+                report.add(f"replay: re-recorded {name}", [str(e)])
+    replay_suite(ctx, report, sorted(target_dir.glob("*.fereplay")))
 
 
 def replay_suite(ctx: Context, report: Report, files: list[Path] | None = None) -> None:

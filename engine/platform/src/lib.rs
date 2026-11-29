@@ -14,6 +14,7 @@ pub mod canvas;
 pub mod crash;
 pub mod draw;
 pub mod event;
+pub mod gamepad;
 pub mod keymap;
 pub mod queue;
 pub mod surface;
@@ -22,7 +23,10 @@ pub mod surface;
 mod win32;
 
 pub use draw::{DrawCmd, DrawList, Image, LinearRgb};
-pub use event::{InputEvent, InputOrigin, Key, MouseButton, PlatformEvent, WindowEvent};
+pub use event::{
+    GamepadAxis, GamepadButton, InputEvent, InputOrigin, Key, MouseButton, PlatformEvent,
+    WindowEvent,
+};
 pub use queue::{EventQueue, SyntheticInput};
 pub use surface::{
     HeadlessSurface, PlatformError, RawSurfaceHandle, Surface, WindowConfig, WindowMode,

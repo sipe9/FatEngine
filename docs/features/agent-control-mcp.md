@@ -96,7 +96,7 @@
 - **Shutdown:** in-flight responses are drained (up to 2 s) before sessions close, so `app_quit` gets its reply.
 - **Tools implemented** (MCP names use `_`):
   - `engine_info`, `engine_stats` (frame timing + engine counters, M1.8), `engine_logs` (from the `fe_core` log ring buffer), `capture_screenshot` (PNG image content), `game_state` (`Game::debug_state`)
-  - `input_key`, `input_text`, `input_mouse_move`, `input_mouse_button`, `input_mouse_wheel`
+  - `input_key`, `input_text`, `input_mouse_move`, `input_mouse_button`, `input_mouse_wheel`, `input_gamepad` (buttons and axes, M1.11)
   - `sync_wait_frames`, `sync_step_mode`, `sync_step`, `app_quit`
 - **Tested end to end** (`fe test smoke`): editor-standalone and packaged builds are driven over HTTP by the `fetools` MCP client. The test checks input → game state → screenshot pixel → release/text → token rejection (401) → quit → discovery cleanup, plus the observe-tier restrictions.
 - **Later:** OS-level `SendInput` and UI trees.
@@ -106,6 +106,7 @@
 - **Replay** (`--replay file`): feeds the recorded commands instead of live input, verifies every checkpoint, and stops at the recorded end tick. On a divergence it reports the first diverging tick with expected and actual state, exit code **8**. Incompatible recordings (other project, map or tick rate) are rejected with exit code 3.
 - **Checkpoints hold simulation state only**, no run mode or presentation data. That is why a recording from editor-standalone **verifies in the packaged build**: a cross-mode determinism check, run in CI.
 - **Regression replays:** recordings in `projects/<Project>/Tests/replays/*.fereplay` are replayed in both run modes by `fe test replay` (`--file x.fereplay` replays specific files). Any agent session recorded with `fe_launch {record}` can be committed there and becomes a regression test.
+- **After an intentional simulation or checkpoint change**, committed replays diverge by design. `fe test replay --update` re-records the scripted ones (`COMMITTED_REPLAYS` in `fetools/suites.py`) and verifies them; review the diff like a golden-image update. This happened in M1.11, when gamepad state joined SampleGame's checkpoint.
 - Exact float round-trip in JSON is required (`serde_json` `float_roundtrip`). The first replay run caught a last-digit mismatch without it.
 - **Later:** screenshot checkpoints (needs deterministic rendering across GPUs and drivers; golden-image style), and recording of automation commands for richer debugging.
 

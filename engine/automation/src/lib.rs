@@ -15,7 +15,7 @@
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-use fe_platform::{Image, InputEvent, Key, MouseButton};
+use fe_platform::{GamepadAxis, GamepadButton, Image, InputEvent, Key, MouseButton};
 use serde_json::{Value, json};
 use tracing::Level;
 
@@ -82,6 +82,17 @@ pub enum Command {
         actuation: Actuation,
     },
     MouseWheel(f32),
+    GamepadButton {
+        pad: u8,
+        button: GamepadButton,
+        actuation: Actuation,
+    },
+    /// Sets an axis (clamped to its range); persists until changed.
+    GamepadAxis {
+        pad: u8,
+        axis: GamepadAxis,
+        value: f32,
+    },
     /// Reply after `n` more ticks have been simulated.
     WaitFrames(u64),
     /// Pause the simulation (`true`) so it only advances through [`Command::Step`].
@@ -336,6 +347,24 @@ impl AutomationHub {
             }
             Command::MouseWheel(delta) => {
                 frame.inject(InputEvent::MouseWheel { delta });
+                done
+            }
+            Command::GamepadButton {
+                pad,
+                button,
+                actuation,
+            } => {
+                self.actuate(
+                    tick,
+                    frame,
+                    InputEvent::GamepadButtonDown { pad, button },
+                    InputEvent::GamepadButtonUp { pad, button },
+                    actuation,
+                );
+                done
+            }
+            Command::GamepadAxis { pad, axis, value } => {
+                frame.inject(InputEvent::GamepadAxisMoved { pad, axis, value });
                 done
             }
             Command::WaitFrames(0) => done,

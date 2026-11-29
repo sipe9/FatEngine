@@ -2,9 +2,9 @@
 
 _Last updated: 2026-11-29_
 
-**Current phase:** M1, Foundation (M1.1–M1.10 done; next is M1.11, GameInput gamepads, the last M1 step)
+**Current phase:** M1 complete; next is M2, rendering bring-up (D3D12 RHI, shader pipeline, render graph)
 **Primary platform:** Win64 (D3D12)
-**Overall health:** 🟢 On track. M0 is complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
+**Overall health:** 🟢 On track. M0 and M1 are complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
 Legend: ⬜ Not started · 🟨 In progress · ✅ Done · ⏸ Blocked/deferred
 
@@ -18,8 +18,8 @@ Milestones are mostly sequential, but some can overlap: tooling and asset pipeli
 
 | # | Milestone | Main features | Exit demo (SampleGame map) | Status |
 |---|---|---|---|---|
-| M0 | Bootstrap | Repo, docs, decisions, Cargo workspace, Python tools skeleton, SampleGame skeleton, CI | `fe build` (editor + standalone targets) + `fe test` in CI on Windows; dependency firewall check | 🟨 |
-| M1 | Foundation | [Core](features/core.md), [Platform (Win64)](features/platform.md), [Python tooling](features/python-tooling.md), [Build targets & run modes](features/build-targets.md), [Agent control (MCP)](features/agent-control-mcp.md) | `Boot`: window, input, jobs, Tracy, logging, crash dumps. Runs as editor-standalone **and** a staged packaged build; an agent drives it over MCP (inject input → screenshot) | ⬜ |
+| M0 | Bootstrap | Repo, docs, decisions, Cargo workspace, Python tools skeleton, SampleGame skeleton, CI | `fe build` (editor + standalone targets) + `fe test` in CI on Windows; dependency firewall check | ✅ |
+| M1 | Foundation | [Core](features/core.md), [Platform (Win64)](features/platform.md), [Python tooling](features/python-tooling.md), [Build targets & run modes](features/build-targets.md), [Agent control (MCP)](features/agent-control-mcp.md) | `Boot`: window, input, jobs, Tracy, logging, crash dumps. Runs as editor-standalone **and** a staged packaged build; an agent drives it over MCP (inject input → screenshot) | ✅ |
 | M2 | Rendering bring-up | [RHI](features/rhi.md) (D3D12), [Shader pipeline](features/shader-pipeline.md), [Renderer](features/renderer.md) (render graph, GPU scene) | `Instances100k`: GPU-culled, bindless rendering of 100k instanced meshes. Also the D-018 UI host spike starts | ⬜ |
 | M3 | Asset pipeline v1 | [Asset pipeline](features/asset-pipeline.md), [Runtime I/O](features/runtime-io-and-packaging.md) | `ImportedScene`: glTF → intermediate → cooked on demand (editor-standalone) and packaged in `.fpak` (packaged), with parity between the two | ⬜ |
 | M4 | Virtual geometry v1 | [Virtual geometry](features/virtual-geometry.md) | `VGeoField`: cluster-LOD DAG, GPU culling, HW + SW raster, page streaming | ⬜ |
@@ -111,7 +111,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | M1.8 | Tracy profiling (`profile_scope!`, zero cost when off; localhost, on-demand, Tracy 0.15) + always-on stats counters/gauges + frame timing; `engine_stats` MCP tool; `--profiling` builds | ✅ |
 | M1.9 | Crash handler + minidumps: native exceptions incl. stack overflow (writer thread + `MiniDumpWriteDump`), escaped panics; `crash.json` with context + recent log; all builds; `--crash-test` smoke tests in both run modes | ✅ |
 | M1.10 | Session recording / replay (`.fereplay`): per-tick input commands + simulation checkpoints; divergence → exit 8; cross-mode verification; committed regression replays; `fe test replay`; broker `record` option | ✅ |
-| M1.11 | GameInput gamepads | ⬜ |
+| M1.11 | Gamepads: events + per-tick `GamepadState` (replayable), MCP `input_gamepad`, XInput backend (GameInput deferred: no `windows`-crate bindings, unstable COM ABI) | ✅ |
 
 ## Top risks
 
@@ -132,6 +132,12 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-29**: M1.11 and **M1 complete**.
+  - Gamepads: platform events, deadzones, per-tick `GamepadState` in `InputCommand` (included in replays), MCP `input_gamepad`, SampleGame pad echo and checkpoint.
+  - XInput backend; GameInput deferred (no bindings, unstable COM ABI).
+  - The committed replay diverged as designed once gamepad state joined the checkpoint. The new `fe test replay --update` re-records it.
+
+  The M1 exit demo is met: the `Boot` map runs as editor-standalone and packaged, agents drive it over MCP, and CI covers it end to end. `fe ci`: 50/50.
 - **2026-11-29**: M1.10. Session recording and replay:
   - `--record` / `--replay` `.fereplay` files: per-tick `InputCommand`s plus `Game::checkpoint()` state.
   - On divergence: first diverging tick with both states, exit code 8.

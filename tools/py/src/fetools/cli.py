@@ -73,6 +73,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="replay suite: replay these .fereplay files (default: record + committed replays)",
     )
+    test.add_argument(
+        "--update",
+        action="store_true",
+        help="replay suite: re-record committed replays (after intentional simulation changes)",
+    )
     _add_project(test)
 
     lint_p = sub.add_parser(
@@ -113,7 +118,10 @@ def _test(root: Path, args: argparse.Namespace, report: Report) -> None:
         suites.broker_suite(ctx, report)
     if suite in ("replay", "all"):
         files: list[Path] | None = getattr(args, "file", None)
-        suites.replay_suite(ctx, report, [f.resolve() for f in files] if files else None)
+        if getattr(args, "update", False):
+            suites.update_committed_replays(ctx, report)
+        else:
+            suites.replay_suite(ctx, report, [f.resolve() for f in files] if files else None)
 
 
 def dispatch(args: argparse.Namespace) -> int:

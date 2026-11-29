@@ -64,17 +64,6 @@ pub struct SessionInfo {
     pub build: String,
 }
 
-/// The command a tick sees when nothing new happened: held state carries over, edges, text,
-/// motion and wheel are empty (exactly what the live accumulator produces).
-fn continuation(previous: &InputCommand) -> InputCommand {
-    InputCommand {
-        keys_held: previous.keys_held.clone(),
-        buttons_held: previous.buttons_held.clone(),
-        cursor: previous.cursor,
-        ..InputCommand::default()
-    }
-}
-
 impl Replay {
     pub fn load(path: &Path) -> Result<Replay, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -147,7 +136,7 @@ impl Recorder {
 
     /// Call with the command simulated at `tick`.
     pub fn record_input(&mut self, tick: u64, command: &InputCommand) {
-        if *command != continuation(&self.last) {
+        if *command != self.last.continuation() {
             self.inputs.push(InputEntry {
                 tick,
                 command: command.clone(),
@@ -247,7 +236,7 @@ impl Replayer {
                 self.next_input += 1;
                 entry.command.clone()
             }
-            _ => continuation(&self.last),
+            _ => self.last.continuation(),
         };
         self.last = command.clone();
         command

@@ -4,7 +4,9 @@
 //! state only advances in `simulate`, from the tick's `InputCommand` and tick time, never from
 //! devices or wall-clock time. `present` only reads state (rule N1).
 
-use fe_game::{Game, InitContext, InputCommand, Key, LinearRgb, PresentContext, SimContext};
+use fe_game::{
+    Game, GamepadAxis, InitContext, InputCommand, Key, LinearRgb, PresentContext, SimContext,
+};
 
 /// Boot map layout constants, shared with screenshot tests (and agents, M1.5).
 pub mod boot_layout {
@@ -58,6 +60,11 @@ pub struct InputEcho {
     pub buttons_held: usize,
     pub buttons_pressed: u64,
     pub wheel: f32,
+    /// Pad 0: buttons held (names) and left stick / right trigger.
+    pub pad_buttons: Vec<String>,
+    pub pad_left_stick: (f32, f32),
+    pub pad_right_trigger: f32,
+    pub pad_connected: bool,
 }
 
 impl InputEcho {
@@ -81,11 +88,17 @@ impl InputEcho {
         self.buttons_held = input.buttons_held.len();
         self.buttons_pressed += input.buttons_pressed.len() as u64;
         self.wheel += input.wheel;
+        if let Some(pad) = input.gamepad(0) {
+            self.pad_connected = pad.connected;
+            self.pad_buttons = pad.buttons_held.iter().map(|b| format!("{b:?}")).collect();
+            self.pad_left_stick = (pad.axis(GamepadAxis::LeftX), pad.axis(GamepadAxis::LeftY));
+            self.pad_right_trigger = pad.axis(GamepadAxis::RightTrigger);
+        }
     }
 
     /// Whether any key or mouse button is held right now.
     pub fn active(&self) -> bool {
-        !self.keys_held.is_empty() || self.buttons_held > 0
+        !self.keys_held.is_empty() || self.buttons_held > 0 || !self.pad_buttons.is_empty()
     }
 }
 
@@ -126,6 +139,12 @@ impl Game for SampleGame {
                 "buttons_held": echo.buttons_held,
                 "buttons_pressed": echo.buttons_pressed,
                 "wheel": echo.wheel,
+                "pad": {
+                    "connected": echo.pad_connected,
+                    "buttons_held": echo.pad_buttons,
+                    "left_stick": [echo.pad_left_stick.0, echo.pad_left_stick.1],
+                    "right_trigger": echo.pad_right_trigger,
+                },
             },
         }))
     }
@@ -146,6 +165,9 @@ impl Game for SampleGame {
             "buttons_held": echo.buttons_held,
             "buttons_pressed": echo.buttons_pressed,
             "wheel": echo.wheel,
+            "pad_buttons": echo.pad_buttons,
+            "pad_left_stick": [echo.pad_left_stick.0, echo.pad_left_stick.1],
+            "pad_right_trigger": echo.pad_right_trigger,
         }))
     }
 
@@ -203,6 +225,18 @@ impl Game for SampleGame {
                 echo.buttons_held,
                 echo.buttons_pressed,
                 echo.wheel
+            ),
+            format!(
+                "gamepad     {}   buttons {}   stick {:+.2} {:+.2}   RT {:.2}",
+                if echo.pad_connected { "pad 0" } else { "-" },
+                if echo.pad_buttons.is_empty() {
+                    "-".to_owned()
+                } else {
+                    echo.pad_buttons.join(" ")
+                },
+                echo.pad_left_stick.0,
+                echo.pad_left_stick.1,
+                echo.pad_right_trigger
             ),
         ];
         let mut y = line + 3 * margin;

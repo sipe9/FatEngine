@@ -8,10 +8,10 @@
   "tick_rate_hz": 60,
   "recorded_mode": "editor-standalone",
   "recorded_build": "config=development features=editor,dev_tools,automation",
-  "end_tick": 27,
+  "end_tick": 32,
   "inputs": [
     {
-      "tick": 5,
+      "tick": 6,
       "command": {
         "keys_held": [
           "W"
@@ -33,7 +33,7 @@
       }
     },
     {
-      "tick": 10,
+      "tick": 11,
       "command": {
         "keys_held": [
           "W"
@@ -53,7 +53,7 @@
       }
     },
     {
-      "tick": 13,
+      "tick": 14,
       "command": {
         "keys_held": [],
         "keys_pressed": [],
@@ -80,7 +80,7 @@
       }
     },
     {
-      "tick": 15,
+      "tick": 16,
       "command": {
         "keys_held": [],
         "keys_pressed": [],
@@ -103,7 +103,87 @@
       }
     },
     {
-      "tick": 23,
+      "tick": 24,
+      "command": {
+        "keys_held": [],
+        "keys_pressed": [],
+        "keys_released": [],
+        "buttons_held": [],
+        "buttons_pressed": [],
+        "buttons_released": [],
+        "text": "",
+        "cursor": [
+          100,
+          80
+        ],
+        "mouse_delta": [
+          0,
+          0
+        ],
+        "wheel": 2.0,
+        "gamepads": {
+          "0": {
+            "connected": true,
+            "buttons_held": [
+              "X"
+            ],
+            "buttons_pressed": [
+              "X"
+            ],
+            "buttons_released": [],
+            "axes": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.75
+            ]
+          }
+        }
+      }
+    },
+    {
+      "tick": 27,
+      "command": {
+        "keys_held": [],
+        "keys_pressed": [],
+        "keys_released": [],
+        "buttons_held": [],
+        "buttons_pressed": [],
+        "buttons_released": [],
+        "text": "",
+        "cursor": [
+          100,
+          80
+        ],
+        "mouse_delta": [
+          0,
+          0
+        ],
+        "wheel": 0.0,
+        "gamepads": {
+          "0": {
+            "connected": true,
+            "buttons_held": [],
+            "buttons_pressed": [],
+            "buttons_released": [
+              "X"
+            ],
+            "axes": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.75
+            ]
+          }
+        }
+      }
+    },
+    {
+      "tick": 28,
       "command": {
         "keys_held": [
           "Space"
@@ -124,11 +204,27 @@
           0,
           0
         ],
-        "wheel": 2.0
+        "wheel": 0.0,
+        "gamepads": {
+          "0": {
+            "connected": true,
+            "buttons_held": [],
+            "buttons_pressed": [],
+            "buttons_released": [],
+            "axes": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.75
+            ]
+          }
+        }
       }
     },
     {
-      "tick": 24,
+      "tick": 29,
       "command": {
         "keys_held": [],
         "keys_pressed": [],
@@ -147,13 +243,29 @@
           0,
           0
         ],
-        "wheel": 0.0
+        "wheel": 0.0,
+        "gamepads": {
+          "0": {
+            "connected": true,
+            "buttons_held": [],
+            "buttons_pressed": [],
+            "buttons_released": [],
+            "axes": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.75
+            ]
+          }
+        }
       }
     }
   ],
   "checkpoints": [
     {
-      "tick": 27,
+      "tick": 30,
       "state": {
         "buttons_held": 0,
         "buttons_pressed": 1,
@@ -164,10 +276,41 @@
         "keys_held": [],
         "keys_pressed": 2,
         "last_key": "Space",
+        "pad_buttons": [],
+        "pad_left_stick": [
+          0.0,
+          0.0
+        ],
+        "pad_right_trigger": 0.75,
         "quit": false,
-        "sim_time": 0.44999999999999996,
+        "sim_time": 0.49999999999999994,
         "text": "hi",
-        "ticks": 27,
+        "ticks": 30,
+        "wheel": 2.0
+      }
+    },
+    {
+      "tick": 32,
+      "state": {
+        "buttons_held": 0,
+        "buttons_pressed": 1,
+        "cursor": [
+          100,
+          80
+        ],
+        "keys_held": [],
+        "keys_pressed": 2,
+        "last_key": "Space",
+        "pad_buttons": [],
+        "pad_left_stick": [
+          0.0,
+          0.0
+        ],
+        "pad_right_trigger": 0.75,
+        "quit": false,
+        "sim_time": 0.5333333333333333,
+        "text": "hi",
+        "ticks": 32,
         "wheel": 2.0
       }
     }

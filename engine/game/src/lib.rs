@@ -44,8 +44,8 @@ pub use fe_asset;
 pub use fe_asset::map::MapAsset;
 pub use fe_core;
 pub use fe_platform;
-pub use fe_platform::{DrawList, Key, LinearRgb, MouseButton};
-pub use input::{InputAccumulator, InputCommand};
+pub use fe_platform::{DrawList, GamepadAxis, GamepadButton, Key, LinearRgb, MouseButton};
+pub use input::{GamepadState, InputAccumulator, InputCommand};
 pub use run_mode::RunMode;
 pub use serde_json;
 
@@ -816,6 +816,7 @@ fn main_loop<G: Game>(
     let mut next_tick_at = Instant::now();
     let mut needs_present = true;
     let mut frame_times = FrameTimes::default();
+    let mut gamepads = (!args.headless).then(fe_platform::gamepad::Gamepads::new);
 
     let finish = |tick: Tick, reason| RunSummary {
         ticks: tick.0,
@@ -827,6 +828,9 @@ fn main_loop<G: Game>(
         {
             fe_core::profile_scope!("pump");
             surface.pump();
+            if let Some(gamepads) = &mut gamepads {
+                gamepads.poll(queue);
+            }
         }
 
         #[cfg(feature = "automation")]
