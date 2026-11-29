@@ -57,9 +57,10 @@ def _agent_session(  # noqa: PLR0915 - a linear end-to-end scenario reads best i
     name = label.replace("/", "-")
     problems: list[str] = []
     try:
+        # Headless, but with an explicit WARP device: engine_info must report the GPU.
         agent = runner.launch_agent(
             exe,
-            [*HEADLESS, *SHOT_SIZE],
+            [*HEADLESS, *SHOT_SIZE, "--gpu", "warp"],
             cwd=cwd,
             discovery_path=scratch / f"{name}-agent.json",
             log_path=scratch / f"{name}-agent.log",
@@ -76,6 +77,11 @@ def _agent_session(  # noqa: PLR0915 - a linear end-to-end scenario reads best i
         info = client.call_ok("engine_info").json()
         if info.get("mode") != mode or info.get("map", {}).get("name") != "Maps/Boot":
             problems.append(f"unexpected engine_info: {info}")
+        gpu_info: dict[str, Any] = info.get("gpu") or {}
+        if gpu_info.get("adapter", {}).get("kind") != "software":
+            problems.append(f"engine_info does not report the WARP device: {gpu_info}")
+        if gpu_info.get("validation", {}).get("errors", -1) != 0:
+            problems.append(f"GPU validation errors: {gpu_info.get('validation')}")
 
         client.call_ok("sync_wait_frames", {"frames": 10})
         stats = client.call_ok("engine_stats").json()
@@ -592,9 +598,19 @@ def _smoke_editor_standalone(ctx: Context, report: Report) -> str | None:
             problems.append("startup map not loaded (no 'map loaded' line)")
         if 'surface="window"' not in result.output:
             problems.append("no native window was created")
+        problems += runner.gpu_problems(result.output)
         report.add(
-            "smoke: editor-standalone opens a window, cooks on the fly and exits cleanly",
+            "smoke: editor-standalone opens a window, brings up the GPU, cooks on the fly and "
+            "exits cleanly",
             problems,
+        )
+
+        result = runner.run_game(exe, ["--frames", "1", *WINDOW, "--gpu", "99"], cwd=cwd)
+        report.add(
+            "smoke: editor-standalone fails cleanly on a missing GPU adapter",
+            runner.failure_problems(
+                result, exit_code=runner.EXIT_ENVIRONMENT, needle="GPU adapter 99 does not exist"
+            ),
         )
 
         missing = cwd / "NoSuchProject"
@@ -644,6 +660,7 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
                 problems.append("startup map not loaded (no 'map loaded' line)")
             if 'surface="window"' not in result.output:
                 problems.append("no native window was created")
+            problems += runner.gpu_problems(result.output)
         if "cook-on-the-fly" in result.output:
             problems.append("packaged build reports the cooker")
         report.add(f"smoke: {label} boots from an isolated copy and exits cleanly", problems)
@@ -675,6 +692,8 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
         problems = runner.clean_exit_problems(result, ticks=SMOKE_TICKS, expect_logs=True)
         if 'surface="headless"' not in result.output:
             problems.append("headless run created a window")
+        if "gpu disabled" not in result.output:
+            problems.append("headless run created a GPU device without --gpu")
         problems += _screenshot_problems(shot)
         report.add(f"smoke: {label} runs headless and captures a frame", problems)
 

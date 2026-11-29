@@ -21,6 +21,7 @@ mod args;
 mod config;
 mod content;
 mod data;
+mod gpu;
 mod input;
 pub mod replay;
 mod run_mode;
@@ -45,6 +46,7 @@ pub use fe_asset::map::MapAsset;
 pub use fe_core;
 pub use fe_platform;
 pub use fe_platform::{DrawList, GamepadAxis, GamepadButton, Key, LinearRgb, MouseButton};
+pub use gpu::GpuArg;
 pub use input::{GamepadState, InputAccumulator, InputCommand};
 pub use run_mode::RunMode;
 pub use serde_json;
@@ -221,6 +223,8 @@ pub enum RunError {
     Config(ConfigError),
     Platform(PlatformError),
     Environment(String),
+    /// No usable GPU, or the GPU failed (hang, device removed).
+    Gpu(String),
     /// A replay could not be used, or diverged from its recording.
     Replay {
         message: String,
@@ -235,7 +239,7 @@ impl RunError {
             RunError::Data(_) | RunError::Content(_) => exit_code::DATA,
             RunError::Config(_) => exit_code::CONFIG,
             RunError::Platform(_) => exit_code::PLATFORM,
-            RunError::Environment(_) => exit_code::ENVIRONMENT,
+            RunError::Environment(_) | RunError::Gpu(_) => exit_code::ENVIRONMENT,
             RunError::Replay { diverged: true, .. } => exit_code::REPLAY_MISMATCH,
             RunError::Replay {
                 diverged: false, ..
@@ -252,6 +256,7 @@ impl fmt::Display for RunError {
             RunError::Config(e) => write!(f, "{e}"),
             RunError::Platform(e) => write!(f, "{e}"),
             RunError::Environment(e) => write!(f, "environment error: {e}"),
+            RunError::Gpu(e) => write!(f, "GPU error: {e}"),
             RunError::Replay { message, .. } => write!(f, "{message}"),
         }
     }
@@ -291,6 +296,7 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
         (args.crash_test.is_some(), "--crash-test"),
         (args.record.is_some(), "--record"),
         (args.replay.is_some(), "--replay"),
+        (args.gpu_debug.is_some(), "--gpu-debug"),
     ] {
         if requested && !(BUILD.dev_tools || BUILD.automation) {
             eprintln!(
@@ -599,6 +605,7 @@ struct RunInfo<'a> {
     map_name: &'a str,
     map: &'a MapAsset,
     step: FixedStep,
+    gpu: Option<&'a gpu::Gpu>,
 }
 
 /// What automation sees of the running loop (built fresh at each automation point).
@@ -665,6 +672,7 @@ impl<G: Game> fe_automation::FrameAccess for LoopAccess<'_, G> {
                 "scale": self.surface.scale_factor(),
             },
             "map": { "name": self.info.map_name, "guid": self.info.map.guid.to_string() },
+            "gpu": self.info.gpu.map(gpu::Gpu::report),
         })
     }
 }
@@ -725,6 +733,13 @@ pub fn run_in_mode<G: Game>(
         tick_rate_hz = step.rate_hz(),
         "surface ready"
     );
+    let gpu = match gpu::plan(args, |key| std::env::var(key).ok()).map_err(RunError::Gpu)? {
+        Some(plan) => Some(gpu::Gpu::create(plan).map_err(RunError::Gpu)?),
+        None => {
+            tracing::info!("gpu disabled (headless or --gpu none)");
+            None
+        }
+    };
 
     game.init(&InitContext {
         mode,
@@ -738,6 +753,7 @@ pub fn run_in_mode<G: Game>(
         map_name: &map_name,
         map: &map,
         step,
+        gpu: gpu.as_ref(),
     };
     let mut session = ReplaySession::from_args(args, &info)?;
     let summary = main_loop(
@@ -751,6 +767,9 @@ pub fn run_in_mode<G: Game>(
     );
     let replay_result = session.finish(summary.ticks, G::checkpoint(&game));
     game.shutdown();
+    if let Some(gpu) = gpu {
+        gpu.shutdown().map_err(RunError::Gpu)?;
+    }
     replay_result?;
     if let Some(path) = &args.screenshot_on_exit {
         save_screenshot(surface.as_mut(), path)?;

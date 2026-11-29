@@ -20,10 +20,14 @@ fe_core.workspace = true
 fe_cook = { workspace = true, optional = true }
 fe_mcp = { workspace = true, optional = true }
 fe_platform.workspace = true
+fe_rhi.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+fe_rhi_d3d12.workspace = true
 
 [dev-dependencies]
 png.workspace = true

@@ -20,6 +20,10 @@ jobs:
     name: Win64 (lint, unit, firewall, run-mode smoke)
     runs-on: windows-2025
     timeout-minutes: 45
+    env:
+      # Hosted runners have no GPU: games and GPU tests use the WARP software adapter, which
+      # is allowed below the D-003 baseline. GPU runners (real adapters) come later in M2.
+      FE_GPU: warp
     steps:
       - uses: actions/checkout@v4
         with:

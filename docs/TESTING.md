@@ -153,6 +153,11 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 - Blender add-on: headless Blender export of a test scene, imported and validated. [M3+]
 
 ## RHI
+- ✅ Unit: D-003 baseline checks report each missing requirement; version/tier decoding; selector parsing; removal report formatting. [M2.1]
+- ✅ GPU functional (WARP + hardware): device bring-up with validation on, graphics/compute/copy queues with timeline fences (signal → wait → completed), wait timeout, adapter enumeration with capabilities, `auto` agrees with enumeration (or explains why no adapter qualifies), bad adapter index error, JSON device report. Zero validation errors. [M2.1]
+- ✅ GPU functional: invalid API use is routed to the log and counted as a validation error (own test binary). [M2.1]
+- ✅ Device removal: `RemoveDevice` → removal report with the reason, `check()`/waits return `DeviceRemoved`, fences report `u64::MAX` (own test binary). [M2.1]
+- ✅ Smoke: windowed runs bring up the GPU (`gpu ready`) and shut down with zero validation errors; headless runs create no GPU unless asked; an invalid adapter fails with exit code 5; MCP `engine_info` reports the device. CI runs all of this on WARP (`FE_GPU=warp`), and `fe test` turns on the debug layer (`FE_GPU_DEBUG=layer`). [M2.1]
 - GPU functional: buffer/texture create, upload and readback round trip for all supported formats. [M2]
 - GPU functional: compute dispatch correctness (prefix sum, reduction), bindless indexing (random descriptor indices), root constants. [M2]
 - GPU functional: barrier correctness tests (write → read hazards across queues: graphics/compute/copy). Validation layer must report zero errors. [M2]

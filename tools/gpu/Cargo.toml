@@ -1,0 +1,22 @@
+[package]
+name = "fe_gpu_tool"
+description = "fe-gpu: GPU adapter and capability report against the D-003 baseline (used by `fe doctor`)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fe-gpu"
+path = "src/main.rs"
+
+[dependencies]
+fe_core.workspace = true
+fe_rhi.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+fe_rhi_d3d12.workspace = true
+
+[lints]
+workspace = true

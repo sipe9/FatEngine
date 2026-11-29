@@ -18,11 +18,15 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
 - This roughly means NVIDIA Turing (RTX 20) / AMD RDNA2 / Intel Arc and newer. All current-generation consoles meet the equivalent bar.
 - **Why:** virtual geometry (64-bit atomics, mesh shaders) and the GI design (hardware RT) both depend on it. Supporting older hardware would double the renderer.
 - **Consequence:** no non-RT GI fallback in v1. Low-end machines get a reduced GI tier (see D-009).
+- **Addendum (M2.1):** the checked baseline also requires 64-bit atomics on typed **and** descriptor-heap resources (bindless virtual geometry raster), resource binding tier 3, and **Enhanced Barriers** (a driver requirement on qualifying GPUs). `fe gpu` / `fe doctor` report each adapter against it.
+  - Observed: an RTX 5060 Ti meets it. A current Intel integrated GPU (FL 12_2, DXR 1.1) is rejected for missing typed 64-bit atomics, so `auto` correctly skips it on hybrid machines.
+  - **WARP** (FL 12_1, otherwise complete) is accepted below the baseline, with a warning, only when selected explicitly (`--gpu warp`). It is the test device for CI machines without a GPU and is never picked by `auto`.
 
-## D-004: Custom RHI, not wgpu — **Proposed**
+## D-004: Custom RHI, not wgpu — **Accepted** (2026-11-29, M2.1)
 - A thin, explicit, bindless-first RHI with D3D12, Vulkan and Metal backends.
 - **Why:** we need mesh shaders, ray queries, bindless heaps, 64-bit atomics, async compute and console backends. A general-purpose portability layer either doesn't expose these features or adds overhead and validation we don't want.
 - Use `gpu-allocator` for memory suballocation and the `windows` crate for D3D12.
+- **Dispatch (M2.1):** static, one backend per build. `fe_rhi` holds the backend-neutral types (adapters, capabilities, baseline, errors); `fe_rhi_d3d12` is the D3D12 backend. The renderer selects the backend with a `cfg`-gated type alias, so there are no trait objects on hot paths. A `dyn` test wrapper is added only if a mock backend needs it (render graph tests, M2.6).
 
 ## D-005: Shader language — **Proposed: Slang**, with HLSL compatibility as a fallback
 - Slang compiles to DXIL, SPIR-V and Metal, has modules and generics, and accepts most HLSL.

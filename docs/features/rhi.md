@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Status** | Not started |
+| **Status** | In progress: M2.1 device bring-up done |
 | **Milestone** | M2 (D3D12) · M12 (Vulkan, Metal) |
-| **Crates** | `fe_rhi`, `fe_rhi_d3d12`, later `fe_rhi_vulkan`, `fe_rhi_metal` |
+| **Crates** | `fe_rhi` (backend-neutral types), `fe_rhi_d3d12`, later `fe_rhi_vulkan`, `fe_rhi_metal`; tool `fe-gpu` (`tools/gpu`) |
 | **Depends on** | [Core](core.md), [Platform](platform.md) |
 | **Tests** | [TESTING.md → RHI](../TESTING.md#rhi) |
 
@@ -31,20 +31,53 @@
 - **Lifetime:** deferred destruction queue keyed on frame fences, so nothing is freed while the GPU may still use it.
 - **Pipeline cache:** PSO library on disk, pre-warmed from cook-time PSO lists (see [shader-pipeline.md](shader-pipeline.md)).
 
+## Implemented (M2.1: device bring-up)
+- **`Instance`:** the DXGI factory plus the process-wide setup that D3D12 requires before the first device: the debug layer, GPU-based validation (`DebugLevel::{Off, Layer, GpuValidation}`) and DRED (auto-breadcrumbs, breadcrumb contexts, page faults). The first instance in a process fixes the setup; later ones reuse it and warn if they asked for something else. If the debug layer is not installed (Windows "Graphics Tools" optional feature), validation falls back to off with a warning.
+- **Adapters:** enumerated high-performance first, and each is probed for its `Capabilities`:
+  - feature level, shader model (probed downwards from 6.15 so newer runtimes are not capped), binding tier;
+  - mesh shader tier, DXR tier, 64-bit atomics (typed / descriptor heap / groupshared), Enhanced Barriers;
+  - sampler feedback, VRS, wave lanes, GPU upload heaps (ReBAR), UMA, root signature version.
+- **Selection:**
+  - `Auto` takes the first *hardware* adapter that meets `Baseline::D003`.
+  - `Index(n)` must meet it.
+  - `Warp` is allowed below it (with a warning).
+  - Errors list every rejected adapter with each unmet requirement.
+- **`Device`:** wraps the probe device of the chosen adapter. It owns one graphics, one compute and one copy `Queue`, and every queue has a timeline fence: `signal()` returns the next value, and `wait(kind, value, timeout)` has a timeout and detects removal. `wait_idle()`, object names (`fe.device`, `fe.graphics`, …), and `report()` as JSON.
+- **Validation messages:** routed through `ID3D12InfoQueue1::RegisterMessageCallback` into the log (target `fe_rhi::validation`). Corruption and errors are logged at ERROR, which fails smoke tests, and counted (`Device::validation()`, stat `rhi.validation.errors`).
+- **Device removal:**
+  - `removed_report()` turns `GetDeviceRemovedReason` + DRED into a `RemovedReport`: reason name, the unfinished command lists with the ops around the failure point (the first unfinished op is marked `*`), and page fault allocations.
+  - Waits and `check()` return `RhiError::DeviceRemoved`.
+  - `simulate_removal()` (`ID3D12Device5::RemoveDevice`) tests this path.
+- **Game integration (`fe_game::gpu`):**
+  - `--gpu auto|<index>|warp|none` (default from `FE_GPU`; headless runs default to none) and `--gpu-debug off|layer|gbv` (dev/automation builds; default from `FE_GPU_DEBUG`).
+  - A missing or unqualified GPU fails the run with exit code 5 (environment) and the full explanation.
+  - The adapter summary goes into the crash context, and `engine_info` carries the device report.
+  - At shutdown the run waits for the GPU and logs `gpu shutdown validation_errors=N`.
+- **`fe-gpu` / `fe gpu`:** the adapter report (text or `--json`). `fe doctor` shows the selected device and the baseline verdict.
+- **Not yet:** the Agility SDK (the OS runtime currently gives SM 6.8 on Windows 11 26200; the Agility SDK brings 6.9+). Swapchain, command lists and resources arrive in M2.2–M2.4.
+
+## Networking & replication
+Not applicable: the RHI is presentation-only. A dedicated server runs with `--gpu none` (and later a server build that does not link a backend at all, M13).
+
+## Agent control & testability
+- `engine_info.gpu`: adapter, capabilities, baseline verdict, validation level and counts (agents and smoke tests assert zero validation errors).
+- `fe gpu --json` for machine-readable adapter reports. The GPU functional tests run on WARP everywhere and on the hardware adapter where one qualifies.
+
 ## Platform notes
 - **Vulkan 1.3:** dynamic rendering, sync2, buffer device address, descriptor indexing (or `VK_EXT_descriptor_buffer`), `VK_EXT_mesh_shader`, `VK_KHR_ray_query`, and 64-bit image atomics (`VK_EXT_shader_image_atomic_int64`).
 - **Metal 3/4:** argument buffers for bindless, mesh shaders (object/mesh), ray tracing and 64-bit atomics (Apple GPU-family dependent; verify for the SW raster path).
 - **Consoles:** private backends implementing the same traits (D-015).
 
 ## Work breakdown
-1. Device/adapter selection, feature checks against D-003, swapchain (flip model, HDR10 / scRGB)
+1. ✅ Device/adapter selection, feature checks against D-003 (M2.1); swapchain (flip model, HDR10 / scRGB) in M2.2
 2. Command lists, queues, fences, deferred destruction
 3. Buffers, textures, views, bindless heaps, upload rings
 4. Compute + graphics + mesh pipelines, PSO cache
 5. Enhanced barriers API
-6. Queries/timestamps, PIX markers, DRED
+6. Queries/timestamps, PIX markers; ✅ DRED (M2.1)
 7. Ray tracing: AS build/update/compaction, ray queries
-8. Headless/offscreen device mode for tests (WARP and real GPU)
+8. ✅ Headless device for tests: WARP (CI) and the real GPU (M2.1)
 
 ## Open questions
-- Should RHI functions be generic over the backend (static dispatch, monomorphized) or use `dyn` traits? Leaning towards static dispatch with one backend per build, plus a `dyn` wrapper used only by tests.
+- ~~Static or dynamic dispatch?~~ Resolved in D-004: static, one backend per build.
+- When to ship the Agility SDK (SM 6.9, newest Enhanced Barriers features): before the first feature that needs it, probably the work graphs / SM 6.9 work after M4.

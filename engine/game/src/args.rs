@@ -5,6 +5,9 @@ use std::path::PathBuf;
 
 use fe_platform::WindowMode;
 use fe_platform::crash::CrashTest;
+use fe_rhi::DebugLevel;
+
+use crate::gpu::GpuArg;
 
 /// Command-line usage text.
 pub const USAGE: &str = "\
@@ -19,6 +22,11 @@ Options:
   --project <DIR>       Project source directory (editor builds only; default: the
                         directory the game crate was built from).
   --log <FILTER>        Log filter, e.g. 'info' or 'fe_game=debug' (overrides FE_LOG).
+  --gpu <ADAPTER>       auto (default: first GPU meeting the hardware baseline), an adapter
+                        index, warp (software; tests without a GPU) or none. Headless runs
+                        default to none. Default from FE_GPU if set.
+  --gpu-debug <LEVEL>   off (default), layer (D3D12 validation) or gbv (+ GPU-based
+                        validation); dev/automation builds only. Default from FE_GPU_DEBUG.
   --screenshot-on-exit <PNG>
                         Save the last presented frame (automation builds only).
   --agent               Start the MCP agent server (automation builds only): 127.0.0.1,
@@ -46,6 +54,9 @@ pub struct LaunchArgs {
     pub height: u32,
     pub project_dir: Option<PathBuf>,
     pub log_filter: Option<String>,
+    /// `--gpu`; `None` = the default for the run (see `gpu::plan`).
+    pub gpu: Option<GpuArg>,
+    pub gpu_debug: Option<DebugLevel>,
     pub screenshot_on_exit: Option<PathBuf>,
     /// Start the MCP agent server.
     pub agent: bool,
@@ -70,6 +81,8 @@ impl Default for LaunchArgs {
             height: 720,
             project_dir: None,
             log_filter: None,
+            gpu: None,
+            gpu_debug: None,
             screenshot_on_exit: None,
             agent: false,
             agent_port: 0,
@@ -151,6 +164,23 @@ where
             "--height" => parsed.height = number("--height", value_for("--height")?)?,
             "--project" => parsed.project_dir = Some(PathBuf::from(value_for("--project")?)),
             "--log" => parsed.log_filter = Some(value_for("--log")?),
+            "--gpu" => {
+                let value = value_for("--gpu")?;
+                parsed.gpu = Some(GpuArg::parse(&value).ok_or_else(|| ArgError::InvalidValue {
+                    flag: "--gpu".to_owned(),
+                    value,
+                })?);
+            }
+            "--gpu-debug" => {
+                let value = value_for("--gpu-debug")?;
+                parsed.gpu_debug =
+                    Some(
+                        DebugLevel::parse(&value).ok_or_else(|| ArgError::InvalidValue {
+                            flag: "--gpu-debug".to_owned(),
+                            value,
+                        })?,
+                    );
+            }
             "--agent" => parsed.agent = true,
             "--agent-port" => {
                 parsed.agent_port = number("--agent-port", value_for("--agent-port")?)?
@@ -213,6 +243,10 @@ mod tests {
             "C:/p",
             "--log",
             "debug",
+            "--gpu",
+            "warp",
+            "--gpu-debug",
+            "gbv",
             "-h",
         ])
         .expect("valid");
@@ -222,6 +256,8 @@ mod tests {
         assert_eq!((args.width, args.height), (640, 360));
         assert_eq!(args.project_dir, Some(PathBuf::from("C:/p")));
         assert_eq!(args.log_filter.as_deref(), Some("debug"));
+        assert_eq!(args.gpu, Some(GpuArg::Use(fe_rhi::AdapterSelect::Warp)));
+        assert_eq!(args.gpu_debug, Some(DebugLevel::GpuValidation));
         assert!(args.help);
     }
 
@@ -237,6 +273,14 @@ mod tests {
         ));
         assert!(matches!(
             parse_strs(&["--window", "fullscreen"]),
+            Err(ArgError::InvalidValue { .. })
+        ));
+        assert!(matches!(
+            parse_strs(&["--gpu", "fastest"]),
+            Err(ArgError::InvalidValue { .. })
+        ));
+        assert!(matches!(
+            parse_strs(&["--gpu-debug", "on"]),
             Err(ArgError::InvalidValue { .. })
         ));
         assert_eq!(

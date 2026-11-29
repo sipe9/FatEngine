@@ -17,6 +17,7 @@ EXIT_OK = 0
 EXIT_USAGE = 2  # also "feature not in this build" (e.g. automation flags in shipping)
 EXIT_DATA = 3
 EXIT_CONFIG = 4
+EXIT_ENVIRONMENT = 5  # e.g. no GPU meets the hardware baseline
 EXIT_PLATFORM = 6
 EXIT_CRASH = 7  # a panic escaped the run; a crash report was written
 EXIT_REPLAY_MISMATCH = 8
@@ -145,6 +146,22 @@ def clean_exit_problems(result: RunResult, *, ticks: int, expect_logs: bool) -> 
         problems.append(f"missing 'shutdown complete ticks={ticks}' log line")
     if not expect_logs and result.stdout.strip():
         problems.append("unexpected stdout output from a build that should log errors only")
+    return problems
+
+
+_GPU_SHUTDOWN = re.compile(r"gpu shutdown validation_errors=(\d+)")
+
+
+def gpu_problems(output: str) -> list[str]:
+    """Problems with a run that should have brought up the GPU and used it without errors."""
+    problems: list[str] = []
+    if "gpu ready" not in output:
+        problems.append("no 'gpu ready' log line (GPU device not created)")
+    match = _GPU_SHUTDOWN.search(output)
+    if match is None:
+        problems.append("no 'gpu shutdown' log line")
+    elif match[1] != "0":
+        problems.append(f"{match[1]} GPU validation errors")
     return problems
 
 

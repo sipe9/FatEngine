@@ -1,11 +1,12 @@
 """The `fe` command line (docs/features/python-tooling.md)."""
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from fetools import cargo, cook, doctor, lint, proc, project, suites
+from fetools import cargo, cook, doctor, gpu, lint, proc, project, suites
 from fetools.buildcfg import BuildSpec, Config, Target, parse_config, parse_target
 from fetools.errors import FeError
 from fetools.paths import repo_root, target_root
@@ -39,6 +40,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("doctor", help="check toolchains and SDKs")
     sub.add_parser("setup", help="one-time setup: LFS hooks, pinned Rust, Python env")
+    gpu_p = sub.add_parser(
+        "gpu", help="GPU adapters, capabilities and the D-003 hardware baseline verdict"
+    )
+    gpu_p.add_argument(
+        "gpu_args",
+        nargs=argparse.REMAINDER,
+        help="arguments after -- go to fe-gpu (--json, --gpu <adapter>, --gpu-debug <level>)",
+    )
 
     _add_build_args(sub.add_parser("build", help="build a game project"))
 
@@ -104,6 +113,8 @@ def _game_args(raw: list[str]) -> list[str]:
 
 
 def _test(root: Path, args: argparse.Namespace, report: Report) -> None:
+    # Every GPU test runs with API validation (TESTING.md); FE_GPU picks the adapter (CI: warp).
+    os.environ.setdefault("FE_GPU_DEBUG", "layer")
     ctx = suites.Context(root, project.load(root, args.project))
     suite: str = args.suite
     if suite in ("unit", "all"):
@@ -131,6 +142,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return doctor.doctor(root)
     if command == "setup":
         return doctor.setup(root)
+    if command == "gpu":
+        return gpu.report(root, _game_args(args.gpu_args))
     if command == "build":
         exe = cargo.build(_spec(args), project.load(root, args.project), target_root(root))
         print(exe)

@@ -1,0 +1,19 @@
+[package]
+name = "fe_rhi_d3d12"
+description = "FatEngine RHI backend for Direct3D 12 (Win64)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+fe_core.workspace = true
+fe_rhi.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,617 @@
+//! Backend-neutral RHI types (D-004, [rhi.md](../../../docs/features/rhi.md)).
+//!
+//! Backends (`fe_rhi_d3d12` now; Vulkan and Metal in M12; console backends in private repos)
+//! implement the same API with static dispatch. This crate holds what every backend and every
+//! consumer shares: adapter descriptions, capabilities, the minimum hardware baseline (D-003)
+//! and error types. It has no platform code, so all of it is unit-testable anywhere.
+
+use std::fmt;
+
+use serde::{Serialize, Serializer};
+
+/// GPU vendor, from the PCI vendor ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Vendor {
+    Nvidia,
+    Amd,
+    Intel,
+    /// Microsoft software adapters (WARP, Basic Render Driver).
+    Microsoft,
+    Qualcomm,
+    Apple,
+    Other,
+}
+
+impl Vendor {
+    pub const fn from_pci_id(id: u32) -> Vendor {
+        match id {
+            0x10DE => Vendor::Nvidia,
+            0x1002 | 0x1022 => Vendor::Amd,
+            0x8086 => Vendor::Intel,
+            0x1414 => Vendor::Microsoft,
+            0x5143 | 0x4D4F_4351 => Vendor::Qualcomm,
+            0x106B => Vendor::Apple,
+            _ => Vendor::Other,
+        }
+    }
+}
+
+/// Hardware GPU or a software rasterizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AdapterKind {
+    Hardware,
+    /// WARP or another software adapter: correct but slow; for tests and CI only.
+    Software,
+}
+
+/// A `major.minor` version (feature level, shader model, ray tracing tier, â€¦).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Version {
+    pub major: u8,
+    pub minor: u8,
+}
+
+impl Version {
+    pub const fn new(major: u8, minor: u8) -> Version {
+        Version { major, minor }
+    }
+
+    /// `0.0`: the feature is not supported at all.
+    pub const NONE: Version = Version::new(0, 0);
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+impl Serialize for Version {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+/// One GPU adapter as the OS reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AdapterInfo {
+    /// Position in the backend's high-performance-first enumeration (`--gpu <index>`).
+    pub index: u32,
+    pub name: String,
+    pub vendor: Vendor,
+    pub vendor_id: u32,
+    pub device_id: u32,
+    pub kind: AdapterKind,
+    pub dedicated_video_memory: u64,
+    pub shared_system_memory: u64,
+    /// User-mode driver version as Windows shows it (e.g. `32.0.16.1714`).
+    pub driver_version: Option<String>,
+}
+
+impl AdapterInfo {
+    /// Short human-readable description for logs and crash context.
+    pub fn summary(&self) -> String {
+        let driver = self.driver_version.as_deref().unwrap_or("unknown driver");
+        format!(
+            "{} ({:?}, {} MiB VRAM, driver {driver})",
+            self.name,
+            self.kind,
+            self.dedicated_video_memory / (1024 * 1024)
+        )
+    }
+}
+
+/// What a device supports, normalized across backends.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct Capabilities {
+    /// D3D feature level (e.g. `12.2`).
+    pub feature_level: Version,
+    pub shader_model: Version,
+    /// Bindless resource binding tier (3 = fully bindless).
+    pub resource_binding_tier: u8,
+    /// Mesh shader tier (0 = none, 1 = tier 1).
+    pub mesh_shader_tier: u8,
+    /// DXR tier (`0.0` = none, `1.0`, `1.1` = inline ray queries).
+    pub raytracing_tier: Version,
+    /// 64-bit atomics on typed resources (SM 6.6).
+    pub atomic_int64_typed_resource: bool,
+    /// 64-bit atomics on resources reached through the descriptor heap (bindless).
+    pub atomic_int64_descriptor_heap_resource: bool,
+    pub atomic_int64_group_shared: bool,
+    /// D3D12 Enhanced Barriers (layouts + sync + access).
+    pub enhanced_barriers: bool,
+    /// Sampler feedback tier (`0.0` = none, `0.9`, `1.0`); optional (D-003).
+    pub sampler_feedback_tier: Version,
+    /// Variable rate shading tier (0, 1, 2).
+    pub variable_shading_rate_tier: u8,
+    pub wave_ops: bool,
+    pub wave_lane_count_min: u32,
+    pub wave_lane_count_max: u32,
+    /// CPU-visible VRAM heaps (ReBAR), for direct uploads.
+    pub gpu_upload_heap: bool,
+    /// Unified memory architecture (integrated GPU).
+    pub uma: bool,
+    pub highest_root_signature: Version,
+}
+
+/// One unmet baseline requirement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Unmet {
+    pub requirement: &'static str,
+    pub required: String,
+    pub found: String,
+}
+
+impl fmt::Display for Unmet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} (requires {}, found {})",
+            self.requirement, self.required, self.found
+        )
+    }
+}
+
+/// Minimum capabilities a GPU must have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Baseline {
+    pub feature_level: Version,
+    pub shader_model: Version,
+    pub resource_binding_tier: u8,
+    pub mesh_shader_tier: u8,
+    pub raytracing_tier: Version,
+    pub atomic_int64: bool,
+    pub enhanced_barriers: bool,
+}
+
+impl Baseline {
+    /// D-003: DirectX 12 Ultimate class hardware (NVIDIA Turing / AMD RDNA2 / Intel Arc and
+    /// newer) with a driver recent enough for Enhanced Barriers.
+    pub const D003: Baseline = Baseline {
+        feature_level: Version::new(12, 2),
+        shader_model: Version::new(6, 6),
+        resource_binding_tier: 3,
+        mesh_shader_tier: 1,
+        raytracing_tier: Version::new(1, 1),
+        atomic_int64: true,
+        enhanced_barriers: true,
+    };
+
+    /// Every requirement `caps` does not meet (empty = the baseline is met).
+    pub fn check(&self, caps: &Capabilities) -> Vec<Unmet> {
+        let mut unmet = Vec::new();
+        let mut require = |ok: bool, requirement: &'static str, required: String, found: String| {
+            if !ok {
+                unmet.push(Unmet {
+                    requirement,
+                    required,
+                    found,
+                });
+            }
+        };
+        require(
+            caps.feature_level >= self.feature_level,
+            "feature level",
+            self.feature_level.to_string(),
+            caps.feature_level.to_string(),
+        );
+        require(
+            caps.shader_model >= self.shader_model,
+            "shader model",
+            self.shader_model.to_string(),
+            caps.shader_model.to_string(),
+        );
+        require(
+            caps.resource_binding_tier >= self.resource_binding_tier,
+            "resource binding tier",
+            self.resource_binding_tier.to_string(),
+            caps.resource_binding_tier.to_string(),
+        );
+        require(
+            caps.mesh_shader_tier >= self.mesh_shader_tier,
+            "mesh shader tier",
+            self.mesh_shader_tier.to_string(),
+            caps.mesh_shader_tier.to_string(),
+        );
+        require(
+            caps.raytracing_tier >= self.raytracing_tier,
+            "ray tracing tier",
+            self.raytracing_tier.to_string(),
+            caps.raytracing_tier.to_string(),
+        );
+        let atomics =
+            caps.atomic_int64_typed_resource && caps.atomic_int64_descriptor_heap_resource;
+        require(
+            atomics || !self.atomic_int64,
+            "64-bit atomics (typed + descriptor heap resources)",
+            "yes".to_owned(),
+            format!(
+                "typed={} heap={}",
+                caps.atomic_int64_typed_resource, caps.atomic_int64_descriptor_heap_resource
+            ),
+        );
+        require(
+            caps.enhanced_barriers || !self.enhanced_barriers,
+            "enhanced barriers",
+            "yes".to_owned(),
+            "no (update the GPU driver)".to_owned(),
+        );
+        unmet
+    }
+}
+
+/// Which adapter to use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AdapterSelect {
+    /// The first hardware adapter, in high-performance order, that meets the baseline.
+    #[default]
+    Auto,
+    /// A specific adapter by enumeration index; it must meet the baseline.
+    Index(u32),
+    /// The WARP software rasterizer. Allowed below the baseline (with a warning): it is a test
+    /// device, for CI machines without a GPU.
+    Warp,
+}
+
+impl AdapterSelect {
+    /// Parses `auto`, `warp` or an adapter index.
+    pub fn parse(value: &str) -> Option<AdapterSelect> {
+        match value {
+            "auto" => Some(AdapterSelect::Auto),
+            "warp" => Some(AdapterSelect::Warp),
+            index => index.parse().ok().map(AdapterSelect::Index),
+        }
+    }
+}
+
+impl fmt::Display for AdapterSelect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AdapterSelect::Auto => f.write_str("auto"),
+            AdapterSelect::Index(i) => write!(f, "{i}"),
+            AdapterSelect::Warp => f.write_str("warp"),
+        }
+    }
+}
+
+/// Graphics API validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DebugLevel {
+    #[default]
+    Off,
+    /// API validation (D3D12 debug layer). Every GPU test runs with it.
+    Layer,
+    /// API validation plus GPU-based validation (much slower; catches bindless misuse).
+    GpuValidation,
+}
+
+impl DebugLevel {
+    /// Parses `off`, `layer` or `gbv`.
+    pub fn parse(value: &str) -> Option<DebugLevel> {
+        match value {
+            "off" => Some(DebugLevel::Off),
+            "layer" => Some(DebugLevel::Layer),
+            "gbv" => Some(DebugLevel::GpuValidation),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DebugLevel::Off => "off",
+            DebugLevel::Layer => "layer",
+            DebugLevel::GpuValidation => "gbv",
+        }
+    }
+}
+
+/// Process-wide graphics API setup. Validation and device-removed diagnostics must be
+/// configured before the first device exists, so they belong to the instance, not the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstanceDesc {
+    pub debug: DebugLevel,
+    /// Device-removed diagnostics (D3D12 DRED: auto-breadcrumbs + page fault reports).
+    pub dred: bool,
+}
+
+impl Default for InstanceDesc {
+    fn default() -> Self {
+        InstanceDesc {
+            debug: DebugLevel::Off,
+            dred: true,
+        }
+    }
+}
+
+/// Command queue type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QueueKind {
+    Graphics,
+    Compute,
+    Copy,
+}
+
+impl QueueKind {
+    pub const ALL: [QueueKind; 3] = [QueueKind::Graphics, QueueKind::Compute, QueueKind::Copy];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            QueueKind::Graphics => "graphics",
+            QueueKind::Compute => "compute",
+            QueueKind::Copy => "copy",
+        }
+    }
+}
+
+/// The last commands a queue's command lists ran before the device was lost.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct Breadcrumbs {
+    pub queue: String,
+    pub command_list: String,
+    /// Operations the GPU finished, of `total`.
+    pub completed: u32,
+    pub total: u32,
+    /// Operations around the point of failure (`*` marks the first unfinished one).
+    pub ops: Vec<String>,
+}
+
+/// GPU page fault details.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct PageFault {
+    pub virtual_address: u64,
+    /// Allocations at that address that still exist / were recently freed.
+    pub existing: Vec<String>,
+    pub recently_freed: Vec<String>,
+}
+
+/// Why and where the GPU device was lost.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct RemovedReport {
+    /// Reason code and name (e.g. `0x887A0006 DXGI_ERROR_DEVICE_HUNG`).
+    pub reason: String,
+    /// Only command lists that did not complete.
+    pub breadcrumbs: Vec<Breadcrumbs>,
+    pub page_fault: Option<PageFault>,
+}
+
+impl fmt::Display for RemovedReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "GPU device removed: {}", self.reason)?;
+        for b in &self.breadcrumbs {
+            write!(
+                f,
+                "\n  queue '{}' list '{}': {}/{} ops completed: {}",
+                b.queue,
+                b.command_list,
+                b.completed,
+                b.total,
+                b.ops.join(", ")
+            )?;
+        }
+        if let Some(pf) = &self.page_fault {
+            write!(f, "\n  page fault at {:#x}", pf.virtual_address)?;
+            if !pf.existing.is_empty() {
+                write!(f, "; existing: {}", pf.existing.join(", "))?;
+            }
+            if !pf.recently_freed.is_empty() {
+                write!(f, "; recently freed: {}", pf.recently_freed.join(", "))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// RHI errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RhiError {
+    /// No GPU adapters at all.
+    NoAdapter,
+    /// `--gpu <index>` out of range.
+    AdapterIndex {
+        index: u32,
+        count: u32,
+    },
+    /// No adapter (or not the selected one) meets the baseline.
+    BaselineNotMet {
+        adapters: Vec<(String, Vec<Unmet>)>,
+    },
+    /// A graphics API call failed.
+    Api {
+        call: &'static str,
+        code: i32,
+        message: String,
+    },
+    /// Waiting on the GPU took longer than the timeout (hang without removal).
+    Timeout {
+        what: String,
+        millis: u32,
+    },
+    DeviceRemoved(Box<RemovedReport>),
+}
+
+impl fmt::Display for RhiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RhiError::NoAdapter => f.write_str("no GPU adapter found"),
+            RhiError::AdapterIndex { index, count } => {
+                write!(f, "GPU adapter {index} does not exist ({count} adapters)")
+            }
+            RhiError::BaselineNotMet { adapters } => {
+                f.write_str(
+                    "no GPU meets the minimum requirements (DirectX 12 Ultimate: feature level \
+                     12_2, shader model 6.6, mesh shaders, DXR 1.1, 64-bit atomics, enhanced \
+                     barriers)",
+                )?;
+                for (name, unmet) in adapters {
+                    write!(f, "\n  {name}:")?;
+                    for u in unmet {
+                        write!(f, "\n    - {u}")?;
+                    }
+                }
+                Ok(())
+            }
+            RhiError::Api {
+                call,
+                code,
+                message,
+            } => write!(f, "{call} failed: {code:#010X} {message}"),
+            RhiError::Timeout { what, millis } => {
+                write!(f, "GPU timeout: {what} did not finish within {millis} ms")
+            }
+            RhiError::DeviceRemoved(report) => write!(f, "{report}"),
+        }
+    }
+}
+
+impl std::error::Error for RhiError {}
+
+pub type Result<T> = std::result::Result<T, RhiError>;
+
+/// Validation message counts since the device was created (all zero without validation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct ValidationCounts {
+    pub corruption: u64,
+    pub errors: u64,
+    pub warnings: u64,
+}
+
+impl ValidationCounts {
+    /// Errors and corruption messages: any of these fails a GPU test (TESTING.md).
+    pub const fn failures(&self) -> u64 {
+        self.corruption + self.errors
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ultimate() -> Capabilities {
+        Capabilities {
+            feature_level: Version::new(12, 2),
+            shader_model: Version::new(6, 8),
+            resource_binding_tier: 3,
+            mesh_shader_tier: 1,
+            raytracing_tier: Version::new(1, 1),
+            atomic_int64_typed_resource: true,
+            atomic_int64_descriptor_heap_resource: true,
+            atomic_int64_group_shared: true,
+            enhanced_barriers: true,
+            ..Capabilities::default()
+        }
+    }
+
+    #[test]
+    fn ultimate_class_hardware_meets_d003() {
+        assert_eq!(Baseline::D003.check(&ultimate()), vec![]);
+    }
+
+    #[test]
+    fn each_missing_requirement_is_reported() {
+        type Degrade = fn(&mut Capabilities);
+        let cases: [(&str, Degrade); 7] = [
+            ("feature level", |c| c.feature_level = Version::new(12, 1)),
+            ("shader model", |c| c.shader_model = Version::new(6, 5)),
+            ("resource binding tier", |c| c.resource_binding_tier = 2),
+            ("mesh shader tier", |c| c.mesh_shader_tier = 0),
+            ("ray tracing tier", |c| {
+                c.raytracing_tier = Version::new(1, 0)
+            }),
+            ("64-bit atomics (typed + descriptor heap resources)", |c| {
+                c.atomic_int64_descriptor_heap_resource = false;
+            }),
+            ("enhanced barriers", |c| c.enhanced_barriers = false),
+        ];
+        for (requirement, degrade) in cases {
+            let mut caps = ultimate();
+            degrade(&mut caps);
+            let unmet = Baseline::D003.check(&caps);
+            assert_eq!(unmet.len(), 1, "{requirement}: {unmet:?}");
+            assert_eq!(unmet[0].requirement, requirement);
+        }
+        assert_eq!(Baseline::D003.check(&Capabilities::default()).len(), 7);
+    }
+
+    #[test]
+    fn versions_order_and_print() {
+        assert!(Version::new(12, 2) > Version::new(12, 1));
+        assert!(Version::new(6, 10) > Version::new(6, 9));
+        assert!(Version::new(1, 0) > Version::NONE);
+        assert_eq!(Version::new(6, 6).to_string(), "6.6");
+        assert_eq!(
+            serde_json::to_string(&Version::new(1, 1)).unwrap(),
+            "\"1.1\""
+        );
+    }
+
+    #[test]
+    fn parse_selectors() {
+        assert_eq!(AdapterSelect::parse("auto"), Some(AdapterSelect::Auto));
+        assert_eq!(AdapterSelect::parse("warp"), Some(AdapterSelect::Warp));
+        assert_eq!(AdapterSelect::parse("2"), Some(AdapterSelect::Index(2)));
+        assert_eq!(AdapterSelect::parse("gpu"), None);
+        for level in [
+            DebugLevel::Off,
+            DebugLevel::Layer,
+            DebugLevel::GpuValidation,
+        ] {
+            assert_eq!(DebugLevel::parse(level.as_str()), Some(level));
+        }
+        assert_eq!(DebugLevel::parse("on"), None);
+    }
+
+    #[test]
+    fn vendors_from_pci_ids() {
+        assert_eq!(Vendor::from_pci_id(0x10DE), Vendor::Nvidia);
+        assert_eq!(Vendor::from_pci_id(0x1002), Vendor::Amd);
+        assert_eq!(Vendor::from_pci_id(0x8086), Vendor::Intel);
+        assert_eq!(Vendor::from_pci_id(0x1414), Vendor::Microsoft);
+        assert_eq!(Vendor::from_pci_id(0x1234), Vendor::Other);
+    }
+
+    #[test]
+    fn baseline_error_lists_every_adapter() {
+        let err = RhiError::BaselineNotMet {
+            adapters: vec![(
+                "Old GPU".to_owned(),
+                Baseline::D003.check(&Capabilities {
+                    mesh_shader_tier: 0,
+                    ..ultimate()
+                }),
+            )],
+        };
+        let text = err.to_string();
+        assert!(text.contains("Old GPU:"), "{text}");
+        assert!(
+            text.contains("mesh shader tier (requires 1, found 0)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn removed_report_prints_breadcrumbs_and_page_faults() {
+        let report = RemovedReport {
+            reason: "0x887A0006 DXGI_ERROR_DEVICE_HUNG".to_owned(),
+            breadcrumbs: vec![Breadcrumbs {
+                queue: "fe.graphics".to_owned(),
+                command_list: "frame 12".to_owned(),
+                completed: 3,
+                total: 5,
+                ops: vec!["DRAW".to_owned(), "*DISPATCH".to_owned()],
+            }],
+            page_fault: Some(PageFault {
+                virtual_address: 0x1000,
+                existing: vec![],
+                recently_freed: vec!["gbuffer".to_owned()],
+            }),
+        };
+        let text = report.to_string();
+        assert!(text.contains("DEVICE_HUNG"));
+        assert!(text.contains("'frame 12': 3/5 ops completed: DRAW, *DISPATCH"));
+        assert!(text.contains("page fault at 0x1000; recently freed: gbuffer"));
+    }
+}

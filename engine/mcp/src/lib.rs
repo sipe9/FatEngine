@@ -31,6 +31,9 @@ pub const DISCOVERY_VERSION: u32 = 1;
 /// How long shutdown waits for in-flight requests (and long-lived streams) before closing them.
 const SHUTDOWN_DRAIN: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Most body bytes read from a rejected (unauthorized) request.
+const REJECTED_BODY_LIMIT: usize = 64 * 1024;
+
 /// Server settings.
 #[derive(Debug, Clone)]
 pub struct McpConfig {
@@ -97,6 +100,11 @@ async fn require_token(State(token): State<Arc<str>>, request: Request, next: Ne
     if authorized {
         next.run(request).await
     } else {
+        // Read (a bounded amount of) the body before answering. Rejecting with the body still
+        // unread makes the connection close with unread data, which Windows turns into a TCP
+        // reset that can reach the client before the 401 does (WSAECONNABORTED instead of an
+        // HTTP status).
+        let _ = axum::body::to_bytes(request.into_body(), REJECTED_BODY_LIMIT).await;
         (StatusCode::UNAUTHORIZED, "missing or invalid bearer token").into_response()
     }
 }

@@ -95,7 +95,7 @@
   - In step mode the simulation runs only stepped ticks, one tick per loop iteration, so scheduled input lands on exact ticks.
 - **Shutdown:** in-flight responses are drained (up to 2 s) before sessions close, so `app_quit` gets its reply.
 - **Tools implemented** (MCP names use `_`):
-  - `engine_info`, `engine_stats` (frame timing + engine counters, M1.8), `engine_logs` (from the `fe_core` log ring buffer), `capture_screenshot` (PNG image content), `game_state` (`Game::debug_state`)
+  - `engine_info` (includes `gpu`: adapter, capabilities, validation counts; M2.1), `engine_stats` (frame timing + engine counters, M1.8), `engine_logs` (from the `fe_core` log ring buffer), `capture_screenshot` (PNG image content), `game_state` (`Game::debug_state`)
   - `input_key`, `input_text`, `input_mouse_move`, `input_mouse_button`, `input_mouse_wheel`, `input_gamepad` (buttons and axes, M1.11)
   - `sync_wait_frames`, `sync_step_mode`, `sync_step`, `app_quit`
 - **Tested end to end** (`fe test smoke`): editor-standalone and packaged builds are driven over HTTP by the `fetools` MCP client. The test checks input → game state → screenshot pixel → release/text → token rejection (401) → quit → discovery cleanup, plus the observe-tier restrictions.

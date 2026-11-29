@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from fetools import proc
+from fetools import gpu, proc
 from fetools.tomlutil import table
 
 
@@ -101,6 +101,10 @@ def checks(root: Path) -> list[Check]:
     for name, required, fn in table:
         ok, detail = fn()
         results.append(Check(name, required, ok, detail))
+    # Needs a working Rust toolchain (it builds fe-gpu); not required, so GPU-less CI passes.
+    if os.name == "nt" and all(c.ok for c in results if c.name in ("rustc (pinned)", "cargo")):
+        ok, detail = gpu.doctor_check(root)
+        results.append(Check("GPU (D-003: DX12 Ultimate + enhanced barriers)", False, ok, detail))
     return results
 
 

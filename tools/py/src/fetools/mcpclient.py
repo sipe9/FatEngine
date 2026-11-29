@@ -190,7 +190,10 @@ class McpClient(_Protocol):
         except urllib.error.HTTPError as e:
             raise HttpStatusError(e.code, e.read().decode("utf-8", errors="replace")) from e
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-            raise McpError(f"cannot reach {self.url}: {e}") from e
+            what = payload.get("method", "request")
+            if what == "tools/call":
+                what = f"tools/call {payload.get('params', {}).get('name')}"
+            raise McpError(f"cannot reach {self.url} ({what}): {e}") from e
         return _parse_body(content_type, body, payload.get("id"))
 
 
