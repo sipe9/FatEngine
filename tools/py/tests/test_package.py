@@ -76,3 +76,20 @@ def test_editor_builds_cannot_be_packaged(tmp_path: Path) -> None:
     spec = BuildSpec(Target.EDITOR, Config.DEVELOPMENT)
     with pytest.raises(FeError):
         package.stage(_project(tmp_path), spec, _exe(tmp_path), _cooked(tmp_path), tmp_path)
+
+
+def test_a_packer_writes_the_content_as_one_container(tmp_path: Path) -> None:
+    calls: list[tuple[Path, Path]] = []
+
+    def packer(content: Path, out: Path) -> None:
+        calls.append((content, out))
+        out.write_bytes(b"FEPAK")
+
+    spec = BuildSpec(Target.STANDALONE, Config.TEST)
+    cooked = _cooked(tmp_path)
+    dest = package.stage(
+        _project(tmp_path), spec, _exe(tmp_path), cooked, tmp_path / "Staged", packer
+    )
+    content = dest / "Content"
+    assert calls == [(cooked, content / "Game.fpak")]
+    assert sorted(p.name for p in content.iterdir()) == ["Game.fpak"], "no loose files"

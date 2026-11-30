@@ -104,6 +104,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     pkg = sub.add_parser("package", help="build, cook and stage a packaged build")
     pkg.add_argument("--config", default="test", choices=[c.value for c in Config])
+    pkg.add_argument(
+        "--loose", action="store_true", help="stage loose cooked files instead of an .fpak"
+    )
     _add_profiling(pkg)
     _add_project(pkg)
 
@@ -278,7 +281,9 @@ def dispatch(args: argparse.Namespace) -> int:
         return cook.registry(root, project.load(root, args.project), json_output=args.json)
     if command == "package":
         ctx = suites.Context(root, project.load(root, args.project))
-        staged, _ = suites.package_build(ctx, parse_config(args.config), profiling=args.profiling)
+        staged, _ = suites.package_build(
+            ctx, parse_config(args.config), profiling=args.profiling, loose=args.loose
+        )
         print(staged)
         return 0
     if command == "test":

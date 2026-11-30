@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: async asset handles on the job system and the loose cooked loader, with cook-on-the-fly behind the same interface (M3.5) |
+| **Status** | In progress: async asset handles on the job system and the loose cooked loader, with cook-on-the-fly behind the same interface (M3.5); the `.fpak` container with patch mount priority, which packaged builds load from (M3.6) |
 | **Milestone** | M3 |
 | **Crates** | `fe_io` (runtime), package writer in `fe_cook` |
 | **Depends on** | [Platform](platform.md), [Core](core.md) |
@@ -36,6 +36,33 @@
   - handles for games (streaming after the first frame) and hot reload of cooked assets (M3.9).
   - Cook-on-the-fly builds a cook session per asset: correct, but most of the editor's 0.48 s. A persistent session with an incremental registry would cut it.
 
+## Implemented (M3.6: the `.fpak` container)
+- **Format** (`fe_io::pak`; one definition of the layout for writer and reader):
+  - a 128-byte header: magic, version, **mount priority**, alignment, entry count, TOC offset, the TOC's BLAKE3, and a BLAKE3 of the header's first 64 bytes, so any damaged header field is detected;
+  - chunks at 4 KiB alignment, each **zstd**-compressed or stored;
+  - an aligned table of contents of fixed 96-byte entries sorted by GUID (binary search): kind, compression, offset, stored and uncompressed sizes, and the BLAKE3 of the uncompressed bytes.
+  - The content manifest (names, kinds, startup map) is a chunk too (nil GUID).
+- **Reader:** `PakFile` validates everything before use:
+  - the header checksum, the TOC hash and bounds, sorted unique entries, known kinds and compressions, chunk bounds, and size limits against corrupt allocations;
+  - every chunk read checks its size and hash.
+  - Reads are positional (`seek_read`/`read_at`), so threads share one file handle without a cursor.
+- **Mount priority:** `PakSource` mounts every `.fpak` of a directory, highest priority first. An asset comes from the highest-priority container that holds it, and the manifest is their union. Equal priorities are refused, because the order would be arbitrary.
+- **Writer** (`fe_cook::pak`, `fe-cook pak --content <dir> --out <file> [--priority] [--level] [--base]`):
+  - deterministic: manifest first, then assets in manifest order, each compressed on its own in parallel, the TOC sorted by GUID;
+  - a chunk is stored if zstd saves under 3%;
+  - written beside its destination and renamed into place;
+  - **patches:** `--base` writes only the assets whose bytes differ from the base container (by its hashes) plus the full new manifest; mounted at a higher priority, the patch overrides the base without rewriting it.
+- **Packaged builds load from it:** `fe package` stages `Content/<Project>.fpak` (`--loose` stages loose files for debugging). `fe_io::PackagedContent` opens a content directory as containers if it has any, loose files otherwise, and the game logs which (`content opened content="fpak"`).
+- **SampleGame:**
+  - 32 assets, 89.2 MiB of cooked data → a **31.7 MiB** container (level 9) in 0.34 s; 5 chunks stored. Level 19 gives 30.2 MiB in 4.2 s, so level 9 is the default.
+  - Reading and verifying every chunk takes 93 ms serially, 41 ms in parallel; the critical path is one 21 MiB texture chunk (30 ms to decompress).
+  - Placing the `Meshes` map takes 89 ms from the container against 54 ms from loose files (headless, same binary): the price of 2.8× smaller content, until GPU decompression and per-mip chunks (M3.7) take large textures off the CPU's critical path.
+- **Not yet:**
+  - GDeflate and DirectStorage (M3.7); signing (with release tooling);
+  - chunk order by estimated load order (manifest order for now);
+  - removing assets through a patch (the union keeps the base's entries);
+  - a libFuzzer target for the reader (a corruption sweep covers it for now).
+
 ## Design
 
 ### Container format (`.fpak`)
@@ -62,10 +89,10 @@
 
 ## Work breakdown
 1. ✅ Loose-file async loader + handle system (M3.5; reads on job workers, overlapped I/O with the scheduler in M3.7)
-2. Container writer (cook) + reader
+2. ✅ Container writer (cook) + reader (M3.6)
 3. I/O scheduler with priorities, deadlines and cancellation
 4. DirectStorage backend + GDeflate GPU decompression + CPU fallback
-5. Patching/mount priority
+5. ✅ Patching/mount priority (M3.6; removals through patches later)
 6. Stats + perf tests
 
 ## Open questions

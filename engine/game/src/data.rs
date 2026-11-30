@@ -50,7 +50,7 @@ impl fmt::Display for DataError {
             }
             DataError::MissingContentManifest(path) => write!(
                 f,
-                "packaged content missing: {} not found (run `fe package`)",
+                "packaged content missing: no .fpak and no {} (run `fe package`)",
                 path.display()
             ),
         }
@@ -91,8 +91,16 @@ pub fn resolve(
                 project_dir: None,
             };
             require_dir(&roots.config_dir)?;
+            // Containers, or loose cooked files under a manifest.
             let manifest = roots.content_dir.join(PACKAGED_CONTENT_MANIFEST);
-            if !manifest.is_file() {
+            let has_paks = std::fs::read_dir(&roots.content_dir).is_ok_and(|entries| {
+                entries.filter_map(Result::ok).any(|e| {
+                    e.path()
+                        .extension()
+                        .is_some_and(|x| x == fe_io::pak::EXTENSION)
+                })
+            });
+            if !manifest.is_file() && !has_paks {
                 return Err(DataError::MissingContentManifest(manifest));
             }
             Ok(roots)

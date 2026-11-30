@@ -18,6 +18,15 @@ impl Guid {
         Guid(uuid::Uuid::from_u128(value))
     }
 
+    /// The 16 bytes, big-endian field order (RFC 9562); byte order is also sort order.
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        self.0.as_bytes()
+    }
+
+    pub const fn from_bytes(bytes: [u8; 16]) -> Guid {
+        Guid(uuid::Uuid::from_bytes(bytes))
+    }
+
     pub const fn is_nil(&self) -> bool {
         self.0.is_nil()
     }

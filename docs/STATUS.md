@@ -146,7 +146,7 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 | M3.3 | Processors: mesh, texture (mips, BC encoding, DDC-cached), material and scene; deterministic output | ✅ |
 | M3.4 | Renderer: indexed meshes from assets in the GPU scene, bindless material textures, simple shading | ✅ |
 | M3.5 | Runtime loading (`fe_io`): async handles on the job system, the loose cooked loader, cook-on-the-fly in editor-standalone | ✅ |
-| M3.6 | `.fpak` container: writer and reader, zstd chunks, aligned table of contents, hashes, patch mount priority; packaged builds load from it | ⬜ |
+| M3.6 | `.fpak` container: writer and reader, zstd chunks, aligned table of contents, hashes, patch mount priority; packaged builds load from it | ✅ |
 | M3.7 | I/O scheduler (priorities, deadlines, cancellation) and DirectStorage with GDeflate (CPU fallback); throughput and p99 latency benchmark | ⬜ |
 | M3.8 | Shared DDC tier and CI warming, the process executor (crash isolation, D-023), validation rules, fuzzing of importers and readers | ⬜ |
 | M3.9 | FBX (ufbx) and USD (Python) importers; hot reload of cooked assets into a running game | ⬜ |
@@ -172,6 +172,17 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-30**: M3.6 done: the `.fpak` container.
+  - **Format** (`fe_io::pak`):
+    - a header with mount priority and its own BLAKE3 checksum;
+    - 4 KiB-aligned zstd or stored chunks with BLAKE3 hashes;
+    - a GUID-sorted, hashed TOC of fixed entries;
+    - the manifest as a chunk.
+    - The reader validates everything before use and reads positionally.
+  - **Writer:** `fe-cook pak`, deterministic and parallel. `--base` writes patches of only the changed assets, which override the base when mounted at a higher priority.
+  - **Packaging:** packaged builds stage and load one container (`fe package --loose` keeps loose files for debugging). SampleGame: 89.2 MiB → 31.7 MiB. The `Meshes` map places in 89 ms instead of 54 ms (one 21 MiB texture chunk to decompress); GPU decompression and per-mip chunks in M3.7 address it.
+  - **New dependency:** `zstd` (reference C implementation, BSD), default features off.
+  - **Found by tests:** the corruption sweep found that the header's priority and layout fields were not covered by any hash, so a flipped priority would silently change patch order. The header now carries its own checksum.
 - **2026-11-30**: M3.5 done: runtime loading.
   - **`fe_io`** (new runtime crate): `AssetLoader` with reference-counted `Handle<T>`s that load as jobs on `fe_core::jobs`.
     - Deduplicated by GUID while alive; dependencies (scene → meshes → materials → textures) gate readiness and stay alive with their dependents.

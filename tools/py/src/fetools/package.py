@@ -1,7 +1,11 @@
-"""Staging of packaged builds (docs/features/build-targets.md)."""
+"""Staging of packaged builds (docs/features/build-targets.md).
+
+Packaged content is one `.fpak` container (`fe-cook pak`, M3.6) written by a `packer`; without
+one, the manifest and loose cooked files are copied instead (unit tests, debugging)."""
 
 import shutil
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -11,15 +15,31 @@ from fetools.project import Project
 
 PLATFORM = "Win64"
 CONTENT_MANIFEST = "manifest.toml"  # must match fe_asset::manifest::FILE_NAME
+PAK_EXTENSION = ".fpak"  # must match fe_io::pak::EXTENSION
+
+# Writes the container of a cooked directory (first argument) to a file (second argument).
+Packer = Callable[[Path, Path], None]
 
 
 def staged_dir(staged_root: Path, spec: BuildSpec, project: Project) -> Path:
     return staged_root / f"{PLATFORM}-{spec.config.value}" / project.name
 
 
-def stage(project: Project, spec: BuildSpec, exe: Path, cooked: Path, staged_root: Path) -> Path:
-    """Lays out a packaged build exactly like a shipped game and returns its directory:
-    the executable, the project config and the cooked content (with its manifest)."""
+def pak_name(project: Project) -> str:
+    return f"{project.name}{PAK_EXTENSION}"
+
+
+def stage(  # noqa: PLR0917 - positional like every caller
+    project: Project,
+    spec: BuildSpec,
+    exe: Path,
+    cooked: Path,
+    staged_root: Path,
+    packer: Packer | None = None,
+) -> Path:
+    """Lays out a packaged build exactly like a shipped game and returns its directory: the
+    executable, the project config and the content (`Content/<Project>.fpak` from `packer`, or
+    the manifest and loose cooked files without one)."""
     if spec.target is not Target.STANDALONE:
         raise FeError("only standalone builds can be packaged")
     if not (cooked / CONTENT_MANIFEST).is_file():
@@ -37,8 +57,13 @@ def stage(project: Project, spec: BuildSpec, exe: Path, cooked: Path, staged_roo
     else:
         (dest / "Config").mkdir()
 
+    content = dest / "Content"
+    if packer is not None:
+        content.mkdir()
+        packer(cooked, content / pak_name(project))
+        return dest
     for rel in content_files(cooked):
-        target = dest / "Content" / rel
+        target = content / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(cooked / rel, target)
     return dest

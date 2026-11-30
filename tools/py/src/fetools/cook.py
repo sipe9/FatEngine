@@ -52,6 +52,22 @@ def build_cooker(root: Path) -> Path:
     return cooker_exe(root)
 
 
+def write_pak(
+    root: Path, content: Path, out: Path, *, priority: int = 0, base: Path | None = None
+) -> str:
+    """`fe-cook pak`: the `.fpak` container of a cooked directory (a patch over `base` if
+    given). Returns the cooker's summary line."""
+    exe = build_cooker(root)
+    cmd = [str(exe), "pak", "--content", str(content), "--out", str(out)]
+    cmd += ["--priority", str(priority)]
+    if base is not None:
+        cmd += ["--base", str(base)]
+    result = proc.capture(cmd)
+    if result.returncode != 0:
+        raise FeError(f"fe-cook pak failed:\n{result.stdout}{result.stderr}")
+    return result.stdout.strip()
+
+
 def cooked_dir(root: Path, project: Project, spec: BuildSpec) -> Path:
     return root / "Cooked" / project.name / f"{PLATFORM}-{spec.config.value}"
 

@@ -28,7 +28,7 @@ Engine features count as done only when they work in SampleGame.
 |---|---|---|---|---|---|
 | **PIE** (Play-In-Editor) | Game simulated inside the editor, in an editor viewport | `fe-editor` + game module | Editor world duplicated in memory (includes unsaved changes) | Editor viewport | M9 |
 | **Editor-standalone** | The game running as a **separate client process** from the editor build. Simulates the shipped client: own window, resolution/fullscreen/vsync from game settings, real startup flow (boot → startup map), no editor UI | **Editor build**: runtime + game + editor/tool code (`editor` feature) | **Intermediate assets, cooked on demand** (cook-on-the-fly into the DDC). No cook or package step | Own game window, client-only | M1 |
-| **Packaged standalone** | What ships | **Game build**: runtime + game code only (no `editor` feature) | **Staged cooked data**: loose until M3, then `.fpak` | Own game window | M1 |
+| **Packaged standalone** | What ships | **Game build**: runtime + game code only (no `editor` feature) | **Staged cooked data**: one `.fpak` container (M3.6; `fe package --loose` stages loose files for debugging) | Own game window | M1 |
 
 ### Editor-standalone in detail
 - **How to launch:**
@@ -72,13 +72,13 @@ Engine features count as done only when they work in SampleGame.
 - `fe package SampleGame --platform win64 --config test|shipping` runs:
   1. Build the standalone executable in a separate Cargo invocation.
   2. Cook the project for the target profile (with the shared DDC).
-  3. Package: loose cooked files in a staged layout until M3, then `.fpak` containers.
+  3. Package: the cooked content as one `.fpak` container (`fe-cook pak`, M3.6), or loose cooked files with `--loose`.
   4. Stage into `Staged/<Platform>-<config>/<Project>/`, laid out exactly like the final shipped game:
   ```
   Staged/Win64-test/SampleGame/
   ├─ SampleGame.exe
   ├─ D3D12/                (Agility SDK redistributables)
-  ├─ Content/              (loose cooked files ≤ M3, *.fpak after)
+  ├─ Content/              (SampleGame.fpak; patches as further .fpak files of higher priority)
   └─ Config/               (cooked config only)
   ```
 - **Isolation:** packaged tests copy the staged directory to a temporary location **outside the repo** and run it from there. In packaged builds, the platform file system only resolves the mount points (`/game` → the staged content, `/save` and `/cache` → user directories). Any absolute path or path into the source tree is rejected. In the `test` config, every file open is logged so tests can assert that nothing outside the mounts is touched.

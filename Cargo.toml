@@ -67,6 +67,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # cooked textures are byte-identical on every machine sharing a DDC. Pinned exactly: a new
 # version can change output, so bumping it means bumping `texture_cook::ENCODER` too.
 texture-compressor = { version = "=0.2.4", default-features = false, features = ["std"] }
+# zstd chunk compression in .fpak containers (fe_io reads, fe_cook writes; M3.6). The reference
+# C implementation: fastest, and deterministic for a fixed version and level.
+zstd = { version = "0.14", default-features = false }
 # MikkTSpace tangents for meshes that come without them (mesh processor, M3.3).
 bevy_mikktspace = "1"
 # Math for presentation and rendering (fe_math re-exports it; D-014: f64 world types later).

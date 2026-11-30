@@ -859,12 +859,49 @@ def _smoke_editor_standalone(ctx: Context, report: Report) -> str | None:
     return signature
 
 
-def package_build(ctx: Context, config: Config, *, profiling: bool = False) -> tuple[Path, str]:
-    """Build + incremental cook + stage. Returns (staged dir, executable name)."""
+def package_build(
+    ctx: Context, config: Config, *, profiling: bool = False, loose: bool = False
+) -> tuple[Path, str]:
+    """Build + incremental cook + stage (content in one `.fpak`, or loose cooked files with
+    `loose`). Returns (staged dir, executable name)."""
     spec = BuildSpec(Target.STANDALONE, config, profiling)
     exe = cargo.build(spec, ctx.project, ctx.target_root)
     cooked = cook.cook(ctx.root, ctx.project, spec)
-    return package.stage(ctx.project, spec, exe, cooked.out_dir, ctx.staged_root), exe.name
+
+    def packer(content: Path, out: Path) -> None:
+        print(cook.write_pak(ctx.root, content, out))
+
+    staged = package.stage(
+        ctx.project,
+        spec,
+        exe,
+        cooked.out_dir,
+        ctx.staged_root,
+        None if loose else packer,
+    )
+    return staged, exe.name
+
+
+def _packaged_boot_problems(
+    result: runner.RunResult, *, expect_logs: bool
+) -> tuple[list[str], str | None]:
+    """Problems of a packaged boot run, and its 'map loaded' signature (when logs are
+    expected)."""
+    signature: str | None = None
+    problems = runner.clean_exit_problems(result, ticks=SMOKE_TICKS, expect_logs=expect_logs)
+    if expect_logs:
+        if 'mode="packaged"' not in result.output:
+            problems.append("run mode is not packaged")
+        signature = runner.content_signature(result.output)
+        if signature is None:
+            problems.append("startup map not loaded (no 'map loaded' line)")
+        problems += _shader_problems(result.output)
+        problems += _window_run_problems(result.output)
+        if 'content="fpak"' not in result.output:
+            problems.append("packaged content is not read from the .fpak container")
+    if "cook-on-the-fly" in result.output:
+        problems.append("packaged build reports the cooker")
+    return problems, signature
 
 
 def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
@@ -878,17 +915,7 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
         copy_exe = copy / exe_name
         expect_logs = config is not Config.SHIPPING
         result = runner.run_game(copy_exe, ["--frames", str(SMOKE_TICKS), *WINDOW], cwd=copy)
-        problems = runner.clean_exit_problems(result, ticks=SMOKE_TICKS, expect_logs=expect_logs)
-        if expect_logs:
-            if 'mode="packaged"' not in result.output:
-                problems.append("run mode is not packaged")
-            signature = runner.content_signature(result.output)
-            if signature is None:
-                problems.append("startup map not loaded (no 'map loaded' line)")
-            problems += _shader_problems(result.output)
-            problems += _window_run_problems(result.output)
-        if "cook-on-the-fly" in result.output:
-            problems.append("packaged build reports the cooker")
+        problems, signature = _packaged_boot_problems(result, expect_logs=expect_logs)
         report.add(f"smoke: {label} boots from an isolated copy and exits cleanly", problems)
 
         if config is Config.SHIPPING:
@@ -941,7 +968,8 @@ def _smoke_packaged(ctx: Context, report: Report, config: Config) -> str | None:
             runner.failure_problems(result, exit_code=runner.EXIT_DATA, needle="not allowed"),
         )
 
-        (copy / "Content" / package.CONTENT_MANIFEST).unlink()
+        for item in (copy / "Content").iterdir():
+            item.unlink()
         result = runner.run_game(copy_exe, ["--frames", "1", *HEADLESS], cwd=copy)
         report.add(
             f"smoke: {label} fails cleanly when content is missing",

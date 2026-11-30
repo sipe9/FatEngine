@@ -9,6 +9,7 @@ Usage:
                [--jobs <N>] [--force] [--db <FILE>]
   fe-cook format --project <DIR> [--check]
   fe-cook registry --project <DIR> [--json]
+  fe-cook pak --content <DIR> --out <FILE> [--priority <N>] [--level <N>] [--base <FILE>]
 
 cook    Incrementally cook project content into <out>: only changed assets and their
         dependents are recooked (D-022), on <N> worker threads (default: one per core).
@@ -17,7 +18,10 @@ format  Rewrite intermediate files into canonical form (D-008); --check only rep
 registry
         List every intermediate asset (project + engine content) with its GUID, kind and
         references, and every problem (duplicate or nil GUIDs, unresolved references, bad
-        bulk sidecars); exit 1 if there are problems.";
+        bulk sidecars); exit 1 if there are problems.
+pak     Write the .fpak container of a cooked content directory (deterministic, zstd
+        chunks). --base writes a patch with only the assets that differ from that container;
+        give it a higher --priority so it overrides the base when both are mounted.";
 
 fn main() -> ExitCode {
     fe_core::profile::init();
@@ -42,6 +46,10 @@ struct Options {
     check: bool,
     json: bool,
     engine_content: Option<PathBuf>,
+    content: Option<PathBuf>,
+    priority: u32,
+    level: Option<i32>,
+    base: Option<PathBuf>,
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -64,6 +72,23 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--force" => opts.force = true,
             "--engine-content" => opts.engine_content = Some(PathBuf::from(value()?)),
             "--check" => opts.check = true,
+            "--content" => opts.content = Some(PathBuf::from(value()?)),
+            "--base" => opts.base = Some(PathBuf::from(value()?)),
+            "--priority" => {
+                let text = value()?;
+                opts.priority = text
+                    .parse()
+                    .map_err(|_| format!("invalid --priority '{text}'"))?;
+            }
+            "--level" => {
+                let text = value()?;
+                opts.level = Some(
+                    text.parse()
+                        .ok()
+                        .filter(|l| (1..=22).contains(l))
+                        .ok_or(format!("invalid --level '{text}' (1-22)"))?,
+                );
+            }
             "--json" => opts.json = true,
             _ => return Err(format!("unknown argument '{arg}'")),
         }
@@ -79,7 +104,10 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     let opts = parse(args)?;
-    let project = opts.project.ok_or("--project is required")?;
+    if command == "pak" {
+        return pak(&opts);
+    }
+    let project = opts.project.clone().ok_or("--project is required")?;
 
     match command.as_str() {
         "cook" => {
@@ -206,5 +234,35 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             })
         }
         other => Err(format!("unknown command '{other}'")),
+    }
+}
+
+fn pak(opts: &Options) -> Result<ExitCode, String> {
+    let content = opts.content.as_ref().ok_or("--content is required")?;
+    let out = opts.out.as_ref().ok_or("--out is required")?;
+    let options = fe_cook::pak::PakOptions {
+        priority: opts.priority,
+        level: opts.level.unwrap_or(fe_cook::pak::DEFAULT_LEVEL),
+        base: opts.base.clone(),
+    };
+    let started = std::time::Instant::now();
+    match fe_cook::pak::write_pak(content, out, &options) {
+        Ok(r) => {
+            println!(
+                "fe-cook pak: {} assets ({} unchanged, {} stored), {:.1} MiB -> {:.1} MiB in {:.2} s -> {}",
+                r.assets,
+                r.unchanged,
+                r.stored,
+                r.bytes_in as f64 / (1024.0 * 1024.0),
+                r.file_size as f64 / (1024.0 * 1024.0),
+                started.elapsed().as_secs_f64(),
+                out.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(e) => {
+            eprintln!("fe-cook: pak failed: {e}");
+            Ok(ExitCode::from(1))
+        }
     }
 }

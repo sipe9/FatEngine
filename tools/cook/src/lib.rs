@@ -21,6 +21,7 @@ pub mod imported;
 pub mod map_source;
 pub mod mesh_cook;
 mod output;
+pub mod pak;
 pub mod processors;
 pub mod project;
 pub mod registry;
@@ -472,5 +473,7 @@ pub(crate) fn logical_name(content_dir: &Path, path: &Path) -> Result<String, Co
 
 #[cfg(test)]
 mod imported_tests;
+#[cfg(test)]
+mod pak_tests;
 #[cfg(test)]
 mod tests;

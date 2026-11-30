@@ -312,11 +312,12 @@ Reproducible by construction: every input that affects timing is fixed and recor
   - 64 meshes over 16 materials over 8 textures load concurrently, each asset read exactly once;
   - the loose source finds files by GUID and by name and reports missing ones.
 - ✅ Integration (M3.5): the `meshes` golden and the editor-standalone/packaged parity check load through the async loader (packaged: loose cooked files; editor: cook-on-the-fly).
-- Unit: container writer/reader round trip with random chunk sets, alignments and compression types. [M3]
+- ✅ Unit (M3.6): container writer/reader round trip: 40 assets of varied sizes, compressible ones zstd and incompressible ones stored, every chunk aligned and byte-identical after reading, by GUID and by name; the manifest round-trips; writing is deterministic.
 - Unit: I/O scheduler priority ordering, deadlines and cancellation (simulated backend with injected latency). [M3]
 - Integration: DirectStorage + GDeflate GPU decompression output matches CPU decompression (byte-identical). [M3]
-- Integration: patch mount priority overrides the correct chunks. [M3]
-- Fuzzing: package reader / TOC parser. [M3]
+- ✅ Integration (M3.6): a patch written against its base holds only the manifest, the changed asset and the new one; mounted together the patch wins for those, the base supplies the rest, and the startup map comes from the patch; equal priorities are refused.
+- ✅ Smoke (M3.6): packaged builds stage one `.fpak` and log `content="fpak"`; with the content directory emptied they fail cleanly.
+- 🟨 Fuzzing: package reader / TOC parser. [M3] M3.6: a corruption sweep flips a byte at every 13th offset and truncates at many lengths; every damaged header, TOC or chunk byte is an error (never a panic or a silent wrong read). A libFuzzer target follows with M3.8.
 - Perf: sustained throughput and p99 latency for 64 KiB random reads (benchmark per runner). [M3]
 
 ## Virtual geometry

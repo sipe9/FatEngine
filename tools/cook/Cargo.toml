@@ -20,12 +20,14 @@ blake3.workspace = true
 fe_asset.workspace = true
 fe_core.workspace = true
 fe_ddc.workspace = true
+fe_io.workspace = true
 fe_shader.workspace = true
 fontdue.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 texture-compressor.workspace = true
+zstd.workspace = true
 toml.workspace = true
 
 [dev-dependencies]

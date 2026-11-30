@@ -1,6 +1,6 @@
 //! Content access per run mode. Both modes hand the game the *cooked* representation:
-//! - Packaged: read from the staged content directory (manifest + loose cooked files) through
-//!   `fe_io::LooseSource`.
+//! - Packaged: read from the staged content directory through `fe_io::PackagedContent`: `.fpak`
+//!   containers mounted by priority, or loose cooked files under a manifest.
 //! - Editor-standalone: cooked on the fly from intermediate data by the same processors the
 //!   cooker uses (`fe_cook`), so behavior matches packaged builds.
 //!
@@ -16,7 +16,7 @@ use fe_asset::font::{self, FontAsset};
 use fe_asset::manifest::{AssetKind, ManifestError};
 use fe_asset::map::{self, MapAsset};
 use fe_asset::shader::{self, ShaderLibrary};
-use fe_io::{AssetSource, Cooked, IoError, LooseSource};
+use fe_io::{AssetSource, Cooked, IoError, PackagedContent};
 
 use crate::{DataRoots, RunMode};
 
@@ -67,7 +67,7 @@ impl std::error::Error for ContentError {}
 /// Read access to the game's content.
 #[derive(Debug)]
 pub enum Content {
-    Packaged(LooseSource),
+    Packaged(PackagedContent),
     #[cfg(feature = "editor")]
     OnTheFly {
         project_dir: PathBuf,
@@ -80,7 +80,7 @@ impl Content {
     pub fn open(mode: RunMode, roots: &DataRoots) -> Result<Content, ContentError> {
         match mode {
             RunMode::Packaged => Ok(Content::Packaged(
-                LooseSource::open(&roots.content_dir).map_err(ContentError::Manifest)?,
+                PackagedContent::open(&roots.content_dir).map_err(ContentError::Io)?,
             )),
             RunMode::EditorStandalone => Self::open_on_the_fly(roots),
         }
@@ -102,6 +102,15 @@ impl Content {
     #[cfg(not(feature = "editor"))]
     fn open_on_the_fly(_roots: &DataRoots) -> Result<Content, ContentError> {
         Err(ContentError::EditorBuildRequired)
+    }
+
+    /// How content is read: `fpak`, `loose` or `cook-on-the-fly` (logged at startup).
+    pub fn describe(&self) -> &'static str {
+        match self {
+            Content::Packaged(p) => p.describe(),
+            #[cfg(feature = "editor")]
+            Content::OnTheFly { .. } => "cook-on-the-fly",
+        }
     }
 
     /// Logical name of the startup map.
@@ -200,8 +209,12 @@ impl Content {
     }
 }
 
-/// A startup asset by name from loose cooked content, with the content error types.
-fn read_named(loose: &LooseSource, kind: AssetKind, name: &str) -> Result<Cooked, ContentError> {
+/// A startup asset by name from packaged content, with the content error types.
+fn read_named(
+    loose: &PackagedContent,
+    kind: AssetKind,
+    name: &str,
+) -> Result<Cooked, ContentError> {
     loose.read_named(kind, name).map_err(|e| match e {
         IoError::NotFound(name) => ContentError::NotInManifest(name),
         IoError::Read { origin, error } => ContentError::Read {

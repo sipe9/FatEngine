@@ -798,6 +798,7 @@ pub fn run_in_mode<G: Game>(
         .ok_or(RunError::Config(ConfigError::InvalidTickRate))?;
 
     let content = Arc::new(Content::open(mode, &roots).map_err(RunError::Content)?);
+    tracing::info!(content = content.describe(), "content opened");
     // Engine jobs (asset loads now; more systems later): every core but the main thread's.
     let jobs = Arc::new(fe_core::jobs::JobSystem::with_reserved(1));
     let assets = fe_io::AssetLoader::new(

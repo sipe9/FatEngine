@@ -139,3 +139,68 @@ mod tests {
         ));
     }
 }
+
+/// The content of a packaged build: `.fpak` containers if the directory has any, otherwise loose
+/// cooked files (development staging, debugging).
+#[derive(Debug)]
+pub enum PackagedContent {
+    Paks(crate::pak::PakSource),
+    Loose(LooseSource),
+}
+
+impl PackagedContent {
+    /// Opens a packaged content directory.
+    pub fn open(dir: &Path) -> Result<PackagedContent, IoError> {
+        let has_paks = std::fs::read_dir(dir)
+            .map_err(|e| IoError::Read {
+                origin: dir.display().to_string(),
+                error: e.to_string(),
+            })?
+            .filter_map(Result::ok)
+            .any(|e| {
+                e.path()
+                    .extension()
+                    .is_some_and(|x| x == crate::pak::EXTENSION)
+            });
+        if has_paks {
+            return Ok(PackagedContent::Paks(crate::pak::PakSource::mount_dir(
+                dir,
+            )?));
+        }
+        LooseSource::open(dir)
+            .map(PackagedContent::Loose)
+            .map_err(|e| IoError::Source(e.to_string()))
+    }
+
+    pub fn manifest(&self) -> &ContentManifest {
+        match self {
+            PackagedContent::Paks(p) => p.manifest(),
+            PackagedContent::Loose(l) => l.manifest(),
+        }
+    }
+
+    /// Reads the asset `name` of `kind` (startup assets).
+    pub fn read_named(&self, kind: AssetKind, name: &str) -> Result<Cooked, IoError> {
+        match self {
+            PackagedContent::Paks(p) => p.read_named(kind, name),
+            PackagedContent::Loose(l) => l.read_named(kind, name),
+        }
+    }
+
+    /// `"fpak"` or `"loose"` (logged at startup).
+    pub fn describe(&self) -> &'static str {
+        match self {
+            PackagedContent::Paks(_) => "fpak",
+            PackagedContent::Loose(_) => "loose",
+        }
+    }
+}
+
+impl AssetSource for PackagedContent {
+    fn load(&self, guid: Guid) -> Result<Cooked, IoError> {
+        match self {
+            PackagedContent::Paks(p) => p.load(guid),
+            PackagedContent::Loose(l) => l.load(guid),
+        }
+    }
+}
