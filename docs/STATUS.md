@@ -144,7 +144,7 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 | M3.1 | Asset model + registry: typed GUID references (`AssetRef<T>`), a common intermediate header, the asset registry (GUID → path, kind, references; incremental add/move/delete/rename; duplicate-GUID and unresolved-reference errors), GUID references resolved in the cooker, hash-checked bulk sidecars with LFS-pointer detection | ✅ |
 | M3.2 | Importers: importer framework, OBJ/MTL, glTF 2.0 and image importers producing intermediate meshes, materials, textures and scenes; stable GUIDs and kept settings on reimport; unit and axis conversion (D-016) | ✅ |
 | M3.3 | Processors: mesh, texture (mips, BC encoding, DDC-cached), material and scene; deterministic output | ✅ |
-| M3.4 | Renderer: indexed meshes from assets in the GPU scene, bindless material textures, simple shading | ⬜ |
+| M3.4 | Renderer: indexed meshes from assets in the GPU scene, bindless material textures, simple shading | ✅ |
 | M3.5 | Runtime loading (`fe_io`): async handles on the job system, the loose cooked loader, cook-on-the-fly in editor-standalone | ⬜ |
 | M3.6 | `.fpak` container: writer and reader, zstd chunks, aligned table of contents, hashes, patch mount priority; packaged builds load from it | ⬜ |
 | M3.7 | I/O scheduler (priorities, deadlines, cancellation) and DirectStorage with GDeflate (CPU fallback); throughput and p99 latency benchmark | ⬜ |
@@ -164,6 +164,7 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 | Run-mode test matrix (editor-standalone × packaged × PIE) multiplies CI time | CI speed | Pre-merge runs only boot + smoke maps per mode. Full matrix runs nightly. Parity tests catch divergence cheaply |
 | MCP agent control becomes an attack surface | Security | Localhost + per-session token, permission tiers, compiled out of shipping (firewall-checked) |
 | Networking rules (N1–N11) erode before networking is implemented | Costly retrofit in M13 | Lints and the simulation-only headless build enforce them in CI from M1. Every feature doc has a networking section |
+| CPU perf gate noise exceeds its tolerance on some machines (M3.4: one build's 100k/1k ratio ranged ×0.83–×1.12 on an RTX 5080) | False failures erode trust in the gate | Run it on the fixed reference machine only; take more interleaved runs and gate on a statistic with a confidence interval rather than one median ratio |
 | GPU-dependent tests are flaky across vendors and drivers | CI trust | Perceptual (FLIP) thresholds, per-vendor references, quarantine policy (see TESTING.md) |
 | Shader language / toolchain churn | Rework | Thin wrapper around the compiler, with shader sources kept compatible with plain HLSL where possible |
 
@@ -171,6 +172,17 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-30**: M3.4 done: the renderer draws meshes from assets with bindless material textures.
+  - **RHI:** BC4/BC5/BC7 (+sRGB) and RGBA8 sRGB formats, textures with mip chains and per-mip uploads, index buffers, an indexed `ExecuteIndirect` signature and an anisotropic sampler.
+  - **GPU scene:** one vertex and one index buffer for every mesh (built-ins included), one indirect draw per submesh with its own material, visible lists sized by each mesh's live instances. The draw and material tables live in GPU memory and upload only when they change.
+  - **Shading** (until M6): Lambert + GGX, normal maps, roughness/metallic/occlusion/emissive textures, alpha mask. The default material keeps the built-in look exactly, so existing goldens and pixel tests are unchanged.
+  - **Content:** maps place scene assets; assets load by GUID in both run modes; SampleGame's `Meshes` map shows the helmet and suit. Editor-standalone and packaged are pixel-identical; new WARP golden `meshes`.
+  - **Found by tests:**
+    - the normal-map sign: with top-left texture coordinates, a green-up map's +Y is `−w · (N × T)` (now a D-016 note and a GPU test);
+    - the first version kept the draw and material tables in upload memory, read per vertex and per pixel over PCIe; moved to GPU buffers.
+  - **Performance gate** (RTX 5080, not the reference GPU; M3.3 measured alongside):
+    - **CPU:** unchanged within noise. Three gate runs at M3.4 gave ratios ×1.115 (FAIL), ×0.832 and ×1.099; M3.3 gave ×1.057, ×0.933 and ×0.971 in the same session. Medians of one build vary by up to 0.24 ms between runs, as wide as the ×1.10 tolerance, so **the CPU gate is not reliable on this machine** (risk recorded below).
+    - **GPU** (consistent across runs): `scene` pass at 100k 0.605 → 0.690 ms (+14%) from 48-byte vertices (tangent and UV) and indexed draws; `cull` 0.025 → 0.035 ms from the per-draw table read. Expected and not gated; a position-only stream for meshes without materials would recover most of it if needed.
 - **2026-11-30**: M3.3 done: processors for imported content.
   - **Decision D-026 accepted by the project owner:** `texture-compressor` (pure Rust, scalar build) is the BCn encoder. Chosen by a bake-off against `intel_tex_2` and `block_compression` on the helmet and suit maps:
     - BC7 on the 4K helmet: 58.48 dB in 0.10 s, against 57.95 dB in 1.38 s for ISPC's slow preset;
