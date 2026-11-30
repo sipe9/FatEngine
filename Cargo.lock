@@ -473,6 +473,7 @@ dependencies = [
  "fe_ddc",
  "fe_io",
  "fe_shader",
+ "fe_vgeo_build",
  "fontdue",
  "image",
  "serde",
@@ -755,9 +756,17 @@ dependencies = [
 name = "fe_vgeo_build"
 version = "0.1.0"
 dependencies = [
+ "fe_asset",
+ "meshopt",
+]
+
+[[package]]
+name = "fe_vgeo_tool"
+version = "0.1.0"
+dependencies = [
  "fe_cook",
  "fe_ref",
- "meshopt",
+ "fe_vgeo_build",
 ]
 
 [[package]]

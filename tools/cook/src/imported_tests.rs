@@ -209,6 +209,7 @@ impl Project {
                 first_index: 0,
                 index_count: 6,
             }],
+            virtual_geometry: false,
             bulk: vec![BulkRef {
                 file: "Quad.fmesh.bulk".into(),
                 hash: ContentHash::of(&bytes),

@@ -367,10 +367,12 @@ Reproducible by construction: every input that affects timing is fixed and recor
   - **Crack-free test:** a UV sphere and a torus, both with texture seams, give closed cuts from four views at τ from 0 to ∞, including cuts mixing levels.
   - **Open heightfields** cut without duplicated edges.
   - **Real meshes:** the SampleGame helmet and suit build and validate.
-- Unit, still to do:
-  - Simplification error stays within the stored error bound (Hausdorff sampling).
-  - Encoding round trip: quantization error is within tolerance and indices/materials are exact. [M4]
-- Unit: page packing respects page size. Every group's dependencies are satisfiable (root pages are self-contained). [M4]
+- ✅ Unit (M4.1, cooked virtual geometry):
+  - **Materials:** a sphere with two materials keeps every level-0 triangle's material, gives single-material clusters, closed cuts from every view, and coarse cuts with ≥ 90% of triangles on their material's side.
+  - **Encoding:** a cluster round-trips (positions exactly on the grid, normals within 1e-3 rad, tangent signs, UVs within 1e-4, indices exact); damaged records fail validation and decoding instead of panicking.
+  - **Cook:** every cluster of a sphere with all streams decodes; cuts of the **decoded** clusters are closed (quantization opens no cracks); the BVH selects exactly the flat selection from every view and τ; pages respect their size and roots sit in the root pages; the proxy is closed, keeps both materials and has ≤ 1/16 of the triangles; cooking is deterministic.
+  - **Processor and importer:** a two-material grid cooks a DAG with a proxy that survives the cooked encoding; `--virtual-geometry` is written to the `.fmesh`, kept on reimport, honoured by cook-on-the-fly and switchable off.
+- Unit, still to do: simplification error stays within the stored error bound (Hausdorff sampling).
 - GPU functional: GPU LOD selection/culling matches the CPU reference cut for fixed views (identical cluster sets, frustum culling only). [M4]
 - GPU functional: the SW raster and HW raster give the same visibility buffer for the same clusters (tolerance limited to edge pixels per fill rule). [M4]
 - Golden: high-poly scenes at multiple distances. LOD transition sequences show no popping beyond the FLIP threshold between consecutive frames of a slow dolly. [M4]

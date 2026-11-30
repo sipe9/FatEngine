@@ -329,6 +329,7 @@ mod tests {
                 index_count: 3,
                 bounds,
             }],
+            virtual_geometry: None,
         };
         let mesh = MeshData::from_asset(&asset, |g| {
             assert_eq!(g, Guid::from_u128(9));

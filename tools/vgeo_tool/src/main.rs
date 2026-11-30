@@ -3,8 +3,13 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use fe_vgeo_build::view::{Coloring, cut, distant_view, frame, render_cut};
-use fe_vgeo_build::{BuildSettings, build, load_fmesh, validate};
+use fe_vgeo_build::{BuildSettings, build, validate};
+
+use crate::fmesh::load_fmesh;
+use crate::view::{Coloring, cut, distant_view, frame, render_cut};
+
+mod fmesh;
+mod view;
 
 const USAGE: &str = "\
 Usage:
@@ -71,7 +76,40 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                     l.level, l.clusters, l.triangles, l.groups, l.stuck_groups, l.max_error
                 );
             }
-            let problems = validate::check(&dag, &indices, &settings);
+            let mut problems = validate::check(&dag, &indices, &settings);
+            // The cooked form: pages, BVH and proxy, as the mesh processor writes them.
+            let (data, materials) = crate::fmesh::load_full(&path)?;
+            let mesh = fe_vgeo_build::cook::SourceMesh {
+                positions: &data.positions,
+                normals: &data.normals,
+                tangents: data.tangents.as_deref(),
+                uv0: data.uv0.as_deref(),
+                indices: &data.indices,
+                materials: &materials,
+            };
+            let cook_settings = fe_vgeo_build::cook::CookSettings {
+                build: settings,
+                ..fe_vgeo_build::cook::CookSettings::default()
+            };
+            let started = std::time::Instant::now();
+            let cooked =
+                fe_vgeo_build::cook::cook(&mesh, &cook_settings).map_err(|e| e.to_string())?;
+            let vg = &cooked.vgeo;
+            let bytes: usize = vg.pages.iter().map(|p| p.bytes.len()).sum();
+            let proxy: usize = cooked.proxy.iter().map(|(_, l)| l.len() / 3).sum();
+            println!(
+                "cooked: {} pages ({} root), {:.1} KiB ({:.1} bytes per source triangle), BVH {} nodes, proxy {proxy} triangles (error {:.6}), {:.2} s",
+                vg.pages.len(),
+                vg.root_pages,
+                bytes as f64 / 1024.0,
+                bytes as f64 / (indices.len() / 3) as f64,
+                vg.bvh.len(),
+                cooked.proxy_error,
+                started.elapsed().as_secs_f64()
+            );
+            if let Err(e) = vg.validate(materials.iter().max().map_or(1, |m| *m as usize + 1)) {
+                problems.push(format!("cooked: {e}"));
+            }
             for p in &problems {
                 println!("problem: {p}");
             }
@@ -159,5 +197,38 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         _ => Err("missing or unknown command".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    /// The SampleGame test models (imported meshes), when present.
+    #[test]
+    fn the_sample_game_models_build() {
+        let content = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../projects/SampleGame/Content/Imported");
+        for name in ["Helmet/Meshes/Helmet", "Suit/Meshes/Suit"] {
+            let Some((positions, indices)) =
+                crate::fmesh::load_fmesh(&content.join(format!("{name}.fmesh"))).ok()
+            else {
+                eprintln!("{name}: not available (Git LFS not pulled?), skipped");
+                continue;
+            };
+            let settings = fe_vgeo_build::BuildSettings::default();
+            let dag = fe_vgeo_build::build(&positions, &indices, &settings).expect("build");
+            let problems = fe_vgeo_build::validate::check(&dag, &indices, &settings);
+            assert!(problems.is_empty(), "{problems:#?}");
+            eprintln!(
+                "{name}: {} triangles, {} levels, {} clusters, root {} triangles, {:.2} s",
+                indices.len() / 3,
+                dag.levels.len(),
+                dag.clusters.len(),
+                dag.root_triangles(),
+                dag.seconds
+            );
+            assert!(dag.root_triangles() < indices.len() / 3 / 8);
+        }
     }
 }

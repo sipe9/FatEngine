@@ -982,3 +982,38 @@ fn usd_imports_z_up_centimetres_with_sublayers() {
     );
     assert!(import(&f.request("broken.usda", "Usd/Broken"), &mut seeded()).is_err());
 }
+
+/// `--virtual-geometry on` marks the meshes, the setting is kept on reimport, and the
+/// project cooks them into cluster DAGs with proxy streams.
+#[test]
+fn virtual_geometry_is_an_import_setting_the_cook_honours() {
+    let f = cube_fixture();
+    let mut request = f.request("cube.obj", "Props/Cube");
+    request.overrides.virtual_geometry = Some(true);
+    import(&request, &mut seeded()).expect("import");
+    let mesh: MeshSource = f.read("Props/Cube/Meshes/Cube.fmesh");
+    assert!(mesh.virtual_geometry);
+    // Reimport without the option keeps it.
+    let again = ImportRequest {
+        source: None,
+        ..f.request("cube.obj", "Props/Cube")
+    };
+    import(&again, &mut seeded()).expect("reimport");
+    let mesh: MeshSource = f.read("Props/Cube/Meshes/Cube.fmesh");
+    assert!(mesh.virtual_geometry, "kept on reimport");
+    let record = record::ImportRecord::load(&f.content("Props/Cube.fimport")).expect("record");
+    assert!(record.settings.virtual_geometry);
+    // The cooked mesh carries the DAG.
+    let (kind, bytes) =
+        fe_cook::cook_asset_on_the_fly(&f.project, mesh.guid).expect("cook on the fly");
+    assert_eq!(kind, fe_asset::manifest::AssetKind::Mesh);
+    let cooked = fe_asset::mesh::decode(&bytes).expect("decode");
+    let vgeo = cooked.virtual_geometry.expect("virtual geometry");
+    assert_eq!(vgeo.source_triangles, 12, "the cube");
+    // Turning it off again cooks a regular mesh.
+    let mut off = f.request("cube.obj", "Props/Cube");
+    off.overrides.virtual_geometry = Some(false);
+    import(&off, &mut seeded()).expect("off");
+    let mesh: MeshSource = f.read("Props/Cube/Meshes/Cube.fmesh");
+    assert!(!mesh.virtual_geometry);
+}

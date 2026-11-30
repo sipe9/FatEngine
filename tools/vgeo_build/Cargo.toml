@@ -1,18 +1,13 @@
 [package]
 name = "fe_vgeo_build"
-description = "FatEngine virtual geometry offline builder (M4): clusters, cluster groups, simplification DAG with a monotonic error metric. Tool crate: never in packaged builds."
+description = "FatEngine virtual geometry offline builder (M4): clusters, cluster groups, simplification DAG with a monotonic error metric, encoding and pages. Tool crate: never in packaged builds."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-[[bin]]
-name = "fe-vgeo"
-path = "src/main.rs"
-
 [dependencies]
-fe_cook.workspace = true
-fe_ref.workspace = true
+fe_asset.workspace = true
 meshopt.workspace = true
 
 [lints]

@@ -15,6 +15,7 @@ pub mod mesh;
 pub mod scene;
 pub mod shader;
 pub mod texture;
+pub mod vgeo;
 
 pub use asset_ref::AssetRef;
 pub use guid::Guid;

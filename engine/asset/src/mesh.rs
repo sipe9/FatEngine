@@ -14,7 +14,8 @@ pub const COOKED_EXTENSION: &str = "cmesh";
 /// Cooked mesh magic.
 pub const MAGIC: Magic = *b"FEMESH\0\0";
 /// Cooked format version. Bump on any change to [`MeshAsset`]'s layout.
-pub const COOKED_VERSION: u32 = 1;
+/// 2: optional virtual geometry (M4).
+pub const COOKED_VERSION: u32 = 2;
 
 /// Axis-aligned bounds in mesh space, metres.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -128,6 +129,9 @@ pub struct MeshAsset {
     pub colors: Option<Vec<[f32; 4]>>,
     pub indices: Indices,
     pub submeshes: Vec<MeshSubmesh>,
+    /// The cluster-LOD DAG (M4) when the mesh is virtual geometry; the streams above then hold
+    /// its proxy mesh (a coarse cut, for ray tracing, physics and the non-virtual path).
+    pub virtual_geometry: Option<crate::vgeo::VirtualGeometry>,
 }
 
 impl MeshAsset {
@@ -165,9 +169,15 @@ impl MeshAsset {
         }
         for s in &self.submeshes {
             let end = u64::from(s.first_index) + u64::from(s.index_count);
-            if s.index_count == 0 || end > self.indices.len() as u64 {
+            // A virtual mesh's proxy may not reach every material.
+            let empty = s.index_count == 0 && self.virtual_geometry.is_none();
+            if empty || end > self.indices.len() as u64 {
                 return Err(format!("submesh '{}' range is invalid", s.slot));
             }
+        }
+        if let Some(vgeo) = &self.virtual_geometry {
+            vgeo.validate(self.submeshes.len())
+                .map_err(|e| format!("virtual geometry: {e}"))?;
         }
         Ok(())
     }
@@ -210,6 +220,7 @@ mod tests {
                 index_count: 3,
                 bounds,
             }],
+            virtual_geometry: None,
         }
     }
 

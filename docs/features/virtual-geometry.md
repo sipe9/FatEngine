@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Status** | Offline builder (work item 1) implemented ahead of M4, during M3 |
+| **Status** | In progress (M4): offline builder (item 1, ahead of M4); cooked virtual geometry: materials, encoding, pages, BVH and proxy mesh (M4.1) |
 | **Milestone** | M4 (v1) · later: masked, deformation, foliage, RT clusters |
-| **Crates** | `fe_vgeo` (runtime), `fe_vgeo_build` (cooker processor) |
+| **Crates** | `fe_vgeo` (runtime), `fe_vgeo_build` (offline build, used by the mesh processor), `fe_vgeo_tool` (`fe-vgeo`), `fe_asset::vgeo` (cooked format) |
 | **Depends on** | [Renderer](renderer.md) (GPU scene, visibility buffer, HZB), [Runtime I/O](runtime-io-and-packaging.md), [Asset pipeline](asset-pipeline.md) |
 | **Tests** | [TESTING.md → Virtual geometry](../TESTING.md#virtual-geometry) |
 
@@ -65,7 +65,26 @@
   - **`fe-vgeo view <mesh.fmesh> --out <dir>`** renders LOD cuts with the reference path tracer (GPU), each image at a 1-pixel threshold:
     - one colour per cluster, as if seen from 1, 4, 16 and 64 times the distance;
     - a close view coloured by level.
-- Not yet: the BVH over groups (item 5's companion), encoding, pages, the proxy mesh, attribute-aware simplification (UV and normal error), and a cooker processor writing the result (after M3.3).
+- Not yet: attribute-aware simplification (UV and normal error). The BVH, encoding, pages, proxy mesh and the cooker integration followed in M4.1 (below).
+
+### Implemented (M4.1: cooked virtual geometry)
+- **Opt-in:** `virtual_geometry` in a `.fmesh`, written by `fe import --virtual-geometry on` (an import setting, kept on reimport). The mesh processor (`fe.mesh` v2) then cooks the DAG into the cooked mesh (`MeshAsset::virtual_geometry`, cooked format v2) through `fe_vgeo_build::cook`.
+- **Materials:** every triangle has its submesh as material, and every cluster holds one material.
+  - A group simplifies as a whole, so materials never constrain the geometry and cuts stay crack-free. Each simplified triangle then takes the material of the nearest source triangle (by centroid) of the group that shares a vertex with it.
+  - Level 0 keeps every material exactly; coarser levels move borders by at most their error.
+  - Locking material borders was tried first: each material then collapses to its own flat cap at the coarsest levels, and the coincident caps break closedness.
+- **Encoding** (`fe_asset::vgeo`, one definition for the encoder and the CPU decoder):
+  - **Positions:** on one grid per mesh (the largest extent in 2¹⁶ steps by default), bit-packed per cluster relative to its smallest grid position. Shared vertices decode to identical positions, so quantization cannot open cracks.
+  - **Normals:** octahedral, 2 × 16 bits. **Tangents:** octahedral 2 × 15 bits plus the bitangent sign. **UVs:** 16 bits across the cluster's range. **Triangles:** 8-bit local indices.
+  - About 26 bytes per source triangle on real meshes, every LOD level included (the helmet: 23k triangles in 583 KiB).
+- **Pages:** clusters fill pages of up to 128 KiB, roots first, then coarse to fine with each group's children together. The leading pages hold every root cluster and form the always-resident root set.
+- **BVH:** 4-wide, over the sets of clusters that share a parent (a group's members, or the roots).
+  - Each node has a culling sphere around its clusters' spheres and a LOD sphere around their parents' with the largest parent error.
+  - If that error projects within τ, nothing below can be selected, so traversal stops. `select_bvh` gives exactly the flat `select_flat` result (the CPU reference for the GPU in M4.3–M4.4).
+- **Proxy mesh:** the coarsest DAG cut within ~1/32 of the source triangles (at least the roots), per material and compacted. It becomes the cooked mesh's regular streams, which the renderer draws until M4.3 and ray tracing and physics use later.
+  - Every submesh is kept, even one the proxy leaves empty, because clusters refer to materials by submesh index.
+- **`fe-vgeo build`** also reports the cooked form: pages, root pages, bytes per source triangle, BVH nodes and the proxy.
+- **Crates:** `fe_vgeo_build` is now a library on `meshopt` and `fe_asset` only, so the cooker can use it. The tool (`fe-vgeo`, the reference-tracer views, `.fmesh` loading) moved to `fe_vgeo_tool`.
 
 ### Runtime
 - **Culling** (compute, each frame):
@@ -99,10 +118,10 @@
 2. Non-streaming runtime: all pages resident, HW raster only, LOD selection debug views
 3. BVH traversal culling + two-pass HZB
 4. Software raster path + HW/SW binning
-5. Encoding/compression + paging + streaming + eviction
+5. 🟨 Encoding/compression + paging + streaming + eviction (encoding and pages: M4.1; GDeflate, streaming and eviction: M4.6)
 6. Masked material support
 7. VSM integration
-8. Proxy mesh generation + BLAS
+8. 🟨 Proxy mesh generation + BLAS (proxy mesh: M4.1; BLAS with GI)
 9. Optimization pass (wave intrinsics, persistent-thread tuning, vendor-specific paths)
 
 ## Open questions

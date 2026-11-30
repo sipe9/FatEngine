@@ -43,6 +43,7 @@ impl Importer for ObjImporter {
             normals: NormalsMode::Import,
             discover_textures: true,
             textures: BTreeMap::new(),
+            virtual_geometry: false,
         }
     }
 

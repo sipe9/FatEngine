@@ -1,5 +1,4 @@
 use std::f32::consts::{PI, TAU};
-use std::path::Path;
 
 use super::*;
 use crate::select::{View, cut_indices, projected_error, select};
@@ -278,27 +277,214 @@ fn bad_input_is_rejected() {
     assert!(build(&positions, &[0, 1, 2], &odd).is_err());
 }
 
-/// The SampleGame test models (imported meshes), when present.
+/// Two materials (northern and southern hemisphere): clusters hold one material, level 0
+/// keeps every triangle's material, every cut is closed, and coarser cuts keep the
+/// hemispheres apart (nearly every triangle on its material's side of the equator).
 #[test]
-fn the_sample_game_models_build() {
-    let content =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../projects/SampleGame/Content/Imported");
-    for name in ["Helmet/Meshes/Helmet", "Suit/Meshes/Suit"] {
-        let Some((positions, indices)) =
-            crate::load_fmesh(&content.join(format!("{name}.fmesh"))).ok()
-        else {
-            eprintln!("{name}: not available (Git LFS not pulled?), skipped");
-            continue;
-        };
-        let dag = build_checked(&positions, &indices);
-        eprintln!(
-            "{name}: {} triangles, {} levels, {} clusters, root {} triangles, {:.2} s",
-            indices.len() / 3,
-            dag.levels.len(),
-            dag.clusters.len(),
-            dag.root_triangles(),
-            dag.seconds
-        );
-        assert!(dag.root_triangles() < indices.len() / 3 / 8);
+fn materials_follow_their_triangles_at_every_level() {
+    let (positions, indices) = uv_sphere(48, 96, 1.0);
+    let materials: Vec<u32> = indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| {
+            let y: f32 = t.iter().map(|i| positions[*i as usize][1]).sum();
+            u32::from(y < 0.0)
+        })
+        .collect();
+    let settings = BuildSettings::default();
+    let dag = build_with_materials(&positions, &indices, &materials, &settings).expect("build");
+    let problems = check(&dag, &indices, &settings);
+    assert!(problems.is_empty(), "{problems:#?}");
+    // Triangles compared with their smallest index first (the winding is kept).
+    let canonical = |t: &[u32]| {
+        let k = (0..3).min_by_key(|i| t[*i]).unwrap_or(0);
+        [t[k], t[(k + 1) % 3], t[(k + 2) % 3]]
+    };
+    let material_of: std::collections::HashMap<[u32; 3], u32> = indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(&materials)
+        .map(|(t, m)| (canonical(t), *m))
+        .collect();
+    for c in dag.clusters.iter().filter(|c| c.level == 0) {
+        for t in c.indices.as_chunks::<3>().0 {
+            assert_eq!(material_of[&canonical(t)], c.material);
+        }
     }
+    assert!(
+        dag.levels.len() > 4,
+        "it simplifies as before: {:?}",
+        dag.levels
+    );
+    for view in views() {
+        for tau in [0.0, 1.0, 4.0, 16.0, 128.0] {
+            let selection = select(&dag, &view, tau);
+            let flat = cut_indices(&dag, &selection);
+            closed_surface(&positions, &flat)
+                .unwrap_or_else(|e| panic!("τ {tau}, view {view:?}: {e}"));
+            let (mut right, mut total) = (0usize, 0usize);
+            for c in &selection {
+                let c = &dag.clusters[*c as usize];
+                for t in c.indices.as_chunks::<3>().0 {
+                    let y: f32 = t.iter().map(|i| positions[*i as usize][1]).sum();
+                    right += usize::from(u32::from(y < 0.0) == c.material);
+                    total += 1;
+                }
+            }
+            assert!(
+                right * 100 >= total * 90,
+                "τ {tau}, view {view:?}: {right} of {total} triangles on their material's side"
+            );
+        }
+    }
+}
+
+/// A mesh with every stream, for cook tests.
+struct Attributed {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    tangents: Vec<[f32; 4]>,
+    uvs: Vec<[f32; 2]>,
+    indices: Vec<u32>,
+    materials: Vec<u32>,
+}
+
+/// A sphere with every stream (normals, tangents, UVs) and two materials.
+fn attributed_sphere() -> Attributed {
+    let (positions, indices) = uv_sphere(48, 96, 1.0);
+    let normals: Vec<[f32; 3]> = positions.to_vec();
+    let tangents: Vec<[f32; 4]> = positions
+        .iter()
+        .map(|p| {
+            let l = (p[0] * p[0] + p[2] * p[2]).sqrt();
+            if l > 1e-6 {
+                [-p[2] / l, 0.0, p[0] / l, 1.0]
+            } else {
+                [1.0, 0.0, 0.0, -1.0]
+            }
+        })
+        .collect();
+    let uvs: Vec<[f32; 2]> = (0..positions.len())
+        .map(|k| [(k % 97) as f32 / 96.0, (k / 97) as f32 / 48.0])
+        .collect();
+    let materials: Vec<u32> = indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| u32::from(t.iter().map(|i| positions[*i as usize][1]).sum::<f32>() < 0.0))
+        .collect();
+    Attributed {
+        positions,
+        normals,
+        tangents,
+        uvs,
+        indices,
+        materials,
+    }
+}
+
+fn lod_view(view: &View) -> fe_asset::vgeo::LodView {
+    fe_asset::vgeo::LodView {
+        position: view.position,
+        projection_scale: view.projection_scale,
+    }
+}
+
+#[test]
+fn cooked_geometry_decodes_and_stays_crack_free_after_quantization() {
+    let Attributed {
+        positions,
+        normals,
+        tangents,
+        uvs,
+        indices,
+        materials,
+    } = attributed_sphere();
+    let mesh = cook::SourceMesh {
+        positions: &positions,
+        normals: &normals,
+        tangents: Some(&tangents),
+        uv0: Some(&uvs),
+        indices: &indices,
+        materials: &materials,
+    };
+    let settings = cook::CookSettings::default();
+    let cooked = cook::cook(&mesh, &settings).expect("cook");
+    let vg = &cooked.vgeo;
+    vg.validate(2).expect("valid");
+    assert_eq!(vg.source_triangles as usize, indices.len() / 3);
+    assert!(
+        vg.root_pages >= 1
+            && vg
+                .pages
+                .iter()
+                .all(|p| p.bytes.len() <= fe_asset::vgeo::PAGE_SIZE)
+    );
+    // Every cluster decodes to the source attributes (positions on the grid).
+    let mut decoded = Vec::new();
+    for c in 0..vg.clusters.len() as u32 {
+        let d = vg.decode_cluster(c).expect("decode");
+        for p in &d.positions {
+            for k in 0..3 {
+                assert!(p[k] >= vg.origin[k] - vg.step && p[k] <= 1.0 + vg.step);
+            }
+        }
+        let n: f32 = d
+            .normals
+            .iter()
+            .map(|n| (n[0] * n[0] + n[1] * n[1] + n[2] * n[2] - 1.0).abs())
+            .fold(0.0, f32::max);
+        assert!(n < 1e-3, "unit normals");
+        assert!(d.tangents.is_some() && d.uv0.is_some());
+        decoded.push(d);
+    }
+    // Cuts of the decoded clusters are closed: shared vertices decode identically.
+    for view in views() {
+        for tau in [0.0, 1.0, 4.0, 16.0, 128.0, f32::INFINITY] {
+            let flat = vg.select_flat(&lod_view(&view), tau);
+            assert_eq!(
+                flat,
+                vg.select_bvh(&lod_view(&view), tau),
+                "BVH = flat at τ {tau}"
+            );
+            let mut cut_positions = Vec::new();
+            let mut cut_indices = Vec::new();
+            for c in &flat {
+                let d = &decoded[*c as usize];
+                let base = cut_positions.len() as u32;
+                cut_positions.extend_from_slice(&d.positions);
+                cut_indices.extend(d.indices.iter().map(|i| base + i));
+            }
+            closed_surface(&cut_positions, &cut_indices)
+                .unwrap_or_else(|e| panic!("decoded cut at τ {tau}, view {view:?}: {e}"));
+        }
+    }
+    // The proxy: about 1/32 of the triangles, closed, both materials.
+    let proxy_tris: usize = cooked.proxy.iter().map(|(_, l)| l.len() / 3).sum();
+    assert!(
+        proxy_tris <= indices.len() / 3 / 16,
+        "{proxy_tris} proxy triangles"
+    );
+    assert_eq!(cooked.proxy.len(), 2);
+    let all: Vec<u32> = cooked
+        .proxy
+        .iter()
+        .flat_map(|(_, l)| l.iter().copied())
+        .collect();
+    closed_surface(&positions, &all).expect("closed proxy");
+    // Deterministic.
+    assert_eq!(
+        cook::cook(&mesh, &settings).expect("again").vgeo,
+        cooked.vgeo
+    );
+    eprintln!(
+        "sphere: {} clusters, {} pages ({} root), {} bytes, BVH {} nodes, proxy {proxy_tris} triangles",
+        vg.clusters.len(),
+        vg.pages.len(),
+        vg.root_pages,
+        vg.pages.iter().map(|p| p.bytes.len()).sum::<usize>(),
+        vg.bvh.len()
+    );
 }

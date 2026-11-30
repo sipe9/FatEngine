@@ -569,6 +569,7 @@ mod tests {
                 index_count: 3,
                 bounds,
             }],
+            virtual_geometry: None,
         };
         source.put(g(MESH), AssetKind::Mesh, fe_asset::mesh::encode(&m));
     }

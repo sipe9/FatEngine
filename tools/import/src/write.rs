@@ -296,6 +296,7 @@ pub(crate) fn write(
                     index_count: s.index_count,
                 })
                 .collect(),
+            virtual_geometry: record.settings.virtual_geometry,
             bulk: vec![BulkRef {
                 file: file_name(&sidecar).to_owned(),
                 hash: ContentHash::of(&bytes),

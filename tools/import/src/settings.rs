@@ -117,6 +117,17 @@ pub struct ImportSettings {
     /// the source file. They win over the source file and discovery.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub textures: BTreeMap<String, BTreeMap<TextureSlot, String>>,
+    /// Mark the imported meshes for virtual geometry (M4).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub virtual_geometry: bool,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if signature"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl ImportSettings {
@@ -140,6 +151,7 @@ pub struct SettingsOverrides {
     pub discover_textures: Option<bool>,
     /// `(material or "*", slot, file)`.
     pub textures: Vec<(String, TextureSlot, String)>,
+    pub virtual_geometry: Option<bool>,
 }
 
 impl SettingsOverrides {
@@ -155,6 +167,9 @@ impl SettingsOverrides {
         }
         if let Some(v) = self.normals {
             settings.normals = v;
+        }
+        if let Some(v) = self.virtual_geometry {
+            settings.virtual_geometry = v;
         }
         if let Some(v) = self.discover_textures {
             settings.discover_textures = v;

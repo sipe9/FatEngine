@@ -7,6 +7,9 @@
 //!   different tangents (UV seams, mirrored UVs) is split; the others keep their order.
 //! - Indices are 16-bit whenever every index fits.
 //! - Every submesh records its bounds; every material reference must resolve.
+//! - **Virtual geometry** (M4, `virtual_geometry` in the `.fmesh`): `fe_vgeo_build` cooks the
+//!   cluster-LOD DAG (clusters, pages, BVH) into the cooked mesh, and the regular streams
+//!   become its proxy mesh (the coarsest cut within ~1/32 of the triangles), compacted.
 
 use std::collections::HashMap;
 
@@ -27,8 +30,9 @@ impl Processor for MeshProcessor {
         "fe.mesh"
     }
 
+    /// 2: virtual geometry.
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn format_version(&self) -> u32 {
@@ -105,24 +109,42 @@ fn build(source: &MeshSource, mut data: MeshData) -> Result<MeshAsset, String> {
         data = with_generated_tangents(data);
     }
 
+    // Submesh index ranges: the source's, or the proxy's for virtual geometry. Every submesh
+    // stays (clusters refer to materials by submesh index), even one the proxy cut leaves
+    // empty.
+    let mut ranges: Vec<(u32, u32)> = source
+        .submeshes
+        .iter()
+        .map(|s| (s.first_index, s.index_count))
+        .collect();
+    let virtual_geometry = if source.virtual_geometry {
+        let cooked = cook_virtual(source, &data)?;
+        data = cooked.proxy;
+        ranges = cooked.ranges;
+        Some(cooked.vgeo)
+    } else {
+        None
+    };
     let vertex_count = data.positions.len();
     let bounds = Aabb::of(data.positions.iter().copied()).ok_or("mesh has no vertices")?;
     let submeshes = source
         .submeshes
         .iter()
-        .map(|s| {
-            let range = s.first_index as usize..(s.first_index + s.index_count) as usize;
+        .zip(ranges)
+        .map(|(s, (first_index, index_count))| (s, first_index, index_count))
+        .map(|(s, first_index, index_count)| {
+            let range = first_index as usize..(first_index + index_count) as usize;
             let bounds = Aabb::of(
                 data.indices[range]
                     .iter()
                     .map(|&i| data.positions[i as usize]),
             )
-            .expect("submeshes are non-empty (validated)");
+            .unwrap_or(bounds);
             MeshSubmesh {
                 slot: s.slot.clone(),
                 material: s.material.guid(),
-                first_index: s.first_index,
-                index_count: s.index_count,
+                first_index,
+                index_count,
                 bounds,
             }
         })
@@ -145,9 +167,80 @@ fn build(source: &MeshSource, mut data: MeshData) -> Result<MeshAsset, String> {
         colors: data.colors,
         indices,
         submeshes,
+        virtual_geometry,
     };
     asset.validate()?;
     Ok(asset)
+}
+
+/// A mesh's cooked virtual geometry and its proxy.
+struct VirtualCook {
+    vgeo: fe_asset::vgeo::VirtualGeometry,
+    /// The proxy mesh, compacted, with the source's streams.
+    proxy: MeshData,
+    /// The proxy's index range per source submesh.
+    ranges: Vec<(u32, u32)>,
+}
+
+/// Cooks the virtual geometry of a mesh.
+fn cook_virtual(source: &MeshSource, data: &MeshData) -> Result<VirtualCook, String> {
+    fe_core::profile_scope!("cook virtual geometry");
+    let mut materials = vec![0u32; data.indices.len() / 3];
+    for (m, s) in source.submeshes.iter().enumerate() {
+        let first = s.first_index as usize / 3;
+        for t in &mut materials[first..first + s.index_count as usize / 3] {
+            *t = m as u32;
+        }
+    }
+    let mesh = fe_vgeo_build::cook::SourceMesh {
+        positions: &data.positions,
+        normals: &data.normals,
+        tangents: data.tangents.as_deref(),
+        uv0: data.uv0.as_deref(),
+        indices: &data.indices,
+        materials: &materials,
+    };
+    let cooked = fe_vgeo_build::cook::cook(&mesh, &fe_vgeo_build::cook::CookSettings::default())
+        .map_err(|e| format!("virtual geometry: {e}"))?;
+    // The proxy: its triangles in submesh order, vertices compacted in first-use order.
+    let mut remap: HashMap<u32, u32> = HashMap::new();
+    let mut origin: Vec<u32> = Vec::new();
+    let mut indices = Vec::new();
+    let mut ranges = vec![(0u32, 0u32); source.submeshes.len()];
+    for (material, list) in &cooked.proxy {
+        let first = indices.len() as u32;
+        for i in list {
+            indices.push(*remap.entry(*i).or_insert_with(|| {
+                origin.push(*i);
+                (origin.len() - 1) as u32
+            }));
+        }
+        ranges[*material as usize] = (first, indices.len() as u32 - first);
+    }
+    let pick = |v: &Option<Vec<[f32; 2]>>| {
+        v.as_ref()
+            .map(|s| origin.iter().map(|i| s[*i as usize]).collect())
+    };
+    let proxy = MeshData {
+        positions: origin.iter().map(|i| data.positions[*i as usize]).collect(),
+        normals: origin.iter().map(|i| data.normals[*i as usize]).collect(),
+        tangents: data
+            .tangents
+            .as_ref()
+            .map(|s| origin.iter().map(|i| s[*i as usize]).collect()),
+        uv0: pick(&data.uv0),
+        uv1: pick(&data.uv1),
+        colors: data
+            .colors
+            .as_ref()
+            .map(|s| origin.iter().map(|i| s[*i as usize]).collect()),
+        indices,
+    };
+    Ok(VirtualCook {
+        vgeo: cooked.vgeo,
+        proxy,
+        ranges,
+    })
 }
 
 /// MikkTSpace's two transcendental operations, computed identically on every platform.
@@ -320,6 +413,7 @@ mod tests {
                 first_index: 0,
                 index_count: data.indices.len() as u32,
             }],
+            virtual_geometry: false,
             bulk: vec![BulkRef {
                 file: "Quad.fmesh.bulk".into(),
                 hash: ContentHash::of(&bytes),
@@ -367,6 +461,76 @@ mod tests {
         let mut data = quad();
         data.positions[0][1] = f32::NAN;
         assert!(build(&source_for(&data, 2), data).is_err());
+    }
+
+    /// A 64 × 64 grid (8,192 triangles) in the XZ plane facing up, with UVs.
+    fn grid() -> MeshData {
+        let n = 64u32;
+        let mut data = MeshData {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            tangents: None,
+            uv0: Some(Vec::new()),
+            uv1: None,
+            colors: None,
+            indices: Vec::new(),
+        };
+        for z in 0..=n {
+            for x in 0..=n {
+                data.positions
+                    .push([x as f32 / n as f32, 0.0, -(z as f32) / n as f32]);
+                data.normals.push([0.0, 1.0, 0.0]);
+                if let Some(uv) = &mut data.uv0 {
+                    uv.push([x as f32 / n as f32, z as f32 / n as f32]);
+                }
+            }
+        }
+        let v = |x: u32, z: u32| z * (n + 1) + x;
+        for z in 0..n {
+            for x in 0..n {
+                data.indices.extend([v(x, z), v(x + 1, z), v(x + 1, z + 1)]);
+                data.indices.extend([v(x, z), v(x + 1, z + 1), v(x, z + 1)]);
+            }
+        }
+        data
+    }
+
+    #[test]
+    fn virtual_meshes_cook_a_dag_and_a_proxy() {
+        let data = grid();
+        let triangles = data.indices.len() / 3;
+        let mut source = source_for(&data, 2);
+        // Two materials: the first and second half of the triangles.
+        let half = data.indices.len() as u32 / 2;
+        source.submeshes[0].index_count = half;
+        source.submeshes.push(imported::Submesh {
+            slot: "Second".into(),
+            material: AssetRef::new(Guid::from_u128(3)),
+            first_index: half,
+            index_count: half,
+        });
+        source.virtual_geometry = true;
+        let mesh = build(&source, data).expect("build");
+        let vgeo = mesh.virtual_geometry.as_ref().expect("virtual geometry");
+        assert_eq!(vgeo.source_triangles as usize, triangles);
+        assert!(vgeo.levels > 3, "{} levels", vgeo.levels);
+        assert!(vgeo.clusters.iter().any(|c| c.material == 1));
+        assert!(
+            vgeo.clusters
+                .iter()
+                .all(|c| c.attributes & fe_asset::vgeo::attributes::TANGENTS != 0)
+        );
+        // The regular streams are the proxy: far fewer triangles, both submeshes kept.
+        assert!(
+            mesh.indices.len() / 3 <= triangles / 16,
+            "{} proxy triangles",
+            mesh.indices.len() / 3
+        );
+        assert_eq!(mesh.submeshes.len(), 2);
+        assert!(mesh.vertex_count < 1000);
+        // It survives the cooked encoding.
+        let decoded = mesh::decode(&mesh::encode(&mesh)).expect("decode");
+        assert_eq!(decoded, mesh);
     }
 
     #[test]

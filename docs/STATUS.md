@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-30_
 
-**Current phase:** M3 complete (asset pipeline v1), waiting for its `milestone-m3` tag and CI run; next M4 (virtual geometry). M2 done and tagged (`milestone-m2`)
+**Current phase:** M4, virtual geometry v1 (plan below). M3 done and tagged (`milestone-m3`)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0 and M1 are complete and CI is green on GitHub ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)).
 
@@ -22,7 +22,7 @@ Milestones are mostly sequential, but some can overlap: tooling and asset pipeli
 | M1 | Foundation | [Core](features/core.md), [Platform (Win64)](features/platform.md), [Python tooling](features/python-tooling.md), [Build targets & run modes](features/build-targets.md), [Agent control (MCP)](features/agent-control-mcp.md) | `Boot`: window, input, jobs, Tracy, logging, crash dumps. Runs as editor-standalone **and** a staged packaged build; an agent drives it over MCP (inject input → screenshot) | ✅ |
 | M2 | Rendering bring-up | [RHI](features/rhi.md) (D3D12), [Shader pipeline](features/shader-pipeline.md), [Renderer](features/renderer.md) (render graph, GPU scene) | `Instances100k`: GPU-culled, bindless rendering of 100k instanced meshes. Also the D-018 UI host spike starts | ✅ |
 | M3 | Asset pipeline v1 | [Asset pipeline](features/asset-pipeline.md), [Runtime I/O](features/runtime-io-and-packaging.md) | `ImportedScene`: glTF → intermediate → cooked on demand (editor-standalone) and packaged in `.fpak` (packaged), with parity between the two | ✅ |
-| M4 | Virtual geometry v1 | [Virtual geometry](features/virtual-geometry.md) | `VGeoField`: cluster-LOD DAG, GPU culling, HW + SW raster, page streaming | ⬜ |
+| M4 | Virtual geometry v1 | [Virtual geometry](features/virtual-geometry.md) | `VGeoField`: cluster-LOD DAG, GPU culling, HW + SW raster, page streaming | 🟨 |
 | M5 | Virtual texturing v1 | [Virtual texturing](features/virtual-texturing.md) | `VTGallery`: feedback-driven streamed VT, no visible holes | ⬜ |
 | M6 | Lighting | [Lighting & shadows](features/lighting-and-shadows.md), materials | `LightingLab`: material shading, VSM, clustered lights, sky, TAA/upscaler | ⬜ |
 | M7 | Global illumination v1 | [Global illumination](features/global-illumination.md) | `GICornell` / `GIInterior` / `GIOutdoor`: RT probe clipmap GI + RT reflections | ⬜ |
@@ -152,6 +152,22 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 | M3.9 | FBX (ufbx) and USD (openusd, native Rust) importers; hot reload of cooked assets into a running game | ✅ |
 | M3.10 | `ImportedScene` exit demo: editor-standalone and packaged parity, golden images, perf | ✅ |
 
+## M4 plan (Virtual geometry v1)
+
+Exit demo: `VGeoField`, an instanced field of high-polygon meshes (about a billion source triangles) drawn through the cluster-LOD DAG with GPU culling, hardware and software raster into a visibility buffer, and page streaming under a fixed memory budget. It runs in editor-standalone and packaged builds with image parity. Targets ([virtual-geometry.md](features/virtual-geometry.md#performance-targets-v1-rtx-3070-class-gpu-at-1440p)): culling and raster ≤ 3 ms at 1440p on the reference GPU, and streaming catches up within 4 frames of a camera cut with no holes. WARP (mesh shaders and 64-bit atomics, checked in M4 planning) runs every path in CI.
+
+| Step | Work | Status |
+|---|---|---|
+| M4.1 | Cooked virtual geometry: a cook processor over `fe_vgeo_build` for meshes marked virtual; the BVH over cluster groups; cluster encoding (quantized positions, octahedral normals and tangents, quantized UVs, 8-bit local indices, a material per cluster); ~128 KiB pages in DAG order with a root page set; the proxy mesh; the runtime decoder and invariants after quantization | ✅ |
+| M4.2 | Visibility buffer (64-bit: depth, instance and cluster, triangle) and a compute material pass that shades it with the M3.4 materials, sharing depth with the existing mesh path | ⬜ |
+| M4.3 | Non-streaming runtime: every page resident, GPU LOD selection matching the CPU `select`, hardware raster with mesh shaders, debug views (clusters, LOD levels, triangles) | ⬜ |
+| M4.4 | BVH traversal culling (frustum, LOD error) and two-pass HZB occlusion for instances and clusters | ⬜ |
+| M4.5 | Software raster in compute (64-bit atomics) for small triangles, per-cluster hardware/software binning, raster parity tests | ⬜ |
+| M4.6 | Streaming: page requests from culling, readback, I/O through the scheduler (GDeflate), the GPU page pool and page table, LRU eviction under a budget, fallback to resident ancestors | ⬜ |
+| M4.7 | `VGeoField` exit demo: generated high-polygon content, editor-standalone and packaged parity, golden images, performance against the targets | ⬜ |
+
+Later milestones take the rest of the work breakdown: masked materials (with the M6 material domains), virtual shadow map integration (lighting and shadows), the proxy mesh BLAS (GI), and the optimization pass.
+
 ## Top risks
 
 | Risk | Impact | Mitigation |
@@ -172,6 +188,12 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-30**: M4 started (plan above). M4.1 done: cooked virtual geometry.
+  - **Opt-in:** `fe import --virtual-geometry on` marks meshes; the mesh processor cooks their cluster DAG into the cooked mesh, whose regular streams become a ~1/32 proxy.
+  - **Materials:** clusters hold one material. Groups simplify as a whole and simplified triangles take the nearest source material, so cuts stay crack-free.
+  - **Format:** positions on one grid per mesh, octahedral normals and tangents, 16-bit UVs, 8-bit indices, in 128 KiB pages with a root set, plus a 4-wide BVH whose traversal matches the flat selection exactly. The helmet takes 26 bytes per source triangle across all levels.
+  - **Verified:** decoded cuts stay closed after quantization.
+  - **Crates:** `fe_vgeo_build` is a library the cooker uses; `fe-vgeo` moved to `fe_vgeo_tool`.
 - **2026-11-30**: M3.10 done, and with it M3: the `ImportedScene` exit demo.
   - **Map:** `Maps/ImportedScene` puts the imported helmet and suit on a glTF stage (`SourceArt/Stage`, generated by `make_stage.py`). The stage has a node hierarchy, a pedestal mesh shared by two nodes with two materials, one node turned 45°, and a repeating floor texture.
   - **Parity:** the `importedscene` golden test (WARP, HDR and LDR) passes packaged from `.fpak`, and editor-standalone (cook on the fly) matches it.

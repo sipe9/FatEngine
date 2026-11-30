@@ -66,8 +66,20 @@ pub struct MeshSource {
     /// Byte offset of the `u32` triangle-list indices in the bulk sidecar.
     pub index_offset: u64,
     pub submeshes: Vec<Submesh>,
+    /// Cook the mesh as virtual geometry (M4): a cluster-LOD DAG in the cooked mesh, whose
+    /// regular streams then hold the proxy mesh.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub virtual_geometry: bool,
     /// Exactly one sidecar: the vertex and index data.
     pub bulk: Vec<BulkRef>,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if signature"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Axis-aligned bounds of the positions, in metres.
@@ -737,6 +749,7 @@ mod tests {
                 first_index: 0,
                 index_count: 3,
             }],
+            virtual_geometry: false,
             bulk: vec![BulkRef {
                 file: "Tri.fmesh.bulk".into(),
                 hash: crate::hash::ContentHash::of(&bytes),

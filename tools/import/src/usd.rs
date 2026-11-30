@@ -135,6 +135,7 @@ impl Importer for UsdImporter {
             normals: NormalsMode::Import,
             discover_textures: true,
             textures: BTreeMap::new(),
+            virtual_geometry: false,
         }
     }
 

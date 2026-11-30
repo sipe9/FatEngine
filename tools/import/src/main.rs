@@ -10,7 +10,8 @@ const USAGE: &str = "\
 Usage:
   fe-import import [<SOURCE>] --project <DIR> --as <NAME> [--up <AXIS>] [--forward <AXIS>]
                    [--scale <M>] [--normals import|generate] [--discover-textures on|off]
-                   [--texture [<MATERIAL>:]<SLOT>=<FILE>]... [--reset-materials] [--dry-run]
+                   [--texture [<MATERIAL>:]<SLOT>=<FILE>]... [--virtual-geometry on|off]
+                   [--reset-materials] [--dry-run]
   fe-import reimport --project <DIR> [<NAME>...] [--force]
   fe-import list --project <DIR>
 
@@ -23,7 +24,9 @@ import    Import SOURCE (.obj, .gltf, .glb, .fbx, .usd, .usda, .usdc, .usdz, .pn
           settings: --up/--forward are the source's axes (+x -x +y -y +z -z; they become +Y
           and -Z), --scale is metres per source unit, --texture binds a file (relative to
           the source) to a slot (base_color normal metallic_roughness roughness metallic
-          occlusion emissive specular height) of one material or all.
+          occlusion emissive specular height) of one material or all, and
+          --virtual-geometry marks the meshes for virtual geometry (cooked into a cluster-LOD
+          DAG; their regular streams hold a proxy mesh).
 reimport  Reimport every record (or the named ones) whose source files or importer changed;
           --force reimports them all.
 list      List the import records.";
@@ -73,6 +76,15 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
                     "off" => false,
                     other => {
                         return Err(format!("--discover-textures is on or off, not '{other}'"));
+                    }
+                });
+            }
+            "--virtual-geometry" => {
+                opts.overrides.virtual_geometry = Some(match value()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => {
+                        return Err(format!("--virtual-geometry is on or off, not '{other}'"));
                     }
                 });
             }

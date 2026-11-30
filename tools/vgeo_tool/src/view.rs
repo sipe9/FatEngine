@@ -7,8 +7,8 @@ use fe_ref::geometry::Shape;
 use fe_ref::glam_vec3 as v3;
 use fe_ref::{Camera, Material, RenderSettings, SceneBuilder};
 
-use crate::ClusterDag;
-use crate::select::{View, select};
+use fe_vgeo_build::ClusterDag;
+use fe_vgeo_build::select::{View, select};
 
 /// How clusters are coloured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

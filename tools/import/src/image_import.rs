@@ -35,6 +35,7 @@ impl Importer for ImageImporter {
             normals: NormalsMode::Import,
             discover_textures: false,
             textures: BTreeMap::new(),
+            virtual_geometry: false,
         }
     }
 

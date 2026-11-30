@@ -20,11 +20,18 @@
 //! (duplicated vertices) neither stop simplification nor open cracks. Clusters keep indices
 //! into the source vertex buffer: attributes come along unchanged.
 //!
+//! **Materials:** every triangle has a material (a submesh), and every cluster holds one
+//! material. A group simplifies as a whole (materials do not constrain the geometry, so cuts
+//! stay crack-free), then each simplified triangle takes the material of the nearest source
+//! triangle of the group that shares a vertex with it. Level 0 keeps every material exactly;
+//! coarser levels move borders by at most their simplification error. (Locking material
+//! borders instead collapses each material to its own flat cap at the coarsest levels.)
+//!
 //! This is a tool crate (cooker side): never in packaged builds.
 
+pub mod cook;
 pub mod select;
 pub mod validate;
-pub mod view;
 
 use std::time::Instant;
 
@@ -98,6 +105,8 @@ pub struct Cluster {
     pub group: Option<u32>,
     /// The group whose simplification produced this cluster (`None` at level 0).
     pub source_group: Option<u32>,
+    /// The material (submesh) of every triangle in the cluster.
+    pub material: u32,
 }
 
 /// A group of neighbouring clusters simplified together.
@@ -215,6 +224,18 @@ fn sphere_of_spheres(spheres: &[LodBounds]) -> ([f32; 3], f32) {
     (s.center, s.radius)
 }
 
+/// Splits a triangle list into one list per material, in material order.
+fn by_material(indices: &[u32], materials: &[u32]) -> Vec<(u32, Vec<u32>)> {
+    let mut lists: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
+    for (t, tri) in indices.as_chunks::<3>().0.iter().enumerate() {
+        lists
+            .entry(materials[t])
+            .or_default()
+            .extend_from_slice(tri);
+    }
+    lists.into_iter().collect()
+}
+
 fn clusterize(
     positions: &[[f32; 3]],
     indices: &[u32],
@@ -243,10 +264,18 @@ fn clusterize(
 fn check_input(
     positions: &[[f32; 3]],
     indices: &[u32],
+    materials: &[u32],
     settings: &BuildSettings,
 ) -> Result<(), BuildError> {
     if indices.is_empty() || !indices.len().is_multiple_of(3) {
         return Err(BuildError("the mesh needs a triangle list".into()));
+    }
+    if materials.len() != indices.len() / 3 {
+        return Err(BuildError(format!(
+            "{} triangle materials for {} triangles",
+            materials.len(),
+            indices.len() / 3
+        )));
     }
     if let Some(bad) = indices.iter().find(|i| **i as usize >= positions.len()) {
         return Err(BuildError(format!(
@@ -267,21 +296,87 @@ fn check_input(
     Ok(())
 }
 
-/// Builds the cluster DAG of a triangle mesh.
+/// Splits simplified triangles by material: each takes the material of the nearest (by
+/// centroid) member triangle sharing a welded vertex with it.
+fn assign_materials(
+    positions: &[[f32; 3]],
+    remap: &[u32],
+    clusters: &[Cluster],
+    members: &[u32],
+    simplified: &[u32],
+) -> Vec<(u32, Vec<u32>)> {
+    let centroid = |t: &[u32]| {
+        let mut c = [0.0f32; 3];
+        for i in t {
+            for (k, v) in positions[*i as usize].iter().enumerate() {
+                c[k] += v / 3.0;
+            }
+        }
+        c
+    };
+    let mut source: Vec<([f32; 3], u32)> = Vec::new();
+    let mut touching: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    for c in members {
+        let cluster = &clusters[*c as usize];
+        for t in cluster.indices.as_chunks::<3>().0 {
+            let id = source.len() as u32;
+            source.push((centroid(t), cluster.material));
+            for i in t {
+                touching.entry(remap[*i as usize]).or_default().push(id);
+            }
+        }
+    }
+    let single = source.iter().all(|(_, m)| *m == source[0].1);
+    let mut lists: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
+    for t in simplified.as_chunks::<3>().0 {
+        let material = if single {
+            source[0].1
+        } else {
+            let c = centroid(t);
+            let d2 = |s: &([f32; 3], u32)| {
+                (0..3)
+                    .map(|k| (s.0[k] - c[k]) * (s.0[k] - c[k]))
+                    .sum::<f32>()
+            };
+            let near = t
+                .iter()
+                .filter_map(|i| touching.get(&remap[*i as usize]))
+                .flatten()
+                .map(|id| &source[*id as usize])
+                .min_by(|a, b| d2(a).total_cmp(&d2(b)));
+            near.or_else(|| source.iter().min_by(|a, b| d2(a).total_cmp(&d2(b))))
+                .map_or(0, |s| s.1)
+        };
+        lists.entry(material).or_default().extend_from_slice(t);
+    }
+    lists.into_iter().collect()
+}
+
+/// Builds the cluster DAG of a triangle mesh with a single material.
 pub fn build(
     positions: &[[f32; 3]],
     indices: &[u32],
     settings: &BuildSettings,
 ) -> Result<ClusterDag, BuildError> {
-    check_input(positions, indices, settings)?;
+    build_with_materials(positions, indices, &vec![0; indices.len() / 3], settings)
+}
+
+/// Builds the cluster DAG of a triangle mesh; `materials[t]` is triangle `t`'s material.
+pub fn build_with_materials(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    materials: &[u32],
+    settings: &BuildSettings,
+) -> Result<ClusterDag, BuildError> {
+    check_input(positions, indices, materials, settings)?;
     let start = Instant::now();
     let remap = position_remap(positions);
     let vertices = adapter(positions);
-    let mut clusters: Vec<Cluster> = clusterize(positions, indices, settings)
-        .into_iter()
-        .map(|(tris, vertex_count)| {
+    let mut clusters: Vec<Cluster> = Vec::new();
+    for (material, list) in by_material(indices, materials) {
+        for (tris, vertex_count) in clusterize(positions, &list, settings) {
             let bounds = sphere_of_points(positions, &tris);
-            Cluster {
+            clusters.push(Cluster {
                 indices: tris,
                 vertex_count,
                 level: 0,
@@ -290,9 +385,10 @@ pub fn build(
                 parent_lod: LodBounds::ROOT,
                 group: None,
                 source_group: None,
-            }
-        })
-        .collect();
+                material,
+            });
+        }
+    }
     let mut groups: Vec<Group> = Vec::new();
     let mut levels = Vec::new();
     // Clusters still to be simplified (the current level's cut).
@@ -414,21 +510,25 @@ pub fn build(
                 cluster.parent_lod = lod;
                 cluster.group = Some(group_index);
             }
+            let simplified = assign_materials(positions, &remap, &clusters, &members, &simplified);
             let mut children = Vec::new();
-            for (tris, vertex_count) in clusterize(positions, &simplified, settings) {
-                let index = clusters.len() as u32;
-                clusters.push(Cluster {
-                    bounds: sphere_of_points(positions, &tris),
-                    indices: tris,
-                    vertex_count,
-                    level: level + 1,
-                    lod,
-                    parent_lod: LodBounds::ROOT,
-                    group: None,
-                    source_group: Some(group_index),
-                });
-                children.push(index);
-                next.push(index);
+            for (material, list) in &simplified {
+                for (tris, vertex_count) in clusterize(positions, list, settings) {
+                    let index = clusters.len() as u32;
+                    clusters.push(Cluster {
+                        bounds: sphere_of_points(positions, &tris),
+                        indices: tris,
+                        vertex_count,
+                        level: level + 1,
+                        lod,
+                        parent_lod: LodBounds::ROOT,
+                        group: None,
+                        source_group: Some(group_index),
+                        material: *material,
+                    });
+                    children.push(index);
+                    next.push(index);
+                }
             }
             groups.push(Group {
                 level,
@@ -458,23 +558,6 @@ pub fn build(
         levels,
         seconds: start.elapsed().as_secs_f64(),
     })
-}
-
-/// Positions and triangles of an imported mesh (`.fmesh` and its bulk sidecar).
-pub fn load_fmesh(path: &std::path::Path) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
-    use fe_cook::imported::{MeshSource, parse};
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mesh: MeshSource = parse(&text, path).map_err(|e| e.to_string())?;
-    mesh.validate()
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    let bulk_ref = &mesh.bulk[0];
-    let bulk_path = path.with_file_name(&bulk_ref.file);
-    let bytes = std::fs::read(&bulk_path).map_err(|e| format!("{}: {e}", bulk_path.display()))?;
-    fe_cook::bulk::verify(bulk_ref, &bytes).map_err(|e| format!("{}: {e}", bulk_path.display()))?;
-    let data = mesh
-        .decode(&bytes)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok((data.positions, data.indices))
 }
 
 #[cfg(test)]

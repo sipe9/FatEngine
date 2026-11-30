@@ -144,6 +144,7 @@ impl Project {
                     index_count: per,
                 })
                 .collect(),
+            virtual_geometry: false,
             bulk: vec![BulkRef {
                 file: sidecar.clone(),
                 hash: ContentHash::of(&bulk),

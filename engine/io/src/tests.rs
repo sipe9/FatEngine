@@ -139,6 +139,7 @@ fn mesh(guid: u128, materials: &[u128]) -> (Guid, (AssetKind, Vec<u8>)) {
                 bounds,
             })
             .collect(),
+        virtual_geometry: None,
     };
     (g(guid), (AssetKind::Mesh, fe_asset::mesh::encode(&m)))
 }
