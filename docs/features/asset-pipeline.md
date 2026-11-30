@@ -121,7 +121,7 @@ Imported content now cooks into runtime formats (`fe_asset::{mesh, material, tex
   - **FBX** via `ufbx` bindings.
   - **Images** via the `image` crate (PNG, TGA, JPEG) and the `exr` crate (EXR). PSD is flattened.
   - **Audio**: WAV/FLAC.
-- **USD:** via Python (OpenUSD bindings) in `fetools` at first, writing intermediate assets. A native import path can come later.
+- **USD:** native, with the `openusd` Rust crate (M3.9): composition, UsdGeom and UsdShade, `.usda`/`.usdc`/`.usdz`.
 - Reimport keeps user-edited settings and remaps material slots by name.
 - Units and axis conversion happen at import (D-016).
 
@@ -225,12 +225,14 @@ Imported content now cooks into runtime formats (`fe_asset::{mesh, material, tex
   - **Materials:** ufbx's PBR view of whatever shading model the file used (base color, roughness, metalness, emission, opacity → blend), with base color, roughness, metallic, emissive, normal and occlusion maps.
   - **Textures:** embedded image data, or files next to the source (stored path, then file name); texture discovery fills empty slots.
   - Skins, blend shapes and animation are warned about and not imported yet.
-- **USD (`fe.usd`: `.usd`, `.usda`, `.usdc`, `.usdz`):** USD is defined by Pixar's library, so the import runs `fetools.usd_export` (Python, `usd-core`, the `usd` dependency group installed by `uv sync`). The converter writes an interchange JSON document (`fe.usd-interchange` v1) and the Rust importer builds the scene from it, so records, GUIDs and reimport behave as for every format.
-  - **Converter:** applies the stage's `upAxis` and `metersPerUnit` to geometry and to every local transform (`C⁻¹·L·C`); expands normals and texture coordinates to face corners whatever their interpolation; rewinds left-handed meshes; reads `UsdPreviewSurface` values and `UsdUVTexture` files, `GeomSubset` material bindings, instance proxies (meshes shared by prototype) and visibility.
-  - **Importer:** fan triangulation, corner welding, UV flip, opacity → blend or `opacityThreshold` → mask, double-sided meshes make their materials double-sided. Every index in the interchange is checked (it is fuzzed).
-  - **Inputs:** every layer and asset the stage depends on (sublayers, references, textures) is hashed into the import record, so editing a sublayer makes the import stale.
-  - **Finding Python:** `FE_USD_PYTHON` (`fe import` passes its own), else the engine's `tools/py/.venv`, else `uv run`. Exit code 2 means `usd-core` is missing, reported as such.
-  - Not yet: skeletons, blend shapes, animation and textures packaged inside `.usdz` (warned about).
+- **USD (`fe.usd`: `.usd`, `.usda`, `.usdc`, `.usdz`):** read natively with `openusd` 0.9 (a pure Rust implementation of USD, MIT; its vendored schema code is under the Tomorrow Open Source Technology License 1.0) and `openusd-schemas` (UsdGeom, UsdShade). No Python or C++ is involved.
+  - **Composition:** sublayers, references, payloads, variants, inherits and specializes as openusd composes them (it passes the AOUSD core-specification composition suite); instance proxies are traversed, and instanced meshes are shared by prototype; inactive and invisible prims are skipped.
+  - **Space:** the stage's `upAxis` and `metersPerUnit` are applied to geometry and to every local transform (`C·L·C⁻¹`), giving right-handed, Y up, metres, +Z front; the import settings then apply as for glTF.
+  - **Geometry:** normals and texture coordinates (`st`, else the first `texCoord2` primvar) expanded to face corners whatever their interpolation (indexed primvars flattened); left-handed meshes rewound; fan triangulation, corner welding, UV flip. Every index is checked.
+  - **Materials:** the `UsdPreviewSurface` bound for the preview purpose (falling back to all purposes), with `GeomSubset` bindings giving faces their own material. Values and `UsdUVTexture` files, including textures packaged inside a `.usdz`. Opacity below 1 blends, `opacityThreshold` masks; double-sided meshes make their materials double-sided; other shaders import as neutral materials with a warning.
+  - **Inputs:** every layer of the stage (sublayers, references) and every texture file is hashed into the import record, so editing a sublayer makes the import stale.
+  - **History:** M3.9 first shipped a Python converter on Pixar's `usd-core`; it was replaced the same day by openusd (importer version 2, so earlier USD imports reimport).
+  - Not yet: skeletons, blend shapes, animation, opacity textures.
 - **Hot reload into a running game:** see runtime-io-and-packaging.md (M3.9). Editing or reimporting an asset while the game runs shows up within a fraction of a second.
 
 ### Validation
@@ -250,7 +252,7 @@ Imported content now cooks into runtime formats (`fe_asset::{mesh, material, tex
 4. ✅ Mesh, texture, material and scene processors (simple path before virtual geometry / VT exist; M3.3)
 5. ✅ Shared DDC + CI DDC warming (M3.8)
 6. ✅ Validation framework (M3.8)
-7. ✅ FBX (ufbx) and USD (Python) importers (M3.9)
+7. ✅ FBX (ufbx) and USD (openusd) importers (M3.9)
 8. ✅ Cook-on-the-fly + hot reload into a running game (M3.9)
 
 ## Open questions

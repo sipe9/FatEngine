@@ -21,6 +21,8 @@ image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ufbx.workspace = true
+openusd.workspace = true
+openusd-schemas.workspace = true
 
 [dev-dependencies]
 png.workspace = true

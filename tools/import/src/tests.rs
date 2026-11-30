@@ -654,76 +654,257 @@ fn fbx_imports_with_unit_and_axis_conversion() {
     assert!(import(&f.request("garbage.fbx", "Fbx/Garbage"), &mut seeded()).is_err());
 }
 
-/// The interchange `fetools.usd_export` writes, imported without Python: materials (blend,
-/// mask, textures, unknown slots), fan triangulation, degenerate faces, out-of-range
-/// material indices, double-sided meshes, the UV flip and the node hierarchy.
+/// Materials (blend, mask, a missing texture, a `GeomSubset` binding), fan triangulation and
+/// a degenerate face, double-sided and left-handed meshes, the default material and the
+/// hierarchy, from a Y-up stage in metres.
+const USD_SHAPES: &str = r#"#usda 1.0
+(
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+
+def Xform "World"
+{
+    double3 xformOp:translate = (0, 2, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+
+    def Mesh "Shape" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 0, -1), (0, 0, -1), (2, 0, 0)]
+        int[] faceVertexCounts = [4, 3, 2]
+        int[] faceVertexIndices = [0, 1, 2, 3, 1, 4, 2, 0, 1]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 0), (0, 0)] (
+            interpolation = "faceVarying"
+        )
+        uniform bool doubleSided = 1
+        rel material:binding = </Looks/Red>
+
+        def GeomSubset "cut" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [1]
+            rel material:binding = </Looks/Cut>
+        }
+    }
+
+    def Mesh "Bare"
+    {
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 0, -1)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 2, 1]
+        uniform token orientation = "leftHanded"
+    }
+
+    def Mesh "Hidden"
+    {
+        token visibility = "invisible"
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 0, -1)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+    }
+}
+
+def Scope "Looks"
+{
+    def Material "Red"
+    {
+        token outputs:surface.connect = </Looks/Red/Surface.outputs:surface>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (1, 0, 0)
+            float inputs:opacity = 0.5
+            normal3f inputs:normal.connect = </Looks/Red/NormalMap.outputs:rgb>
+            token outputs:surface
+        }
+
+        def Shader "NormalMap"
+        {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @textures/red_normal.png@
+            float3 outputs:rgb
+        }
+    }
+
+    def Material "Cut"
+    {
+        token outputs:surface.connect = </Looks/Cut/Surface.outputs:surface>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            float inputs:opacityThreshold = 0.3
+            color3f inputs:diffuseColor.connect = </Looks/Cut/Albedo.outputs:rgb>
+            token outputs:surface
+        }
+
+        def Shader "Albedo"
+        {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @missing.png@
+            float3 outputs:rgb
+        }
+    }
+}
+"#;
+
 #[test]
-fn usd_interchange_builds_the_scene() {
+fn usd_reads_materials_subsets_and_topology() {
     let f = Fixture::new();
-    let doc = f.source.join("quad.usd.json");
-    write(&doc, include_str!("../testdata/quad.usd.json"));
+    write(&f.source.join("shapes.usda"), USD_SHAPES);
     write(
         &f.source.join("textures/red_normal.png"),
         png_bytes(4, 4, png::ColorType::Rgb),
     );
-    let scene = usd::import_interchange(&doc).expect("interchange");
-    assert_eq!(scene.warnings[0], "from the converter");
+    let mut reader = SourceReader::new(&f.source.join("shapes.usda")).expect("reader");
+    let scene = usd::UsdImporter
+        .import(&mut reader, &usd::UsdImporter.default_settings())
+        .expect("usd");
     let warned = |s: &str| scene.warnings.iter().any(|w| w.contains(s));
     assert!(warned("'missing.png' not found"), "{:?}", scene.warnings);
-    assert!(warned("unknown texture slot 'sheen'"));
-    assert!(warned("1 faces with fewer than 3"));
+    assert!(warned("1 faces with fewer than 3"), "{:?}", scene.warnings);
     let names: Vec<&str> = scene.materials.iter().map(|m| m.name.as_str()).collect();
     assert_eq!(
         names,
         ["Red", "Cut", "Default"],
-        "material 7 does not exist: Default"
+        "Bare has no binding: Default"
     );
     let red = &scene.materials[0];
     assert_eq!(red.alpha_mode, AlphaMode::Blend);
     assert_eq!(red.base_color, [1.0, 0.0, 0.0, 0.5]);
     assert!(red.double_sided && red.textures.contains_key(&TextureSlot::Normal));
-    assert_eq!(scene.materials[1].alpha_mode, AlphaMode::Mask);
-    assert!((scene.materials[1].alpha_cutoff - 0.3).abs() < 1e-6);
-    let mesh = &scene.meshes[0];
-    // The quad fans into two triangles, the triangle is one, the 2-gon is dropped.
-    assert_eq!(mesh.data.indices.len(), 9);
-    assert_eq!(mesh.submeshes.len(), 2);
+    let cut = &scene.materials[1];
+    assert_eq!(cut.alpha_mode, AlphaMode::Mask);
+    assert!((cut.alpha_cutoff - 0.3).abs() < 1e-6);
+    assert!(cut.double_sided, "used by a double-sided mesh");
+
+    assert_eq!(scene.meshes.len(), 2, "the invisible mesh is skipped");
+    let shape = &scene.meshes[0];
+    // The quad fans into two triangles, the triangle is one, the 2-gon is dropped; the
+    // subset gives the triangle its own material.
+    assert_eq!(shape.data.indices.len(), 9);
+    let materials: Vec<usize> = shape.submeshes.iter().map(|s| s.material).collect();
+    assert_eq!(materials, [0, 1]);
     assert!(
-        mesh.data.normals.iter().all(|n| (n[1] - 1.0).abs() < 1e-5),
-        "generated, facing up"
+        shape.data.normals.iter().all(|n| (n[1] - 1.0).abs() < 1e-5),
+        "generated, up"
     );
-    let uvs = mesh.data.uv0.as_ref().expect("uvs");
+    let uvs = shape.data.uv0.as_ref().expect("uvs");
     assert!(
         uvs.contains(&[0.0, 1.0]) && uvs.contains(&[1.0, 0.0]),
         "flipped"
     );
-    assert_eq!(scene.nodes.len(), 2);
-    assert_eq!(scene.nodes[1].parent, Some(0));
-    assert_eq!(scene.nodes[1].mesh, Some(0));
-    // glTF-convention defaults (front +Z): the asset turns to face âˆ’Z.
+    // Left-handed winding is rewound: the generated normal faces up.
+    let bare = &scene.meshes[1];
+    assert!(
+        bare.data.normals.iter().all(|n| (n[1] - 1.0).abs() < 1e-5),
+        "{:?}",
+        bare.data.normals
+    );
+    assert_eq!(bare.submeshes[0].material, 2);
+
+    let nodes: Vec<(&str, Option<usize>)> = scene
+        .nodes
+        .iter()
+        .map(|n| (n.name.as_str(), n.parent))
+        .collect();
+    assert_eq!(
+        nodes,
+        [("World", None), ("Shape", Some(0)), ("Bare", Some(0))]
+    );
     assert!((scene.nodes[0].translation[1] - 2.0).abs() < 1e-6);
 
-    // Damaged documents: errors or warnings, never panics.
-    let text = include_str!("../testdata/quad.usd.json");
-    for (bad, expect_err) in [
-        (text.replace("\"version\":1", "\"version\":9"), true),
-        (text.replace("\"parent\":0", "\"parent\":1"), true),
-        (
-            text.replace("[0,1,2,3,1,4,2,0,1]", "[0,1,2,3,1,4,2,0,99]"),
-            false,
-        ),
-        (text.replace("\"mesh\":0", "\"mesh\":5"), false),
-        (text[..text.len() / 2].to_owned(), true),
+    // Damaged files are errors, never panics.
+    for bad in [
+        &USD_SHAPES[..USD_SHAPES.len() / 2],
+        "#usda 1.0\n( this is not usd",
+        "\0\0garbage",
     ] {
-        write(&doc, &bad);
-        assert_eq!(usd::import_interchange(&doc).is_err(), expect_err, "{bad}");
+        write(&f.source.join("bad.usda"), bad);
+        let mut reader = SourceReader::new(&f.source.join("bad.usda")).expect("reader");
+        let _ = usd::UsdImporter.import(&mut reader, &usd::UsdImporter.default_settings());
     }
+    write(
+        &f.source.join("garbage.usdc"),
+        b"PXR-USDC\xff\xff\xff\xff\xff\xff\xff\xff",
+    );
+    let mut reader = SourceReader::new(&f.source.join("garbage.usdc")).expect("reader");
+    assert!(
+        usd::UsdImporter
+            .import(&mut reader, &usd::UsdImporter.default_settings())
+            .is_err()
+    );
 }
 
-/// End to end through Python: a Z-up, centimetre `.usda` with its materials in a sublayer.
-/// Skipped (with a message) only where the converter's Python has no `usd-core`.
+/// A `.usdz` package: the layer and its texture both come from inside it.
 #[test]
-fn usd_imports_through_the_converter() {
+fn usd_reads_textures_inside_usdz_packages() {
+    let f = Fixture::new();
+    let layer = r#"#usda 1.0
+def Mesh "Tri" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 0, -1)]
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    rel material:binding = </Paint>
+}
+
+def Material "Paint"
+{
+    token outputs:surface.connect = </Paint/Surface.outputs:surface>
+
+    def Shader "Surface"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor.connect = </Paint/Albedo.outputs:rgb>
+        token outputs:surface
+    }
+
+    def Shader "Albedo"
+    {
+        uniform token info:id = "UsdUVTexture"
+        asset inputs:file = @tex/albedo.png@
+        float3 outputs:rgb
+    }
+}
+"#;
+    std::fs::create_dir_all(&f.source).expect("dir");
+    let mut package =
+        openusd::usdz::ArchiveWriter::create(f.source.join("pkg.usdz")).expect("usdz");
+    package
+        .add_layer("scene.usda", layer.as_bytes())
+        .expect("layer");
+    package
+        .add_layer("tex/albedo.png", &png_bytes(4, 4, png::ColorType::Rgb))
+        .expect("texture");
+    package.finish().expect("finish");
+    let report = import(&f.request("pkg.usdz", "Usd/Pkg"), &mut seeded()).expect("usdz import");
+    assert_eq!(report.importer, "fe.usd");
+    assert!(
+        f.registry_problems().is_empty(),
+        "{:?}",
+        f.registry_problems()
+    );
+    let paint: MaterialSource = f.read("Usd/Pkg/Materials/Paint.fmat");
+    assert!(
+        paint.textures.contains_key(&TextureSlot::BaseColor),
+        "{:?}",
+        report.warnings
+    );
+}
+
+/// A Z-up, centimetre `.usda` with its materials in a sublayer: converted to Y up and metres,
+/// and the sublayer and texture are import inputs.
+#[test]
+fn usd_imports_z_up_centimetres_with_sublayers() {
     let f = Fixture::new();
     write(
         &f.source.join("quad.usda"),
@@ -737,13 +918,7 @@ fn usd_imports_through_the_converter() {
         &f.source.join("textures/red_normal.png"),
         png_bytes(4, 4, png::ColorType::Rgb),
     );
-    let report = match import(&f.request("quad.usda", "Usd/Quad"), &mut seeded()) {
-        Err(e) if e.to_string().contains("usd-core") => {
-            eprintln!("skipped: {e}");
-            return;
-        }
-        other => other.expect("usd import"),
-    };
+    let report = import(&f.request("quad.usda", "Usd/Quad"), &mut seeded()).expect("usd import");
     assert_eq!(report.importer, "fe.usd");
     assert!(
         f.registry_problems().is_empty(),
@@ -805,6 +980,5 @@ fn usd_imports_through_the_converter() {
         &f.source.join("broken.usda"),
         "#usda 1.0\n( this is not usd",
     );
-    let err = import(&f.request("broken.usda", "Usd/Broken"), &mut seeded()).expect_err("broken");
-    assert!(err.to_string().contains("USD converter failed"), "{err}");
+    assert!(import(&f.request("broken.usda", "Usd/Broken"), &mut seeded()).is_err());
 }

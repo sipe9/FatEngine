@@ -1,7 +1,6 @@
 """`fe import`: importing source files (OBJ + MTL, glTF 2.0, FBX, USD, PNG/JPEG/TGA) into a
 project's content through `fe-import` (asset-pipeline.md: import)."""
 
-import sys
 from pathlib import Path
 
 from fetools import cargo, proc, project
@@ -63,8 +62,4 @@ def run(root: Path, args: list[str], default_project: str) -> int:
         command, rest = rest[0], rest[1:]
     proj = project.load(root, name)
     exe = build_importer(root)
-    # USD sources are converted by fetools.usd_export, run with this Python (usd-core).
-    return proc.run(
-        [str(exe), command, "--project", str(proj.dir), *rest],
-        env_extra={"FE_USD_PYTHON": sys.executable},
-    )
+    return proc.run([str(exe), command, "--project", str(proj.dir), *rest])

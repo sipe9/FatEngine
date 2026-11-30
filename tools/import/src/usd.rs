@@ -1,31 +1,41 @@
-//! USD importer (`.usd`, `.usda`, `.usdc`, `.usdz`) through Pixar's USD in Python.
+//! USD importer (`.usd`, `.usda`, `.usdc`, `.usdz`) on `openusd`, a Rust implementation of
+//! USD (text, binary and package formats, the composition engine, UsdGeom and UsdShade).
 //!
-//! There is no maintained USD reader for Rust, and USD is defined by its reference library
-//! (composition, layers, schemas). So the import runs `fetools.usd_export` (tools/py, with the
-//! `usd-core` package), which opens the stage and writes an **interchange** JSON document, and
-//! builds the scene from that here. Records, GUIDs and reimport work as for every format.
+//! The import has two halves: [`read_stage`] walks the composed stage into a plain
+//! [`StageData`] (in the stage's own conventions, normalized to Y up and metres), and
+//! [`build`] turns that into the engine's scene, checking every index (it is input).
 //!
-//! - **Converter:** `FE_USD_PYTHON` names the Python to run it with (`fe import` sets its own);
-//!   otherwise the engine's `tools/py/.venv` Python, else `uv run`.
-//! - **Space:** the interchange is right-handed, Y up, metres, +Z front (the converter applies
-//!   the stage's `upAxis` and `metersPerUnit`), so the settings default to glTF's.
-//! - **Geometry:** polygons fan-triangulated; per-corner normals and texture coordinates
-//!   welded; one submesh per material; texture coordinates flipped (USD's origin is the
-//!   bottom left).
-//! - **Materials:** `UsdPreviewSurface` values and textures; opacity below 1 blends, or
-//!   masks when `opacityThreshold` is set. A double-sided mesh makes its materials
-//!   double-sided.
-//! - **Inputs:** every layer and asset the stage depends on is hashed into the record, so
-//!   editing a sublayer or a referenced file triggers reimport.
-//! - Skeletons, blend shapes, animation and `.usdz`-packaged textures are not imported yet.
+//! - **Space:** the stage's `upAxis` and `metersPerUnit` are applied to geometry and to every
+//!   local transform (`C·L·C⁻¹`), giving right-handed, Y up, metres, +Z front; the settings
+//!   then apply with glTF's defaults (`up +y`, `forward +z`).
+//! - **Composition:** sublayers, references, payloads, variants, inherits and specializes as
+//!   openusd composes them; instance proxies are traversed (instanced meshes are shared by
+//!   prototype); inactive and invisible prims are skipped.
+//! - **Geometry:** normals and texture coordinates (`st`, else the first 2D texture-coordinate
+//!   primvar) expanded to face corners whatever their interpolation; left-handed meshes
+//!   rewound; polygons fan-triangulated; corners welded; one submesh per material; texture
+//!   coordinates flipped (USD's origin is the bottom left).
+//! - **Materials:** the `UsdPreviewSurface` bound for preview (else for all purposes), with
+//!   `GeomSubset` bindings giving faces their own material: values and `UsdUVTexture` files,
+//!   including textures packaged inside a `.usdz`. Opacity below 1 blends, `opacityThreshold`
+//!   masks; a double-sided mesh makes its materials double-sided.
+//! - **Inputs:** every layer of the stage is hashed into the record, so editing a sublayer or
+//!   a referenced file triggers reimport.
+//! - Skeletons, blend shapes and animation are not imported yet.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::Path;
 
 use fe_cook::imported::{AlphaMode, MeshData, TextureSlot};
-use serde::Deserialize;
+use fe_math::glam::{DMat4, DQuat, DVec3};
+use openusd::ar::{self, Resolver as _};
+use openusd::usd::SchemaBase as _;
+use openusd::{gf, sdf, tf, usd};
+use openusd_schemas::geom::{
+    self, GprimSchema, ImageableExt, Interpolation, MeshSchema, PointBasedExt, PointBasedSchema,
+    SubsetSchema, XformQuery,
+};
+use openusd_schemas::shade::{self, Channel, MaterialBindingAPI};
 
 use crate::geometry::{Basis, smooth_normals};
 use crate::model::{
@@ -35,62 +45,55 @@ use crate::model::{
 use crate::settings::{Axis, ImportSettings, NormalsMode};
 use crate::{ImportError, Importer, SourceReader, TextureTable, bindings};
 
-/// The interchange format the converter writes.
-pub const FORMAT: &str = "fe.usd-interchange";
-/// The interchange version this importer reads.
-pub const VERSION: u32 = 1;
 /// The largest polygon accepted (corners).
 const MAX_POLYGON: u32 = 4096;
 
 #[derive(Debug)]
 pub struct UsdImporter;
 
-#[derive(Debug, Deserialize)]
-struct Interchange {
-    format: String,
-    version: u32,
-    #[serde(default)]
-    layers: Vec<String>,
-    #[serde(default)]
-    materials: Vec<UsdMaterial>,
-    #[serde(default)]
-    meshes: Vec<UsdMesh>,
-    #[serde(default)]
-    nodes: Vec<UsdNode>,
-    #[serde(default)]
-    warnings: Vec<String>,
+/// A texture a material uses.
+#[derive(Debug, Clone, PartialEq)]
+enum TextureSource {
+    /// A file: resolved (absolute) or as authored.
+    File(String),
+    /// An entry of a `.usdz` package, read already.
+    Packaged {
+        origin: String,
+        name: String,
+        bytes: Vec<u8>,
+    },
 }
 
-#[derive(Debug, Deserialize)]
-struct UsdMaterial {
+#[derive(Debug, Default)]
+struct StageMaterial {
     name: String,
     base_color: Option<[f32; 3]>,
     emissive: Option<[f32; 3]>,
     metallic: Option<f32>,
     roughness: Option<f32>,
     opacity: Option<f32>,
-    #[serde(rename = "opacityThreshold")]
     opacity_threshold: Option<f32>,
-    #[serde(default)]
-    textures: BTreeMap<String, String>,
+    textures: Vec<(TextureSlot, TextureSource)>,
 }
 
-#[derive(Debug, Deserialize)]
-struct UsdMesh {
+#[derive(Debug, Default)]
+struct StageMesh {
     name: String,
+    /// Normalized space (Y up, metres).
     points: Vec<[f32; 3]>,
     face_counts: Vec<u32>,
     face_indices: Vec<u32>,
+    /// One per face corner.
     normals: Option<Vec<[f32; 3]>>,
+    /// One per face corner.
     uvs: Option<Vec<[f32; 2]>>,
-    #[serde(default)]
-    face_materials: Vec<i64>,
-    #[serde(default)]
+    /// Per face: an index into [`StageData::materials`], or `None`.
+    face_materials: Vec<Option<usize>>,
     double_sided: bool,
 }
 
-#[derive(Debug, Deserialize)]
-struct UsdNode {
+#[derive(Debug)]
+struct StageNode {
     name: String,
     parent: Option<usize>,
     translation: [f32; 3],
@@ -99,16 +102,15 @@ struct UsdNode {
     mesh: Option<usize>,
 }
 
-fn slot_named(name: &str) -> Option<TextureSlot> {
-    Some(match name {
-        "base_color" => TextureSlot::BaseColor,
-        "roughness" => TextureSlot::Roughness,
-        "metallic" => TextureSlot::Metallic,
-        "emissive" => TextureSlot::Emissive,
-        "normal" => TextureSlot::Normal,
-        "occlusion" => TextureSlot::Occlusion,
-        _ => return None,
-    })
+/// What the import needs of a stage, read out of openusd.
+#[derive(Debug, Default)]
+struct StageData {
+    /// Files of the stage's layers.
+    layers: Vec<String>,
+    materials: Vec<StageMaterial>,
+    meshes: Vec<StageMesh>,
+    nodes: Vec<StageNode>,
+    warnings: Vec<String>,
 }
 
 impl Importer for UsdImporter {
@@ -116,8 +118,9 @@ impl Importer for UsdImporter {
         "fe.usd"
     }
 
+    /// 2: read with openusd (1 went through Python and `usd-core`).
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn extensions(&self) -> &'static [&'static str] {
@@ -142,101 +145,475 @@ impl Importer for UsdImporter {
     ) -> Result<ImportedScene, ImportError> {
         let main = reader.main().to_owned();
         reader.read(&main)?;
-        let json = convert(&reader.path_of(&main))?;
-        build(&json, reader, settings)
+        let path = reader.path_of(&main);
+        // A parser bug must not take the tool down: malformed files are errors.
+        let data = std::panic::catch_unwind(|| read_stage(&path))
+            .map_err(|_| ImportError::new(format!("{main}: the USD reader failed on this file")))?
+            .map_err(|e| ImportError::new(format!("{main}: {e}")))?;
+        build(data, reader, settings)
     }
 }
 
-/// Imports an interchange document (the converter's output) at `path` with default settings:
-/// the importer without Python, for tests and fuzzing.
-pub fn import_interchange(path: &Path) -> Result<ImportedScene, ImportError> {
-    let mut reader = SourceReader::new(path)?;
-    let main = reader.main().to_owned();
-    let json = reader.read(&main)?;
-    build(&json, &mut reader, &UsdImporter.default_settings())
+// ---------------------------------------------------------------------------------------------
+// Reading the stage
+
+type ReadResult<T> = Result<T, String>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
 }
 
-/// The command that runs the converter.
-fn converter() -> Command {
-    let module = ["-m", "fetools.usd_export"];
-    if let Some(python) = std::env::var_os("FE_USD_PYTHON") {
-        let mut c = Command::new(python);
-        c.args(module);
-        return c;
-    }
-    let py = Path::new(env!("CARGO_MANIFEST_DIR")).join("../py");
-    for venv in [".venv/Scripts/python.exe", ".venv/bin/python"] {
-        let python = py.join(venv);
-        if python.is_file() {
-            let mut c = Command::new(python);
-            c.args(module);
-            return c;
+/// `path` without a Windows verbatim prefix (`\\?\C:\...`, as canonical paths come back), so
+/// it compares with ordinary paths.
+fn plain_path(path: &str) -> String {
+    for prefix in [r"\\?\UNC\", "//?/UNC/"] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            return format!(r"\\{rest}");
         }
     }
-    let mut c = Command::new("uv");
-    c.args(["run", "--quiet", "--project"])
-        .arg(&py)
-        .arg("python")
-        .args(module);
-    c
+    [r"\\?\", "//?/"]
+        .iter()
+        .find_map(|p| path.strip_prefix(p))
+        .unwrap_or(path)
+        .to_owned()
 }
 
-/// Runs the converter on `source`; its interchange JSON.
-fn convert(source: &Path) -> Result<Vec<u8>, ImportError> {
-    static COUNTER: AtomicU32 = AtomicU32::new(0);
-    let out: PathBuf = std::env::temp_dir().join(format!(
-        "fe-usd-{}-{}.json",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut command = converter();
-    command.arg(source).arg(&out);
-    let result = command.output().map_err(|e| {
-        ImportError::new(format!(
-            "running the USD converter ({command:?}) failed: {e}; set FE_USD_PYTHON to a Python \
-             with fetools and usd-core"
-        ))
-    });
-    let json = std::fs::read(&out);
-    let _ = std::fs::remove_file(&out);
-    let output = result?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail: Vec<&str> = stderr.lines().rev().take(8).collect();
-        let tail: Vec<&str> = tail.into_iter().rev().collect();
-        return Err(ImportError::new(format!(
-            "USD converter failed ({}): {}",
-            output.status,
-            tail.join("\n")
-        )));
+/// The last element of a prim path.
+fn name_of(path: &sdf::Path) -> String {
+    path.name().unwrap_or_default().to_owned()
+}
+
+/// The stage's conversion to Y up, metres (column vectors: `p' = C·p`).
+struct Space {
+    convert: DMat4,
+    convert_inv: DMat4,
+    /// The rotation part of `convert`.
+    rotate: DMat4,
+}
+
+impl Space {
+    fn new(z_up: bool, meters: f64) -> Space {
+        // Z up → Y up: (x, y, z) → (x, z, −y), a −90° turn about X.
+        let rotate = if z_up {
+            DMat4::from_rotation_x(-std::f64::consts::FRAC_PI_2)
+        } else {
+            DMat4::IDENTITY
+        };
+        let convert = rotate * DMat4::from_scale(DVec3::splat(meters));
+        Space {
+            convert,
+            convert_inv: convert.inverse(),
+            rotate,
+        }
     }
-    json.map_err(|e| ImportError::new(format!("USD converter wrote no output: {e}")))
+
+    fn point(&self, p: gf::Vec3f) -> [f32; 3] {
+        let v = self.convert.transform_point3(DVec3::new(
+            f64::from(p.x),
+            f64::from(p.y),
+            f64::from(p.z),
+        ));
+        [v.x as f32, v.y as f32, v.z as f32]
+    }
+
+    fn direction(&self, d: gf::Vec3f) -> [f32; 3] {
+        let v = self.rotate.transform_vector3(DVec3::new(
+            f64::from(d.x),
+            f64::from(d.y),
+            f64::from(d.z),
+        ));
+        [v.x as f32, v.y as f32, v.z as f32]
+    }
+
+    /// A local transform (openusd: row vectors, translation in the last row) in normalized
+    /// space, as translation, rotation and scale.
+    fn transform(&self, local: &gf::Mat4d) -> ([f32; 3], [f32; 4], [f32; 3]) {
+        // Row-major row-vector data is the column-major layout of the column-vector matrix.
+        let m = self.convert * DMat4::from_cols_array(&local.0) * self.convert_inv;
+        let (s, r, t) = m.to_scale_rotation_translation();
+        let r = if r.is_finite() {
+            r.normalize()
+        } else {
+            DQuat::IDENTITY
+        };
+        (
+            [t.x as f32, t.y as f32, t.z as f32],
+            [r.x as f32, r.y as f32, r.z as f32, r.w as f32],
+            [s.x as f32, s.y as f32, s.z as f32],
+        )
+    }
 }
 
-/// The scene of an interchange document. Every index in it is checked: it is input.
+/// Expands a primvar's flattened values to one per face corner, or `None` if they do not fit.
+fn per_corner<T: Copy>(
+    values: &[T],
+    interpolation: Interpolation,
+    counts: &[u32],
+    indices: &[u32],
+) -> Option<Vec<T>> {
+    match interpolation {
+        Interpolation::Constant => values.first().map(|&v| vec![v; indices.len()]),
+        Interpolation::Uniform if values.len() >= counts.len() => Some(
+            counts
+                .iter()
+                .enumerate()
+                .flat_map(|(face, &n)| std::iter::repeat_n(values[face], n as usize))
+                .collect(),
+        ),
+        Interpolation::Vertex | Interpolation::Varying
+            if indices.iter().all(|&i| (i as usize) < values.len()) =>
+        {
+            Some(indices.iter().map(|&i| values[i as usize]).collect())
+        }
+        Interpolation::FaceVarying if values.len() == indices.len() => Some(values.to_vec()),
+        _ => None,
+    }
+}
+
+struct Reader {
+    stage: usd::Stage,
+    space: Space,
+    data: StageData,
+    material_of: HashMap<String, Option<usize>>,
+    mesh_of: HashMap<String, Option<usize>>,
+    resolver: ar::DefaultResolver,
+}
+
+/// Reads the stage at `path`.
+fn read_stage(path: &Path) -> ReadResult<StageData> {
+    let path_str = path
+        .to_str()
+        .ok_or_else(|| "the path is not valid Unicode".to_owned())?;
+    let stage = usd::Stage::builder()
+        .schema_registry(openusd_schemas::schema_registry())
+        .open(path_str)
+        .map_err(err)?;
+    let z_up = geom::stage_up_axis(&stage).map_err(err)? == geom::UpAxis::Z;
+    let meters = geom::stage_meters_per_unit(&stage).map_err(err)?;
+    let meters = if meters.is_finite() && meters > 0.0 {
+        meters
+    } else {
+        1.0
+    };
+    let mut reader = Reader {
+        stage,
+        space: Space::new(z_up, meters),
+        data: StageData::default(),
+        material_of: HashMap::new(),
+        mesh_of: HashMap::new(),
+        resolver: ar::DefaultResolver::new(),
+    };
+    for diagnostic in reader.stage.composition_errors() {
+        reader
+            .data
+            .warnings
+            .push(format!("composition: {diagnostic:?}"));
+    }
+    let root = reader.stage.prim("/").map_err(err)?;
+    reader.walk(&root, None)?;
+    reader.data.layers = reader
+        .stage
+        .layer_identifiers()
+        .into_iter()
+        .filter(|l| !l.contains('[') && Path::new(l).is_file())
+        .map(|l| plain_path(&l))
+        .collect();
+    Ok(reader.data)
+}
+
+impl Reader {
+    /// Adds the transformable prims under `prim` as nodes, parents first.
+    fn walk(&mut self, prim: &usd::Prim, parent: Option<usize>) -> ReadResult<()> {
+        let children = prim
+            .filtered_children(usd::PrimPredicate::DEFAULT_PROXIES)
+            .map_err(err)?;
+        for child in children {
+            let Some(imageable) = geom::Imageable::from_prim(child.clone()).map_err(err)? else {
+                continue;
+            };
+            if imageable.compute_visibility(None).map_err(err)? == geom::Visibility::Invisible {
+                continue;
+            }
+            if geom::Xformable::from_prim(child.clone())
+                .map_err(err)?
+                .is_none()
+            {
+                // A scope: its children belong to the nearest transformable ancestor.
+                self.walk(&child, parent)?;
+                continue;
+            }
+            let local = XformQuery::for_prim(&child)
+                .map_err(err)?
+                .local_transform(None)
+                .map_err(err)?;
+            let (translation, rotation, scale) = self.space.transform(&local);
+            let mesh = match geom::Mesh::from_prim(child.clone()).map_err(err)? {
+                Some(mesh) => self.mesh(&child, &mesh)?,
+                None => None,
+            };
+            let index = self.data.nodes.len();
+            self.data.nodes.push(StageNode {
+                name: name_of(child.path()),
+                parent,
+                translation,
+                rotation,
+                scale,
+                mesh,
+            });
+            self.walk(&child, Some(index))?;
+        }
+        Ok(())
+    }
+
+    /// The material bound to `prim` (preview purpose, falling back to all purposes).
+    fn bound(&mut self, prim: &usd::Prim) -> ReadResult<Option<usize>> {
+        let binding = MaterialBindingAPI::from_prim_unchecked(prim.clone());
+        match binding.bound_material("preview", true).map_err(err)? {
+            Some(material) => self.material(material.path()),
+            None => Ok(None),
+        }
+    }
+
+    fn texture(&mut self, asset: &sdf::AssetPath) -> Option<TextureSource> {
+        let resolved = asset.resolved_path().unwrap_or(&asset.authored_path);
+        if !resolved.contains('[') {
+            return Some(TextureSource::File(plain_path(resolved)));
+        }
+        // Inside a package: read the entry.
+        let read = self
+            .resolver
+            .open_asset(&ar::ResolvedPath::new(resolved))
+            .and_then(|mut a| a.read_all());
+        match read {
+            Ok(bytes) => {
+                let inner = resolved
+                    .rsplit_once('[')
+                    .map_or(resolved, |(_, i)| i.trim_end_matches(']'));
+                let file = inner.rsplit(['/', '\\']).next().unwrap_or(inner);
+                let name = file.rsplit_once('.').map_or(file, |(s, _)| s).to_owned();
+                Some(TextureSource::Packaged {
+                    origin: format!("#usdz:{inner}"),
+                    name,
+                    bytes,
+                })
+            }
+            Err(e) => {
+                self.data.warnings.push(format!(
+                    "texture '{}' in the package: {e}",
+                    asset.authored_path
+                ));
+                None
+            }
+        }
+    }
+
+    fn material(&mut self, path: &sdf::Path) -> ReadResult<Option<usize>> {
+        let key = path.as_str().to_owned();
+        if let Some(&known) = self.material_of.get(&key) {
+            return Ok(known);
+        }
+        let mut m = StageMaterial {
+            name: name_of(path),
+            ..StageMaterial::default()
+        };
+        match shade::read_preview_surface(&self.stage, path).map_err(err)? {
+            Some(ps) => {
+                let color = |v: &gf::Vec3f| [v.x, v.y, v.z];
+                m.base_color = ps.diffuse_color.value().map(color);
+                m.emissive = ps.emissive_color.value().map(color);
+                m.metallic = ps.metallic.value().copied();
+                m.roughness = ps.roughness.value().copied();
+                m.opacity = ps.opacity.value().copied();
+                m.opacity_threshold = ps.opacity_threshold.value().copied();
+                let textures: [(TextureSlot, Option<&sdf::AssetPath>); 6] = [
+                    (TextureSlot::BaseColor, ps.diffuse_color.texture()),
+                    (TextureSlot::Emissive, ps.emissive_color.texture()),
+                    (TextureSlot::Metallic, ps.metallic.texture()),
+                    (TextureSlot::Roughness, ps.roughness.texture()),
+                    (TextureSlot::Normal, ps.normal.texture()),
+                    (TextureSlot::Occlusion, ps.occlusion.texture()),
+                ];
+                for (slot, asset) in textures {
+                    if let Some(source) = asset.and_then(|a| self.texture(a)) {
+                        m.textures.push((slot, source));
+                    }
+                }
+                if matches!(ps.opacity, Channel::Texture(_)) {
+                    self.data.warnings.push(format!(
+                        "material '{key}': an opacity texture is not supported; opaque"
+                    ));
+                }
+            }
+            None => self.data.warnings.push(format!(
+                "material '{key}' has no UsdPreviewSurface; imported as a neutral material"
+            )),
+        }
+        let index = Some(self.data.materials.len());
+        self.data.materials.push(m);
+        self.material_of.insert(key, index);
+        Ok(index)
+    }
+
+    fn mesh(&mut self, prim: &usd::Prim, mesh: &geom::Mesh) -> ReadResult<Option<usize>> {
+        // Instance proxies share their prototype's mesh.
+        let key = match prim.prim_in_prototype().map_err(err)? {
+            Some(p) if prim.is_instance_proxy().map_err(err)? => p.path().as_str().to_owned(),
+            _ => prim.path().as_str().to_owned(),
+        };
+        if let Some(&known) = self.mesh_of.get(&key) {
+            return Ok(known);
+        }
+        let index = self.read_mesh(prim, mesh, &key)?;
+        self.mesh_of.insert(key, index);
+        Ok(index)
+    }
+
+    fn read_mesh(
+        &mut self,
+        prim: &usd::Prim,
+        mesh: &geom::Mesh,
+        key: &str,
+    ) -> ReadResult<Option<usize>> {
+        let points: Vec<gf::Vec3f> = mesh.points_attr().get().map_err(err)?.unwrap_or_default();
+        let counts: Vec<i32> = mesh
+            .face_vertex_counts_attr()
+            .get()
+            .map_err(err)?
+            .unwrap_or_default();
+        let indices: Vec<i32> = mesh
+            .face_vertex_indices_attr()
+            .get()
+            .map_err(err)?
+            .unwrap_or_default();
+        if points.is_empty() || counts.is_empty() || indices.is_empty() {
+            self.data
+                .warnings
+                .push(format!("mesh '{key}' has no polygons; skipped"));
+            return Ok(None);
+        }
+        if counts.iter().any(|&c| c < 0) || indices.iter().any(|&i| i < 0) {
+            self.data.warnings.push(format!(
+                "mesh '{key}' has negative counts or indices; skipped"
+            ));
+            return Ok(None);
+        }
+        let counts: Vec<u32> = counts.into_iter().map(|c| c as u32).collect();
+        let mut indices: Vec<u32> = indices.into_iter().map(|i| i as u32).collect();
+
+        let primvars = geom::PrimvarsAPI::from_prim_unchecked(prim.clone());
+        let mut normals = None;
+        if let Ok(pv) = primvars.primvar("normals")
+            && let Some(values) = pv.flattened::<Vec<gf::Vec3f>>(None).map_err(err)?
+        {
+            normals = per_corner(&values, pv.interpolation().map_err(err)?, &counts, &indices);
+        } else if let Some(values) = mesh.normals_attr().get::<Vec<gf::Vec3f>>().map_err(err)? {
+            let interpolation = mesh.normals_interpolation().map_err(err)?;
+            normals = per_corner(&values, interpolation, &counts, &indices);
+        }
+        let normals = normals.map(|n| n.iter().map(|&v| self.space.direction(v)).collect());
+
+        let mut uvs = None;
+        let mut candidates = Vec::new();
+        if let Ok(st) = primvars.primvar("st") {
+            candidates.push(st);
+        }
+        candidates.extend(
+            primvars
+                .primvars_with_values()
+                .map_err(err)?
+                .into_iter()
+                .filter(|p| {
+                    p.primvar_name() != "st"
+                        && p.attribute()
+                            .type_name()
+                            .is_ok_and(|t| t.is_some_and(|t| t.as_str().starts_with("texCoord2")))
+                }),
+        );
+        for pv in candidates {
+            if let Some(values) = pv.flattened::<Vec<gf::Vec2f>>(None).map_err(err)? {
+                let interpolation = pv.interpolation().map_err(err)?;
+                uvs = per_corner(&values, interpolation, &counts, &indices)
+                    .map(|v| v.iter().map(|t| [t.x, t.y]).collect::<Vec<[f32; 2]>>());
+                if uvs.is_some() {
+                    break;
+                }
+            }
+        }
+
+        let orientation: Option<tf::Token> = mesh.orientation_attr().get().map_err(err)?;
+        let mut normals: Option<Vec<[f32; 3]>> = normals;
+        if orientation.as_deref() == Some("leftHanded") {
+            // Reverse each face's corners (and their per-corner values).
+            let mut order = Vec::with_capacity(indices.len());
+            let mut start = 0usize;
+            for &n in &counts {
+                order.extend((start..start + n as usize).rev());
+                start += n as usize;
+            }
+            if order.iter().all(|&i| i < indices.len()) {
+                indices = order.iter().map(|&i| indices[i]).collect();
+                normals = normals.map(|n| order.iter().map(|&i| n[i]).collect());
+                uvs = uvs.map(|u| order.iter().map(|&i| u[i]).collect());
+            }
+        }
+
+        let whole = self.bound(prim)?;
+        let mut face_materials = vec![whole; counts.len()];
+        let binding = MaterialBindingAPI::from_prim_unchecked(prim.clone());
+        for subset in binding.subsets().map_err(err)? {
+            let material = self.bound(subset.prim())?;
+            let faces: Vec<i32> = subset
+                .indices_attr()
+                .get()
+                .map_err(err)?
+                .unwrap_or_default();
+            for face in faces {
+                if let Some(slot) = usize::try_from(face)
+                    .ok()
+                    .and_then(|f| face_materials.get_mut(f))
+                {
+                    *slot = material;
+                }
+            }
+        }
+
+        let index = self.data.meshes.len();
+        self.data.meshes.push(StageMesh {
+            name: name_of(prim.path()),
+            points: points.iter().map(|&p| self.space.point(p)).collect(),
+            face_counts: counts,
+            face_indices: indices,
+            normals,
+            uvs,
+            face_materials,
+            double_sided: mesh
+                .double_sided_attr()
+                .get()
+                .map_err(err)?
+                .unwrap_or(false),
+        });
+        Ok(Some(index))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Building the scene
+
+/// The scene of a read stage. Every index in it is checked: it is input.
 fn build(
-    json: &[u8],
+    doc: StageData,
     reader: &mut SourceReader,
     settings: &ImportSettings,
 ) -> Result<ImportedScene, ImportError> {
-    let doc: Interchange = serde_json::from_slice(json)
-        .map_err(|e| ImportError::new(format!("USD interchange: {e}")))?;
-    if doc.format != FORMAT || doc.version != VERSION {
-        return Err(ImportError::new(format!(
-            "USD interchange is '{}' version {}, expected '{FORMAT}' version {VERSION} \
-             (tools/py and fe-import out of step?)",
-            doc.format, doc.version
-        )));
-    }
     let basis = Basis::new(settings.up, settings.forward, settings.scale)?;
     let mut scene = ImportedScene {
-        warnings: doc.warnings.clone(),
+        warnings: doc.warnings,
         ..ImportedScene::default()
     };
     let mut table = TextureTable::default();
 
     let mut names = BTreeMap::new();
-    for material in &doc.materials {
+    for material in doc.materials {
         let name = unique(&mut names, &material.name);
         let mut m = ImportedMaterial::named(&name);
         if let Some([r, g, b]) = material.base_color {
@@ -259,24 +636,26 @@ fn build(
             m.base_color[3] = opacity.clamp(0.0, 1.0);
             m.alpha_mode = AlphaMode::Blend;
         }
-        for (slot_name, file) in &material.textures {
-            let Some(slot) = slot_named(slot_name) else {
-                scene.warnings.push(format!(
-                    "material '{name}': unknown texture slot '{slot_name}'"
-                ));
-                continue;
+        for (slot, source) in material.textures {
+            let texture = match source {
+                TextureSource::File(file) => match reader.resolve(&file, "") {
+                    Some(key) => table.load_file(&mut scene, reader, &key, slot)?,
+                    None => {
+                        scene.warnings.push(format!(
+                            "material '{name}': {} texture '{file}' not found; the slot is \
+                             left to texture discovery",
+                            slot.name()
+                        ));
+                        continue;
+                    }
+                },
+                TextureSource::Packaged {
+                    origin,
+                    name: texture_name,
+                    bytes,
+                } => table.add_embedded(&mut scene, &origin, &texture_name, bytes, slot)?,
             };
-            match reader.resolve(file, "") {
-                Some(key) => {
-                    let t = table.load_file(&mut scene, reader, &key, slot)?;
-                    m.textures.insert(slot, (t, 0));
-                }
-                None => scene.warnings.push(format!(
-                    "material '{name}': {} texture '{file}' not found; the slot is left to \
-                     texture discovery",
-                    slot.name()
-                )),
-            }
+            m.textures.insert(slot, (texture, 0));
         }
         scene.materials.push(m);
     }
@@ -322,7 +701,8 @@ fn build(
             let material = match mesh
                 .face_materials
                 .get(face)
-                .and_then(|&m| usize::try_from(m).ok())
+                .copied()
+                .flatten()
                 .filter(|&m| m < material_count)
             {
                 Some(m) => m,
@@ -399,18 +779,12 @@ fn build(
     for (index, node) in doc.nodes.iter().enumerate() {
         if node.parent.is_some_and(|p| p >= index) {
             return Err(ImportError::new(format!(
-                "USD interchange: node {index} ('{}') comes before its parent",
+                "node {index} ('{}') comes before its parent",
                 node.name
             )));
         }
-        let rotation = fe_math::Quat::from_array(node.rotation);
-        let rotation = if rotation.length_squared() > 1e-12 {
-            rotation.normalize().to_array()
-        } else {
-            [0.0, 0.0, 0.0, 1.0]
-        };
         let (translation, rotation, scale) =
-            basis.transform(node.translation, rotation, node.scale);
+            basis.transform(node.translation, node.rotation, node.scale);
         scene.nodes.push(ImportedNode {
             name: unique(&mut node_names, &node.name),
             parent: node.parent,
@@ -421,7 +795,7 @@ fn build(
         });
     }
 
-    // Hash every other file the stage depends on (sublayers, references) into the record.
+    // Hash every other layer of the stage (sublayers, references) into the record.
     for layer in &doc.layers {
         if let Some(key) = reader.resolve(layer, "")
             && !reader.inputs.contains_key(&key)

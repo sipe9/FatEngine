@@ -23,7 +23,7 @@ mod obj;
 pub mod record;
 pub mod settings;
 pub mod textures;
-pub mod usd;
+mod usd;
 mod write;
 
 use std::collections::{BTreeMap, HashMap};

@@ -90,6 +90,9 @@ glam = { version = "0.30", default-features = false, features = ["std"] }
 meshopt = "0.7"
 # FBX import (fe_import): ufbx, MIT OR Unlicense.
 ufbx = "0.11"
+# USD import (fe_import): openusd, pure Rust, MIT (vendored schema code: TOST 1.0).
+openusd = "0.9"
+openusd-schemas = { version = "0.9", default-features = false, features = ["geom", "shade"] }
 gpu-allocator = { version = "0.28", default-features = false, features = ["d3d12", "std"] }
 png = "0.18"
 proc-macro2 = "1"

@@ -211,18 +211,24 @@ fn fbx_seeds() -> Vec<Vec<u8>> {
     std::fs::read(path).into_iter().collect()
 }
 
-/// The USD importer's interchange (what `fetools.usd_export` writes): the Rust half of USD
-/// import. The Python half is Pixar's USD.
+/// USD text, binary and package files (openusd), by their magic.
 fn usd_run(data: &[u8]) {
-    let path = thread_file("in.usd.json");
-    if std::fs::write(&path, data).is_ok() {
-        let _ = fe_import::usd::import_interchange(&path);
-    }
+    let name = if data.starts_with(b"PXR-USDC") {
+        "in.usdc"
+    } else if data.starts_with(b"PK") {
+        "in.usdz"
+    } else {
+        "in.usda"
+    };
+    import_file(name, data, None);
 }
 
 fn usd_seeds() -> Vec<Vec<u8>> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../import/testdata/quad.usd.json");
-    std::fs::read(path).into_iter().collect()
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../import/testdata");
+    ["quad.usda", "quad_materials.usda"]
+        .iter()
+        .filter_map(|f| std::fs::read(dir.join(f)).ok())
+        .collect()
 }
 
 fn gltf_run(data: &[u8]) {
