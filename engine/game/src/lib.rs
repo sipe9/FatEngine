@@ -869,6 +869,8 @@ pub fn run_in_mode<G: Game>(
         );
     }
     let mut placed_bounds = None;
+    // How long placing the map's scenes took (perf reports).
+    let mut scenes_load_ms = None;
     let mut asset_reload = None;
     if !map.settings.scenes.is_empty() {
         let started = std::time::Instant::now();
@@ -888,6 +890,7 @@ pub fn run_in_mode<G: Game>(
             "scenes placed"
         );
         placed_bounds = placed.bounds;
+        scenes_load_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
         scene.activate();
         asset_reload = hot_reload::AssetReload::new(&content, placement);
     }
@@ -995,6 +998,7 @@ pub fn run_in_mode<G: Game>(
             "build": BUILD.to_string(),
             "map": map_name,
             "instances": services.scene.len(),
+            "scenes_load_ms": scenes_load_ms,
             "presenter": services.presenter.name(),
             "width": width,
             "height": height,

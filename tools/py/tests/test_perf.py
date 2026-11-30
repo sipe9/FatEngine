@@ -20,6 +20,11 @@ def test_metrics_flatten_reports() -> None:
     assert m["cpu_frame_ms.median"] == 1.0
     assert m["cpu_frame_ms.p95"] == 2.0
     assert m["gpu_pass_ms.upload.median"] == 0.2
+    assert "scenes_load_ms" not in m, "maps without placed scenes"
+    loaded = _report(1.0, 0.2)
+    loaded["context"]["scenes_load_ms"] = 48.5
+    assert perf.metrics(loaded)["scenes_load_ms"] == 48.5
+    assert "Maps/ImportedScene" in perf.RunSettings().maps
     assert "frame_interval_ms.median" in m
 
 

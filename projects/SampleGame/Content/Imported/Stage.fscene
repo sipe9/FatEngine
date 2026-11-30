@@ -1,0 +1,110 @@
+{
+  "format": "fe.scene",
+  "schema_version": 1,
+  "guid": "c9927df0-d737-4b3e-8682-217e9368e021",
+  "name": "Stage",
+  "nodes": [
+    {
+      "name": "Stage",
+      "translation": [
+        0.0,
+        0.0,
+        -0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "name": "Floor",
+      "parent": 0,
+      "translation": [
+        0.0,
+        0.0,
+        -0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "86b0df93-380d-410a-8b65-8edbc79bfd2d"
+    },
+    {
+      "name": "Pedestals",
+      "parent": 0,
+      "translation": [
+        0.0,
+        0.0,
+        -0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "name": "PedestalLeft",
+      "parent": 2,
+      "translation": [
+        1.6,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "f8fb2a4c-4151-4952-924d-23b00e5dd434"
+    },
+    {
+      "name": "PedestalRight",
+      "parent": 2,
+      "translation": [
+        -1.6,
+        0.0,
+        -0.0
+      ],
+      "rotation": [
+        0.0,
+        0.38268346,
+        0.0,
+        0.92387956
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "f8fb2a4c-4151-4952-924d-23b00e5dd434"
+    }
+  ]
+}

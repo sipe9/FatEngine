@@ -5,7 +5,9 @@ copy with fixed settings and `--perf-report`, and writes the median of the runs 
 `perf/results/<date>-<commit>-<gpu>.json`:
 - the startup map (Boot): metrics without a prefix, as since M2.4;
 - the M2.7 gate scenes `Maps/Instances1k|10k|100k` (`Instances1M` with `--stretch`): metrics
-  prefixed with the map name, e.g. `Instances100k.cpu_frame_ms.median`.
+  prefixed with the map name, e.g. `Instances100k.cpu_frame_ms.median`;
+- the M3 exit demo `Maps/ImportedScene` (recorded, not gated), with the time its scenes took
+  to load and place (`ImportedScene.scenes_load_ms`).
 
 Runs are interleaved (every map once, then again), so slow drift of the machine's state affects
 all maps alike. The **gate** (TESTING.md): median CPU frame time at 100k instances <= 1.10x the
@@ -34,6 +36,8 @@ FAIL_PERCENT = 10.0
 DEFAULT_RUNS = 3
 DEFAULT_FRAMES = 720
 GATE_MAPS = ("Maps/Instances1k", "Maps/Instances10k", "Maps/Instances100k")
+# Recorded and compared, not gated.
+DATA_MAPS = ("Maps/ImportedScene",)
 STRETCH_MAP = "Maps/Instances1M"
 GATE_RATIO = 1.10
 GATE_ABSOLUTE_MS = 2.0
@@ -46,7 +50,7 @@ class RunSettings:
     width: int = 1920
     height: int = 1080
     # `None` = the project's startup map.
-    maps: tuple[str | None, ...] = (None, *GATE_MAPS)
+    maps: tuple[str | None, ...] = (None, *GATE_MAPS, *DATA_MAPS)
 
     def game_args(self, report: Path, map_name: str | None = None) -> list[str]:
         return [
@@ -88,6 +92,9 @@ def metrics(report: dict[str, Any]) -> dict[str, float]:
         for stat in ("median", "p95"):
             if isinstance(stats.get(stat), (int, float)):
                 out[f"{section}.{stat}"] = float(stats[stat])
+    load = _dict(report.get("context")).get("scenes_load_ms")
+    if isinstance(load, (int, float)):
+        out["scenes_load_ms"] = float(load)
     for name, stats_any in _dict(report.get("gpu_pass_ms")).items():
         stats = _dict(stats_any)
         for stat in ("median", "p95"):

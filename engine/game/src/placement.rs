@@ -175,6 +175,30 @@ impl Added {
     }
 }
 
+/// A sphere around `spheres`: centred on their bounding box, just large enough to hold each
+/// (tighter than the box's own sphere, which a wide flat floor inflates).
+fn enclosing(spheres: &[Sphere]) -> Option<Sphere> {
+    let first = spheres.first()?;
+    let (lo, hi) = spheres.iter().fold(
+        (
+            first.center - Vec3::splat(first.radius),
+            first.center + Vec3::splat(first.radius),
+        ),
+        |(lo, hi), s| {
+            (
+                lo.min(s.center - Vec3::splat(s.radius)),
+                hi.max(s.center + Vec3::splat(s.radius)),
+            )
+        },
+    );
+    let center = (lo + hi) * 0.5;
+    let radius = spheres
+        .iter()
+        .map(|s| s.center.distance(center) + s.radius)
+        .fold(0.0, f32::max);
+    Some(Sphere::new(center, radius))
+}
+
 fn placement_transform(p: &ScenePlacement) -> Affine3A {
     Affine3A::from_scale_rotation_translation(
         Vec3::splat(p.scale),
@@ -231,7 +255,7 @@ impl Placement {
             next_key: PLACED_KEY_BASE,
         };
         let mut placed = Placed::default();
-        let mut bounds: Option<(Vec3, Vec3)> = None;
+        let mut spheres: Vec<Sphere> = Vec::new();
         for (p, handle) in map.settings.scenes.iter().zip(&handles) {
             let asset = handle.wait()?;
             let mut placed_scene = PlacedScene {
@@ -243,15 +267,7 @@ impl Placement {
             for instance in &placed_scene.instances {
                 let mesh = placement.added.meshes[&instance.mesh];
                 if let Some(local) = scene.mesh_bounds(mesh) {
-                    let s = local.transformed(&instance.transform);
-                    let (lo, hi) = (
-                        s.center - Vec3::splat(s.radius),
-                        s.center + Vec3::splat(s.radius),
-                    );
-                    bounds = Some(match bounds {
-                        Some((a, b)) => (a.min(lo), b.max(hi)),
-                        None => (lo, hi),
-                    });
+                    spheres.push(local.transformed(&instance.transform));
                 }
             }
             placed.instances += placed_scene.instances.len();
@@ -261,8 +277,7 @@ impl Placement {
         placed.meshes = placement.added.meshes.len();
         placed.materials = placement.added.materials.len();
         placed.textures = placement.added.textures.len();
-        placed.bounds =
-            bounds.map(|(lo, hi)| Sphere::new((lo + hi) * 0.5, (hi - lo).length() * 0.5));
+        placed.bounds = enclosing(&spheres);
         Ok((placement, placed))
     }
 
@@ -581,6 +596,19 @@ mod tests {
     fn mesh_of(scene: &Scene, key: u64) -> u32 {
         let slot = scene.slot_of(key).expect("instance");
         scene.slot(slot as usize).mesh
+    }
+
+    #[test]
+    fn enclosing_spheres_hold_every_sphere_and_no_more() {
+        assert!(enclosing(&[]).is_none());
+        let floor = Sphere::new(Vec3::new(0.0, -0.1, 0.0), 5.0);
+        let prop = Sphere::new(Vec3::new(1.6, 1.5, 0.0), 0.7);
+        let s = enclosing(&[floor, prop]).expect("bounds");
+        for inner in [floor, prop] {
+            assert!(inner.center.distance(s.center) + inner.radius <= s.radius + 1e-5);
+        }
+        // The bounding box's sphere would be ~8.7; this is barely larger than the floor's.
+        assert!(s.radius < 5.5, "{}", s.radius);
     }
 
     #[test]

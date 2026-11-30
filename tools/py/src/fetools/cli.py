@@ -229,7 +229,12 @@ def _perf(root: Path, args: argparse.Namespace) -> int:
         staged, exe_name = suites.package_build(ctx, Config.DEVELOPMENT)
         maps: tuple[str | None, ...] = (None,)
         if not args.startup_only:
-            maps = (None, *perf.GATE_MAPS, *((perf.STRETCH_MAP,) if args.stretch else ()))
+            maps = (
+                None,
+                *perf.GATE_MAPS,
+                *perf.DATA_MAPS,
+                *((perf.STRETCH_MAP,) if args.stretch else ()),
+            )
         settings = perf.RunSettings(runs=args.runs, frames=args.frames, maps=maps)
         _, passed = perf.run(root, staged / exe_name, staged, settings)
         return 0 if passed else 1

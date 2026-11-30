@@ -33,3 +33,15 @@ outputs = [
     { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
     { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
 ]
+
+# M3.10 exit demo: the glTF stage (hierarchy, shared and multi-material meshes, a repeating
+# texture) with the imported helmet and suit; the golden suite also checks editor-standalone
+# (cook on the fly) against packaged (.fpak).
+[[test]]
+name = "importedscene"
+map = "Maps/ImportedScene"
+frames = 60
+outputs = [
+    { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
+    { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
+]

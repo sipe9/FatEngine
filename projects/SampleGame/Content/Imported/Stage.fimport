@@ -1,0 +1,66 @@
+{
+  "format": "fe.import",
+  "schema_version": 1,
+  "source": "../../SourceArt/Stage/stage.gltf",
+  "importer": "fe.gltf",
+  "importer_version": 1,
+  "settings": {
+    "scale": 1.0,
+    "up": "+y",
+    "forward": "+z",
+    "normals": "import",
+    "discover_textures": false
+  },
+  "inputs": {
+    "stage.bin": "90f6aabcdcc96c340e5daebc23f27172b64e96cb2b0284a74d1a8b31a8a7097f",
+    "stage.gltf": "0181b63117c1badb192748984d8e5a1779ebf8089b8655651dfecfd985e83e5d",
+    "stage_floor.png": "2e4d519be032086e713f9f0409328cb4748a0e3847bc749fb71bf84ebaa8e109"
+  },
+  "assets": {
+    "material/Floor": {
+      "guid": "d20c8022-0372-476e-a911-8efe39117afa",
+      "files": [
+        "Imported/Stage/Materials/Floor.fmat"
+      ]
+    },
+    "material/Stone": {
+      "guid": "2201446d-fe0f-4b45-800b-cfa59019c714",
+      "files": [
+        "Imported/Stage/Materials/Stone.fmat"
+      ]
+    },
+    "material/Trim": {
+      "guid": "966b3a0b-5d65-4195-97ea-95dc6ff6e4fc",
+      "files": [
+        "Imported/Stage/Materials/Trim.fmat"
+      ]
+    },
+    "mesh/Floor": {
+      "guid": "86b0df93-380d-410a-8b65-8edbc79bfd2d",
+      "files": [
+        "Imported/Stage/Meshes/Floor.fmesh",
+        "Imported/Stage/Meshes/Floor.fmesh.bulk"
+      ]
+    },
+    "mesh/Pedestal": {
+      "guid": "f8fb2a4c-4151-4952-924d-23b00e5dd434",
+      "files": [
+        "Imported/Stage/Meshes/Pedestal.fmesh",
+        "Imported/Stage/Meshes/Pedestal.fmesh.bulk"
+      ]
+    },
+    "scene": {
+      "guid": "c9927df0-d737-4b3e-8682-217e9368e021",
+      "files": [
+        "Imported/Stage.fscene"
+      ]
+    },
+    "texture/stage_floor": {
+      "guid": "ca9fecd5-a194-4d04-b6e1-5516ebaa5414",
+      "files": [
+        "Imported/Stage/Textures/stage_floor.ftex",
+        "Imported/Stage/Textures/stage_floor.ftex.png"
+      ]
+    }
+  }
+}

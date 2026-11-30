@@ -334,6 +334,7 @@ Reproducible by construction: every input that affects timing is fixed and recor
   - 64 meshes over 16 materials over 8 textures load concurrently, each asset read exactly once;
   - the loose source finds files by GUID and by name and reports missing ones.
 - ✅ Integration (M3.5): the `meshes` golden and the editor-standalone/packaged parity check load through the async loader (packaged: loose cooked files; editor: cook-on-the-fly).
+- ✅ M3 exit demo (M3.10): `Maps/ImportedScene` (a glTF stage with a hierarchy, a shared two-material mesh, a rotated node and a repeating texture, plus the imported helmet and suit). The `importedscene` golden (WARP; HDR relMSE and FLIP, LDR FLIP) passes packaged from `.fpak`, and the golden suite checks editor-standalone (cook on the fly) against it. `fe perf run` records its frame times and `scenes_load_ms` (not gated).
 - ✅ Unit (M3.6): container writer/reader round trip: 40 assets of varied sizes, compressible ones zstd and incompressible ones stored, every chunk aligned and byte-identical after reading, by GUID and by name; the manifest round-trips; writing is deterministic.
 - ✅ Unit (M3.7, `fe_io::sched`, a gated backend whose reads complete when the test says):
   - **Order:** priority, then deadline, then arrival.

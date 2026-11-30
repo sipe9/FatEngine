@@ -1,0 +1,49 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "86b0df93-380d-410a-8b65-8edbc79bfd2d",
+  "name": "Floor",
+  "vertex_count": 24,
+  "index_count": 36,
+  "bounds": {
+    "min": [
+      -4.0,
+      -0.2,
+      -3.0
+    ],
+    "max": [
+      4.0,
+      0.0,
+      3.0
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 288
+    },
+    {
+      "attribute": "uv0",
+      "offset": 576
+    }
+  ],
+  "index_offset": 768,
+  "submeshes": [
+    {
+      "slot": "Floor",
+      "material": "d20c8022-0372-476e-a911-8efe39117afa",
+      "first_index": 0,
+      "index_count": 36
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Floor.fmesh.bulk",
+      "hash": "d157500d1b328a71f865de68302adcf84f3156e0ccca764bfc9f10ddeda32df4"
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "f8fb2a4c-4151-4952-924d-23b00e5dd434",
+  "name": "Pedestal",
+  "vertex_count": 48,
+  "index_count": 72,
+  "bounds": {
+    "min": [
+      -0.55,
+      0.0,
+      -0.55
+    ],
+    "max": [
+      0.55,
+      1.0,
+      0.55
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 576
+    },
+    {
+      "attribute": "uv0",
+      "offset": 1152
+    }
+  ],
+  "index_offset": 1536,
+  "submeshes": [
+    {
+      "slot": "Stone",
+      "material": "2201446d-fe0f-4b45-800b-cfa59019c714",
+      "first_index": 0,
+      "index_count": 36
+    },
+    {
+      "slot": "Trim",
+      "material": "966b3a0b-5d65-4195-97ea-95dc6ff6e4fc",
+      "first_index": 36,
+      "index_count": 36
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Pedestal.fmesh.bulk",
+      "hash": "e66fd9244a44583e7fed9f0f6c081211e88c30be7fb2a41d1a463143ff82cac6"
+    }
+  ]
+}
