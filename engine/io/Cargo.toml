@@ -10,6 +10,7 @@ publish.workspace = true
 blake3.workspace = true
 fe_asset.workspace = true
 fe_core.workspace = true
+gdeflate-sys.workspace = true
 tracing.workspace = true
 zstd.workspace = true
 

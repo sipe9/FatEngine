@@ -27,7 +27,8 @@ use fe_asset::texture::TextureAsset;
 use fe_core::jobs::{JobSystem, Priority};
 
 use crate::asset::{Dependency, LoadableAsset};
-use crate::source::AssetSource;
+use crate::sched::IoPriority;
+use crate::source::{AssetSource, Finish};
 
 /// Why an asset could not be loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +62,10 @@ pub enum IoError {
     },
     /// The source failed in its own way (e.g. cook-on-the-fly).
     Source(String),
+    /// The read was cancelled (or its scheduler shut down) before it delivered.
+    Cancelled,
+    /// A read marked `drop_if_late` was still queued at its deadline.
+    DeadlineMissed,
 }
 
 impl fmt::Display for IoError {
@@ -79,6 +84,8 @@ impl fmt::Display for IoError {
                 write!(f, "loading {guid} panicked: {message}")
             }
             IoError::Source(message) => f.write_str(message),
+            IoError::Cancelled => f.write_str("read cancelled"),
+            IoError::DeadlineMissed => f.write_str("read dropped: deadline passed while queued"),
         }
     }
 }
@@ -93,6 +100,14 @@ pub enum LoadState {
     /// The asset and every dependency are loaded.
     Ready,
     Failed,
+}
+
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_owned())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -341,7 +356,17 @@ impl AssetLoader {
     /// Starts loading the asset with `guid` (and its dependencies) and returns its handle at
     /// once; a live handle to it is returned instead if there is one.
     pub fn load<T: LoadableAsset>(&self, guid: Guid) -> Handle<T> {
-        Inner::load(&self.inner, guid)
+        Inner::load(&self.inner, guid, IoPriority::Normal)
+    }
+
+    /// [`AssetLoader::load`] at an I/O priority (dependencies inherit it). A live handle is
+    /// returned as it is, whatever priority it was loaded at.
+    pub fn load_with_priority<T: LoadableAsset>(
+        &self,
+        guid: Guid,
+        priority: IoPriority,
+    ) -> Handle<T> {
+        Inner::load(&self.inner, guid, priority)
     }
 
     pub fn stats(&self) -> LoaderStats {
@@ -365,7 +390,7 @@ impl AssetLoader {
 }
 
 impl Inner {
-    fn load<T: LoadableAsset>(this: &Arc<Inner>, guid: Guid) -> Handle<T> {
+    fn load<T: LoadableAsset>(this: &Arc<Inner>, guid: Guid, priority: IoPriority) -> Handle<T> {
         this.requests.fetch_add(1, Ordering::Relaxed);
         let slot = {
             let mut cache = lock(&this.cache);
@@ -398,19 +423,47 @@ impl Inner {
         fe_core::stat_add!("io.loads", 1);
         let job_slot = Arc::clone(&slot);
         let inner = Arc::clone(this);
-        // Detached: completion is reported through the slot.
+        // Detached: completion is reported through the slot. The first job only starts the
+        // read (a scheduler returns at once); decoding runs as a second job when it lands.
         let _ = this.jobs.spawn(Priority::Background, move || {
-            Inner::run(&inner, &job_slot);
+            let guid = job_slot.guid;
+            let (decode_inner, decode_slot) = (Arc::clone(&inner), Arc::clone(&job_slot));
+            let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                inner.source.load_async(
+                    guid,
+                    priority,
+                    Box::new(move |finish: Finish| {
+                        let jobs = Arc::clone(&decode_inner.jobs);
+                        let _ = jobs.spawn(Priority::Background, move || {
+                            Inner::run(&decode_inner, &decode_slot, finish, priority);
+                        });
+                    }),
+                );
+            }));
+            if let Err(payload) = started {
+                inner.failed.fetch_add(1, Ordering::Relaxed);
+                job_slot.complete(Err(IoError::Panicked {
+                    guid,
+                    message: panic_message(payload.as_ref()),
+                }));
+            }
         });
         Handle { slot }
     }
 
-    /// The job: read and decode, then wait (by callbacks) for the dependencies.
-    fn run<T: LoadableAsset>(this: &Arc<Inner>, slot: &Arc<Slot<T>>) {
+    /// The decode job: finish the read and decode, then wait (by callbacks) for the
+    /// dependencies.
+    fn run<T: LoadableAsset>(
+        this: &Arc<Inner>,
+        slot: &Arc<Slot<T>>,
+        finish: Finish,
+        priority: IoPriority,
+    ) {
         fe_core::profile_scope!("load asset");
         let guid = slot.guid;
-        let fetched =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| this.fetch::<T>(guid)));
+        let fetched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            this.fetch::<T>(guid, finish)
+        }));
         let asset = match fetched {
             Ok(Ok(asset)) => Arc::new(asset),
             Ok(Err(e)) => {
@@ -420,11 +473,7 @@ impl Inner {
             }
             Err(payload) => {
                 this.failed.fetch_add(1, Ordering::Relaxed);
-                let message = payload
-                    .downcast_ref::<&str>()
-                    .map(|s| (*s).to_owned())
-                    .or_else(|| payload.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "unknown panic".to_owned());
+                let message = panic_message(payload.as_ref());
                 slot.complete(Err(IoError::Panicked { guid, message }));
                 return;
             }
@@ -436,7 +485,7 @@ impl Inner {
         }
         let dep_slots: Vec<Arc<dyn AnySlot>> = deps
             .iter()
-            .map(|&d| Inner::load_dependency(this, d))
+            .map(|&d| Inner::load_dependency(this, d, priority))
             .collect();
         *lock(&slot.deps) = dep_slots.clone();
         let remaining = Arc::new(AtomicUsize::new(dep_slots.len()));
@@ -466,8 +515,8 @@ impl Inner {
         }
     }
 
-    fn fetch<T: LoadableAsset>(&self, guid: Guid) -> Result<T, crate::IoError> {
-        let cooked = self.source.load(guid)?;
+    fn fetch<T: LoadableAsset>(&self, guid: Guid, finish: Finish) -> Result<T, crate::IoError> {
+        let cooked = finish()?;
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.bytes
             .fetch_add(cooked.bytes.len() as u64, Ordering::Relaxed);
@@ -484,12 +533,16 @@ impl Inner {
         })
     }
 
-    fn load_dependency(this: &Arc<Inner>, dep: Dependency) -> Arc<dyn AnySlot> {
+    fn load_dependency(
+        this: &Arc<Inner>,
+        dep: Dependency,
+        priority: IoPriority,
+    ) -> Arc<dyn AnySlot> {
         match dep {
-            Dependency::Scene(g) => Inner::load::<SceneAsset>(this, g).slot,
-            Dependency::Mesh(g) => Inner::load::<MeshAsset>(this, g).slot,
-            Dependency::Material(g) => Inner::load::<MaterialAsset>(this, g).slot,
-            Dependency::Texture(g) => Inner::load::<TextureAsset>(this, g).slot,
+            Dependency::Scene(g) => Inner::load::<SceneAsset>(this, g, priority).slot,
+            Dependency::Mesh(g) => Inner::load::<MeshAsset>(this, g, priority).slot,
+            Dependency::Material(g) => Inner::load::<MaterialAsset>(this, g, priority).slot,
+            Dependency::Texture(g) => Inner::load::<TextureAsset>(this, g, priority).slot,
         }
     }
 }

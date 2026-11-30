@@ -9,6 +9,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use fe_asset::Guid;
 use fe_asset::cooked::CookedError;
@@ -80,7 +81,11 @@ impl Content {
     pub fn open(mode: RunMode, roots: &DataRoots) -> Result<Content, ContentError> {
         match mode {
             RunMode::Packaged => Ok(Content::Packaged(
-                PackagedContent::open(&roots.content_dir).map_err(ContentError::Io)?,
+                PackagedContent::open_with(
+                    &roots.content_dir,
+                    Some(Arc::new(fe_io::IoScheduler::best_available())),
+                )
+                .map_err(ContentError::Io)?,
             )),
             RunMode::EditorStandalone => Self::open_on_the_fly(roots),
         }
@@ -243,6 +248,17 @@ impl AssetSource for Content {
                     bytes,
                     origin: format!("cook-on-the-fly {guid}"),
                 })
+            }
+        }
+    }
+
+    fn load_async(&self, guid: Guid, priority: fe_io::IoPriority, done: fe_io::LoadDone) {
+        match self {
+            Content::Packaged(p) => p.load_async(guid, priority, done),
+            #[cfg(feature = "editor")]
+            Content::OnTheFly { .. } => {
+                let result = self.load(guid);
+                done(Box::new(move || result));
             }
         }
     }

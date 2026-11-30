@@ -130,7 +130,8 @@ pub fn place_scenes(
         .settings
         .scenes
         .iter()
-        .map(|p| loader.load(p.scene))
+        // The first frame waits on these: critical I/O.
+        .map(|p| loader.load_with_priority(p.scene, fe_io::IoPriority::Critical))
         .collect();
     let mut added = Added::default();
     let mut placed = Placed::default();

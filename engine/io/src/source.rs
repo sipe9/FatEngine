@@ -13,6 +13,8 @@ use fe_asset::Guid;
 use fe_asset::manifest::{AssetKind, ContentManifest, ManifestError};
 
 use crate::IoError;
+use crate::sched::{IoPriority, IoScheduler};
+use std::sync::Arc;
 
 /// The cooked form of one asset.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,10 +25,25 @@ pub struct Cooked {
     pub origin: String,
 }
 
+/// The CPU half of an asynchronous load (decompression, verification), run on a job.
+pub type Finish = Box<dyn FnOnce() -> Result<Cooked, IoError> + Send>;
+
+/// The completion of [`AssetSource::load_async`]: receives the [`Finish`] step.
+pub type LoadDone = Box<dyn FnOnce(Finish) + Send>;
+
 /// A provider of cooked assets by GUID. Called from job threads, concurrently.
 pub trait AssetSource: Send + Sync {
     /// The cooked bytes of the asset with `guid`.
     fn load(&self, guid: Guid) -> Result<Cooked, IoError>;
+
+    /// Starts loading `guid` and calls `done` once with the step that finishes it. Sources
+    /// with an I/O scheduler return at once and call `done` from an I/O thread when the read
+    /// completes; the default reads synchronously (the caller is a job).
+    fn load_async(&self, guid: Guid, priority: IoPriority, done: LoadDone) {
+        let _ = priority;
+        let result = self.load(guid);
+        done(Box::new(move || result));
+    }
 }
 
 /// A cooked content directory: its manifest maps GUIDs to loose cooked files.
@@ -151,6 +168,14 @@ pub enum PackagedContent {
 impl PackagedContent {
     /// Opens a packaged content directory.
     pub fn open(dir: &Path) -> Result<PackagedContent, IoError> {
+        PackagedContent::open_with(dir, None)
+    }
+
+    /// Opens a packaged content directory; container reads go through `scheduler` if given.
+    pub fn open_with(
+        dir: &Path,
+        scheduler: Option<Arc<IoScheduler>>,
+    ) -> Result<PackagedContent, IoError> {
         let has_paks = std::fs::read_dir(dir)
             .map_err(|e| IoError::Read {
                 origin: dir.display().to_string(),
@@ -163,9 +188,11 @@ impl PackagedContent {
                     .is_some_and(|x| x == crate::pak::EXTENSION)
             });
         if has_paks {
-            return Ok(PackagedContent::Paks(crate::pak::PakSource::mount_dir(
-                dir,
-            )?));
+            let mut paks = crate::pak::PakSource::mount_dir(dir)?;
+            if let Some(scheduler) = scheduler {
+                paks.use_scheduler(scheduler)?;
+            }
+            return Ok(PackagedContent::Paks(paks));
         }
         LooseSource::open(dir)
             .map(PackagedContent::Loose)
@@ -201,6 +228,13 @@ impl AssetSource for PackagedContent {
         match self {
             PackagedContent::Paks(p) => p.load(guid),
             PackagedContent::Loose(l) => l.load(guid),
+        }
+    }
+
+    fn load_async(&self, guid: Guid, priority: IoPriority, done: LoadDone) {
+        match self {
+            PackagedContent::Paks(p) => p.load_async(guid, priority, done),
+            PackagedContent::Loose(l) => l.load_async(guid, priority, done),
         }
     }
 }

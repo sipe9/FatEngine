@@ -4,7 +4,7 @@
 //! ```text
 //! offset 0     header (128 bytes): magic, version, priority, alignment, TOC location + BLAKE3,
 //!              and the BLAKE3 of those 64 bytes (any damaged header field is detected)
-//! aligned      chunks, each at a multiple of `alignment` (4 KiB), zstd-compressed or stored
+//! aligned      chunks, each at a multiple of `alignment` (4 KiB): zstd, GDeflate or stored
 //! aligned      table of contents: fixed 96-byte entries sorted by GUID (binary search)
 //! ```
 //!
@@ -27,6 +27,10 @@ use std::path::{Path, PathBuf};
 use fe_asset::Guid;
 use fe_asset::manifest::{AssetKind, ContentManifest};
 
+use std::sync::Arc;
+
+use crate::sched::{IoFile, IoPriority, IoScheduler, ReadRequest};
+use crate::source::LoadDone;
 use crate::{AssetSource, Cooked, IoError};
 
 /// File extension of containers.
@@ -47,6 +51,9 @@ pub const MAX_CHUNK: u64 = 1 << 32;
 pub enum Compression {
     Stored,
     Zstd,
+    /// GPU-bound data: DirectStorage decompresses it on the GPU; [`crate::gdeflate`] on the
+    /// CPU otherwise.
+    GDeflate,
 }
 
 impl Compression {
@@ -54,6 +61,7 @@ impl Compression {
         match self {
             Compression::Stored => 0,
             Compression::Zstd => 1,
+            Compression::GDeflate => 2,
         }
     }
 
@@ -61,6 +69,7 @@ impl Compression {
         match code {
             0 => Some(Compression::Stored),
             1 => Some(Compression::Zstd),
+            2 => Some(Compression::GDeflate),
             _ => None,
         }
     }
@@ -242,6 +251,8 @@ pub struct PakFile {
     /// Sorted by GUID.
     entries: Vec<Entry>,
     manifest: ContentManifest,
+    /// The same file opened by an I/O scheduler (asynchronous reads).
+    io: Option<Arc<IoFile>>,
 }
 
 impl PakFile {
@@ -304,6 +315,7 @@ impl PakFile {
             header,
             entries,
             manifest: empty_manifest(),
+            io: None,
         };
         let manifest_entry = *pak
             .find(Guid::NIL)
@@ -344,13 +356,27 @@ impl PakFile {
 
     /// Reads, decompresses and verifies one chunk.
     pub fn read_entry(&self, e: &Entry) -> Result<Vec<u8>, IoError> {
-        let origin = || format!("{}:{}", self.path.display(), e.guid);
+        let origin = format!("{}:{}", self.path.display(), e.guid);
         let stored =
             read_at(&self.file, e.offset, e.stored_size as usize).map_err(|err| IoError::Read {
-                origin: origin(),
+                origin: origin.clone(),
                 error: err.to_string(),
             })?;
-        let bytes = match e.compression {
+        finish_chunk(&origin, e, stored, false)
+    }
+}
+
+/// Decompresses (unless `decompressed`: DirectStorage already did) and verifies a chunk.
+fn finish_chunk(
+    origin: &str,
+    e: &Entry,
+    stored: Vec<u8>,
+    decompressed: bool,
+) -> Result<Vec<u8>, IoError> {
+    let origin = || origin.to_owned();
+    let bytes =
+        match e.compression {
+            _ if decompressed => stored,
             Compression::Stored => stored,
             Compression::Zstd => {
                 zstd::bulk::decompress(&stored, e.size as usize).map_err(|err| IoError::Cooked {
@@ -358,16 +384,20 @@ impl PakFile {
                     error: format!("corrupt container: zstd: {err}"),
                 })?
             }
+            Compression::GDeflate => crate::gdeflate::decompress(&stored, e.size as usize)
+                .map_err(|err| IoError::Cooked {
+                    origin: origin(),
+                    error: format!("corrupt container: {err}"),
+                })?,
         };
-        if bytes.len() as u64 != e.size || *blake3::hash(&bytes).as_bytes() != e.hash {
-            return Err(IoError::Cooked {
-                origin: origin(),
-                error: "corrupt container: chunk hash mismatch".into(),
-            });
-        }
-        fe_core::stat_add!("io.bytes_read", e.stored_size as i64);
-        Ok(bytes)
+    if bytes.len() as u64 != e.size || *blake3::hash(&bytes).as_bytes() != e.hash {
+        return Err(IoError::Cooked {
+            origin: origin(),
+            error: "corrupt container: chunk hash mismatch".into(),
+        });
     }
+    fe_core::stat_add!("io.bytes_read", e.stored_size as i64);
+    Ok(bytes)
 }
 
 impl Entry {
@@ -396,9 +426,39 @@ pub struct PakSource {
     /// Highest priority first.
     paks: Vec<PakFile>,
     manifest: ContentManifest,
+    scheduler: Option<Arc<IoScheduler>>,
 }
 
 impl PakSource {
+    /// Routes every container read through `scheduler` (priorities, deadlines, cancellation;
+    /// DirectStorage decompresses GDeflate chunks).
+    pub fn use_scheduler(&mut self, scheduler: Arc<IoScheduler>) -> Result<(), IoError> {
+        for pak in &mut self.paks {
+            pak.io = Some(scheduler.open(&pak.path)?);
+        }
+        self.scheduler = Some(scheduler);
+        Ok(())
+    }
+
+    /// The scheduler container reads go through, if any.
+    pub fn scheduler(&self) -> Option<&Arc<IoScheduler>> {
+        self.scheduler.as_ref()
+    }
+
+    fn locate(&self, guid: Guid, kind: AssetKind) -> Result<(&PakFile, Entry), IoError> {
+        for pak in &self.paks {
+            if let Some(entry) = pak.find(guid) {
+                if entry.kind != kind_code(kind) {
+                    return Err(corrupt(
+                        pak.path(),
+                        format!("chunk {guid} has another kind"),
+                    ));
+                }
+                return Ok((pak, *entry));
+            }
+        }
+        Err(IoError::NotFound(guid.to_string()))
+    }
     /// Mounts every `.fpak` in `dir`. Two containers of the same priority are an error (their
     /// order would be arbitrary).
     pub fn mount_dir(dir: &Path) -> Result<PakSource, IoError> {
@@ -455,7 +515,11 @@ impl PakSource {
         }
         assets.sort_by(|a, b| a.name.cmp(&b.name));
         manifest.assets = assets;
-        Ok(PakSource { paks, manifest })
+        Ok(PakSource {
+            paks,
+            manifest,
+            scheduler: None,
+        })
     }
 
     pub fn manifest(&self) -> &ContentManifest {
@@ -468,22 +532,12 @@ impl PakSource {
     }
 
     fn read(&self, guid: Guid, kind: AssetKind, origin: String) -> Result<Cooked, IoError> {
-        for pak in &self.paks {
-            if let Some(entry) = pak.find(guid) {
-                if entry.kind != kind_code(kind) {
-                    return Err(corrupt(
-                        pak.path(),
-                        format!("chunk {guid} has another kind"),
-                    ));
-                }
-                return Ok(Cooked {
-                    kind,
-                    bytes: pak.read_entry(entry)?,
-                    origin: format!("{}:{origin}", pak.path().display()),
-                });
-            }
-        }
-        Err(IoError::NotFound(guid.to_string()))
+        let (pak, entry) = self.locate(guid, kind)?;
+        Ok(Cooked {
+            kind,
+            bytes: pak.read_entry(&entry)?,
+            origin: format!("{}:{origin}", pak.path().display()),
+        })
     }
 
     /// Reads the asset `name` of `kind` (startup assets are found by name).
@@ -503,5 +557,42 @@ impl AssetSource for PakSource {
             .find_guid(guid)
             .ok_or_else(|| IoError::NotFound(guid.to_string()))?;
         self.read(guid, entry.kind, entry.name.clone())
+    }
+
+    fn load_async(&self, guid: Guid, priority: IoPriority, done: LoadDone) {
+        let found = self
+            .manifest
+            .find_guid(guid)
+            .ok_or_else(|| IoError::NotFound(guid.to_string()))
+            .and_then(|m| {
+                let (kind, name) = (m.kind, m.name.clone());
+                self.locate(guid, kind)
+                    .map(|(pak, entry)| (pak, entry, kind, name))
+            });
+        let (pak, entry, kind, name) = match found {
+            Ok(found) => found,
+            Err(e) => return done(Box::new(move || Err(e))),
+        };
+        let (Some(scheduler), Some(file)) = (&self.scheduler, &pak.io) else {
+            let result = self.load(guid);
+            return done(Box::new(move || result));
+        };
+        let mut request =
+            ReadRequest::new(Arc::clone(file), entry.offset, entry.stored_size, priority);
+        if entry.compression == Compression::GDeflate {
+            request.gdeflate_size = Some(entry.size);
+        }
+        let origin = format!("{}:{name}", pak.path().display());
+        scheduler.read(request, move |result| {
+            done(Box::new(move || {
+                let data = result?;
+                let bytes = finish_chunk(&origin, &entry, data.bytes, data.decompressed)?;
+                Ok(Cooked {
+                    kind,
+                    bytes,
+                    origin,
+                })
+            }));
+        });
     }
 }

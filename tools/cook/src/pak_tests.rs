@@ -251,3 +251,98 @@ impl GuidForTests for Guid {
         u128::from_be_bytes(*self.as_bytes())
     }
 }
+
+#[test]
+fn gpu_compression_writes_gdeflate_chunks_for_gpu_bound_kinds() {
+    let content = Content::new(12);
+    let path = content.pak(
+        "Game.fpak",
+        &PakOptions {
+            gpu_compression: true,
+            ..PakOptions::default()
+        },
+    );
+    let pak = PakFile::open(&path).expect("open");
+    let source = PakSource::mount(vec![PakFile::open(&path).expect("open")]).expect("mount");
+    for e in pak.entries() {
+        let n = e.guid.as_u128_for_tests();
+        let expected = match n {
+            // The manifest is not GPU data: zstd.
+            0 => Compression::Zstd,
+            // Even assets (compressible textures) go GDeflate; odd ones are random: stored.
+            n if n.is_multiple_of(2) => Compression::GDeflate,
+            _ => Compression::Stored,
+        };
+        assert_eq!(e.compression, expected, "asset {n}");
+        if n != 0 {
+            assert_eq!(load(&source, n), asset_bytes(n, 0), "asset {n} reads back");
+        }
+    }
+}
+
+#[test]
+fn scheduled_async_reads_match_synchronous_reads() {
+    use std::sync::{Arc, mpsc};
+
+    use fe_io::{IoPriority, IoScheduler};
+
+    let content = Content::new(30);
+    for gpu_compression in [false, true] {
+        let path = content.pak(
+            if gpu_compression {
+                "Gpu.fpak"
+            } else {
+                "Cpu.fpak"
+            },
+            &PakOptions {
+                gpu_compression,
+                ..PakOptions::default()
+            },
+        );
+        for unbuffered in [false, true] {
+            let mut source =
+                PakSource::mount(vec![PakFile::open(&path).expect("open")]).expect("mount");
+            source
+                .use_scheduler(Arc::new(IoScheduler::with_threads(3, unbuffered)))
+                .expect("scheduler");
+            let (sender, receiver) = mpsc::channel();
+            for n in 1..=30u128 {
+                let sender = sender.clone();
+                let priority = IoPriority::ALL[n as usize % 4];
+                source.load_async(
+                    Guid::from_u128(n),
+                    priority,
+                    Box::new(move |finish| {
+                        let _ = sender.send((n, finish()));
+                    }),
+                );
+            }
+            drop(sender);
+            let mut count = 0;
+            for (n, cooked) in receiver {
+                assert_eq!(
+                    cooked.expect("cooked").bytes,
+                    asset_bytes(n, 0),
+                    "asset {n}"
+                );
+                count += 1;
+            }
+            assert_eq!(count, 30);
+            let stats = source.scheduler().expect("scheduler").stats();
+            assert_eq!(stats.completed, 30);
+            // Unknown GUIDs fail without touching the scheduler.
+            let (sender, receiver) = mpsc::channel();
+            source.load_async(
+                Guid::from_u128(999),
+                IoPriority::Normal,
+                Box::new(move |finish| {
+                    let _ = sender.send(finish());
+                }),
+            );
+            assert!(matches!(
+                receiver.recv().expect("result"),
+                Err(IoError::NotFound(_))
+            ));
+        }
+    }
+}

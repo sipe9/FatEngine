@@ -37,6 +37,9 @@ pub struct PakOptions {
     pub level: i32,
     /// Write only what differs from this container (a patch).
     pub base: Option<PathBuf>,
+    /// GDeflate (DirectStorage GPU decompression) instead of zstd for GPU-bound chunks:
+    /// textures and meshes.
+    pub gpu_compression: bool,
 }
 
 impl Default for PakOptions {
@@ -45,6 +48,7 @@ impl Default for PakOptions {
             priority: 0,
             level: DEFAULT_LEVEL,
             base: None,
+            gpu_compression: false,
         }
     }
 }
@@ -81,12 +85,31 @@ struct Packed {
     hash: [u8; 32],
 }
 
-fn pack(item: &Item, level: i32) -> Result<Packed, String> {
+/// Whether a chunk of this kind goes to the GPU (GDeflate when `gpu_compression` is on).
+fn gpu_bound(kind: u8) -> bool {
+    kind == pak::kind_code(fe_asset::manifest::AssetKind::Texture)
+        || kind == pak::kind_code(fe_asset::manifest::AssetKind::Mesh)
+}
+
+fn pack(item: &Item, level: i32, gpu_compression: bool) -> Result<Packed, String> {
     let hash = *blake3::hash(&item.bytes).as_bytes();
-    let compressed = zstd::bulk::compress(&item.bytes, level).map_err(|e| e.to_string())?;
+    let gdeflate = gpu_compression
+        && gpu_bound(item.kind)
+        && !item.bytes.is_empty()
+        && item.bytes.len() <= fe_io::gdeflate::MAX_SIZE;
+    let (method, compressed) = if gdeflate {
+        let level = level.clamp(1, 12);
+        (
+            Compression::GDeflate,
+            fe_io::gdeflate::compress(&item.bytes, level)?,
+        )
+    } else {
+        let bytes = zstd::bulk::compress(&item.bytes, level).map_err(|e| e.to_string())?;
+        (Compression::Zstd, bytes)
+    };
     let worth_it = (compressed.len() as f64) <= item.bytes.len() as f64 * (1.0 - MIN_SAVING);
     let (compression, stored) = if worth_it {
-        (Compression::Zstd, compressed)
+        (method, compressed)
     } else {
         (Compression::Stored, item.bytes.clone())
     };
@@ -102,7 +125,7 @@ fn pack(item: &Item, level: i32) -> Result<Packed, String> {
 
 /// Compresses every item on all cores; the result is in item order (thread timing does not
 /// matter: each chunk is compressed on its own).
-fn pack_all(items: &[Item], level: i32) -> Result<Vec<Packed>, String> {
+fn pack_all(items: &[Item], level: i32, gpu_compression: bool) -> Result<Vec<Packed>, String> {
     let next = AtomicUsize::new(0);
     let results: Vec<std::sync::Mutex<Option<Result<Packed, String>>>> =
         items.iter().map(|_| std::sync::Mutex::new(None)).collect();
@@ -115,7 +138,7 @@ fn pack_all(items: &[Item], level: i32) -> Result<Vec<Packed>, String> {
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(item) = items.get(i) else { break };
-                    let packed = pack(item, level);
+                    let packed = pack(item, level, gpu_compression);
                     *results[i]
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(packed);
@@ -191,7 +214,8 @@ pub fn write_pak(
             bytes,
         });
     }
-    let packed = pack_all(&items, options.level).map_err(|e| CookError::invalid(out, e))?;
+    let packed = pack_all(&items, options.level, options.gpu_compression)
+        .map_err(|e| CookError::invalid(out, e))?;
 
     // Layout: header block, chunks (aligned, in item order), TOC (aligned).
     let mut entries = Vec::with_capacity(packed.len());

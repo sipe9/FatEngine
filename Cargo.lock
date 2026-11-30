@@ -536,6 +536,7 @@ dependencies = [
  "blake3",
  "fe_asset",
  "fe_core",
+ "gdeflate-sys",
  "tempfile",
  "tracing",
  "zstd",
@@ -799,6 +800,15 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "gdeflate-sys"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57d037ff28c21adce29618dbe9271e8b5a7ed121efe8482b43182db9649797d0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

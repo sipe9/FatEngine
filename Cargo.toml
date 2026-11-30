@@ -59,6 +59,9 @@ blake3 = "1"
 crossbeam-deque = "0.8"
 fontdue = "0.9"
 getrandom = "0.4"
+# GDeflate pages (Microsoft's reference libdeflate GDeflate, Apache-2.0/MIT): the CPU side of
+# DirectStorage GPU decompression (fe_io).
+gdeflate-sys = "0.4"
 # glTF 2.0 import (fe_import): parsing and accessor reading only; buffers and images are
 # resolved by the importer.
 gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
