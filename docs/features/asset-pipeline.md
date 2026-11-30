@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: incremental/parallel cooking and local DDC (M1–M2), asset model and registry (M3.1), importers (M3.2), mesh/texture/material/scene processors (M3.3) |
+| **Status** | In progress: incremental/parallel cooking and local DDC (M1–M2), asset model and registry (M3.1), importers (M3.2), mesh/texture/material/scene processors (M3.3), shared DDC, process executor, validation and fuzzing (M3.8) |
 | **Milestone** | M3 (v1), extended by every content feature |
 | **Crates** | `fe_import`, `fe_cook`, `fe_ddc`, `fe_asset` (shared asset model), `fe_py` (scripting) |
 | **Depends on** | [Core](core.md) (reflection/serialization), [Python tooling](python-tooling.md) |
@@ -180,6 +180,44 @@ Imported content now cooks into runtime formats (`fe_asset::{mesh, material, tex
 - Remote agents never need a project checkout: every read goes through `InputSource` and is verified against the content hash.
 - The thread executor runs the plan as a `JobGraph` on the engine job system (`fe_core::jobs`, M1.7).
 
+### Implemented (M3.8: shared DDC, process executor, validation, fuzzing)
+- **Process executor (D-023):** `fe-cook cook --processes` (`CookRequest::executor`) runs jobs in `fe-cook worker` processes, one per cook thread.
+  - Jobs travel as length-prefixed frames (a JSON `CookJob` in; status, JSON record and output bytes back).
+  - **Crash isolation:** a worker that dies (abort, access violation, out of memory) is replaced and the job retried once. A second crash fails the cook with `WorkerCrashed { asset }`, and the cook itself survives.
+  - Output and cook DB are byte-identical to the thread executor (tested on SampleGame).
+  - Test hooks `FE_COOK_WORKER_CRASH` and `FE_COOK_WORKER_CRASH_MARKER` make a worker abort on a named asset.
+- **Shared DDC tier (`fe_ddc::SharedTier`):** a directory (network share) or an HTTP server (`fe-ddc serve`, `fe ddc serve`), behind the local tier.
+  - **Reads:** a local miss asks the shared tier, and a verified hit is written back locally.
+  - **Writes:** go to the shared tier when `FE_DDC_SHARED_WRITE=1` (CI, warming).
+  - **Integrity:** entries carry their BLAKE3, so damaged shared entries are misses. The server accepts only well-formed entry paths and uploads whose digest matches, with an optional bearer token.
+  - **Failures:** a failing shared tier degrades to misses; after 3 consecutive failures it is switched off for the process.
+  - **Configuration:** `FE_DDC_SHARED` (`http://host:port[/prefix]` or a path) and `FE_DDC_TOKEN`. Logs never show the token. HTTP is plain, for trusted networks; `https` is refused.
+  - **Measured on SampleGame:** a cold cook took 3.3 s and filled the server; a second machine with an empty local tier cooked in 0.2 s, with all 29 DDC lookups served by the shared tier.
+- **CI warming:**
+  - CI keeps its DDC (`FE_DDC_DIR` in the workspace) between runs with `actions/cache`. Keys are content hashes, so any older cache is safe.
+  - With `FE_DDC_SHARED`/`FE_DDC_TOKEN` secrets set, CI fills the shared tier for everyone.
+  - `fe ddc warm` force-cooks every configuration into scratch directories.
+  - `fe-cook` prints DDC hits, shared hits, misses and errors after a cook.
+- **Validation (`fe_cook::validate`, `fe-cook validate`, `fe validate`; part of `fe lint`):**
+  - **Built-in rules,** configured in an optional `<project>/Validation.toml` (unknown keys are errors; `disabled` lists rule ids):
+    - `references`;
+    - `texture.max_size` and `texture.power_of_two`;
+    - `texture.usage`: a texture bound to a slot must have that slot's usage, e.g. a normal map marked as color data;
+    - `mesh.max_triangles` and `mesh.max_submeshes`;
+    - `naming.portable` and `naming.prefix` (per kind).
+  - **Python project rules:** `--json` emits every asset's summary, and `fetools.validation` runs `<project>/Validation/*.py` (`check(assets) -> findings`) over it. A rule that raises is an error finding.
+  - Errors fail validation; warnings are reported.
+- **Fuzzing (`fe_fuzz`, `fe-fuzz`, `fe fuzz`):** mutation fuzzing on stable Rust of every reader of untrusted bytes:
+  - containers, GDeflate and image headers;
+  - the OBJ/MTL and glTF/GLB importers, run for real on a file holding each input;
+  - intermediate files and manifests;
+  - every cooked-asset decoder.
+  - **Seeds** are valid samples built in code, and the mutations are deterministic per seed.
+  - **Saved inputs:** crashing inputs go to `fuzz/crashes/`; once fixed they move to `fuzz/regressions/`, which every run replays. `fe-fuzz replay` shows the panic's location.
+  - `cargo test -p fe_fuzz` (so `fe ci`) runs 400 mutations per target from a fixed seed.
+  - **Found:** the `gltf` crate panics on two malformed files (an accessor index its validation does not bounds-check, and an image with neither a URI nor a buffer view). The glTF importer now rejects such images explicitly and turns any parser panic into an import error; both inputs are regressions.
+  - Sanitizers (undefined behaviour that does not panic) need `cargo-fuzz` on a nightly Linux runner: the follow-up.
+
 ### Validation
 - Rules are pluggable (Rust built-ins plus Python rules): texture size/format, missing references, naming conventions, triangle/material budgets per asset type, and so on.
 - They run at save time in the editor, at cook time, and in CI on every content change.
@@ -195,8 +233,8 @@ Imported content now cooks into runtime formats (`fe_asset::{mesh, material, tex
 2. ✅ Importer framework + OBJ/MTL, glTF and image importers (M3.2)
 3. Cook graph + DDC (local) + deterministic output
 4. ✅ Mesh, texture, material and scene processors (simple path before virtual geometry / VT exist; M3.3)
-5. Shared DDC + CI DDC warming
-6. Validation framework
+5. ✅ Shared DDC + CI DDC warming (M3.8)
+6. ✅ Validation framework (M3.8)
 7. FBX (ufbx) and USD (Python) importers
 8. Cook-on-the-fly + hot reload into a running game
 

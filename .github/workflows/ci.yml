@@ -24,6 +24,13 @@ jobs:
       # Hosted runners have no GPU: games and GPU tests use the WARP software adapter, which
       # is allowed below the D-003 baseline. GPU runners (real adapters) come later in M2.
       FE_GPU: warp
+      # DDC warming: the derived data cache lives in the workspace and actions/cache keeps it
+      # between runs (keys are content hashes, so any older cache is safe to reuse).
+      FE_DDC_DIR: ${{ github.workspace }}/.ddc
+      # With a shared DDC server, set these secrets and CI fills it for everyone.
+      FE_DDC_SHARED: ${{ secrets.FE_DDC_SHARED }}
+      FE_DDC_TOKEN: ${{ secrets.FE_DDC_TOKEN }}
+      FE_DDC_SHARED_WRITE: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,6 +40,13 @@ jobs:
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Derived data cache
+        uses: actions/cache@v4
+        with:
+          path: .ddc
+          key: ddc-win64-${{ github.sha }}
+          restore-keys: ddc-win64-
 
       - uses: astral-sh/setup-uv@v6
 

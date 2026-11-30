@@ -1,0 +1,23 @@
+[package]
+name = "fe_fuzz"
+description = "FatEngine fuzzing harness (M3.8): mutation fuzzing of importers, containers, intermediate and cooked readers on stable Rust; time-boxed in fe ci, longer with fe-fuzz."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fe-fuzz"
+path = "src/main.rs"
+
+[dependencies]
+blake3.workspace = true
+fe_asset.workspace = true
+fe_cook.workspace = true
+fe_import.workspace = true
+fe_io.workspace = true
+png.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

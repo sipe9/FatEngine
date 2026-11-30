@@ -9,8 +9,10 @@ from pathlib import Path
 from fetools import (
     cargo,
     cook,
+    ddc,
     doctor,
     dstorage,
+    fuzz,
     gpu,
     importer,
     lint,
@@ -19,6 +21,7 @@ from fetools import (
     project,
     shader,
     suites,
+    validation,
 )
 from fetools.buildcfg import BuildSpec, Config, Target, parse_config, parse_target
 from fetools.errors import FeError
@@ -68,6 +71,17 @@ def _add_content_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> 
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     import_p.add_argument("import_args", nargs=argparse.REMAINDER, help="fe-import arguments")
+
+    fuzz_p = add_parser("fuzz", help="fuzz readers and importers: fe fuzz run [target] --seconds N")
+    fuzz_p.add_argument("fuzz_args", nargs=argparse.REMAINDER, help="fe-fuzz arguments")
+
+    validate_p = add_parser("validate", help="content validation: built-in and project rules")
+    _add_project(validate_p)
+
+    ddc_p = add_parser("ddc", help="derived data cache: warm (cook every config) or serve")
+    ddc_p.add_argument("action", choices=["warm", "serve"])
+    ddc_p.add_argument("ddc_args", nargs=argparse.REMAINDER, help="serve: fe-ddc arguments")
+    _add_project(ddc_p)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -255,6 +269,22 @@ def _golden(root: Path, args: argparse.Namespace) -> int:
     return report.finish(f"fe golden {args.action}")
 
 
+def _dispatch_content(root: Path, args: argparse.Namespace) -> int | None:
+    """`fe validate`, `fe ddc` and `fe import`; `None` for other commands."""
+    command: str = args.command
+    if command == "fuzz":
+        return fuzz.run(root, _game_args(args.fuzz_args))
+    if command == "validate":
+        return validation.main(root, project.load(root, args.project))
+    if command == "ddc":
+        if args.action == "serve":
+            return ddc.serve(root, _game_args(args.ddc_args))
+        return ddc.warm(root, project.load(root, args.project))
+    if command == "import":
+        return importer.run(root, list(args.import_args), DEFAULT_PROJECT)
+    return None
+
+
 def dispatch(args: argparse.Namespace) -> int:
     root = repo_root()
     command: str = args.command
@@ -290,8 +320,9 @@ def dispatch(args: argparse.Namespace) -> int:
         )
         print(result.out_dir)
         return 0
-    if command == "import":
-        return importer.run(root, list(args.import_args), DEFAULT_PROJECT)
+    content = _dispatch_content(root, args)
+    if content is not None:
+        return content
     if command == "assets":
         return cook.registry(root, project.load(root, args.project), json_output=args.json)
     if command == "package":

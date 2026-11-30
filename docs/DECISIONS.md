@@ -116,7 +116,7 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
   2. **Execute:** workers cook every asset whose dependencies are finished. Processors are `Sync`, and only declared dependencies can be used.
 - **Executors** share one work unit: `CookJob` (asset name, processor ID, platform, config, dependency keys) → `JobResult` (record + bytes). The job is serializable, and `execute_job` is everything a worker runs.
   - **Threads** (implemented, `--jobs N`, default one per core).
-  - **Processes** (planned for M3, when processors get expensive: textures, meshes). `fe-cook worker` reads jobs on stdin and writes results on stdout. Its benefits are crash isolation and memory-heavy processors.
+  - **Processes** (implemented in M3.8, `--processes`). `fe-cook worker` reads jobs on stdin and writes results on stdout. Its benefits are crash isolation (a crashing job is retried once in a fresh worker, then reported by asset) and memory-heavy processors.
   - **Remote machines** (planned after M3): a coordinator sends jobs to `fe-cook` agents on networked machines.
 - **Why remote works with this design:**
   - **Inputs:** processors read only through `CookContext` → `InputSource`. A remote agent's `InputSource` fetches files by project path from the coordinator or a content-addressed store, checked against the recorded hash, so it never needs a checkout. Tracking stays identical.

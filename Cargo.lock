@@ -456,6 +456,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fe_fuzz"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "fe_asset",
+ "fe_cook",
+ "fe_import",
+ "fe_io",
+ "png",
+ "tempfile",
+]
+
+[[package]]
 name = "fe_game"
 version = "0.1.0"
 dependencies = [

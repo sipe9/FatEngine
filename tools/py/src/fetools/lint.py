@@ -4,7 +4,7 @@ import os
 import sys
 from pathlib import Path
 
-from fetools import cook, lfs, proc, shader
+from fetools import cook, lfs, proc, shader, validation
 from fetools.buildcfg import BuildSpec, Config, Target
 from fetools.paths import target_root
 from fetools.project import Project
@@ -93,6 +93,10 @@ def lint(root: Path, project: Project, report: Report) -> None:
         f"asset registry: {project.name} has no duplicate GUIDs, dangling references or bad "
         "bulk sidecars",
         cook.registry(root, project),
+    )
+    report.check(
+        f"content validation: {project.name} passes the built-in and project rules",
+        validation.main(root, project),
     )
     report.check(
         "GPU types header is up to date (fe-shader gen-types --check)",

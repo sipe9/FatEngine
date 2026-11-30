@@ -311,10 +311,14 @@ Reproducible by construction: every input that affects timing is fixed and recor
   - A corrupt or incompatible cook DB falls back to a full cook.
   - Incremental output is byte-identical to a clean cook.
 - **Dependency tracking:** dependency cycles are reported with their path; dependencies on unknown assets and undeclared dependency use fail with clear errors; reads outside the project are rejected. [M1]
-- **Parallel cooking (D-023):** cooking with 1 and with 8 workers gives byte-identical output and cook DB, on a wide graph; `execute_job` run alone gives the same record as the in-process cook; `CookJob` serializes. [M1] Process and remote executors: the same suite through each executor, plus worker crash → job retried or reported. [M3+]
-- DDC: same key ⇒ cache hit, changed processor version ⇒ miss, corrupted DDC entry detected and rebuilt. [M3]
-- Validation rules: each rule has positive and negative fixture assets. [M3]
-- Fuzzing: glTF/FBX/image importers and intermediate deserializers (no panics or UB on malformed input). [M3]
+- **Parallel cooking (D-023):** cooking with 1 and with 8 workers gives byte-identical output and cook DB, on a wide graph; `execute_job` run alone gives the same record as the in-process cook; `CookJob` serializes. [M1] ✅ Process executor (M3.8, `tools/cook/tests/process_executor.rs`): SampleGame cooked by threads and by worker processes gives identical output and cook DB; a worker crashing once is replaced and the job retried (identical output); crashing twice fails the cook with the asset's name. Remote executor: the same suite. [after M3]
+- ✅ DDC (M3.3, M3.8): same key ⇒ hit; corrupt entries are misses and removed; concurrent writers agree.
+  - **Shared tier:** a shared directory serves another machine and fills its local tier; a read-only tier keeps local entries local.
+  - **HTTP:** round trips with a token; a wrong token is an error, never a hit; a corrupt server entry is a miss and is not copied.
+  - **Server:** rejects paths outside the entry layout and damaged uploads.
+  - **Dead server:** degrades to misses and is switched off after 3 failures.
+- ✅ Validation rules (M3.8): each rule has passing and failing fixture assets (texture size, power of two, slot usage, mesh budgets, naming and prefixes, disabled rules, broken references); the config is optional and rejects typos; Python project rules report findings, and broken rules are errors.
+- ✅ Fuzzing (M3.8, `fe_fuzz`): containers, GDeflate, image headers, the OBJ/MTL and glTF/GLB importers, intermediate files, manifests and cooked decoders; 400 deterministic mutations per target in `cargo test` plus saved regressions; `fe fuzz` for longer runs (30 s per target found two `gltf` crate panics, now contained). FBX joins with M3.9; sanitizer runs (`cargo-fuzz`, nightly Linux) are the follow-up.
 - Intermediate text files: round trip load → save is byte-identical (stable ordering, no spurious diffs). [M3]
 
 ## Runtime I/O & Packaging
@@ -343,7 +347,7 @@ Reproducible by construction: every input that affects timing is fixed and recor
   - **GPU:** DirectStorage decompresses a GDeflate stream straight into a D3D12 buffer, byte-identical to the source, on WARP and on hardware (`tools/gpu_tests/tests/dstorage.rs`).
 - ✅ Integration (M3.6): a patch written against its base holds only the manifest, the changed asset and the new one; mounted together the patch wins for those, the base supplies the rest, and the startup map comes from the patch; equal priorities are refused.
 - ✅ Smoke (M3.6): packaged builds stage one `.fpak` and log `content="fpak"`; with the content directory emptied they fail cleanly.
-- 🟨 Fuzzing: package reader / TOC parser. [M3] M3.6: a corruption sweep flips a byte at every 13th offset and truncates at many lengths; every damaged header, TOC or chunk byte is an error (never a panic or a silent wrong read). A libFuzzer target follows with M3.8.
+- ✅ Fuzzing: package reader / TOC parser. M3.6: a corruption sweep flips a byte at every 13th offset and truncates at many lengths; every damaged header, TOC or chunk byte is an error (never a panic or a silent wrong read). M3.8: the `pak` fuzz target (mutated real containers, zstd and GDeflate) in every `fe ci`.
 - ✅ Perf (M3.7): `fe-io-bench` measures throughput and p50/p99 latency per backend for 64 KiB random reads, 4 MiB reads, critical reads during a background flood and GDeflate decoding.
   - Results are in `perf/io/` (reference workstation: DirectStorage 5.7 GiB/s for 64 KiB pages; critical p50 0.27 ms during a flood).
   - Run on the reference workstation, like the frame-time gate.

@@ -6,20 +6,27 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 Usage:
   fe-cook cook --project <DIR> --out <DIR> [--platform Win64] [--config <NAME>]
-               [--jobs <N>] [--force] [--db <FILE>]
+               [--jobs <N>] [--processes] [--force] [--db <FILE>]
+  fe-cook worker --project <DIR> [--engine-content <DIR>]
   fe-cook format --project <DIR> [--check]
   fe-cook registry --project <DIR> [--json]
+  fe-cook validate --project <DIR> [--json]
   fe-cook pak --content <DIR> --out <FILE> [--priority <N>] [--level <N>] [--base <FILE>]
               [--zstd]
 
 cook    Incrementally cook project content into <out>: only changed assets and their
         dependents are recooked (D-022), on <N> worker threads (default: one per core).
         --force ignores the cook database. The database defaults to <out>.cookdb.json.
+        --processes runs the jobs in worker processes (crash isolation; same output).
+worker  Run cook jobs from stdin and write results to stdout (what --processes starts).
 format  Rewrite intermediate files into canonical form (D-008); --check only reports.
 registry
         List every intermediate asset (project + engine content) with its GUID, kind and
         references, and every problem (duplicate or nil GUIDs, unresolved references, bad
         bulk sidecars); exit 1 if there are problems.
+validate
+        Run the content validation rules (Validation.toml in the project, defaults without
+        it); exit 1 on errors. --json adds every asset's summary (for Python rules).
 pak     Write the .fpak container of a cooked content directory (deterministic, zstd
         chunks). --base writes a patch with only the assets that differ from that container;
         give it a higher --priority so it overrides the base when both are mounted.
@@ -54,6 +61,7 @@ struct Options {
     level: Option<i32>,
     base: Option<PathBuf>,
     zstd: bool,
+    processes: bool,
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -74,6 +82,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
                     .map_err(|_| format!("invalid --jobs '{text}'"))?;
             }
             "--force" => opts.force = true,
+            "--processes" => opts.processes = true,
             "--engine-content" => opts.engine_content = Some(PathBuf::from(value()?)),
             "--check" => opts.check = true,
             "--content" => opts.content = Some(PathBuf::from(value()?)),
@@ -115,6 +124,13 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
     let project = opts.project.clone().ok_or("--project is required")?;
 
     match command.as_str() {
+        // Jobs on stdin, results on stdout (D-023 process executor): nothing else may print
+        // to stdout here.
+        "worker" => {
+            fe_cook::executor::worker_main(&project, opts.engine_content.as_deref())
+                .map_err(|e| format!("worker: {e}"))?;
+            Ok(ExitCode::SUCCESS)
+        }
         "cook" => {
             let out = opts.out.ok_or("--out is required")?;
             let mut request = fe_cook::CookRequest::new(
@@ -128,6 +144,10 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             }
             request.force = opts.force;
             request.jobs = opts.jobs;
+            if opts.processes {
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                request.executor = fe_cook::executor::ExecutorKind::Processes { exe };
+            }
             request.engine_content = Some(
                 opts.engine_content
                     .clone()
@@ -153,6 +173,20 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                         request.worker_count(),
                         out.display()
                     );
+                    // Worker processes keep their own counters: only this process's are known.
+                    if request.executor == fe_cook::executor::ExecutorKind::Threads {
+                        let ddc = fe_ddc::Ddc::shared();
+                        let s = ddc.stats();
+                        println!(
+                            "fe-cook ddc: {} hits ({} from the shared tier), {} misses, {} shared errors{}",
+                            s.hits,
+                            s.shared_hits,
+                            s.misses,
+                            s.shared_errors,
+                            ddc.shared_tier()
+                                .map_or(String::new(), |t| format!(" [{}]", t.describe()))
+                        );
+                    }
                     Ok(ExitCode::SUCCESS)
                 }
                 Err(e) => {
@@ -192,6 +226,38 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                 Ok(ExitCode::from(1))
             }
         },
+        "validate" => {
+            let engine = opts
+                .engine_content
+                .clone()
+                .unwrap_or_else(fe_cook::default_engine_content_dir);
+            let report = fe_cook::validate_project(&project, Some(&engine))?;
+            if opts.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+                );
+            } else {
+                for f in &report.findings {
+                    let level = match f.severity {
+                        fe_cook::validate::Severity::Error => "error",
+                        fe_cook::validate::Severity::Warning => "warning",
+                    };
+                    println!("{level}: {} [{}]: {}", f.asset, f.rule, f.message);
+                }
+                println!(
+                    "fe-cook validate: {} assets, {} errors, {} warnings",
+                    report.assets.len(),
+                    report.errors(),
+                    report.findings.len() - report.errors()
+                );
+            }
+            Ok(if report.errors() == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            })
+        }
         "registry" => {
             let engine = opts
                 .engine_content

@@ -51,10 +51,47 @@ impl Importer for GltfImporter {
         reader: &mut SourceReader,
         settings: &ImportSettings,
     ) -> Result<ImportedScene, ImportError> {
+        // The `gltf` crate panics on some malformed files (found by fe_fuzz: an accessor
+        // index its validation does not bounds-check, an image with neither a URI nor a
+        // buffer view). A malformed source must be an import error, never a crashed tool.
+        let main = reader.main().to_owned();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            import_gltf(reader, settings)
+        }))
+        .unwrap_or_else(|payload| {
+            let reason = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            Err(ImportError::new(format!(
+                "{main}: malformed glTF (the glTF parser failed: {reason})"
+            )))
+        })
+    }
+}
+
+fn import_gltf(
+    reader: &mut SourceReader,
+    settings: &ImportSettings,
+) -> Result<ImportedScene, ImportError> {
+    {
         let main = reader.main().to_owned();
         let bytes = reader.read(&main)?;
         let gltf =
             gltf::Gltf::from_slice(&bytes).map_err(|e| ImportError::new(format!("{main}: {e}")))?;
+        // `Image::source` panics on an image with neither a URI nor a buffer view.
+        if let Some(i) = gltf
+            .document
+            .as_json()
+            .images
+            .iter()
+            .position(|img| img.uri.is_none() && img.buffer_view.is_none())
+        {
+            return Err(ImportError::new(format!(
+                "{main}: image {i} has neither a URI nor a buffer view"
+            )));
+        }
         let basis = Basis::new(settings.up, settings.forward, settings.scale)?;
         let doc = &gltf.document;
         let mut scene = ImportedScene::default();

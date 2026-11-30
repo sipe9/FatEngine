@@ -15,6 +15,7 @@ pub mod bulk;
 pub mod db;
 mod detmath;
 mod error;
+pub mod executor;
 pub mod font_source;
 pub mod hash;
 pub mod imported;
@@ -29,6 +30,7 @@ pub mod scene_cook;
 mod session;
 pub mod shader_source;
 pub mod texture_cook;
+pub mod validate;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -101,6 +103,8 @@ pub struct CookRequest {
     /// Engine content cooked alongside the project ([`default_engine_content_dir`]); `None`
     /// cooks project content only.
     pub engine_content: Option<PathBuf>,
+    /// Where jobs run (D-023): the cook's threads or worker processes.
+    pub executor: executor::ExecutorKind,
 }
 
 impl CookRequest {
@@ -115,6 +119,7 @@ impl CookRequest {
             force: false,
             jobs: 0,
             engine_content: None,
+            executor: executor::ExecutorKind::Threads,
         }
     }
 
@@ -181,7 +186,7 @@ pub fn cook_project_with(
         .map(|db| db.assets.keys().cloned().collect())
         .unwrap_or_default();
 
-    let session = Session::new(
+    let mut session = Session::new(
         &request.project_dir,
         request.engine_content.as_deref(),
         &request.platform,
@@ -190,6 +195,9 @@ pub fn cook_project_with(
         old,
         Sink::Dir(request.out_dir.clone()),
     )?;
+    if let executor::ExecutorKind::Processes { exe } = &request.executor {
+        session.use_workers(exe);
+    }
     let results = session.run(&session.source_names(), request.worker_count())?;
     let records: BTreeMap<String, db::AssetRecord> = results
         .iter()
@@ -380,6 +388,18 @@ pub fn project_registry(project_dir: &Path, engine_content: Option<&Path>) -> re
         }
     }
     registry::Registry::scan(mounts, &extensions)
+}
+
+/// Validates a project's content with its `Validation.toml` (or the default rules).
+pub fn validate_project(
+    project_dir: &Path,
+    engine_content: Option<&Path>,
+) -> Result<validate::Report, String> {
+    let config = validate::ValidationConfig::load(project_dir)?;
+    Ok(validate::validate(
+        &project_registry(project_dir, engine_content),
+        &config,
+    ))
 }
 
 /// Intermediate files under `dirs` that are not in canonical form (D-008). With `fix`,

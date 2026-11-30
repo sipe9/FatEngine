@@ -146,9 +146,20 @@ pub(crate) struct Session<'p> {
     pub(crate) sink: Sink,
     /// Every intermediate asset by GUID (resolves references).
     registry: crate::registry::Registry,
+    /// Worker processes (the process executor); `None`: jobs run on the cook's threads.
+    workers: Option<std::sync::Arc<crate::executor::WorkerPool>>,
 }
 
 impl<'p> Session<'p> {
+    /// Runs jobs in worker processes (D-023 process executor).
+    pub(crate) fn use_workers(
+        &mut self,
+        exe: &Path,
+    ) -> std::sync::Arc<crate::executor::WorkerPool> {
+        let pool = std::sync::Arc::new(crate::executor::WorkerPool::new(exe, &self.input));
+        self.workers = Some(std::sync::Arc::clone(&pool));
+        pool
+    }
     pub(crate) fn new(
         project_dir: &Path,
         engine_content: Option<&Path>,
@@ -224,6 +235,7 @@ impl<'p> Session<'p> {
             old,
             sink,
             registry,
+            workers: None,
         })
     }
 
@@ -449,7 +461,10 @@ impl<'p> Session<'p> {
             dep_keys,
             refs: self.refs_of(&node.name),
         };
-        let result = execute_job(&job, self.processors, &self.input)?;
+        let result = match &self.workers {
+            Some(pool) => pool.run(&job)?,
+            None => execute_job(&job, self.processors, &self.input)?,
+        };
         self.sink.write(&result.record.output.file, result.bytes)?;
         Ok((result.record, Outcome::Cooked))
     }

@@ -41,6 +41,13 @@ pub enum CookError {
     },
     /// A processor resolved a GUID that is not one of the asset's resolvable references.
     UnresolvedReference(Guid),
+    /// A worker process reported an error (or could not be started).
+    Worker(String),
+    /// A worker process died on this asset twice (D-023 crash isolation).
+    WorkerCrashed {
+        asset: String,
+        detail: String,
+    },
 }
 
 impl CookError {
@@ -93,6 +100,10 @@ impl fmt::Display for CookError {
             } => write!(f, "assets '{first}' and '{second}' share guid {guid}"),
             CookError::UnresolvedReference(guid) => {
                 write!(f, "reference to {guid}, which is no asset")
+            }
+            CookError::Worker(message) => write!(f, "cook worker: {message}"),
+            CookError::WorkerCrashed { asset, detail } => {
+                write!(f, "cook worker crashed twice on '{asset}': {detail}")
             }
         }
     }

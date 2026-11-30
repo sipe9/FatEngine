@@ -148,7 +148,7 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 | M3.5 | Runtime loading (`fe_io`): async handles on the job system, the loose cooked loader, cook-on-the-fly in editor-standalone | ✅ |
 | M3.6 | `.fpak` container: writer and reader, zstd chunks, aligned table of contents, hashes, patch mount priority; packaged builds load from it | ✅ |
 | M3.7 | I/O scheduler (priorities, deadlines, cancellation) and DirectStorage with GDeflate (CPU fallback); throughput and p99 latency benchmark | ✅ |
-| M3.8 | Shared DDC tier and CI warming, the process executor (crash isolation, D-023), validation rules, fuzzing of importers and readers | ⬜ |
+| M3.8 | Shared DDC tier and CI warming, the process executor (crash isolation, D-023), validation rules, fuzzing of importers and readers | ✅ |
 | M3.9 | FBX (ufbx) and USD (Python) importers; hot reload of cooked assets into a running game | ⬜ |
 | M3.10 | `ImportedScene` exit demo: editor-standalone and packaged parity, golden images, perf | ⬜ |
 
@@ -172,6 +172,11 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-30**: M3.8 done: shared DDC, process executor, validation and fuzzing.
+  - **Process executor:** `fe-cook --processes` runs jobs in worker processes, with identical output. A crashing job is retried once in a fresh worker, then reported by asset.
+  - **Shared DDC:** a directory or `fe-ddc serve` over HTTP. SampleGame on a fresh machine took 0.2 s instead of 3.3 s, all from the shared tier. CI keeps its DDC between runs and can fill a shared server.
+  - **Validation:** built-in rules (texture size and usage, mesh budgets, naming, references) plus Python project rules, in `fe lint`.
+  - **Fuzzing:** an in-tree mutation fuzzer covers 8 readers and importers in every `fe ci`. It found two panics in the `gltf` crate, now contained as import errors.
 - **2026-11-30**: M3.7 done: the I/O scheduler, DirectStorage and GDeflate.
   - **`IoScheduler`:** priorities, deadlines, cancellation and bounded depth, over I/O threads or DirectStorage (one queue per priority, which decompresses GDeflate). The engine's container reads go through it, and decompression runs on jobs.
   - **GDeflate:** in DirectStorage's framing (tested both ways against Microsoft's codec), with a parallel CPU fallback. Textures and meshes are GDeflate in containers by default.

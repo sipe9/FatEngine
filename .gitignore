@@ -42,3 +42,7 @@ editor/ui/dist/
 *.user
 .DS_Store
 Thumbs.db
+# Derived data cache in CI (FE_DDC_DIR)
+/.ddc/
+# New fuzz crashes (see fuzz/README.md)
+/fuzz/crashes/
