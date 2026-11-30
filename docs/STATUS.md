@@ -149,7 +149,7 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 | M3.6 | `.fpak` container: writer and reader, zstd chunks, aligned table of contents, hashes, patch mount priority; packaged builds load from it | ✅ |
 | M3.7 | I/O scheduler (priorities, deadlines, cancellation) and DirectStorage with GDeflate (CPU fallback); throughput and p99 latency benchmark | ✅ |
 | M3.8 | Shared DDC tier and CI warming, the process executor (crash isolation, D-023), validation rules, fuzzing of importers and readers | ✅ |
-| M3.9 | FBX (ufbx) and USD (Python) importers; hot reload of cooked assets into a running game | ⬜ |
+| M3.9 | FBX (ufbx) and USD (Python) importers; hot reload of cooked assets into a running game | ✅ |
 | M3.10 | `ImportedScene` exit demo: editor-standalone and packaged parity, golden images, perf | ⬜ |
 
 ## Top risks
@@ -172,6 +172,10 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-30**: M3.9 done: FBX and USD importers, and hot reload of cooked assets.
+  - **FBX:** ufbx converts axes and units; meshes, PBR materials, embedded or file textures. The importer is fuzzed.
+  - **USD:** a Python converter (`usd-core`) flattens the stage to an interchange document that `fe-import` turns into assets. Up axis, units, subsets and sublayers are handled, and every layer is an import input.
+  - **Hot reload:** editor builds (and loose packaged builds after a new cook) swap edited materials, textures, meshes and scenes into the running map. A broken edit keeps the working version. A material edit shows on screen in about 250 ms.
 - **2026-11-30**: M3.8 done: shared DDC, process executor, validation and fuzzing.
   - **Process executor:** `fe-cook --processes` runs jobs in worker processes, with identical output. A crashing job is retried once in a fresh worker, then reported by asset.
   - **Shared DDC:** a directory or `fe-ddc serve` over HTTP. SampleGame on a fresh machine took 0.2 s instead of 3.3 s, all from the shared tier. CI keeps its DDC between runs and can fill a shared server.

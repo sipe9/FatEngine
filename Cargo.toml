@@ -88,6 +88,8 @@ glam = { version = "0.30", default-features = false, features = ["std"] }
 # Mesh clustering, simplification and cluster partitioning for virtual geometry
 # (fe_vgeo_build; meshoptimizer, MIT).
 meshopt = "0.7"
+# FBX import (fe_import): ufbx, MIT OR Unlicense.
+ufbx = "0.11"
 gpu-allocator = { version = "0.28", default-features = false, features = ["d3d12", "std"] }
 png = "0.18"
 proc-macro2 = "1"

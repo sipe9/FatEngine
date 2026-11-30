@@ -151,7 +151,7 @@ fn obj_import_writes_assets_the_registry_accepts() {
             .is_empty()
     );
 
-    // Mesh: 6 quads → 12 triangles in two submeshes, one per material, in first-use order.
+    // Mesh: 6 quads â†’ 12 triangles in two submeshes, one per material, in first-use order.
     let mesh: MeshSource = f.read("Props/Cube/Meshes/Cube.fmesh");
     mesh.validate().expect("valid mesh");
     assert_eq!(mesh.index_count, 36);
@@ -244,7 +244,7 @@ fn reimport_keeps_guids_settings_and_edited_materials() {
     request.overrides.scale = Some(0.01);
     import(&request, &mut seeded()).expect("import");
     let mesh: MeshSource = f.read("Props/Cube/Meshes/Cube.fmesh");
-    // Z up in centimetres → Y up in metres; +Y forward → −Z.
+    // Z up in centimetres â†’ Y up in metres; +Y forward â†’ âˆ’Z.
     assert_eq!(mesh.bounds.min, [0.0, 0.0, -1.0]);
     assert_eq!(mesh.bounds.max, [1.0, 1.0, 0.0]);
     let scene: SceneSource = f.read("Props/Cube.fscene");
@@ -432,7 +432,7 @@ fn check_gltf_import(f: &Fixture, name: &str) {
             .collect::<Vec<_>>(),
         [("Root", None), ("Leaf", Some(0))]
     );
-    // glTF assets face +Z; the engine's −Z: rotated 180° about Y.
+    // glTF assets face +Z; the engine's âˆ’Z: rotated 180Â° about Y.
     let t = scene.nodes[0].translation;
     assert!((t[0] + 1.0).abs() < 1e-6 && (t[1] - 2.0).abs() < 1e-6 && (t[2] + 3.0).abs() < 1e-6);
     let mesh: MeshSource = f.read(&format!("{name}/Meshes/Tri.fmesh"));
@@ -440,7 +440,7 @@ fn check_gltf_import(f: &Fixture, name: &str) {
     let data = mesh.decode(&bulk).expect("decode");
     assert_eq!(data.indices, [0, 1, 2]);
     assert!((data.positions[1][0] + 1.0).abs() < 1e-6);
-    // Generated normals face the converted front (+Z → −Z).
+    // Generated normals face the converted front (+Z â†’ âˆ’Z).
     assert!((data.normals[0][2] + 1.0).abs() < 1e-5);
     // glTF texture coordinates are already top-left based: unchanged.
     assert_eq!(data.uv0.as_ref().expect("uv")[2], [0.0, 1.0]);
@@ -547,10 +547,10 @@ fn bad_input_fails_clearly() {
     write(&f.source.join("bad.obj"), "v 0 0 0\nv 1 0 0\nf 1 2 3\n");
     let error = import(&f.request("bad.obj", "Props/Bad"), &mut seeded()).unwrap_err();
     assert!(error.to_string().contains("line 3"), "{error}");
-    write(&f.source.join("model.fbx"), "");
-    let error = import(&f.request("model.fbx", "Props/Fbx"), &mut seeded()).unwrap_err();
+    write(&f.source.join("model.blend"), "");
+    let error = import(&f.request("model.blend", "Props/Blend"), &mut seeded()).unwrap_err();
     assert!(
-        error.to_string().contains("no importer for '.fbx'"),
+        error.to_string().contains("no importer for '.blend'"),
         "{error}"
     );
     for name in [
@@ -576,4 +576,235 @@ fn bad_input_fails_clearly() {
     .unwrap_err();
     assert!(error.to_string().contains("no import record"), "{error}");
     assert!(f.root.join("Art").is_dir());
+}
+
+/// A Z-up FBX in centimetres (`UnitScaleFactor` counts centimetres per unit): a 1 cm quad
+/// 100 cm up, and a phong material with a diffuse texture whose absolute path does not exist.
+const FBX_QUAD: &str = include_str!("../testdata/quad.fbx");
+
+#[test]
+fn fbx_imports_with_unit_and_axis_conversion() {
+    let f = Fixture::new();
+    write(&f.source.join("quad.fbx"), FBX_QUAD);
+    write(
+        &f.source.join("red_albedo.png"),
+        png_bytes(4, 4, png::ColorType::Rgb),
+    );
+    let report = import(&f.request("quad.fbx", "Fbx/Quad"), &mut seeded()).expect("fbx");
+    assert_eq!(report.importer, "fe.fbx");
+    assert!(
+        f.registry_problems().is_empty(),
+        "{:?}",
+        f.registry_problems()
+    );
+    let scene: SceneSource = f.read("Fbx/Quad.fscene");
+    let node = scene
+        .nodes
+        .iter()
+        .find(|n| n.mesh.is_some())
+        .expect("a mesh node");
+    // 100 cm up in a Z-up file: 1 m up in the engine.
+    let t = node.translation;
+    assert!(
+        t[0].abs() < 1e-5 && (t[1] - 1.0).abs() < 1e-5 && t[2].abs() < 1e-5,
+        "{t:?}"
+    );
+    let mesh: MeshSource = f.read("Fbx/Quad/Meshes/Quad.fmesh");
+    let bulk = std::fs::read(f.content("Fbx/Quad/Meshes/Quad.fmesh.bulk")).expect("bulk");
+    let data = mesh.decode(&bulk).expect("decode");
+    assert_eq!(data.indices.len(), 6, "one quad, two triangles");
+    // In world space (ufbx may put the axis change on the node): a 1 cm square lying flat
+    // (the source's +Z up is the engine's +Y), facing up.
+    let q = fe_math::Quat::from_array(node.rotation);
+    let world: Vec<fe_math::Vec3> = data
+        .positions
+        .iter()
+        .map(|p| q * (fe_math::Vec3::from_array(*p) * fe_math::Vec3::from_array(node.scale)))
+        .collect();
+    let lo = world
+        .iter()
+        .fold(fe_math::Vec3::splat(f32::MAX), |a, b| a.min(*b));
+    let hi = world
+        .iter()
+        .fold(fe_math::Vec3::splat(f32::MIN), |a, b| a.max(*b));
+    let size = hi - lo;
+    assert!(
+        (size.x - 0.01).abs() < 1e-5 && size.y.abs() < 1e-5 && (size.z - 0.01).abs() < 1e-5,
+        "{size:?}"
+    );
+    for n in &data.normals {
+        let w = q * fe_math::Vec3::from_array(*n);
+        assert!((w.y - 1.0).abs() < 1e-5, "world normal {w:?}");
+    }
+    // FBX UVs start at the bottom left: flipped.
+    let uvs = data.uv0.as_ref().expect("uvs");
+    assert!(uvs.contains(&[0.0, 1.0]) && uvs.contains(&[1.0, 0.0]));
+    let red: MaterialSource = f.read("Fbx/Quad/Materials/Red.fmat");
+    assert!(
+        red.textures.contains_key(&TextureSlot::BaseColor),
+        "texture found by file name"
+    );
+    // A damaged file is an error, not a panic.
+    write(&f.source.join("bad.fbx"), &FBX_QUAD[..FBX_QUAD.len() / 2]);
+    let _ = import(&f.request("bad.fbx", "Fbx/Bad"), &mut seeded());
+    write(
+        &f.source.join("garbage.fbx"),
+        b"Kaydara FBX Binary  \x00\x1a\x00\xff\xff\xff\xff",
+    );
+    assert!(import(&f.request("garbage.fbx", "Fbx/Garbage"), &mut seeded()).is_err());
+}
+
+/// The interchange `fetools.usd_export` writes, imported without Python: materials (blend,
+/// mask, textures, unknown slots), fan triangulation, degenerate faces, out-of-range
+/// material indices, double-sided meshes, the UV flip and the node hierarchy.
+#[test]
+fn usd_interchange_builds_the_scene() {
+    let f = Fixture::new();
+    let doc = f.source.join("quad.usd.json");
+    write(&doc, include_str!("../testdata/quad.usd.json"));
+    write(
+        &f.source.join("textures/red_normal.png"),
+        png_bytes(4, 4, png::ColorType::Rgb),
+    );
+    let scene = usd::import_interchange(&doc).expect("interchange");
+    assert_eq!(scene.warnings[0], "from the converter");
+    let warned = |s: &str| scene.warnings.iter().any(|w| w.contains(s));
+    assert!(warned("'missing.png' not found"), "{:?}", scene.warnings);
+    assert!(warned("unknown texture slot 'sheen'"));
+    assert!(warned("1 faces with fewer than 3"));
+    let names: Vec<&str> = scene.materials.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Red", "Cut", "Default"],
+        "material 7 does not exist: Default"
+    );
+    let red = &scene.materials[0];
+    assert_eq!(red.alpha_mode, AlphaMode::Blend);
+    assert_eq!(red.base_color, [1.0, 0.0, 0.0, 0.5]);
+    assert!(red.double_sided && red.textures.contains_key(&TextureSlot::Normal));
+    assert_eq!(scene.materials[1].alpha_mode, AlphaMode::Mask);
+    assert!((scene.materials[1].alpha_cutoff - 0.3).abs() < 1e-6);
+    let mesh = &scene.meshes[0];
+    // The quad fans into two triangles, the triangle is one, the 2-gon is dropped.
+    assert_eq!(mesh.data.indices.len(), 9);
+    assert_eq!(mesh.submeshes.len(), 2);
+    assert!(
+        mesh.data.normals.iter().all(|n| (n[1] - 1.0).abs() < 1e-5),
+        "generated, facing up"
+    );
+    let uvs = mesh.data.uv0.as_ref().expect("uvs");
+    assert!(
+        uvs.contains(&[0.0, 1.0]) && uvs.contains(&[1.0, 0.0]),
+        "flipped"
+    );
+    assert_eq!(scene.nodes.len(), 2);
+    assert_eq!(scene.nodes[1].parent, Some(0));
+    assert_eq!(scene.nodes[1].mesh, Some(0));
+    // glTF-convention defaults (front +Z): the asset turns to face âˆ’Z.
+    assert!((scene.nodes[0].translation[1] - 2.0).abs() < 1e-6);
+
+    // Damaged documents: errors or warnings, never panics.
+    let text = include_str!("../testdata/quad.usd.json");
+    for (bad, expect_err) in [
+        (text.replace("\"version\":1", "\"version\":9"), true),
+        (text.replace("\"parent\":0", "\"parent\":1"), true),
+        (
+            text.replace("[0,1,2,3,1,4,2,0,1]", "[0,1,2,3,1,4,2,0,99]"),
+            false,
+        ),
+        (text.replace("\"mesh\":0", "\"mesh\":5"), false),
+        (text[..text.len() / 2].to_owned(), true),
+    ] {
+        write(&doc, &bad);
+        assert_eq!(usd::import_interchange(&doc).is_err(), expect_err, "{bad}");
+    }
+}
+
+/// End to end through Python: a Z-up, centimetre `.usda` with its materials in a sublayer.
+/// Skipped (with a message) only where the converter's Python has no `usd-core`.
+#[test]
+fn usd_imports_through_the_converter() {
+    let f = Fixture::new();
+    write(
+        &f.source.join("quad.usda"),
+        include_str!("../testdata/quad.usda"),
+    );
+    write(
+        &f.source.join("quad_materials.usda"),
+        include_str!("../testdata/quad_materials.usda"),
+    );
+    write(
+        &f.source.join("textures/red_normal.png"),
+        png_bytes(4, 4, png::ColorType::Rgb),
+    );
+    let report = match import(&f.request("quad.usda", "Usd/Quad"), &mut seeded()) {
+        Err(e) if e.to_string().contains("usd-core") => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+        other => other.expect("usd import"),
+    };
+    assert_eq!(report.importer, "fe.usd");
+    assert!(
+        f.registry_problems().is_empty(),
+        "{:?}",
+        f.registry_problems()
+    );
+    let scene: SceneSource = f.read("Usd/Quad.fscene");
+    let node = scene
+        .nodes
+        .iter()
+        .find(|n| n.mesh.is_some())
+        .expect("a mesh node");
+    let root = &scene.nodes[node.parent.expect("parent") as usize];
+    // 100 cm up in a Z-up stage: 1 m up.
+    let t = root.translation;
+    assert!(
+        t[0].abs() < 1e-5 && (t[1] - 1.0).abs() < 1e-5 && t[2].abs() < 1e-5,
+        "{t:?}"
+    );
+    let mesh: MeshSource = f.read("Usd/Quad/Meshes/Quad.fmesh");
+    let bulk = std::fs::read(f.content("Usd/Quad/Meshes/Quad.fmesh.bulk")).expect("bulk");
+    let data = mesh.decode(&bulk).expect("decode");
+    assert_eq!(data.indices.len(), 6);
+    let q = fe_math::Quat::from_array(node.rotation);
+    let world: Vec<fe_math::Vec3> = data
+        .positions
+        .iter()
+        .map(|p| q * (fe_math::Vec3::from_array(*p) * fe_math::Vec3::from_array(node.scale)))
+        .collect();
+    let lo = world
+        .iter()
+        .fold(fe_math::Vec3::splat(f32::MAX), |a, b| a.min(*b));
+    let hi = world
+        .iter()
+        .fold(fe_math::Vec3::splat(f32::MIN), |a, b| a.max(*b));
+    let size = hi - lo;
+    assert!(
+        (size.x - 1.0).abs() < 1e-5 && size.y.abs() < 1e-5 && (size.z - 1.0).abs() < 1e-5,
+        "a 1 m square lying flat: {size:?}"
+    );
+    for n in &data.normals {
+        assert!(
+            ((q * fe_math::Vec3::from_array(*n)).y - 1.0).abs() < 1e-5,
+            "facing up"
+        );
+    }
+    let red: MaterialSource = f.read("Usd/Quad/Materials/Red.fmat");
+    assert!(red.textures.contains_key(&TextureSlot::Normal));
+    // The sublayer is an input: editing it makes the record stale.
+    let record = record::ImportRecord::load(&f.content("Usd/Quad.fimport")).expect("record");
+    let inputs: Vec<&str> = record.inputs.keys().map(String::as_str).collect();
+    assert!(
+        inputs.contains(&"quad.usda") && inputs.contains(&"quad_materials.usda"),
+        "{inputs:?}"
+    );
+    assert!(inputs.contains(&"textures/red_normal.png"));
+    // A broken stage is a clear error.
+    write(
+        &f.source.join("broken.usda"),
+        "#usda 1.0\n( this is not usd",
+    );
+    let err = import(&f.request("broken.usda", "Usd/Broken"), &mut seeded()).expect_err("broken");
+    assert!(err.to_string().contains("USD converter failed"), "{err}");
 }

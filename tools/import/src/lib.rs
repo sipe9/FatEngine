@@ -1,7 +1,7 @@
 //! FatEngine importers (asset-pipeline.md: import).
 //!
 //! This is a **tool crate**: editor and tool builds only, never packaged builds. An import
-//! reads a source file (OBJ + MTL, glTF 2.0, PNG/JPEG/TGA), converts it into engine
+//! reads a source file (OBJ + MTL, glTF 2.0, FBX, USD, PNG/JPEG/TGA), converts it into engine
 //! conventions (D-016) and writes intermediate assets ([`fe_cook::imported`]) into the
 //! project's `Content/`, plus an import record (`.fimport`) that keeps:
 //!
@@ -14,6 +14,7 @@
 //! slot is remapped by name) unless asked to reset materials. Texture settings are kept too.
 
 mod bindings;
+mod fbx;
 pub mod geometry;
 mod gltf_import;
 mod image_import;
@@ -22,6 +23,7 @@ mod obj;
 pub mod record;
 pub mod settings;
 pub mod textures;
+pub mod usd;
 mod write;
 
 use std::collections::{BTreeMap, HashMap};
@@ -86,6 +88,8 @@ pub trait Importer: Sync {
 pub fn importers() -> Vec<Box<dyn Importer>> {
     vec![
         Box::new(obj::ObjImporter),
+        Box::new(fbx::FbxImporter),
+        Box::new(usd::UsdImporter),
         Box::new(gltf_import::GltfImporter),
         Box::new(image_import::ImageImporter),
     ]

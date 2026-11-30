@@ -202,6 +202,29 @@ fn obj_seeds() -> Vec<Vec<u8>> {
     ]
 }
 
+fn fbx_run(data: &[u8]) {
+    import_file("in.fbx", data, None);
+}
+
+fn fbx_seeds() -> Vec<Vec<u8>> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../import/testdata/quad.fbx");
+    std::fs::read(path).into_iter().collect()
+}
+
+/// The USD importer's interchange (what `fetools.usd_export` writes): the Rust half of USD
+/// import. The Python half is Pixar's USD.
+fn usd_run(data: &[u8]) {
+    let path = thread_file("in.usd.json");
+    if std::fs::write(&path, data).is_ok() {
+        let _ = fe_import::usd::import_interchange(&path);
+    }
+}
+
+fn usd_seeds() -> Vec<Vec<u8>> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../import/testdata/quad.usd.json");
+    std::fs::read(path).into_iter().collect()
+}
+
 fn gltf_run(data: &[u8]) {
     let name = if data.first() == Some(&b'{') {
         "in.gltf"
@@ -419,6 +442,18 @@ pub fn all() -> Vec<Target> {
             max_len: 1 << 16,
             run: obj_run,
             seeds: obj_seeds,
+        },
+        Target {
+            name: "fbx",
+            max_len: 1 << 16,
+            run: fbx_run,
+            seeds: fbx_seeds,
+        },
+        Target {
+            name: "usd",
+            max_len: 1 << 16,
+            run: usd_run,
+            seeds: usd_seeds,
         },
         Target {
             name: "gltf",

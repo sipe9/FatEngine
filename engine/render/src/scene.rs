@@ -119,6 +119,17 @@ impl Scene {
         MaterialId((self.materials.len() - 1) as u32)
     }
 
+    /// Replaces material `id` (hot reload): every mesh using it follows. Texture references must
+    /// exist. `false` if there is no such material.
+    pub fn set_material(&mut self, id: MaterialId, material: MaterialData) -> bool {
+        let Some(slot) = self.materials.get_mut(id.0 as usize) else {
+            return false;
+        };
+        *slot = material;
+        self.materials_version += 1;
+        true
+    }
+
     /// Adds a cooked texture (uploaded with all its mips by the GPU scene).
     pub fn add_texture(&mut self, texture: TextureAsset) -> TextureId {
         let id = TextureId(self.texture_count);
@@ -457,6 +468,13 @@ mod tests {
             scene.materials().1 > v0,
             "material changes bump the version"
         );
+        let v1 = scene.materials().1;
+        let mut red = MaterialData::default_material();
+        red.base_color = [1.0, 0.0, 0.0, 1.0];
+        assert!(scene.set_material(material, red.clone()));
+        assert_eq!(scene.materials().0[1], red);
+        assert!(scene.materials().1 > v1, "replacing bumps the version too");
+        assert!(!scene.set_material(MaterialId(9), red));
         let mut quad = builtin_meshes().remove(0);
         quad.submeshes.push(quad.submeshes[0]);
         let mesh = scene.add_mesh(quad);

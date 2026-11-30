@@ -380,6 +380,14 @@ impl AssetLoader {
         }
     }
 
+    /// Forgets `guid`, so the next load reads it from the source again (hot reload of a changed
+    /// asset). Handles already given out keep the asset they have. `true` if it was cached.
+    pub fn evict(&self, guid: Guid) -> bool {
+        lock(&self.inner.cache)
+            .remove(&guid)
+            .is_some_and(|w| w.strong_count() > 0)
+    }
+
     /// Assets with a live handle (loading, loaded or failed).
     pub fn live_assets(&self) -> usize {
         lock(&self.inner.cache)

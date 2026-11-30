@@ -8,8 +8,9 @@
 //! GUID); startup assets (map, shaders, fonts) are also found by name.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use fe_asset::Guid;
 use fe_asset::cooked::CookedError;
@@ -214,6 +215,87 @@ impl Content {
     }
 }
 
+/// A file's modification time and length.
+type FileStamp = (Option<SystemTime>, u64);
+
+fn stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok(), meta.len()))
+}
+
+/// Finds assets whose cooked form changed while the game runs (hot reload, M3.9).
+///
+/// - **Editor builds** watch the intermediate files through the cook registry (an edited or
+///   reimported `.fmat`, `.fmesh`, `.ftex`, `.fscene`, ...), which reads only files whose
+///   time stamp moved.
+/// - **Loose packaged content** watches its cooked files: cooking again into the staged
+///   directory updates a running game. Only assets already in the manifest are seen.
+/// - Containers (`.fpak`) are immutable while mounted: not watched.
+#[derive(Debug)]
+pub(crate) enum AssetWatch {
+    #[cfg(feature = "editor")]
+    Registry(Box<fe_cook::registry::Registry>),
+    Loose(Vec<(Guid, PathBuf, Option<FileStamp>)>),
+}
+
+impl AssetWatch {
+    /// Assets changed since the last call (or since the watch started), sorted.
+    pub(crate) fn changed(&mut self) -> Vec<Guid> {
+        let mut changed = match self {
+            #[cfg(feature = "editor")]
+            AssetWatch::Registry(registry) => {
+                // A save that does not parse drops the asset from the registry, so the fixed
+                // file comes back as added: both mean new content for a running game.
+                let delta = registry.refresh();
+                delta.modified.into_iter().chain(delta.added).collect()
+            }
+            AssetWatch::Loose(files) => {
+                let mut changed = Vec::new();
+                for (guid, path, last) in files.iter_mut() {
+                    let now = stamp(path);
+                    // A file being rewritten may be missing for a moment: wait for it.
+                    if now.is_some() && now != *last {
+                        *last = now;
+                        changed.push(*guid);
+                    }
+                }
+                changed
+            }
+        };
+        changed.sort();
+        changed.dedup();
+        changed
+    }
+}
+
+impl Content {
+    /// The hot reload watch for this content, if it can change (see [`AssetWatch`]).
+    pub(crate) fn asset_watch(&self) -> Option<AssetWatch> {
+        match self {
+            Content::Packaged(PackagedContent::Loose(loose)) => Some(AssetWatch::Loose(
+                loose
+                    .manifest()
+                    .assets
+                    .iter()
+                    .map(|e| {
+                        let path = loose.dir().join(&e.file);
+                        let now = stamp(&path);
+                        (e.guid, path, now)
+                    })
+                    .collect(),
+            )),
+            Content::Packaged(PackagedContent::Paks(_)) => None,
+            #[cfg(feature = "editor")]
+            Content::OnTheFly { project_dir, .. } => {
+                Some(AssetWatch::Registry(Box::new(fe_cook::project_registry(
+                    project_dir,
+                    Some(&fe_cook::default_engine_content_dir()),
+                ))))
+            }
+        }
+    }
+}
+
 /// A startup asset by name from packaged content, with the content error types.
 fn read_named(
     loose: &PackagedContent,
@@ -261,5 +343,30 @@ impl AssetSource for Content {
                 done(Box::new(move || result));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loose_watch_reports_rewritten_files_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.cmat"), dir.path().join("b.cmat"));
+        std::fs::write(&a, "1").unwrap();
+        std::fs::write(&b, "1").unwrap();
+        let (ga, gb) = (Guid::from_u128(1), Guid::from_u128(2));
+        let mut watch =
+            AssetWatch::Loose(vec![(ga, a.clone(), stamp(&a)), (gb, b.clone(), stamp(&b))]);
+        assert!(watch.changed().is_empty());
+        std::fs::write(&b, "22").unwrap();
+        assert_eq!(watch.changed(), [gb]);
+        assert!(watch.changed().is_empty(), "reported once");
+        // Missing for a moment (being rewritten): reported when it is back.
+        std::fs::remove_file(&a).unwrap();
+        assert!(watch.changed().is_empty());
+        std::fs::write(&a, "333").unwrap();
+        assert_eq!(watch.changed(), [ga]);
     }
 }

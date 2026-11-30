@@ -768,6 +768,133 @@ def _shader_hot_reload(ctx: Context, report: Report, *, exe: Path, cwd: Path) ->
     report.add(label, problems)
 
 
+def _assets_report(client: mcpclient.McpClient) -> dict[str, Any]:
+    info = client.call_ok("engine_info").json()
+    assets: dict[str, Any] = info.get("assets") or {}
+    return assets
+
+
+def _reddish_pixels(client: mcpclient.McpClient) -> int:
+    shot = pngdec.decode(client.call_ok("capture_screenshot").image_png())
+    count = 0
+    for y in range(0, shot.height, 2):
+        for x in range(0, shot.width, 2):
+            r, g, b, _ = shot.pixel(x, y)
+            if r > g + 60 and r > b + 60:
+                count += 1
+    return count
+
+
+def _scratch_project(ctx: Context, dest: Path) -> Path:
+    """A copy of the project's data (config, content, project file) under `dest`."""
+    # The project file is named after its directory.
+    project = dest / ctx.project.dir.name
+    for item in ("Config", "Content"):
+        shutil.copytree(ctx.project.dir / item, project / item)
+    for fproject in ctx.project.dir.glob("*.fproject"):
+        shutil.copy2(fproject, project / fproject.name)
+    return project
+
+
+def _material_edits(
+    client: mcpclient.McpClient, agent: runner.AgentProcess, material: Path
+) -> list[str]:
+    """Edits, breaks and restores `material` in a running game, checking each reload."""
+    problems: list[str] = []
+    original = material.read_text(encoding="utf-8")
+    doc = json.loads(original)
+
+    def last() -> dict[str, Any]:
+        return _assets_report(client).get("last") or {}
+
+    def reloads(n: int) -> Callable[[], bool]:
+        return lambda: _assets_report(client).get("reloads") == n
+
+    def fixed() -> bool:
+        return last().get("materials") == 1 and not last().get("failed")
+
+    client.call_ok("sync_wait_frames", {"frames": 5})
+    red_before = _reddish_pixels(client)
+    # A glowing red helmet: visible from any point of the camera's orbit.
+    doc["base_color"] = [1.0, 0.0, 0.0, 1.0]
+    doc["emissive"] = [1.0, 0.0, 0.0]
+    material.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    if not _wait_for(client, reloads(1), 30):
+        problems.append(f"material edit not reloaded: {_assets_report(client)}")
+    elif last().get("materials") != 1:
+        problems.append(f"expected one material reloaded: {_assets_report(client)}")
+    else:
+        client.call_ok("sync_wait_frames", {"frames": 5})
+        red_after = _reddish_pixels(client)
+        if red_after < red_before + 200:
+            problems.append(
+                f"the reloaded material does not show: {red_before} -> {red_after} red pixels"
+            )
+
+    broken = dict(doc, alpha_mode="sparkly")
+    material.write_text(json.dumps(broken, indent=2) + "\n", encoding="utf-8")
+    if not _wait_for(client, lambda: bool(last().get("failed")), 30):
+        problems.append(f"a broken material edit was not reported: {_assets_report(client)}")
+    elif "hot reload failed, keeping the previous version" not in agent.output():
+        problems.append("the broken edit was not logged")
+
+    material.write_text(original, encoding="utf-8")
+    if not _wait_for(client, fixed, 30):
+        problems.append(f"the fixed material was not reloaded: {_assets_report(client)}")
+    return problems
+
+
+def _asset_hot_reload(ctx: Context, report: Report, *, exe: Path, cwd: Path) -> None:
+    """Editor builds swap edited assets into the running map: a material edit reloads and shows
+    on screen, a broken edit is reported and keeps the previous version, the fix reloads (a
+    scratch copy of the project's content, `Maps/Meshes`)."""
+    label = (
+        "assets: editor-standalone hot reloads an edited material into the running map and "
+        "survives a broken edit"
+    )
+    project = _scratch_project(ctx, cwd / "hot-reload")
+    material = project / "Content" / "Imported" / "Helmet" / "Materials" / "Base.fmat"
+    problems: list[str] = []
+    try:
+        agent = runner.launch_agent(
+            exe,
+            [
+                *HEADLESS,
+                *SHOT_SIZE,
+                "--gpu",
+                "warp",
+                "--project",
+                str(project),
+                "--map",
+                "Maps/Meshes",
+            ],
+            cwd=cwd,
+            discovery_path=cwd / "asset-reload-agent.json",
+            log_path=cwd / "asset-reload-agent.log",
+        )
+    except FeError as e:
+        report.add(label, [str(e)])
+        return
+    try:
+        client = mcpclient.connect(agent.discovery)
+        before = _assets_report(client)
+        if not before.get("hot_reload") or before.get("reloads") != 0:
+            problems.append(f"unexpected initial state: {before}")
+
+        problems += _material_edits(client, agent, material)
+
+        client.call_ok("app_quit")
+        result = agent.wait(30)
+        if result.returncode != 0:
+            problems.append(f"exit code {result.returncode} after asset hot reload")
+        problems += runner.gpu_problems(result.output)
+    except FeError as e:
+        problems.append(str(e))
+    finally:
+        agent.kill()
+    report.add(label, problems)
+
+
 def _scene_run(report: Report, label: str, exe: Path, cwd: Path, scratch: Path) -> None:
     report.add(
         f"smoke: {label} renders a GPU-culled 3D scene (Instances1k, WARP)",
@@ -864,6 +991,7 @@ def _smoke_editor_standalone(ctx: Context, report: Report) -> str | None:
             report, "editor-standalone", exe=exe, cwd=cwd, scratch=cwd, mode="editor-standalone"
         )
         _shader_hot_reload(ctx, report, exe=exe, cwd=cwd)
+        _asset_hot_reload(ctx, report, exe=exe, cwd=cwd)
         _crash_tests(
             report, "editor-standalone", exe=exe, cwd=cwd, scratch=cwd, mode="editor-standalone"
         )

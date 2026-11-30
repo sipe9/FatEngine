@@ -14,9 +14,10 @@ Usage:
   fe-import reimport --project <DIR> [<NAME>...] [--force]
   fe-import list --project <DIR>
 
-import    Import SOURCE (.obj, .gltf, .glb, .png, .jpg, .tga) as Content/<NAME>: the main
-          asset is Content/<NAME>.fscene (.ftex for an image), the rest under Content/<NAME>/,
-          and Content/<NAME>.fimport records the source, the settings and every GUID.
+import    Import SOURCE (.obj, .gltf, .glb, .fbx, .usd, .usda, .usdc, .usdz, .png, .jpg,
+          .tga) as Content/<NAME>: the main asset is Content/<NAME>.fscene (.ftex for an
+          image), the rest under Content/<NAME>/, and Content/<NAME>.fimport records the
+          source, the settings and every GUID.
           Importing again (SOURCE may be left out) keeps the GUIDs, the settings, material
           files (unless --reset-materials) and texture settings. Options change the stored
           settings: --up/--forward are the source's axes (+x -x +y -y +z -z; they become +Y

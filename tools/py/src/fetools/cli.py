@@ -66,7 +66,7 @@ def _add_content_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> 
 
     import_p = add_parser(
         "import",
-        help="import OBJ/glTF/images into Content: fe import SOURCE --as NAME (fe import help)",
+        help="import OBJ/glTF/FBX/USD/images into Content: fe import SOURCE --as NAME",
         description=importer.USAGE,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

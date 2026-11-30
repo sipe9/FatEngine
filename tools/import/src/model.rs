@@ -88,3 +88,16 @@ pub struct ImportedNode {
     /// Index into [`ImportedScene::meshes`].
     pub mesh: Option<usize>,
 }
+
+/// `name` made unique among the names `used` so far (`name`, `name_2`, ...); empty names
+/// become `Unnamed`. Asset and node names come from these, so they must not collide.
+pub(crate) fn unique_name(used: &mut BTreeMap<String, u32>, name: &str) -> String {
+    let name = if name.is_empty() { "Unnamed" } else { name };
+    let count = used.entry(name.to_owned()).or_insert(0);
+    *count += 1;
+    if *count == 1 {
+        name.to_owned()
+    } else {
+        format!("{name}_{count}")
+    }
+}

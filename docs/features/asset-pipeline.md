@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: incremental/parallel cooking and local DDC (M1–M2), asset model and registry (M3.1), importers (M3.2), mesh/texture/material/scene processors (M3.3), shared DDC, process executor, validation and fuzzing (M3.8) |
+| **Status** | In progress: incremental/parallel cooking and local DDC (M1–M2), asset model and registry (M3.1), importers (M3.2), mesh/texture/material/scene processors (M3.3), shared DDC, process executor, validation and fuzzing (M3.8), FBX and USD importers and hot reload into a running game (M3.9) |
 | **Milestone** | M3 (v1), extended by every content feature |
 | **Crates** | `fe_import`, `fe_cook`, `fe_ddc`, `fe_asset` (shared asset model), `fe_py` (scripting) |
 | **Depends on** | [Core](core.md) (reflection/serialization), [Python tooling](python-tooling.md) |
@@ -90,7 +90,7 @@
   - `fe import SOURCE --as NAME [--up/--forward/--scale/--normals/--texture/--reset-materials/--dry-run]`;
   - `fe import reimport [NAME…] [--force]`, which reimports records whose inputs or importer changed;
   - `fe import list`.
-- Not yet: the FBX importer (ufbx) and the USD importer (M3.9). Glob-style discovery rules per project could follow if naming conventions vary.
+- FBX and USD followed in M3.9 (below). Glob-style discovery rules per project could follow if naming conventions vary.
 
 ### Implemented (M3.3: processors)
 Imported content now cooks into runtime formats (`fe_asset::{mesh, material, texture, scene}`), read by the same decoders in editor and packaged builds. Every processor is deterministic: serial and parallel cooks, incremental and clean cooks, and cooks on different machines give the same bytes.
@@ -218,6 +218,21 @@ Imported content now cooks into runtime formats (`fe_asset::{mesh, material, tex
   - **Found:** the `gltf` crate panics on two malformed files (an accessor index its validation does not bounds-check, and an image with neither a URI nor a buffer view). The glTF importer now rejects such images explicitly and turns any parser panic into an import error; both inputs are regressions.
   - Sanitizers (undefined behaviour that does not panic) need `cargo-fuzz` on a nightly Linux runner: the follow-up.
 
+### Implemented (M3.9: FBX and USD importers, hot reload)
+- **FBX (`fe.fbx`, ufbx 0.11, MIT):** binary and ASCII FBX.
+  - **Space:** ufbx converts the file's own axes and `UnitScaleFactor` to right-handed, Y up, metres, +Z front (it may put the axis change on a root node), and bakes geometric transforms into helper nodes. The import settings then apply as for glTF (`up +y`, `forward +z`).
+  - **Meshes:** polygons triangulated by ufbx, corners welded, one submesh per material slot, UVs flipped (FBX's origin is the bottom left); normals generated when missing.
+  - **Materials:** ufbx's PBR view of whatever shading model the file used (base color, roughness, metalness, emission, opacity → blend), with base color, roughness, metallic, emissive, normal and occlusion maps.
+  - **Textures:** embedded image data, or files next to the source (stored path, then file name); texture discovery fills empty slots.
+  - Skins, blend shapes and animation are warned about and not imported yet.
+- **USD (`fe.usd`: `.usd`, `.usda`, `.usdc`, `.usdz`):** USD is defined by Pixar's library, so the import runs `fetools.usd_export` (Python, `usd-core`, the `usd` dependency group installed by `uv sync`). The converter writes an interchange JSON document (`fe.usd-interchange` v1) and the Rust importer builds the scene from it, so records, GUIDs and reimport behave as for every format.
+  - **Converter:** applies the stage's `upAxis` and `metersPerUnit` to geometry and to every local transform (`C⁻¹·L·C`); expands normals and texture coordinates to face corners whatever their interpolation; rewinds left-handed meshes; reads `UsdPreviewSurface` values and `UsdUVTexture` files, `GeomSubset` material bindings, instance proxies (meshes shared by prototype) and visibility.
+  - **Importer:** fan triangulation, corner welding, UV flip, opacity → blend or `opacityThreshold` → mask, double-sided meshes make their materials double-sided. Every index in the interchange is checked (it is fuzzed).
+  - **Inputs:** every layer and asset the stage depends on (sublayers, references, textures) is hashed into the import record, so editing a sublayer makes the import stale.
+  - **Finding Python:** `FE_USD_PYTHON` (`fe import` passes its own), else the engine's `tools/py/.venv`, else `uv run`. Exit code 2 means `usd-core` is missing, reported as such.
+  - Not yet: skeletons, blend shapes, animation and textures packaged inside `.usdz` (warned about).
+- **Hot reload into a running game:** see runtime-io-and-packaging.md (M3.9). Editing or reimporting an asset while the game runs shows up within a fraction of a second.
+
 ### Validation
 - Rules are pluggable (Rust built-ins plus Python rules): texture size/format, missing references, naming conventions, triangle/material budgets per asset type, and so on.
 - They run at save time in the editor, at cook time, and in CI on every content change.
@@ -235,8 +250,8 @@ Imported content now cooks into runtime formats (`fe_asset::{mesh, material, tex
 4. ✅ Mesh, texture, material and scene processors (simple path before virtual geometry / VT exist; M3.3)
 5. ✅ Shared DDC + CI DDC warming (M3.8)
 6. ✅ Validation framework (M3.8)
-7. FBX (ufbx) and USD (Python) importers
-8. Cook-on-the-fly + hot reload into a running game
+7. ✅ FBX (ufbx) and USD (Python) importers (M3.9)
+8. ✅ Cook-on-the-fly + hot reload into a running game (M3.9)
 
 ## Open questions
 - ~~Where are bulk sidecars stored?~~ Resolved by D-012: next to the metadata, in Git LFS.

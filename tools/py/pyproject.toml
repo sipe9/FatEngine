@@ -14,6 +14,11 @@ fe = "fetools.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.8", "pyright>=1.1.390"]
+# USD import (fetools.usd_export, run by fe-import for .usd/.usda/.usdc/.usdz).
+usd = ["usd-core>=25.5"]
+
+[tool.uv]
+default-groups = ["dev", "usd"]
 
 [build-system]
 requires = ["hatchling"]
@@ -38,6 +43,8 @@ ignore = ["PLR0911", "PLR0912", "PLR0913", "PLR2004"]
 [tool.pyright]
 include = ["src", "tests"]
 strict = ["src"]
+# Pixar's USD (pxr) ships no usable type information.
+ignore = ["src/fetools/usd_export.py", "tests/test_usd_export.py"]
 pythonVersion = "3.12"
 venvPath = "."
 venv = ".venv"

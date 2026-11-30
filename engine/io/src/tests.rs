@@ -244,6 +244,22 @@ fn handles_return_at_once_and_become_ready_after_their_dependencies() {
 }
 
 #[test]
+fn evicted_assets_are_read_again_and_old_handles_keep_theirs() {
+    let source = Arc::new(chain());
+    let loader = loader(&source);
+    let first = loader.load::<TextureAsset>(g(30));
+    let old = wait(&first).expect("texture");
+    assert_eq!(source.reads(g(30)), 1);
+    assert!(loader.evict(g(30)), "cached while a handle lives");
+    let second = loader.load::<TextureAsset>(g(30));
+    let new = wait(&second).expect("texture again");
+    assert_eq!(source.reads(g(30)), 2, "read from the source again");
+    assert!(!Arc::ptr_eq(&old, &new));
+    assert_eq!(first.get().expect("old handle").name, "t30");
+    assert!(!loader.evict(g(99)), "never loaded");
+}
+
+#[test]
 fn concurrent_requests_share_one_load() {
     let source = Arc::new(chain());
     source.hold(g(1));

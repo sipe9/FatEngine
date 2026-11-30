@@ -33,8 +33,25 @@
   - the `.fpak` container (M3.6);
   - the I/O scheduler with priorities, deadlines and cancellation, and DirectStorage (M3.7). Reads use `std::fs` on job workers until then;
   - zero-copy cooked layouts (cooked data is still postcard-decoded);
-  - handles for games (streaming after the first frame) and hot reload of cooked assets (M3.9).
+  - handles for games (streaming after the first frame). Hot reload of cooked assets came with M3.9 (below).
   - Cook-on-the-fly builds a cook session per asset: correct, but most of the editor's 0.48 s. A persistent session with an incremental registry would cut it.
+
+## Implemented (M3.9: hot reload of cooked assets)
+- **Watching** (`fe_game::content::AssetWatch`, polled every 250 ms on the main loop):
+  - **Editor builds** keep a cook registry of the project and engine content and refresh it (only files whose time stamp moved are read). Modified assets count, and so do re-added ones: a save that does not parse drops the asset, and the fixed save brings it back.
+  - **Loose packaged content** compares the cooked files' time stamps: cooking again into the staged directory updates a running game (assets already in the manifest).
+  - **Containers** are immutable while mounted: not watched.
+- **Applying** (`fe_game::placement::Placement`, which now remembers what the map placed and who uses what):
+  - the loader forgets changed GUIDs (`AssetLoader::evict`), so they are read again; handles already given out keep their asset;
+  - a **material** is replaced in place (`Scene::set_material`): every mesh using it follows;
+  - a **texture** is uploaded again and the materials using it are rebuilt;
+  - a **mesh** is uploaded again and its instances move to it;
+  - a **scene** has its instances removed and placed again from its new nodes;
+  - a changed map is reported (restart to apply its settings).
+- **Failures:** an asset that fails to load or cook keeps its previous version; the error is logged with the asset's GUID and listed in `engine_info.assets.last.failed`.
+- **Automation:** `engine_info.assets` reports whether hot reload is on, the number of passes that changed something, and the last pass (meshes, materials, textures, scenes, failures). The log line is `assets reloaded`.
+- **Cost:** a material edit on SampleGame's `Meshes` map applies in about 250 ms in editor builds, almost all of it cook-on-the-fly (a cook session per asset, and the material's textures are loaded again as its dependencies). The pass runs on the main thread, so it hitches one frame; editing sessions only.
+- **Not yet:** replaced meshes and textures stay resident until the map unloads; assets new to a loose manifest and map settings need a restart; the pass is not asynchronous.
 
 ## Implemented (M3.6: the `.fpak` container)
 - **Format** (`fe_io::pak`; one definition of the layout for writer and reader):

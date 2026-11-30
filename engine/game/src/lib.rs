@@ -22,6 +22,7 @@ mod config;
 mod content;
 mod data;
 mod gpu;
+mod hot_reload;
 mod input;
 mod perf;
 pub mod placement;
@@ -633,6 +634,9 @@ struct Services<'a> {
     presenter: present::Presenter,
     shaders: shaders::Shaders,
     content: &'a Content,
+    assets: &'a fe_io::AssetLoader,
+    /// Hot reload of changed assets the map's scenes use (when the content can change).
+    asset_reload: Option<hot_reload::AssetReload>,
     /// The 3D scene presented under the draw list.
     scene: Scene,
     /// Compute pipelines from shader libraries (GPU runs).
@@ -687,6 +691,7 @@ struct LoopAccess<'a, G: Game> {
     surface: &'a mut dyn Surface,
     presenter: &'a mut present::Presenter,
     shaders: &'a shaders::Shaders,
+    asset_reload: Option<&'a hot_reload::AssetReload>,
     game: &'a G,
     info: &'a RunInfo<'a>,
     frame_times: &'a FrameTimes,
@@ -749,6 +754,7 @@ impl<G: Game> fe_automation::FrameAccess for LoopAccess<'_, G> {
             "tick_rate_hz": self.info.step.rate_hz(),
             "presenter": self.presenter.name(),
             "shaders": self.shaders.report(),
+            "assets": hot_reload::AssetReload::report(self.asset_reload),
             "surface": {
                 "kind": self.surface.kind(),
                 "width": width,
@@ -863,9 +869,10 @@ pub fn run_in_mode<G: Game>(
         );
     }
     let mut placed_bounds = None;
+    let mut asset_reload = None;
     if !map.settings.scenes.is_empty() {
         let started = std::time::Instant::now();
-        let placed = placement::place_scenes(&assets, &map, &mut scene)
+        let (placement, placed) = placement::Placement::place(&assets, &map, &mut scene)
             .map_err(|e| RunError::Content(ContentError::Io(e)))?;
         let stats = assets.stats();
         // Smoke tests compare this line across run modes (parity).
@@ -882,6 +889,7 @@ pub fn run_in_mode<G: Game>(
         );
         placed_bounds = placed.bounds;
         scene.activate();
+        asset_reload = hot_reload::AssetReload::new(&content, placement);
     }
     let mut presenter = presenter;
     presenter.enable_scene(
@@ -892,6 +900,8 @@ pub fn run_in_mode<G: Game>(
         presenter,
         shaders,
         content: &content,
+        assets: &assets,
+        asset_reload,
         scene,
         #[cfg(windows)]
         pipelines: None,
@@ -1141,6 +1151,9 @@ fn main_loop<G: Game>(
             }
             let changes = services.shaders.poll_hot_reload(services.content);
             services.apply_shader_changes(changes);
+            if let Some(reload) = &mut services.asset_reload {
+                reload.poll(services.assets, &mut services.scene);
+            }
         }
 
         #[cfg(feature = "automation")]
@@ -1152,6 +1165,7 @@ fn main_loop<G: Game>(
                 surface: &mut *surface,
                 presenter: &mut services.presenter,
                 shaders: &services.shaders,
+                asset_reload: services.asset_reload.as_ref(),
                 game: &*game,
                 info,
                 frame_times: &frame_times,

@@ -15,7 +15,10 @@ use fe_cook::imported::{AlphaMode, MeshData, TextureSlot};
 use gltf::mesh::Mode;
 
 use crate::geometry::{Basis, smooth_normals};
-use crate::model::{ImportedMaterial, ImportedMesh, ImportedNode, ImportedScene, ImportedSubmesh};
+use crate::model::{
+    ImportedMaterial, ImportedMesh, ImportedNode, ImportedScene, ImportedSubmesh,
+    unique_name as unique,
+};
 use crate::settings::{Axis, ImportSettings, NormalsMode};
 use crate::{ImportError, Importer, SourceReader, TextureTable, bindings};
 
@@ -261,16 +264,6 @@ fn import_gltf(
         }
         bindings::finish_materials(&mut scene, settings, reader, &mut table)?;
         Ok(scene)
-    }
-}
-
-fn unique(used: &mut BTreeMap<String, u32>, name: &str) -> String {
-    let count = used.entry(name.to_owned()).or_insert(0);
-    *count += 1;
-    if *count == 1 {
-        name.to_owned()
-    } else {
-        format!("{name}_{count}")
     }
 }
 
