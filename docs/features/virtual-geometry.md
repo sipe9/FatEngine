@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M4): offline builder (item 1, ahead of M4); cooked virtual geometry: materials, encoding, pages, BVH and proxy mesh (M4.1) |
+| **Status** | In progress (M4): offline builder (item 1, ahead of M4); cooked virtual geometry: materials, encoding, pages, BVH and proxy mesh (M4.1); the visibility buffer the runtime draws into (M4.2, [renderer.md](renderer.md#implemented-m42-visibility-buffer)) |
 | **Milestone** | M4 (v1) · later: masked, deformation, foliage, RT clusters |
 | **Crates** | `fe_vgeo` (runtime), `fe_vgeo_build` (offline build, used by the mesh processor), `fe_vgeo_tool` (`fe-vgeo`), `fe_asset::vgeo` (cooked format) |
 | **Depends on** | [Renderer](renderer.md) (GPU scene, visibility buffer, HZB), [Runtime I/O](runtime-io-and-packaging.md), [Asset pipeline](asset-pipeline.md) |

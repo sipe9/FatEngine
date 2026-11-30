@@ -359,6 +359,8 @@ impl CommandSignature {
     pub const DRAW_STRIDE: u32 = 20;
     /// Bytes per command of [`Device::create_draw_indexed_signature`].
     pub const DRAW_INDEXED_STRIDE: u32 = 24;
+    /// `D3D12_DISPATCH_MESH_ARGUMENTS`: thread group counts x, y, z.
+    pub const DISPATCH_MESH_STRIDE: u32 = 12;
 
     pub fn raw(&self) -> &windows::Win32::Graphics::Direct3D12::ID3D12CommandSignature {
         self.raw.as_ref().expect("live signature")
@@ -396,6 +398,38 @@ impl Device {
         name: &str,
     ) -> Result<CommandSignature> {
         self.create_signature(draw_constant, true, name)
+    }
+
+    /// An indirect mesh-shader dispatch layout (`D3D12_DISPATCH_MESH_ARGUMENTS`), for
+    /// [`crate::CommandList::draw_indirect`] with a mesh pipeline bound.
+    pub fn create_dispatch_mesh_signature(&self, name: &str) -> Result<CommandSignature> {
+        let arguments = [
+            windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_DESC {
+                Type:
+                    windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH,
+                ..Default::default()
+            },
+        ];
+        let desc = windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_SIGNATURE_DESC {
+            ByteStride: CommandSignature::DISPATCH_MESH_STRIDE,
+            NumArgumentDescs: arguments.len() as u32,
+            pArgumentDescs: arguments.as_ptr(),
+            NodeMask: 0,
+        };
+        let mut raw: Option<windows::Win32::Graphics::Direct3D12::ID3D12CommandSignature> = None;
+        // SAFETY: valid descriptor; no root arguments, so no root signature is needed.
+        let created = unsafe { self.raw.CreateCommandSignature(&desc, None, &mut raw) };
+        self.removal_aware(created.map_err(api("ID3D12Device::CreateCommandSignature")))?;
+        let raw = raw.ok_or_else(|| RhiError::Api {
+            call: "ID3D12Device::CreateCommandSignature",
+            code: 0,
+            message: "no signature".to_owned(),
+        })?;
+        set_name(&raw, name);
+        Ok(CommandSignature {
+            raw: Some(raw),
+            shared: Arc::clone(&self.shared),
+        })
     }
 
     fn create_signature(
@@ -483,12 +517,17 @@ impl Device {
         &self,
         desc: &GraphicsPipelineDesc<'_>,
     ) -> Result<GraphicsPipeline> {
-        if desc.color_formats.is_empty() || desc.color_formats.len() > MAX_COLOR_TARGETS {
+        // No targets at all is allowed: pixel shaders that only write UAVs (the visibility
+        // buffer's raster).
+        let targetless = desc.color_formats.is_empty() && desc.depth.is_none();
+        if (desc.color_formats.is_empty() && !targetless)
+            || desc.color_formats.len() > MAX_COLOR_TARGETS
+        {
             return Err(RhiError::Api {
                 call: "create_graphics_pipeline",
                 code: 0,
                 message: format!(
-                    "'{}': 1–{MAX_COLOR_TARGETS} color targets required",
+                    "'{}': 1–{MAX_COLOR_TARGETS} color targets required (or none and no depth)",
                     desc.name
                 ),
             });

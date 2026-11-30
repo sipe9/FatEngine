@@ -1,0 +1,41 @@
+{
+  "format": "fe.shader",
+  "schema_version": 1,
+  "guid": "55a7aebe-cf37-47bf-b241-587f76ce662e",
+  "name": "Visibility",
+  "notes": "Visibility buffer path (M4.2): cluster culling, mesh-shader raster with 64-bit atomics, compute material pass (fe_render::scene_gpu).",
+  "source": "Visibility.hlsl",
+  "max_permutations": 1,
+  "entries": [
+    {
+      "name": "vis_clear",
+      "function": "vis_clear",
+      "stage": "compute"
+    },
+    {
+      "name": "cull_clusters",
+      "function": "cull_clusters",
+      "stage": "compute"
+    },
+    {
+      "name": "cluster_args",
+      "function": "cluster_args",
+      "stage": "compute"
+    },
+    {
+      "name": "vis_ms",
+      "function": "vis_ms",
+      "stage": "mesh"
+    },
+    {
+      "name": "vis_ps",
+      "function": "vis_ps",
+      "stage": "pixel"
+    },
+    {
+      "name": "vis_shade",
+      "function": "vis_shade",
+      "stage": "compute"
+    }
+  ]
+}

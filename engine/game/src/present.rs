@@ -136,6 +136,64 @@ impl Presenter {
         }
     }
 
+    /// Adds the visibility buffer path and chooses the scene path (`--scene-path`, default
+    /// visibility when `Engine/Shaders/Visibility` is there, forward otherwise).
+    #[cfg_attr(not(windows), allow(dead_code, reason = "GPU presenter only"))]
+    pub(crate) fn configure_scene(
+        &mut self,
+        visibility: Option<&fe_asset::shader::ShaderLibrary>,
+        requested: Option<&str>,
+    ) -> Result<(), RunError> {
+        #[cfg(windows)]
+        if let Presenter::Gpu(p) = self {
+            use fe_render::scene_gpu::ScenePath;
+            if !p.scene_enabled() {
+                return Ok(());
+            }
+            if let Some(library) = visibility
+                && let Err(e) = p.enable_visibility(library)
+            {
+                tracing::error!("visibility buffer path unavailable: {e}");
+            }
+            let path = match requested {
+                Some(text) => text.parse::<ScenePath>().map_err(RunError::Environment)?,
+                None if visibility.is_some() => ScenePath::Visibility,
+                None => ScenePath::Forward,
+            };
+            let path = match p.set_scene_path(path) {
+                Ok(()) => path,
+                Err(e) if requested.is_some() => return Err(RunError::Gpu(e.to_string())),
+                Err(_) => ScenePath::Forward,
+            };
+            // Smoke tests check this line.
+            tracing::info!(path = path.as_str(), "scene path");
+        }
+        #[cfg(not(windows))]
+        let _ = (visibility, requested);
+        Ok(())
+    }
+
+    /// Rebuilds the visibility pipelines after `Engine/Shaders/Visibility` was hot reloaded.
+    #[cfg_attr(not(windows), allow(dead_code, reason = "GPU presenter only"))]
+    pub(crate) fn reload_visibility(&mut self, library: &fe_asset::shader::ShaderLibrary) {
+        #[cfg(windows)]
+        if let Presenter::Gpu(p) = self {
+            match p.enable_visibility(library) {
+                Ok(true) => tracing::info!(
+                    library = fe_render::scene_gpu::VISIBILITY_LIBRARY,
+                    count = 1,
+                    "pipelines rebuilt"
+                ),
+                Ok(false) => {}
+                Err(e) => tracing::error!(
+                    "visibility pipeline rebuild failed, keeping the previous pipelines: {e}"
+                ),
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = library;
+    }
+
     /// Rebuilds the scene pipelines after `Engine/Shaders/Scene` was hot reloaded.
     #[cfg_attr(not(windows), allow(dead_code, reason = "GPU presenter only"))]
     pub(crate) fn reload_scene(&mut self, library: &fe_asset::shader::ShaderLibrary) {

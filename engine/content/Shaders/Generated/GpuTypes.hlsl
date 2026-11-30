@@ -84,7 +84,45 @@ struct GpuMesh
 {
     uint first_draw; // offset 0
     uint draw_count; // offset 4
-    uint2 reserved; // offset 8
+    uint first_chunk; // offset 8
+    uint chunk_count; // offset 12
+};
+
+// 16 bytes
+struct GpuChunk
+{
+    uint first_index; // offset 0
+    uint triangle_count; // offset 4
+    uint base_vertex; // offset 8
+    uint material; // offset 12
+};
+
+// 8 bytes
+struct VisCluster
+{
+    uint instance; // offset 0
+    uint chunk; // offset 4
+};
+
+// 64 bytes
+struct VisParams
+{
+    uint instances; // offset 0
+    uint meshes; // offset 4
+    uint chunks; // offset 8
+    uint clusters; // offset 12
+    uint cluster_count; // offset 16
+    uint vis; // offset 20
+    uint vertices; // offset 24
+    uint indices; // offset 28
+    uint materials; // offset 32
+    uint scene_color; // offset 36
+    uint draws; // offset 40
+    uint args; // offset 44
+    uint slots; // offset 48
+    uint mesh_count; // offset 52
+    uint cluster_capacity; // offset 56
+    uint cluster_total; // offset 60
 };
 
 // 32 bytes
@@ -159,7 +197,7 @@ struct SceneParams
     uint draw; // offset 60
 };
 
-// 224 bytes
+// 304 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -174,6 +212,8 @@ struct SceneFrame
     float4 camera; // offset 192
     uint sampler; // offset 208
     uint3 reserved; // offset 212
+    float4x4 inverse_view_projection; // offset 224
+    float4 viewport; // offset 288
 };
 
 // 104 bytes

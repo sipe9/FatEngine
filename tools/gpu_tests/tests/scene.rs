@@ -9,13 +9,15 @@ mod common;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use common::{TIMEOUT_MS, assert_clean, device, presenter, scene_library, words};
+use common::{
+    TIMEOUT_MS, assert_clean, device, presenter, scene_library, visibility_library, words,
+};
 use fe_gpu_types::{GpuType, bytes_of};
 use fe_math::{Affine3A, Camera, Frustum, Quat, Sphere, SplitMix64, Vec3};
 use fe_platform::DrawList;
 use fe_render::mesh::BuiltinMesh;
 use fe_render::scene::{InstanceDesc, InstanceField, Scene};
-use fe_render::scene_gpu::MAX_UPDATES_PER_FRAME;
+use fe_render::scene_gpu::{MAX_UPDATES_PER_FRAME, ScenePath};
 use fe_render::types::{DrawArgs, GpuInstance};
 use fe_render::{GpuPresenter, PresentTarget};
 use fe_rhi::{BufferAccess, MemoryKind, QueueKind};
@@ -323,5 +325,138 @@ fn instances_render_with_depth_over_the_background() {
         );
     }
     drop(p);
+    assert_clean(&device);
+}
+
+/// Renders `scene` through `path` (several frames, so later ones read earlier statistics);
+/// the image, the visible instances and the visible clusters (64-triangle chunks).
+fn render_path(
+    device: &Arc<Device>,
+    scene: &Scene,
+    path: ScenePath,
+) -> (fe_platform::Image, u64, u64) {
+    let mut p = scene_presenter(device);
+    p.enable_visibility(&visibility_library())
+        .expect("visibility");
+    p.set_scene_path(path).expect("path");
+    let mut scene = scene.clone();
+    let list = DrawList::default();
+    let mut image = None;
+    for _ in 0..4 {
+        p.present_scene(&list, Some(&mut scene), SIZE)
+            .expect("present");
+        image = p.capture().expect("capture");
+    }
+    let renderer = p.scene_renderer().expect("scene");
+    let visible = renderer.visible_instances();
+    // Built-in meshes have one submesh: draw d belongs to mesh d.
+    let chunks: Vec<u64> = fe_render::mesh::builtin_meshes()
+        .iter()
+        .map(|m| (m.indices.len() as u64 / 3).div_ceil(64))
+        .collect();
+    let clusters = (0..4)
+        .map(|slot| {
+            renderer
+                .visible_counts(slot)
+                .iter()
+                .zip(&chunks)
+                .map(|(n, c)| u64::from(*n) * c)
+                .sum::<u64>()
+        })
+        .max()
+        .unwrap_or(0);
+    let timings = p.gpu_timings();
+    if path == ScenePath::Visibility {
+        for pass in ["cull-clusters", "vis-raster", "vis-shade"] {
+            assert!(
+                timings.iter().any(|t| t.name == pass),
+                "{pass} timed: {timings:?}"
+            );
+        }
+    }
+    (image.expect("frame"), visible, clusters)
+}
+
+/// The visibility buffer path draws what the forward path draws: the depth scene, a field of
+/// 3,000 mixed instances, and one of 80,000 (more than 65,535 visible clusters: a 2D mesh
+/// dispatch). Pixels may differ by rounding and at triangle edges only.
+#[test]
+fn the_visibility_path_matches_the_forward_path() {
+    let device = Arc::new(device());
+    let mut depth = Scene::new();
+    depth.background = [0.0, 0.0, 1.0];
+    depth.camera = Camera {
+        position: Vec3::new(0.0, 0.0, 6.0),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    depth.light = Vec3::new(0.3, 0.5, 1.0).normalize();
+    depth.set(1, &cube_at(0.0, [0.0, 1.0, 0.0]));
+    depth.set(
+        2,
+        &InstanceDesc {
+            mesh: BuiltinMesh::Sphere.id(),
+            transform: Affine3A::from_scale_rotation_translation(
+                Vec3::splat(3.0),
+                Quat::IDENTITY,
+                Vec3::new(0.0, 0.0, -2.0),
+            ),
+            color: [1.0, 0.0, 0.0],
+        },
+    );
+    let mut big = Scene::new();
+    InstanceField {
+        count: 80_000,
+        seed: 9,
+        spacing: 0.8,
+    }
+    .populate(&mut big);
+    big.camera = Camera {
+        position: Vec3::new(0.0, 60.0, 90.0),
+        target: Vec3::ZERO,
+        far: 400.0,
+        ..Camera::default()
+    };
+    for (name, scene) in [
+        ("depth", depth),
+        ("field", field_scene()),
+        ("80k field", big),
+    ] {
+        let (forward, forward_visible, _) = render_path(&device, &scene, ScenePath::Forward);
+        let (vis, vis_visible, clusters) = render_path(&device, &scene, ScenePath::Visibility);
+        assert_eq!(
+            forward_visible, vis_visible,
+            "{name}: the same instances survive culling"
+        );
+        if name == "80k field" {
+            assert!(clusters > 65_535, "{name}: {clusters} visible clusters");
+        }
+        let mut differing = 0usize;
+        let mut worst = 0u8;
+        for (a, b) in forward
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(vis.rgba.as_chunks::<4>().0)
+        {
+            let d = (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap_or(0);
+            worst = worst.max(d);
+            differing += usize::from(d > 2);
+        }
+        let pixels = forward.rgba.len() / 4;
+        if let Ok(dir) = std::env::var("FE_TEST_DUMP_DIR") {
+            let dir = std::path::Path::new(&dir);
+            forward
+                .save_png(&dir.join(format!("{name}-forward.png")))
+                .expect("dump");
+            vis.save_png(&dir.join(format!("{name}-visibility.png")))
+                .expect("dump");
+        }
+        assert!(
+            differing * 100 <= pixels,
+            "{name}: {differing} of {pixels} pixels differ by more than 2 (worst {worst})"
+        );
+    }
     assert_clean(&device);
 }

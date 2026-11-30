@@ -467,6 +467,29 @@ impl CommandList {
         self.begin_render_depth(targets, clear, None, None);
     }
 
+    /// Rasterization without render targets or depth (pixel shaders write UAVs only, like the
+    /// visibility buffer): sets the viewport and scissor to `size`.
+    pub fn begin_render_size(&mut self, size: (u32, u32)) {
+        // SAFETY: recording list; no views are bound.
+        unsafe {
+            self.list.OMSetRenderTargets(0, None, false, None);
+            self.list.RSSetViewports(&[D3D12_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: size.0 as f32,
+                Height: size.1 as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            }]);
+            self.list.RSSetScissorRects(&[RECT {
+                left: 0,
+                top: 0,
+                right: size.0 as i32,
+                bottom: size.1 as i32,
+            }]);
+        }
+    }
+
     /// [`CommandList::begin_render`] with a depth buffer (in `DepthWrite` layout), optionally
     /// cleared to `clear_depth`. With no color targets, the viewport follows the depth buffer.
     pub fn begin_render_depth(

@@ -124,14 +124,79 @@ impl InstanceUpdate {
     }
 }
 
-/// A mesh: its range of [`GpuDraw`]s (one per submesh).
+/// A mesh: its range of [`GpuDraw`]s (one per submesh) and of [`GpuChunk`]s (the visibility
+/// buffer path).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
 #[repr(C)]
 pub struct GpuMesh {
     pub first_draw: u32,
     pub draw_count: u32,
-    pub reserved: [u32; 2],
+    pub first_chunk: u32,
+    pub chunk_count: u32,
 }
+
+/// Most triangles of a [`GpuChunk`]: the visibility buffer keeps a 7-bit triangle index, and
+/// a mesh shader group emits three vertices per triangle (≤ 192 of its 256).
+pub const CHUNK_TRIANGLES: u32 = 64;
+
+/// A contiguous run of at most [`CHUNK_TRIANGLES`] triangles of one submesh: how regular meshes
+/// enter the visibility buffer path as clusters.
+#[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
+#[repr(C)]
+pub struct GpuChunk {
+    /// Range in the scene index buffer.
+    pub first_index: u32,
+    pub triangle_count: u32,
+    pub base_vertex: u32,
+    pub material: u32,
+}
+
+/// A visible cluster: an instance slot and one of its mesh's chunks. Its index in the visible
+/// cluster list is what the visibility buffer stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
+#[repr(C)]
+pub struct VisCluster {
+    pub instance: u32,
+    pub chunk: u32,
+}
+
+/// Root constants of `Engine/Shaders/Visibility` (16 dwords; each entry uses a subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct VisParams {
+    /// `StructuredBuffer<GpuInstance>`.
+    pub instances: u32,
+    pub meshes: u32,
+    /// `StructuredBuffer<GpuChunk>`.
+    pub chunks: u32,
+    /// The visible cluster list (`VisCluster`).
+    pub clusters: u32,
+    /// `uint[4]`: visible cluster count, then the mesh dispatch's thread group counts.
+    pub cluster_count: u32,
+    /// The visibility buffer (`RWTexture2D<uint64_t>`).
+    pub vis: u32,
+    pub vertices: u32,
+    /// `StructuredBuffer<uint>` scene indices.
+    pub indices: u32,
+    pub materials: u32,
+    /// The linear scene color (UAV) the material pass writes.
+    pub scene_color: u32,
+    /// `StructuredBuffer<GpuDraw>` and `DrawArgs` (culling counts visible instances per draw).
+    pub draws: u32,
+    pub args: u32,
+    pub slots: u32,
+    pub mesh_count: u32,
+    /// Room in the visible cluster list.
+    pub cluster_capacity: u32,
+    /// `uint[1]`: the visible cluster count, for shaders of the pass that dispatches from
+    /// `cluster_count` (a pass declares a buffer one way only).
+    pub cluster_total: u32,
+}
+
+/// Visible clusters the visibility buffer can address (25 bits beside a 7-bit triangle).
+pub const MAX_VISIBLE_CLUSTERS: u32 = 1 << 25;
+/// Thread groups per dimension of a mesh dispatch.
+pub const MESH_DISPATCH_WIDTH: u32 = 65_535;
 
 /// One submesh draw: an index range drawn with one material. Every instance of its mesh that
 /// survives culling is appended to the draw's visible list at `visible_offset`.
@@ -257,6 +322,10 @@ pub struct SceneFrame {
     /// The material sampler (anisotropic, wrap).
     pub sampler: u32,
     pub reserved: [u32; 3],
+    /// Inverse of `view_projection` (the visibility buffer's material pass rebuilds rays).
+    pub inverse_view_projection: [[f32; 4]; 4],
+    /// Render size in pixels and its reciprocal.
+    pub viewport: [f32; 4],
 }
 
 /// Root constants of `Engine/Shaders/Reference` (GPU reference path tracer, D-024): samples
@@ -403,6 +472,9 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<GpuInstance>(),
         info::<InstanceUpdate>(),
         info::<GpuMesh>(),
+        info::<GpuChunk>(),
+        info::<VisCluster>(),
+        info::<VisParams>(),
         info::<GpuDraw>(),
         info::<SceneVertex>(),
         info::<GpuMaterial>(),

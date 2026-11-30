@@ -31,6 +31,8 @@ Options:
                         windows, off for hidden windows and headless runs).
   --gpu-debug <LEVEL>   off (default), layer (D3D12 validation) or gbv (+ GPU-based
                         validation); dev/automation builds only. Default from FE_GPU_DEBUG.
+  --scene-path <PATH>   How the 3D scene is drawn: visibility (default: clusters into a
+                        visibility buffer, shaded in compute) or forward (indexed draws).
   --screenshot-on-exit <PNG>
                         Save the last presented frame (automation builds only).
   --gpu-capture-on-exit <DIR>
@@ -67,6 +69,8 @@ pub struct LaunchArgs {
     /// `--gpu`; `None` = the default for the run (see `gpu::plan`).
     pub gpu: Option<GpuArg>,
     pub gpu_debug: Option<DebugLevel>,
+    /// `--scene-path`: `forward` or `visibility`; `None` = the renderer's default.
+    pub scene_path: Option<String>,
     /// `--vsync`; `None` = on for visible windows only.
     pub vsync: Option<bool>,
     pub screenshot_on_exit: Option<PathBuf>,
@@ -99,6 +103,7 @@ impl Default for LaunchArgs {
             log_filter: None,
             gpu: None,
             gpu_debug: None,
+            scene_path: None,
             vsync: None,
             screenshot_on_exit: None,
             gpu_capture_on_exit: None,
@@ -213,6 +218,16 @@ where
                             value,
                         })?,
                     );
+            }
+            "--scene-path" => {
+                let value = value_for("--scene-path")?;
+                if value != "forward" && value != "visibility" {
+                    return Err(ArgError::InvalidValue {
+                        flag: "--scene-path".to_owned(),
+                        value,
+                    });
+                }
+                parsed.scene_path = Some(value);
             }
             "--agent" => parsed.agent = true,
             "--agent-port" => {

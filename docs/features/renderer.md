@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6), GPU scene with GPU culling and indirect draws (M2.7), linear HDR scene color (M2.8), meshes from assets with bindless material textures and simple shading (M3.4) |
+| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6), GPU scene with GPU culling and indirect draws (M2.7), linear HDR scene color (M2.8), meshes from assets with bindless material textures and simple shading (M3.4), the visibility buffer with mesh-shader raster and compute material shading (M4.2) |
 | **Milestone** | M2 (graph, GPU scene) · M6 (materials, post, upscaling) |
 | **Crates** | `fe_render` |
 | **Depends on** | [RHI](rhi.md), [Shader pipeline](shader-pipeline.md) |
@@ -22,6 +22,19 @@
 - **Resize** follows the surface's client size: the presenter waits for the GPU, resizes the swapchain, and retires the old frame texture and upload buffers through deferred destruction. Minimized windows (size 0) skip frames.
 - **Vsync:** `--vsync on|off`. The default is on for visible windows and off for hidden windows and headless runs. Without vsync, frames tear where the display allows it.
 - `engine_info.presenter` reports `d3d12-swapchain`, `d3d12-offscreen` or `software`. Stats: `render.frames`, `render.occluded`, `render.upload_bytes`, `rhi.retired_pending`.
+
+## Implemented (M4.2: visibility buffer)
+- **The default scene path** (`ScenePath::Visibility`; `--scene-path forward` keeps the M2.7/M3.4 path, which stays for A/B comparisons). Library `Engine/Shaders/Visibility`, with its own 16-dword root constants (`VisParams`); the material shading moved into `SceneShading.hlsli`, shared by both paths.
+- **Clusters everywhere:** every submesh is split into **chunks** of at most 64 contiguous triangles (`GpuChunk`). That is how regular meshes enter the cluster pipeline that virtual geometry clusters join in M4.3.
+- **Passes:**
+  - `vis-clear` zeroes the visibility buffer and the cluster count.
+  - `cull-clusters`: one thread per instance, frustum test, then every chunk of its mesh goes into the **visible cluster list** (`VisCluster`: instance and chunk), with one atomic per instance. Visible instances are still counted per draw, so the statistics match the forward path.
+  - `cluster-args` writes the mesh dispatch's group counts: 2D past 65,535 groups.
+  - `vis-raster`: one mesh-shader group per visible cluster, one thread per triangle. The pixel shader does a **64-bit atomic max** of `depth << 32 | cluster << 7 | triangle` into an `R32G32_UINT` texture viewed as `RWTexture2D<uint64_t>`. Under reversed depth, nearer is larger, so the max keeps the nearest surface with no depth buffer and no render target. Alpha-tested pixels simply do not write.
+  - `vis-shade` (compute, 8×8): reads each pixel's cluster and triangle, transforms its three vertices, and intersects the pixel's camera ray with the triangle's plane for exact perspective barycentrics. It repeats that one pixel right and one down for screen-space UV derivatives (`SampleGrad`), then shades with the material code the forward path uses. Empty pixels get the background.
+- **Limits:** 2²⁵ visible clusters (the visibility buffer's cluster bits); the list is sized from the live instances' chunk counts every frame.
+- **RHI additions:** `Format::Rg32Uint`, dispatch-mesh command signatures, target-less graphics pipelines (UAV-only pixel shaders) and `begin_render_size`.
+- **Parity:** the golden references recorded with the forward path pass on the visibility path (FLIP 0.00013–0.00038, relMSE ≤ 1.9e-6). A WARP GPU test compares both paths pixel by pixel on a depth scene, a 3,000-instance field and an 80,000-instance field (more than 65,535 visible clusters, a 2D dispatch).
 
 ## Implemented (M3.4: meshes from assets, materials, simple shading)
 - **The scene owns meshes, materials and textures** (`fe_render::scene::Scene`):
@@ -182,7 +195,7 @@ GPU scene update
 2. ✅ Swapchain, frame pacing, frames-in-flight management
 3. ✅ GPU scene + instance culling (frustum) + indirect draws (pre-virtual-geometry path) (M2.7)
 4. Two-pass HZB occlusion (needs depth pyramids; before M6)
-5. Visibility buffer + material classification + compute material shading
+5. 🟨 Visibility buffer + material classification + compute material shading (visibility buffer and compute shading: M4.2; material classification by tile: M6)
 6. Material graph → shader codegen
 7. Post stack + TAA + upscaler interface
 8. Debug views and render graph visualizer

@@ -337,6 +337,9 @@ pub enum Format {
     Rgba8UnormSrgb,
     R8Unorm,
     R32Uint,
+    /// Two 32-bit unsigned integers; as a UAV, `RWTexture2D<uint64_t>` for 64-bit atomics
+    /// (the visibility buffer).
+    Rg32Uint,
     R32Float,
     Rgba16Float,
     Rgba32Float,
@@ -375,7 +378,7 @@ impl Format {
             | Format::R32Float
             | Format::D32Float => 4,
             Format::R8Unorm => 1,
-            Format::Rgba16Float | Format::Bc4Unorm => 8,
+            Format::Rgba16Float | Format::Rg32Uint | Format::Bc4Unorm => 8,
             Format::Rgba32Float | Format::Bc5Unorm | Format::Bc7Unorm | Format::Bc7UnormSrgb => 16,
         }
     }

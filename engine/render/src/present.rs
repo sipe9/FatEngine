@@ -233,6 +233,24 @@ impl GpuPresenter {
         Ok(())
     }
 
+    /// Adds the visibility buffer path (`Engine/Shaders/Visibility`) to the enabled scene, or
+    /// rebuilds its pipelines from a reloaded library; `Ok(false)` if unchanged or the scene is
+    /// not enabled.
+    pub fn enable_visibility(&mut self, library: &ShaderLibrary) -> Result<bool> {
+        match &mut self.scene {
+            Some(scene) => scene.enable_visibility(&self.device, library),
+            None => Ok(false),
+        }
+    }
+
+    /// Chooses how the enabled scene is drawn (see [`crate::scene_gpu::ScenePath`]).
+    pub fn set_scene_path(&mut self, path: crate::scene_gpu::ScenePath) -> Result<()> {
+        match &mut self.scene {
+            Some(scene) => scene.set_path(path),
+            None => Ok(()),
+        }
+    }
+
     /// Whether [`GpuPresenter::enable_scene`] succeeded.
     pub fn scene_enabled(&self) -> bool {
         self.scene.is_some()

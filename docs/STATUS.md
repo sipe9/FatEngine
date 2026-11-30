@@ -159,7 +159,7 @@ Exit demo: `VGeoField`, an instanced field of high-polygon meshes (about a billi
 | Step | Work | Status |
 |---|---|---|
 | M4.1 | Cooked virtual geometry: a cook processor over `fe_vgeo_build` for meshes marked virtual; the BVH over cluster groups; cluster encoding (quantized positions, octahedral normals and tangents, quantized UVs, 8-bit local indices, a material per cluster); ~128 KiB pages in DAG order with a root page set; the proxy mesh; the runtime decoder and invariants after quantization | ✅ |
-| M4.2 | Visibility buffer (64-bit: depth, instance and cluster, triangle) and a compute material pass that shades it with the M3.4 materials, sharing depth with the existing mesh path | ⬜ |
+| M4.2 | Visibility buffer (64-bit: depth, instance and cluster, triangle) and a compute material pass that shades it with the M3.4 materials; regular meshes enter it as 64-triangle clusters (it replaces the forward path by default) | ✅ |
 | M4.3 | Non-streaming runtime: every page resident, GPU LOD selection matching the CPU `select`, hardware raster with mesh shaders, debug views (clusters, LOD levels, triangles) | ⬜ |
 | M4.4 | BVH traversal culling (frustum, LOD error) and two-pass HZB occlusion for instances and clusters | ⬜ |
 | M4.5 | Software raster in compute (64-bit atomics) for small triangles, per-cluster hardware/software binning, raster parity tests | ⬜ |
@@ -188,6 +188,12 @@ Later milestones take the rest of the work breakdown: masked materials (with the
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-30**: M4.2 done: the visibility buffer is the default scene path.
+  - **Clusters:** regular meshes are split into 64-triangle chunks; culling builds a GPU list of visible clusters, the list M4.3's virtual clusters join.
+  - **Raster:** mesh shaders write depth, cluster and triangle with a 64-bit atomic max per pixel; no depth buffer or render target.
+  - **Shading:** a compute pass rebuilds each pixel's triangle, finds exact barycentrics and UV derivatives from camera rays, and shades with the shared M3.4 material code.
+  - **Parity:** the forward path stays (`--scene-path forward`). Every golden reference recorded with it passes on the new path (FLIP ≤ 0.0004), and a GPU test compares both on up to 80,000 instances.
+  - **Perf:** frame times change with the default path, so perf results from before M4.2 are not comparable.
 - **2026-11-30**: M4 started (plan above). M4.1 done: cooked virtual geometry.
   - **Opt-in:** `fe import --virtual-geometry on` marks meshes; the mesh processor cooks their cluster DAG into the cooked mesh, whose regular streams become a ~1/32 proxy.
   - **Materials:** clusters hold one material. Groups simplify as a whole and simplified triangles take the nearest source material, so cuts stay crack-free.

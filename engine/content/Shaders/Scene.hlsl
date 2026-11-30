@@ -9,9 +9,9 @@
 ConstantBuffer<SceneParams> params : register(b0);
 ConstantBuffer<SceneFrame> frame : register(b1);
 
+#include <Engine/Shaders/SceneShading.hlsli>
+
 static const uint INSTANCE_ALIVE = 1;
-static const uint NO_TEXTURE = 0xFFFFFFFF;
-static const float PI = 3.14159265358979;
 
 // Scatter upload: instances[update.index] = update.
 [numthreads(64, 1, 1)]
@@ -150,106 +150,25 @@ VsOut vs(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
     return o;
 }
 
-float4 sample_texture(uint texture, float2 uv)
-{
-    Texture2D<float4> t = ResourceDescriptorHeap[texture];
-    SamplerState s = SamplerDescriptorHeap[frame.sampler];
-    return t.Sample(s, uv);
-}
-
 float3 linear_to_srgb(float3 c)
 {
     c = saturate(c);
     return select(c <= 0.0031308, c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055);
 }
 
-// Simple shading until the lighting milestone (M6): one directional light plus a constant
-// ambient, Lambert diffuse and GGX specular. With no textures, no metal and `specular` 0 (the
-// built-in meshes' default material) it is exactly `color * (ambient + (1 - ambient) * N.L)`.
+// The forward path's material shading (SceneShading.hlsli, implicit derivatives).
 float4 ps(VsOut input) : SV_Target
 {
     StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[params.materials];
     GpuMaterial m = materials[input.material];
-
-    float4 base = m.base_color * float4(input.color, 1.0);
-    if (m.base_color_texture != NO_TEXTURE)
-    {
-        base *= sample_texture(m.base_color_texture, input.uv);
-    }
+    SurfaceUv uv = { input.uv, float2(0.0, 0.0), float2(0.0, 0.0) };
+    float4 base = material_base<false>(m, input.color, uv);
     if (m.alpha_cutoff > 0.0 && base.a < m.alpha_cutoff)
     {
         discard;
     }
-
-    float3 n = normalize(input.normal);
-    if (m.normal_texture != NO_TEXTURE)
-    {
-        // BC5: X and Y; Z is reconstructed. Maps are green-up (+Y towards the top of the image).
-        // With texture coordinates from the top left (D-016), MikkTSpace's bitangent
-        // w * (N x T) points down the image, so the map's +Y is its negation.
-        float2 xy = sample_texture(m.normal_texture, input.uv).rg * 2.0 - 1.0;
-        float z = sqrt(saturate(1.0 - dot(xy, xy)));
-        float3 t = normalize(input.tangent.xyz - n * dot(n, input.tangent.xyz));
-        float3 b = cross(n, t) * input.tangent.w;
-        n = normalize(t * xy.x - b * xy.y + n * z);
-    }
-
-    float roughness = m.roughness;
-    float metallic = m.metallic;
-    if (m.roughness_texture != NO_TEXTURE)
-    {
-        roughness *= sample_texture(m.roughness_texture, input.uv).r;
-    }
-    if (m.metallic_texture != NO_TEXTURE)
-    {
-        metallic *= sample_texture(m.metallic_texture, input.uv).r;
-    }
-    if (m.metallic_roughness_texture != NO_TEXTURE)
-    {
-        float4 mr = sample_texture(m.metallic_roughness_texture, input.uv);
-        roughness *= mr.g;
-        metallic *= mr.b;
-    }
-    float occlusion = 1.0;
-    if (m.occlusion_texture != NO_TEXTURE)
-    {
-        occlusion = sample_texture(m.occlusion_texture, input.uv).r;
-    }
-    float3 emissive = m.emissive.rgb;
-    if (m.emissive_texture != NO_TEXTURE)
-    {
-        emissive *= sample_texture(m.emissive_texture, input.uv).rgb;
-    }
-
-    float3 l = frame.light.xyz;
-    float ambient = frame.light.w;
-    float ndl = saturate(dot(n, l));
-    float3 diffuse = base.rgb * (1.0 - metallic);
-    float3 lit = diffuse * (ambient * occlusion + (1.0 - ambient) * ndl);
-
-    float3 f0 = lerp(0.04 * m.specular, base.rgb, metallic);
-    if (any(f0 > 0.0))
-    {
-        float3 v = normalize(frame.camera.xyz - input.world);
-        float3 h = normalize(l + v);
-        float ndv = max(dot(n, v), 1e-4);
-        float ndh = saturate(dot(n, h));
-        float vdh = saturate(dot(v, h));
-        float a = max(roughness * roughness, 2e-3);
-        float a2 = a * a;
-        float d = ndh * ndh * (a2 - 1.0) + 1.0;
-        float distribution = a2 / (PI * d * d);
-        float k = a * 0.5;
-        float visibility = 0.25 / ((ndv * (1.0 - k) + k) * (ndl * (1.0 - k) + k));
-        float3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
-        // The light's irradiance is normalized like the diffuse term's (N.L = 1 gives the base
-        // color), hence the factor PI; the ambient adds a crude specular share.
-        lit += PI * distribution * visibility * fresnel * ndl * (1.0 - ambient);
-        lit += f0 * ambient * occlusion;
-    }
-    lit += emissive;
     // Linear HDR scene color; the resolve pass encodes it for the frame.
-    return float4(lit, 1.0);
+    return float4(shade<false>(m, base, input.world, input.normal, input.tangent, uv), 1.0);
 }
 
 // Full-screen background (depth untouched).

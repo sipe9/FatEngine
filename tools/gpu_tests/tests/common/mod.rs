@@ -197,6 +197,21 @@ pub fn shader_library(
 }
 
 /// `Engine/Shaders/Scene` compiled from source.
+pub fn visibility_library() -> ShaderLibrary {
+    shader_library(
+        "Engine/Shaders/Visibility.hlsl",
+        "Visibility",
+        &[
+            ("vis_clear", Stage::Compute, ShaderStage::Compute),
+            ("cull_clusters", Stage::Compute, ShaderStage::Compute),
+            ("cluster_args", Stage::Compute, ShaderStage::Compute),
+            ("vis_ms", Stage::Mesh, ShaderStage::Mesh),
+            ("vis_ps", Stage::Pixel, ShaderStage::Pixel),
+            ("vis_shade", Stage::Compute, ShaderStage::Compute),
+        ],
+    )
+}
+
 pub fn scene_library() -> ShaderLibrary {
     shader_library(
         "Engine/Shaders/Scene.hlsl",

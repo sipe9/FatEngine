@@ -914,6 +914,8 @@ def _scene_run_problems(exe: Path, cwd: Path, scratch: Path) -> list[str]:
         problems.append("the map's instance field was not populated")
     if "scene rendering enabled" not in result.output:
         problems.append("scene rendering was not enabled")
+    if 'scene path path="visibility"' not in result.output:
+        problems.append("the scene was not drawn through the visibility buffer path")
     try:
         picture = pngdec.decode(shot.read_bytes())
         # Below the header: the sky and many differently colored instances.

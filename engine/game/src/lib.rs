@@ -663,6 +663,9 @@ impl Services<'_> {
                         if name == fe_render::scene_gpu::SCENE_LIBRARY {
                             self.presenter.reload_scene(library);
                         }
+                        if name == fe_render::scene_gpu::VISIBILITY_LIBRARY {
+                            self.presenter.reload_visibility(library);
+                        }
                         match cache.refresh(&name, library) {
                             Ok(0) => {}
                             Ok(count) => {
@@ -899,6 +902,11 @@ pub fn run_in_mode<G: Game>(
         shaders.get(fe_render::scene_gpu::SCENE_LIBRARY),
         scene.is_active(),
     );
+    #[cfg(windows)]
+    presenter.configure_scene(
+        shaders.get(fe_render::scene_gpu::VISIBILITY_LIBRARY),
+        args.scene_path.as_deref(),
+    )?;
     let mut services = Services {
         presenter,
         shaders,

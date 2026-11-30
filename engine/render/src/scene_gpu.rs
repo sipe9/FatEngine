@@ -18,10 +18,16 @@
 //!
 //! Frame passes (render graph):
 //! `scene-tables` (if changed) → `scene-clear` (new buffer only) → `scene-upload` (if changes)
-//! → `cull-reset` → `cull` →
-//! `scene` (background + `ExecuteIndirect` into the linear HDR `scene color`) →
-//! `scene-resolve` (scene color → sRGB frame; the tonemapper's place, M6) → `scene-stats`
-//! (visible counts for readback).
+//! → `cull-reset` → then one of two paths ([`ScenePath`]):
+//! - **forward:** `cull` → `scene` (background + `ExecuteIndirect` into the linear HDR
+//!   `scene color`);
+//! - **visibility buffer** (M4.2, `Engine/Shaders/Visibility`): `vis-clear` → `cull-clusters`
+//!   (every visible instance's chunks into a visible cluster list) → `cluster-args` →
+//!   `vis-raster` (mesh shaders; a 64-bit atomic max of depth and cluster/triangle per pixel)
+//!   → `vis-shade` (compute: rebuilds each pixel's triangle and shades it);
+//!
+//! then `scene-resolve` (scene color → sRGB frame; the tonemapper's place, M6) →
+//! `scene-stats` (visible counts for readback).
 
 use fe_asset::material::TextureSlot;
 use fe_asset::shader::{ShaderLibrary, ShaderStage};
@@ -41,12 +47,50 @@ use crate::graph::{BufferUse, RenderGraph, ResourceId, TextureUse};
 use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
-    DrawArgs, GpuDraw, GpuInstance, GpuMaterial, GpuMesh, InstanceUpdate, NO_TEXTURE, SceneFrame,
-    SceneParams, SceneVertex,
+    CHUNK_TRIANGLES, DrawArgs, GpuChunk, GpuDraw, GpuInstance, GpuMaterial, GpuMesh,
+    InstanceUpdate, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, SceneFrame, SceneParams, SceneVertex,
+    VisCluster, VisParams,
 };
 
 /// Shader library of the GPU scene.
 pub const SCENE_LIBRARY: &str = "Engine/Shaders/Scene";
+/// Shader library of the visibility buffer path.
+pub const VISIBILITY_LIBRARY: &str = "Engine/Shaders/Visibility";
+/// Format of the visibility buffer: 64 bits per pixel (`RWTexture2D<uint64_t>`).
+pub const VIS_FORMAT: Format = Format::Rg32Uint;
+
+/// How the scene is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScenePath {
+    /// Indexed indirect draws, shaded in the pixel shader (M2.7, M3.4).
+    #[default]
+    Forward,
+    /// Clusters rasterized into a visibility buffer, shaded in compute (M4.2).
+    Visibility,
+}
+
+impl ScenePath {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ScenePath::Forward => "forward",
+            ScenePath::Visibility => "visibility",
+        }
+    }
+}
+
+impl std::str::FromStr for ScenePath {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<ScenePath, String> {
+        match s {
+            "forward" => Ok(ScenePath::Forward),
+            "visibility" => Ok(ScenePath::Visibility),
+            other => Err(format!(
+                "scene path is forward or visibility, not '{other}'"
+            )),
+        }
+    }
+}
 /// Upload memory for instance updates, per-frame tables and frame constants (all frames in
 /// flight).
 const RING_BYTES: u64 = 16 * 1024 * 1024;
@@ -71,13 +115,58 @@ fn invalid(message: String) -> RhiError {
 fn entry<'a>(library: &'a ShaderLibrary, name: &str, stage: ShaderStage) -> Result<&'a [u8]> {
     let e = library
         .entry(name, 0)
-        .ok_or_else(|| invalid(format!("{SCENE_LIBRARY} has no entry '{name}'")))?;
+        .ok_or_else(|| invalid(format!("{} has no entry '{name}'", library.name)))?;
     if e.stage != stage {
         return Err(invalid(format!(
-            "{SCENE_LIBRARY} entry '{name}' is not a {stage:?} shader"
+            "{} entry '{name}' is not a {stage:?} shader",
+            library.name
         )));
     }
     Ok(&e.bytecode)
+}
+
+/// The visibility buffer path's pipelines.
+#[derive(Debug)]
+struct VisPipelines {
+    clear: ComputePipeline,
+    cull: ComputePipeline,
+    args: ComputePipeline,
+    raster: GraphicsPipeline,
+    shade: ComputePipeline,
+    signature: CommandSignature,
+    digest: [u8; 32],
+}
+
+impl VisPipelines {
+    fn build(device: &Device, library: &ShaderLibrary) -> Result<VisPipelines> {
+        let compute = |name: &str| {
+            device.create_compute_pipeline(
+                &format!("{VISIBILITY_LIBRARY}:{name}"),
+                entry(library, name, ShaderStage::Compute)?,
+            )
+        };
+        let raster = device.create_graphics_pipeline(&GraphicsPipelineDesc {
+            name: "Engine/Shaders/Visibility:raster",
+            shaders: GraphicsShaders::Mesh {
+                amplification: None,
+                mesh: entry(library, "vis_ms", ShaderStage::Mesh)?,
+                pixel: entry(library, "vis_ps", ShaderStage::Pixel)?,
+            },
+            color_formats: &[],
+            blend: fe_rhi::BlendMode::Opaque,
+            cull: CullMode::Back,
+            depth: None,
+        })?;
+        Ok(VisPipelines {
+            clear: compute("vis_clear")?,
+            cull: compute("cull_clusters")?,
+            args: compute("cluster_args")?,
+            raster,
+            shade: compute("vis_shade")?,
+            signature: device.create_dispatch_mesh_signature("fe.scene.vis_dispatch")?,
+            digest: library.digest,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -158,9 +247,12 @@ struct Geometry {
     meshes: Vec<GpuMesh>,
     /// Draw templates (`visible_offset` is filled per frame).
     draws: Vec<GpuDraw>,
+    /// Every submesh in runs of at most [`CHUNK_TRIANGLES`] triangles (visibility path).
+    chunks: Vec<GpuChunk>,
     vertex_buffer: Option<Buffer>,
     index_buffer: Option<Buffer>,
     mesh_buffer: Option<Buffer>,
+    chunk_buffer: Option<Buffer>,
 }
 
 impl Geometry {
@@ -174,10 +266,23 @@ impl Geometry {
             let mesh_index = self.meshes.len() as u32;
             let base_vertex = self.vertices.len() as u32;
             let first_index = self.indices.len() as u32;
+            let first_chunk = self.chunks.len() as u32;
+            for s in &mesh.submeshes {
+                let triangles = s.index_count / 3;
+                for start in (0..triangles).step_by(CHUNK_TRIANGLES as usize) {
+                    self.chunks.push(GpuChunk {
+                        first_index: first_index + s.first_index + start * 3,
+                        triangle_count: (triangles - start).min(CHUNK_TRIANGLES),
+                        base_vertex,
+                        material: s.material.0,
+                    });
+                }
+            }
             self.meshes.push(GpuMesh {
                 first_draw: self.draws.len() as u32,
                 draw_count: mesh.submeshes.len() as u32,
-                reserved: [0; 2],
+                first_chunk,
+                chunk_count: self.chunks.len() as u32 - first_chunk,
             });
             for s in &mesh.submeshes {
                 self.draws.push(GpuDraw {
@@ -205,6 +310,11 @@ impl Geometry {
             device,
             bytes_of(&self.meshes),
             "fe.scene.meshes",
+        )?);
+        self.chunk_buffer = Some(upload_static(
+            device,
+            bytes_of(&self.chunks),
+            "fe.scene.chunks",
         )?);
         tracing::debug!(
             meshes = self.meshes.len(),
@@ -381,6 +491,8 @@ pub struct SceneFrameData {
     slots: u32,
     /// Entries of every draw's visible list together.
     visible_total: u32,
+    /// Room in the visible cluster list: every live instance's chunks (visibility path).
+    cluster_capacity: u32,
     /// Ring ranges of table updates this frame (draws, materials).
     draws_copy: Option<(u64, u64)>,
     materials_copy: Option<(u64, u64)>,
@@ -390,6 +502,8 @@ pub struct SceneFrameData {
 #[derive(Debug)]
 pub struct SceneRenderer {
     pipelines: Pipelines,
+    vis: Option<VisPipelines>,
+    path: ScenePath,
     format: Format,
     signature: CommandSignature,
     geometry: Geometry,
@@ -437,6 +551,8 @@ impl SceneRenderer {
         )?;
         Ok(SceneRenderer {
             pipelines,
+            vis: None,
+            path: ScenePath::Forward,
             format,
             signature,
             geometry: Geometry::default(),
@@ -468,6 +584,37 @@ impl SceneRenderer {
         }
         self.pipelines = Pipelines::build(device, library, self.format)?;
         Ok(true)
+    }
+
+    /// Adds the visibility buffer path's pipelines (`Engine/Shaders/Visibility`), or rebuilds
+    /// them from a reloaded library; `Ok(false)` if unchanged.
+    pub fn enable_visibility(&mut self, device: &Device, library: &ShaderLibrary) -> Result<bool> {
+        if self
+            .vis
+            .as_ref()
+            .is_some_and(|v| v.digest == library.digest)
+        {
+            return Ok(false);
+        }
+        self.vis = Some(VisPipelines::build(device, library)?);
+        Ok(true)
+    }
+
+    /// Chooses how the scene is drawn. The visibility path needs
+    /// [`SceneRenderer::enable_visibility`] first.
+    pub fn set_path(&mut self, path: ScenePath) -> Result<()> {
+        if path == ScenePath::Visibility && self.vis.is_none() {
+            return Err(invalid(format!(
+                "the visibility path needs {VISIBILITY_LIBRARY}"
+            )));
+        }
+        self.path = path;
+        Ok(())
+    }
+
+    /// How the scene is drawn.
+    pub fn path(&self) -> ScenePath {
+        self.path
     }
 
     /// Instances the GPU drew in the last frame read back (all draws).
@@ -616,6 +763,12 @@ impl SceneRenderer {
             });
             visible_total += counts.get(draw.mesh as usize).copied().unwrap_or(0);
         }
+        let cluster_capacity = counts
+            .iter()
+            .zip(&self.geometry.meshes)
+            .map(|(n, m)| u64::from(*n) * u64::from(m.chunk_count))
+            .sum::<u64>()
+            .min(u64::from(MAX_VISIBLE_CLUSTERS)) as u32;
         let draws_copy = self.draws_gpu.stage(
             device,
             &mut self.ring,
@@ -632,6 +785,7 @@ impl SceneRenderer {
 
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let view_projection = scene.camera.view_projection(aspect);
+        let inverse_view_projection = view_projection.inverse();
         let planes = Frustum::from_view_projection(&view_projection).to_arrays();
         let light = scene.light.normalize_or_zero();
         let eye = scene.camera.position;
@@ -653,6 +807,13 @@ impl SceneRenderer {
             camera: [eye.x, eye.y, eye.z, 1.0],
             sampler: self.sampler.index(),
             reserved: [0; 3],
+            inverse_view_projection: inverse_view_projection.transpose().to_cols_array_2d(),
+            viewport: [
+                size.0 as f32,
+                size.1 as f32,
+                1.0 / size.0.max(1) as f32,
+                1.0 / size.1.max(1) as f32,
+            ],
         };
         let bytes = bytes_of(std::slice::from_ref(&frame));
         let slice = self.ring.alloc(device, bytes.len() as u64, 256)?;
@@ -664,6 +825,7 @@ impl SceneRenderer {
             clear,
             slots: needed,
             visible_total,
+            cluster_capacity,
             draws_copy,
             materials_copy,
         })
@@ -750,14 +912,16 @@ impl SceneRenderer {
             "visible instances",
             u64::from(frame.visible_total.max(1)) * 4,
         );
+        let visibility = self.path == ScenePath::Visibility;
         let scene_color = graph.create_texture(
             "scene color",
             size.0,
             size.1,
             SCENE_COLOR_FORMAT,
             TextureUsage {
-                render_target: true,
+                render_target: !visibility,
                 sampled: true,
+                storage: visibility,
                 ..TextureUsage::default()
             },
         );
@@ -885,71 +1049,108 @@ impl SceneRenderer {
                 ctx.cmd.dispatch(groups(draw_count), 1, 1);
                 Ok(())
             });
-        graph
-            .add_pass("cull")
-            .buffer(instances, BufferUse::ShaderRead(INSTANCE))
-            .buffer(meshes, BufferUse::ShaderRead(MESH))
-            .buffer(draws, BufferUse::ShaderRead(DRAW))
-            .buffer(args, BufferUse::Storage(ARGS))
-            .buffer(visible, BufferUse::Storage(INDEX))
-            .execute(move |ctx| {
-                ctx.cmd.set_compute_pipeline(&pipelines.cull);
-                ctx.cmd.set_frame_constants(frame.frame_constants);
-                constants(
-                    ctx.cmd,
-                    &SceneParams {
-                        instances: ctx.res.buffer_srv(instances, INSTANCE),
-                        meshes: ctx.res.buffer_srv(meshes, MESH),
-                        draws: ctx.res.buffer_srv(draws, DRAW),
-                        args: ctx.res.buffer_uav(args, ARGS),
-                        visible: ctx.res.buffer_uav(visible, INDEX),
-                        ..base
-                    },
-                )?;
-                ctx.cmd.dispatch(groups(frame.slots), 1, 1);
-                Ok(())
-            });
-        let signature = &self.signature;
-        graph
-            .add_pass("scene")
-            .texture(scene_color, TextureUse::RenderTarget)
-            .texture(depth, TextureUse::DepthWrite)
-            .buffer(instances, BufferUse::ShaderRead(INSTANCE))
-            .buffer(vertices, BufferUse::ShaderRead(VERTEX))
-            .buffer(draws, BufferUse::ShaderRead(DRAW))
-            .buffer(materials, BufferUse::ShaderRead(MATERIAL))
-            .buffer(indices, BufferUse::Index)
-            .buffer(visible, BufferUse::ShaderRead(INDEX))
-            .buffer(args, BufferUse::Indirect)
-            .execute(move |ctx| {
-                ctx.cmd.begin_render_depth(
-                    &[ctx.res.rtv(scene_color)],
-                    None,
-                    Some(ctx.res.dsv(depth)),
-                    Some(fe_rhi::DEPTH_CLEAR),
-                );
-                ctx.cmd.set_graphics_pipeline(&pipelines.background);
-                ctx.cmd.set_frame_constants(frame.frame_constants);
-                ctx.cmd.draw(3, 1);
-                ctx.cmd.set_graphics_pipeline(&pipelines.draw);
-                ctx.cmd.set_frame_constants(frame.frame_constants);
-                ctx.cmd
-                    .set_index_buffer(ctx.res.buffer(indices), 0, index_bytes, IndexFormat::U32);
-                constants(
-                    ctx.cmd,
-                    &SceneParams {
-                        instances: ctx.res.buffer_srv(instances, INSTANCE),
-                        vertices: ctx.res.buffer_srv(vertices, VERTEX),
-                        draws: ctx.res.buffer_srv(draws, DRAW),
-                        materials: ctx.res.buffer_srv(materials, MATERIAL),
-                        visible: ctx.res.buffer_srv(visible, INDEX),
-                        ..base
-                    },
-                )?;
-                ctx.cmd
-                    .draw_indirect(signature, draw_count, ctx.res.buffer(args), 0, None);
-                Ok(())
-            });
+        if visibility {
+            let vis = self.vis.as_ref().expect("set_path checks the pipelines");
+            let chunk_buffer = geometry
+                .chunk_buffer
+                .as_ref()
+                .expect("uploaded with the meshes");
+            let chunks = graph.import_buffer(
+                "chunks",
+                chunk_buffer,
+                BufferAccess::ShaderRead,
+                BufferAccess::ShaderRead,
+            );
+            add_visibility_passes(
+                graph,
+                vis,
+                VisInputs {
+                    instances,
+                    meshes,
+                    vertices,
+                    draws,
+                    materials,
+                    args,
+                    chunks,
+                    indices,
+                    scene_color,
+                },
+                size,
+                frame,
+                mesh_count,
+            );
+        }
+        if !visibility {
+            graph
+                .add_pass("cull")
+                .buffer(instances, BufferUse::ShaderRead(INSTANCE))
+                .buffer(meshes, BufferUse::ShaderRead(MESH))
+                .buffer(draws, BufferUse::ShaderRead(DRAW))
+                .buffer(args, BufferUse::Storage(ARGS))
+                .buffer(visible, BufferUse::Storage(INDEX))
+                .execute(move |ctx| {
+                    ctx.cmd.set_compute_pipeline(&pipelines.cull);
+                    ctx.cmd.set_frame_constants(frame.frame_constants);
+                    constants(
+                        ctx.cmd,
+                        &SceneParams {
+                            instances: ctx.res.buffer_srv(instances, INSTANCE),
+                            meshes: ctx.res.buffer_srv(meshes, MESH),
+                            draws: ctx.res.buffer_srv(draws, DRAW),
+                            args: ctx.res.buffer_uav(args, ARGS),
+                            visible: ctx.res.buffer_uav(visible, INDEX),
+                            ..base
+                        },
+                    )?;
+                    ctx.cmd.dispatch(groups(frame.slots), 1, 1);
+                    Ok(())
+                });
+            let signature = &self.signature;
+            graph
+                .add_pass("scene")
+                .texture(scene_color, TextureUse::RenderTarget)
+                .texture(depth, TextureUse::DepthWrite)
+                .buffer(instances, BufferUse::ShaderRead(INSTANCE))
+                .buffer(vertices, BufferUse::ShaderRead(VERTEX))
+                .buffer(draws, BufferUse::ShaderRead(DRAW))
+                .buffer(materials, BufferUse::ShaderRead(MATERIAL))
+                .buffer(indices, BufferUse::Index)
+                .buffer(visible, BufferUse::ShaderRead(INDEX))
+                .buffer(args, BufferUse::Indirect)
+                .execute(move |ctx| {
+                    ctx.cmd.begin_render_depth(
+                        &[ctx.res.rtv(scene_color)],
+                        None,
+                        Some(ctx.res.dsv(depth)),
+                        Some(fe_rhi::DEPTH_CLEAR),
+                    );
+                    ctx.cmd.set_graphics_pipeline(&pipelines.background);
+                    ctx.cmd.set_frame_constants(frame.frame_constants);
+                    ctx.cmd.draw(3, 1);
+                    ctx.cmd.set_graphics_pipeline(&pipelines.draw);
+                    ctx.cmd.set_frame_constants(frame.frame_constants);
+                    ctx.cmd.set_index_buffer(
+                        ctx.res.buffer(indices),
+                        0,
+                        index_bytes,
+                        IndexFormat::U32,
+                    );
+                    constants(
+                        ctx.cmd,
+                        &SceneParams {
+                            instances: ctx.res.buffer_srv(instances, INSTANCE),
+                            vertices: ctx.res.buffer_srv(vertices, VERTEX),
+                            draws: ctx.res.buffer_srv(draws, DRAW),
+                            materials: ctx.res.buffer_srv(materials, MATERIAL),
+                            visible: ctx.res.buffer_srv(visible, INDEX),
+                            ..base
+                        },
+                    )?;
+                    ctx.cmd
+                        .draw_indirect(signature, draw_count, ctx.res.buffer(args), 0, None);
+                    Ok(())
+                });
+        }
         graph
             .add_pass("scene-resolve")
             .texture(scene_color, TextureUse::Sampled)
@@ -985,6 +1186,207 @@ impl SceneRenderer {
     pub fn submitted(&mut self, fence: u64) {
         self.ring.submitted(QueueKind::Graphics, fence);
     }
+}
+
+/// Resources the visibility passes use.
+struct VisInputs {
+    instances: ResourceId,
+    meshes: ResourceId,
+    vertices: ResourceId,
+    draws: ResourceId,
+    materials: ResourceId,
+    args: ResourceId,
+    chunks: ResourceId,
+    indices: ResourceId,
+    scene_color: ResourceId,
+}
+
+/// The visibility buffer path: clear, cull into clusters, raster, shade.
+fn add_visibility_passes<'a>(
+    graph: &mut RenderGraph<'a>,
+    vis: &'a VisPipelines,
+    r: VisInputs,
+    size: (u32, u32),
+    frame: SceneFrameData,
+    mesh_count: u32,
+) {
+    const INSTANCE: BufferView = BufferView::Structured {
+        stride: GpuInstance::SIZE as u32,
+    };
+    const MESH: BufferView = BufferView::Structured {
+        stride: GpuMesh::SIZE as u32,
+    };
+    const VERTEX: BufferView = BufferView::Structured {
+        stride: SceneVertex::SIZE as u32,
+    };
+    const ARGS: BufferView = BufferView::Structured {
+        stride: DrawArgs::SIZE as u32,
+    };
+    const U32: BufferView = BufferView::Structured { stride: 4 };
+    const DRAW: BufferView = BufferView::Structured {
+        stride: GpuDraw::SIZE as u32,
+    };
+    const MATERIAL: BufferView = BufferView::Structured {
+        stride: GpuMaterial::SIZE as u32,
+    };
+    const CHUNK: BufferView = BufferView::Structured {
+        stride: GpuChunk::SIZE as u32,
+    };
+    const CLUSTER: BufferView = BufferView::Structured {
+        stride: VisCluster::SIZE as u32,
+    };
+    let capacity = frame.cluster_capacity;
+    let clusters = graph.create_buffer(
+        "visible clusters",
+        u64::from(capacity.max(1)) * VisCluster::SIZE as u64,
+    );
+    // Count, then the mesh dispatch's group counts (indirect arguments at byte 4).
+    let count = graph.create_buffer("visible cluster count", 16);
+    let total = graph.create_buffer("visible cluster total", 16);
+    let vis_texture = graph.create_texture(
+        "visibility",
+        size.0,
+        size.1,
+        VIS_FORMAT,
+        TextureUsage {
+            sampled: true,
+            storage: true,
+            ..TextureUsage::default()
+        },
+    );
+    let base = VisParams {
+        slots: frame.slots,
+        mesh_count,
+        cluster_capacity: capacity,
+        ..VisParams::default()
+    };
+    let constants = |cmd: &mut fe_rhi_d3d12::CommandList, params: &VisParams| {
+        cmd.set_constants(params).map_err(|e| invalid(e.0))
+    };
+    let tiles = (size.0.div_ceil(8), size.1.div_ceil(8));
+    graph
+        .add_pass("vis-clear")
+        .texture(vis_texture, TextureUse::Storage)
+        .buffer(count, BufferUse::Storage(U32))
+        .execute(move |ctx| {
+            ctx.cmd.set_compute_pipeline(&vis.clear);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            constants(
+                ctx.cmd,
+                &VisParams {
+                    vis: ctx.res.uav(vis_texture),
+                    cluster_count: ctx.res.buffer_uav(count, U32),
+                    ..base
+                },
+            )?;
+            ctx.cmd.dispatch(tiles.0, tiles.1, 1);
+            Ok(())
+        });
+    graph
+        .add_pass("cull-clusters")
+        .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+        .buffer(r.meshes, BufferUse::ShaderRead(MESH))
+        .buffer(r.args, BufferUse::Storage(ARGS))
+        .buffer(count, BufferUse::Storage(U32))
+        .buffer(clusters, BufferUse::Storage(CLUSTER))
+        .execute(move |ctx| {
+            ctx.cmd.set_compute_pipeline(&vis.cull);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            constants(
+                ctx.cmd,
+                &VisParams {
+                    instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                    meshes: ctx.res.buffer_srv(r.meshes, MESH),
+                    args: ctx.res.buffer_uav(r.args, ARGS),
+                    cluster_count: ctx.res.buffer_uav(count, U32),
+                    clusters: ctx.res.buffer_uav(clusters, CLUSTER),
+                    ..base
+                },
+            )?;
+            ctx.cmd.dispatch(frame.slots.div_ceil(GROUP).max(1), 1, 1);
+            Ok(())
+        });
+    graph
+        .add_pass("cluster-args")
+        .buffer(count, BufferUse::Storage(U32))
+        .buffer(total, BufferUse::Storage(U32))
+        .execute(move |ctx| {
+            ctx.cmd.set_compute_pipeline(&vis.args);
+            constants(
+                ctx.cmd,
+                &VisParams {
+                    cluster_count: ctx.res.buffer_uav(count, U32),
+                    cluster_total: ctx.res.buffer_uav(total, U32),
+                    ..base
+                },
+            )?;
+            ctx.cmd.dispatch(1, 1, 1);
+            Ok(())
+        });
+    graph
+        .add_pass("vis-raster")
+        .texture(vis_texture, TextureUse::Storage)
+        .buffer(count, BufferUse::Indirect)
+        .buffer(total, BufferUse::ShaderRead(U32))
+        .buffer(clusters, BufferUse::ShaderRead(CLUSTER))
+        .buffer(r.chunks, BufferUse::ShaderRead(CHUNK))
+        .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+        .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
+        .buffer(r.indices, BufferUse::ShaderRead(U32))
+        .buffer(r.materials, BufferUse::ShaderRead(MATERIAL))
+        .execute(move |ctx| {
+            ctx.cmd.begin_render_size(size);
+            ctx.cmd.set_graphics_pipeline(&vis.raster);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            constants(
+                ctx.cmd,
+                &VisParams {
+                    vis: ctx.res.uav(vis_texture),
+                    cluster_total: ctx.res.buffer_srv(total, U32),
+                    clusters: ctx.res.buffer_srv(clusters, CLUSTER),
+                    chunks: ctx.res.buffer_srv(r.chunks, CHUNK),
+                    instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                    vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
+                    indices: ctx.res.buffer_srv(r.indices, U32),
+                    materials: ctx.res.buffer_srv(r.materials, MATERIAL),
+                    ..base
+                },
+            )?;
+            ctx.cmd
+                .draw_indirect(&vis.signature, 1, ctx.res.buffer(count), 4, None);
+            Ok(())
+        });
+    graph
+        .add_pass("vis-shade")
+        .texture(vis_texture, TextureUse::Sampled)
+        .texture(r.scene_color, TextureUse::Storage)
+        .buffer(clusters, BufferUse::ShaderRead(CLUSTER))
+        .buffer(r.chunks, BufferUse::ShaderRead(CHUNK))
+        .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+        .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
+        .buffer(r.indices, BufferUse::ShaderRead(U32))
+        .buffer(r.materials, BufferUse::ShaderRead(MATERIAL))
+        .buffer(r.draws, BufferUse::ShaderRead(DRAW))
+        .execute(move |ctx| {
+            ctx.cmd.set_compute_pipeline(&vis.shade);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            constants(
+                ctx.cmd,
+                &VisParams {
+                    vis: ctx.res.srv(vis_texture),
+                    scene_color: ctx.res.uav(r.scene_color),
+                    clusters: ctx.res.buffer_srv(clusters, CLUSTER),
+                    chunks: ctx.res.buffer_srv(r.chunks, CHUNK),
+                    instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                    vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
+                    indices: ctx.res.buffer_srv(r.indices, U32),
+                    materials: ctx.res.buffer_srv(r.materials, MATERIAL),
+                    ..base
+                },
+            )?;
+            ctx.cmd.dispatch(tiles.0, tiles.1, 1);
+            Ok(())
+        });
 }
 
 /// A readback of `draws` draws' arguments.
