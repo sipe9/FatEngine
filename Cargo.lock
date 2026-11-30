@@ -111,6 +111,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "bevy_mikktspace"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bff34eb29ff4b8a8688bc7299f14fb6b597461ca80fec03ed7d22939ab33e48f"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -399,15 +405,18 @@ dependencies = [
 name = "fe_cook"
 version = "0.1.0"
 dependencies = [
+ "bevy_mikktspace",
  "blake3",
  "fe_asset",
  "fe_core",
  "fe_ddc",
  "fe_shader",
  "fontdue",
+ "image",
  "serde",
  "serde_json",
  "tempfile",
+ "texture-compressor",
  "toml",
 ]
 
@@ -1558,6 +1567,15 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys",
+]
+
+[[package]]
+name = "texture-compressor"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bd995ac5e81d8ccf08cc8ac9fe0982f7c603b1619d732ab37fbf594a1ec67653"
+dependencies = [
+ "libm",
 ]
 
 [[package]]

@@ -59,5 +59,5 @@
 7. RVT for terrain (with [terrain.md](terrain.md))
 
 ## Open questions
-- Which BCn encoder should the cooker use? Options: ISPC-style encoder via Rust bindings, `intel_tex_2`, or a pure Rust encoder. Evaluate quality against encode speed.
+- ~~Which BCn encoder should the cooker use?~~ Resolved by D-026: `texture-compressor` (pure Rust, scalar build), chosen by a quality/speed/determinism bake-off in M3.3. VT tiles reuse the same encoder per tile.
 - Should we use one global page table atlas or one page table per VT? A global atlas reduces bindless indirections but complicates allocation.

@@ -270,8 +270,15 @@ Reproducible by construction: every input that affects timing is fixed and recor
   - **Safety:** imports never overwrite files they do not own.
   - **Determinism:** identical bytes on reimport.
   - **Valid output:** the registry reports no problems for imported content, and the files are in canonical form.
+- ✅ Unit (M3.3): processors cook imported content into runtime assets that decode with the runtime decoders.
+  - **Texture:** format per usage (BC7 sRGB / BC5 / BC4 for gray linear data, alpha ignored / BC7) and RGBA8 for sizes that are not a multiple of 4; full mip chains and `mips: false`; linear-light downsampling (checkerboard → sRGB 188); renormalized normal mips; odd sizes; a replaced image without a reimport fails on its hash.
+  - **DDC:** a second cook into a new output directory takes every texture from the DDC (hits counted, no misses) and gives identical bytes.
+  - **Mesh:** MikkTSpace tangents (+X for U along +X, sign −1 for the top-left UV origin); mirrored UVs split seam vertices; 16-bit indices; zero normals and non-finite positions rejected; unresolved materials fail.
+  - **Material and scene:** slots sorted; a normal map as base color, a dangling texture and a mesh bound as a texture fail with clear errors; world transforms, node and scene bounds; dangling mesh references fail.
+  - **Incremental:** a scene edit recooks the scene only; new pixels recook the texture and its material only.
+  - **Determinism helpers:** sRGB tables match the reference curve within 1e-14 and round-trip every 8-bit code; `acos` matches `std` within 1e-14.
 - Unit: glTF conformance sample models; FBX via ufbx samples. [M3.9]
-- **Cook determinism:** cook the test project twice (also on different machines in nightly runs). Outputs must be byte-identical. [M3]
+- **Cook determinism:** cook the test project twice (also on different machines in nightly runs). Outputs must be byte-identical. [M3] ✅ M3.3: imported content (textures with a cold DDC each time, meshes, materials, scenes) is byte-identical between 1 and 8 workers; `fe ci` cooks SampleGame serially and in parallel. Cross-machine runs come with the nightly runners.
 - **Incremental correctness (D-022):** [M1]
   - A no-change re-cook cooks nothing.
   - Touching a file without changing its content cooks nothing.

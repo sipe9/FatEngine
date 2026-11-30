@@ -1,0 +1,495 @@
+//! End-to-end tests of the imported-content processors (M3.3): mesh, material, texture and
+//! scene cooked together with the real processors, decoded with the runtime decoders.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use fe_asset::manifest::AssetKind;
+use fe_asset::texture::PixelFormat;
+use fe_asset::{AssetRef, Guid};
+
+use super::*;
+use crate::bulk::BulkRef;
+use crate::hash::ContentHash;
+use crate::imported::{
+    AlphaMode, ImageContainer, ImageInfo, MATERIAL_FORMAT, MESH_FORMAT, MaterialSource, MeshData,
+    MeshSource, SCENE_FORMAT, SCHEMA_VERSION, SceneNode, SceneSource, Submesh, TEXTURE_FORMAT,
+    TextureBinding, TextureSettings, TextureSlot, TextureSource, TextureUsage, to_canonical_json,
+};
+use crate::processors::MapProcessor;
+
+const PROJECT: &str = r#"
+[project]
+name = "Game"
+guid = "00000000-0000-0000-0000-000000000001"
+engine_version = "0.1.0"
+startup_map = "Maps/Boot"
+"#;
+
+fn boot_map() -> String {
+    MapSource {
+        format: map_source::FORMAT.to_owned(),
+        schema_version: map_source::SCHEMA_VERSION,
+        guid: Guid::from_u128(2),
+        name: "Boot".to_owned(),
+        notes: None,
+        settings: map_source::MapSettingsSource {
+            clear_color: [0.0, 0.0, 0.0],
+            instance_field: None,
+        },
+    }
+    .to_canonical_json()
+}
+
+const MESH: u128 = 0x100;
+const MATERIAL: u128 = 0x200;
+const COLOR: u128 = 0x300;
+const NORMAL: u128 = 0x301;
+const ROUGH: u128 = 0x302;
+const SCENE: u128 = 0x400;
+
+struct Project {
+    dir: tempfile::TempDir,
+}
+
+fn png(width: u32, height: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+    let image = image::RgbaImage::from_fn(width, height, |x, y| image::Rgba(f(x, y)));
+    let mut bytes = Vec::new();
+    image
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("png");
+    bytes
+}
+
+impl Project {
+    fn new() -> Project {
+        let project = Project {
+            dir: tempfile::tempdir().expect("tempdir"),
+        };
+        project.write("Game.fproject", PROJECT.as_bytes());
+        project.write("Content/Maps/Boot.fmap", boot_map().as_bytes());
+        project.texture(
+            "Tex/Color",
+            COLOR,
+            TextureUsage::Color,
+            &png(16, 8, |x, y| [(x * 16) as u8, (y * 32) as u8, 200, 255]),
+        );
+        project.texture(
+            "Tex/Normal",
+            NORMAL,
+            TextureUsage::Normal,
+            &png(16, 16, |x, _| {
+                [if x % 2 == 0 { 160 } else { 96 }, 128, 240, 255]
+            }),
+        );
+        project.texture(
+            "Tex/Rough",
+            ROUGH,
+            TextureUsage::Linear,
+            &png(8, 8, |x, y| {
+                let v = ((x + y) * 16) as u8;
+                [v, v, v, 255]
+            }),
+        );
+        project.material(&[
+            (TextureSlot::BaseColor, COLOR),
+            (TextureSlot::Normal, NORMAL),
+            (TextureSlot::Roughness, ROUGH),
+        ]);
+        project.mesh();
+        project.scene(MESH);
+        project
+    }
+
+    fn root(&self) -> PathBuf {
+        self.dir.path().join("Game")
+    }
+
+    fn write(&self, rel: &str, bytes: &[u8]) {
+        let path = self.root().join(rel);
+        fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        fs::write(path, bytes).expect("write");
+    }
+
+    fn texture(&self, name: &str, guid: u128, usage: TextureUsage, image: &[u8]) {
+        let decoded = image::load_from_memory(image).expect("decode");
+        let file = format!("{}.ftex.png", name.rsplit('/').next().expect("name"));
+        let source = TextureSource {
+            format: TEXTURE_FORMAT.into(),
+            schema_version: SCHEMA_VERSION,
+            guid: Guid::from_u128(guid),
+            name: name.rsplit('/').next().expect("name").into(),
+            image: ImageInfo {
+                container: ImageContainer::Png,
+                width: decoded.width(),
+                height: decoded.height(),
+                channels: 4,
+                bits: 8,
+            },
+            settings: TextureSettings::for_usage(usage),
+            bulk: vec![BulkRef {
+                file: file.clone(),
+                hash: ContentHash::of(image),
+            }],
+        };
+        let dir = name.rsplit_once('/').map_or("", |(d, _)| d);
+        self.write(&format!("Content/{dir}/{file}"), image);
+        self.write(
+            &format!("Content/{name}.ftex"),
+            to_canonical_json(&source).as_bytes(),
+        );
+    }
+
+    fn material(&self, textures: &[(TextureSlot, u128)]) {
+        let source = MaterialSource {
+            format: MATERIAL_FORMAT.into(),
+            schema_version: SCHEMA_VERSION,
+            guid: Guid::from_u128(MATERIAL),
+            name: "Mat".into(),
+            base_color: [1.0; 4],
+            metallic: 0.0,
+            roughness: 1.0,
+            emissive: [0.0; 3],
+            alpha_mode: AlphaMode::Opaque,
+            alpha_cutoff: 0.5,
+            double_sided: false,
+            textures: textures
+                .iter()
+                .map(|&(slot, guid)| {
+                    (
+                        slot,
+                        TextureBinding {
+                            texture: AssetRef::new(Guid::from_u128(guid)),
+                            uv: 0,
+                        },
+                    )
+                })
+                .collect::<BTreeMap<_, _>>(),
+        };
+        self.write(
+            "Content/Mat/Mat.fmat",
+            to_canonical_json(&source).as_bytes(),
+        );
+    }
+
+    fn mesh(&self) {
+        let data = MeshData {
+            positions: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+            normals: vec![[0.0, 0.0, 1.0]; 4],
+            tangents: None,
+            uv0: Some(vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+            uv1: None,
+            colors: None,
+            indices: vec![0, 1, 2, 0, 2, 3],
+        };
+        let (bytes, streams, index_offset) = data.encode();
+        let source = MeshSource {
+            format: MESH_FORMAT.into(),
+            schema_version: SCHEMA_VERSION,
+            guid: Guid::from_u128(MESH),
+            name: "Quad".into(),
+            vertex_count: 4,
+            index_count: 6,
+            bounds: data.bounds(),
+            streams,
+            index_offset,
+            submeshes: vec![Submesh {
+                slot: "Default".into(),
+                material: AssetRef::new(Guid::from_u128(MATERIAL)),
+                first_index: 0,
+                index_count: 6,
+            }],
+            bulk: vec![BulkRef {
+                file: "Quad.fmesh.bulk".into(),
+                hash: ContentHash::of(&bytes),
+            }],
+        };
+        self.write("Content/Mesh/Quad.fmesh.bulk", &bytes);
+        self.write(
+            "Content/Mesh/Quad.fmesh",
+            to_canonical_json(&source).as_bytes(),
+        );
+    }
+
+    /// A root moved +10 X with two children placing `mesh`: one at the root, one scaled 2×
+    /// and moved +5 Y.
+    fn scene(&self, mesh: u128) {
+        let node = |name: &str, parent, t, s, mesh| SceneNode {
+            name: name.into(),
+            parent,
+            translation: t,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: s,
+            mesh,
+        };
+        let mesh_ref = Some(AssetRef::new(Guid::from_u128(mesh)));
+        let source = SceneSource {
+            format: SCENE_FORMAT.into(),
+            schema_version: SCHEMA_VERSION,
+            guid: Guid::from_u128(SCENE),
+            name: "Scene".into(),
+            nodes: vec![
+                node("Root", None, [10.0, 0.0, 0.0], [1.0; 3], None),
+                node("A", Some(0), [0.0; 3], [1.0; 3], mesh_ref),
+                node("B", Some(0), [0.0, 5.0, 0.0], [2.0; 3], mesh_ref),
+            ],
+        };
+        self.write(
+            "Content/Scene.fscene",
+            to_canonical_json(&source).as_bytes(),
+        );
+    }
+
+    fn request(&self, out: &str, jobs: usize) -> CookRequest {
+        let mut request =
+            CookRequest::new(&self.root(), &self.dir.path().join(out), "Win64", "test");
+        request.jobs = jobs;
+        request
+    }
+
+    fn cook_with(
+        &self,
+        out: &str,
+        jobs: usize,
+        textures: &TextureProcessor,
+    ) -> Result<CookReport, CookError> {
+        let processors: [&dyn Processor; 5] = [
+            &MapProcessor,
+            &MeshProcessor,
+            &MaterialProcessor,
+            textures,
+            &SceneProcessor,
+        ];
+        cook_project_with(&self.request(out, jobs), &processors)
+    }
+
+    fn ddc(&self) -> TextureProcessor {
+        TextureProcessor::with_ddc(fe_ddc::Ddc::open(self.dir.path().join("ddc")))
+    }
+
+    fn cook(&self, out: &str) -> CookReport {
+        self.cook_with(out, 4, &self.ddc()).expect("cook")
+    }
+
+    fn output(&self, out: &str, file: &str) -> Vec<u8> {
+        fs::read(self.dir.path().join(out).join(file)).expect("cooked file")
+    }
+}
+
+fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in fs::read_dir(&d).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let rel = relative_path(dir, &path).expect("rel");
+                files.insert(rel, fs::read(&path).expect("read"));
+            }
+        }
+    }
+    files
+}
+
+#[test]
+fn imported_content_cooks_into_runtime_assets() {
+    let project = Project::new();
+    let report = project.cook("out");
+    let kind = |name: &str| {
+        report
+            .manifest
+            .assets
+            .iter()
+            .find(|e| e.name == name)
+            .map(|e| e.kind)
+    };
+    assert_eq!(kind("Mesh/Quad"), Some(AssetKind::Mesh));
+    assert_eq!(kind("Mat/Mat"), Some(AssetKind::Material));
+    assert_eq!(kind("Tex/Color"), Some(AssetKind::Texture));
+    assert_eq!(kind("Scene"), Some(AssetKind::Scene));
+
+    let color = fe_asset::texture::decode(&project.output("out", "Tex/Color.ctex")).expect("tex");
+    assert_eq!(color.guid, Guid::from_u128(COLOR));
+    assert_eq!(color.format, PixelFormat::Bc7Srgb);
+    assert_eq!((color.width, color.height, color.mips.len()), (16, 8, 5));
+    let normal = fe_asset::texture::decode(&project.output("out", "Tex/Normal.ctex")).expect("tex");
+    assert_eq!(normal.format, PixelFormat::Bc5);
+    let rough = fe_asset::texture::decode(&project.output("out", "Tex/Rough.ctex")).expect("tex");
+    assert_eq!(
+        rough.format,
+        PixelFormat::Bc4,
+        "gray linear data is one channel"
+    );
+
+    let mesh = fe_asset::mesh::decode(&project.output("out", "Mesh/Quad.cmesh")).expect("mesh");
+    assert!(mesh.tangents.is_some(), "tangents generated from uv0");
+    assert_eq!(mesh.submeshes[0].material, Guid::from_u128(MATERIAL));
+
+    let material =
+        fe_asset::material::decode(&project.output("out", "Mat/Mat.cmat")).expect("material");
+    let slots: Vec<_> = material.textures.iter().map(|t| t.slot).collect();
+    use fe_asset::material::TextureSlot as S;
+    assert_eq!(
+        slots,
+        [S::BaseColor, S::Normal, S::Roughness],
+        "sorted by slot"
+    );
+
+    let scene = fe_asset::scene::decode(&project.output("out", "Scene.cscene")).expect("scene");
+    assert_eq!(scene.meshes(), [Guid::from_u128(MESH)]);
+    let b = scene.nodes[2].bounds.expect("node B places a mesh");
+    assert_eq!((b.min, b.max), ([10.0, 5.0, 0.0], [12.0, 7.0, 0.0]));
+    let all = scene.bounds.expect("scene bounds");
+    assert_eq!((all.min, all.max), ([10.0, 0.0, 0.0], [12.0, 7.0, 0.0]));
+    assert_eq!(scene.nodes[1].world[3], [10.0, 0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn imported_cooks_are_deterministic_serial_and_parallel() {
+    let project = Project::new();
+    project
+        .cook_with("serial", 1, &project.ddc())
+        .expect("serial");
+    // A cold cache for the second cook, so both actually encode.
+    let cold = TextureProcessor::with_ddc(fe_ddc::Ddc::open(project.dir.path().join("ddc2")));
+    project.cook_with("parallel", 8, &cold).expect("parallel");
+    assert_eq!(
+        tree(&project.dir.path().join("serial")),
+        tree(&project.dir.path().join("parallel"))
+    );
+}
+
+#[test]
+fn textures_come_from_the_ddc_when_cooked_again() {
+    let project = Project::new();
+    let first = project.ddc();
+    project.cook_with("a", 4, &first).expect("cook");
+    assert_eq!(first.ddc_stats().hits, 0);
+    // Another output directory (no cook DB to reuse): the encodes come from the DDC.
+    let second = project.ddc();
+    project.cook_with("b", 4, &second).expect("cook");
+    assert_eq!(second.ddc_stats().hits, 3, "one hit per texture");
+    assert_eq!(second.ddc_stats().misses, 0);
+    assert_eq!(
+        project.output("a", "Tex/Color.ctex"),
+        project.output("b", "Tex/Color.ctex")
+    );
+}
+
+#[test]
+fn incremental_cooks_recook_only_what_an_edit_reaches() {
+    let project = Project::new();
+    project.cook("out");
+    assert!(project.cook("out").cooked.is_empty(), "nothing changed");
+
+    // A scene edit touches the scene only.
+    project.scene(MESH);
+    let text = fs::read_to_string(project.root().join("Content/Scene.fscene")).expect("scene");
+    project.write(
+        "Content/Scene.fscene",
+        text.replace("10.0", "11.0").as_bytes(),
+    );
+    assert_eq!(project.cook("out").cooked, ["Scene"]);
+
+    // New pixels recook the texture and the material that checks it, nothing else.
+    project.texture(
+        "Tex/Rough",
+        ROUGH,
+        TextureUsage::Linear,
+        &png(8, 8, |_, _| [7, 7, 7, 255]),
+    );
+    assert_eq!(project.cook("out").cooked, ["Mat/Mat", "Tex/Rough"]);
+}
+
+#[test]
+fn materials_reject_textures_that_do_not_suit_the_slot() {
+    let project = Project::new();
+    project.material(&[(TextureSlot::BaseColor, NORMAL)]);
+    let err = project
+        .cook_with("out0", 1, &project.ddc())
+        .expect_err("a normal map as base color")
+        .to_string();
+    assert!(err.contains("base_color") && err.contains("usage"), "{err}");
+
+    project.material(&[(TextureSlot::BaseColor, 0xDEAD)]);
+    let err = project
+        .cook_with("out1", 1, &project.ddc())
+        .expect_err("dangling texture")
+        .to_string();
+    assert!(err.contains("not in the project"), "{err}");
+
+    project.material(&[(TextureSlot::BaseColor, MESH)]);
+    let err = project
+        .cook_with("out2", 1, &project.ddc())
+        .expect_err("a mesh as a texture")
+        .to_string();
+    assert!(err.contains("is not a texture"), "{err}");
+}
+
+#[test]
+fn scenes_and_meshes_reject_dangling_references() {
+    let project = Project::new();
+    project.scene(0xDEAD);
+    let err = project
+        .cook_with("out", 1, &project.ddc())
+        .expect_err("dangling mesh")
+        .to_string();
+    assert!(
+        err.contains("node 'A'") && err.contains("not in the project"),
+        "{err}"
+    );
+
+    let project = Project::new();
+    fs::remove_file(project.root().join("Content/Mat/Mat.fmat")).expect("remove");
+    let err = project
+        .cook_with("out", 1, &project.ddc())
+        .expect_err("dangling material")
+        .to_string();
+    assert!(err.contains("submesh 'Default'"), "{err}");
+}
+
+#[test]
+fn a_texture_whose_image_changed_without_reimport_fails() {
+    let project = Project::new();
+    // Replace the image but keep the recorded hash: the sidecar check catches it.
+    project.write(
+        "Content/Tex/Color.ftex.png",
+        &png(16, 8, |_, _| [1, 2, 3, 255]),
+    );
+    let err = project
+        .cook_with("out", 1, &project.ddc())
+        .expect_err("tampered sidecar")
+        .to_string();
+    assert!(err.contains("recorded hash"), "{err}");
+}
+
+#[test]
+fn odd_sizes_fall_back_to_rgba8_and_mips_can_be_disabled() {
+    let project = Project::new();
+    project.texture(
+        "Tex/Color",
+        COLOR,
+        TextureUsage::Color,
+        &png(6, 3, |x, _| [(x * 40) as u8, 0, 0, 255]),
+    );
+    let path = project.root().join("Content/Tex/Normal.ftex");
+    let text = fs::read_to_string(&path).expect("ftex");
+    fs::write(&path, text.replace("\"mips\": true", "\"mips\": false")).expect("write");
+    project.cook("out");
+    let color = fe_asset::texture::decode(&project.output("out", "Tex/Color.ctex")).expect("tex");
+    assert_eq!(color.format, PixelFormat::Rgba8Srgb);
+    assert_eq!(color.mips.len(), 3); // 6x3, 3x1, 1x1
+    let normal = fe_asset::texture::decode(&project.output("out", "Tex/Normal.ctex")).expect("tex");
+    assert_eq!(normal.mips.len(), 1);
+}

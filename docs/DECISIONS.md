@@ -144,6 +144,22 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
 - **Why:** only PIX keeps up with every D3D12 feature D-003 relies on (DXR, mesh shaders, Enhanced Barriers). RenderDoc has the best scripting API and is the Vulkan standard. The native layer makes common questions cheap and tool-independent, and names everything for the external tools.
 - **Schedule:** native layer with the render graph (M2.6); PIX/RenderDoc automation before M6 (lighting and GI debugging need it); RenderDoc/Vulkan with M12.
 
+## D-026: BCn encoder — **Accepted** (2026-11-30): `texture-compressor`, scalar build
+- **Decision:** the cooker block-compresses textures with the pure-Rust `texture-compressor` crate (MIT OR Apache-2.0), built **without** its SIMD feature: no unsafe code and no runtime CPU dispatch. BC7 for color (Quality preset), BC5 for normal maps and BC4 for single-channel data (Balanced). The crate is pinned exactly; its name, version and presets are part of every texture DDC key (`texture_cook::ENCODER`), so changing the encoder recooks textures and never mixes outputs.
+- **Evidence (M3.3 bake-off, 2026-11-30):** SampleGame's helmet (4K) and suit (2K) maps, one harness, 32 threads, quality as PSNR after decoding with an independent decoder (bcdec):
+
+  | Encoder | BC7 helmet time / PSNR | BC7 suit PSNR | BC5 helmet PSNR (p99 normal error) | BC4 helmet AO PSNR |
+  |---|---|---|---|---|
+  | `intel_tex_2` (ISPC) basic / slow | 0.40 s / 56.79, 1.38 s / 57.95 | 53.35 / 53.54 | 45.17 (5.6°) | 46.05 |
+  | `block_compression` (Rust port of ISPC) basic / slow | 2.6 s / 56.78, 8.8 s / 57.95 | 53.35 / 53.54 | 45.17 (5.6°) | 46.05 |
+  | **`texture-compressor`** balanced / quality | 0.11 s / 57.20, **0.10 s / 58.48** | 53.56 / **53.67** | **46.64 (4.8°)** balanced | **47.69** balanced |
+
+  - Every encoder was byte-identical across runs and thread splits. `texture-compressor` forced to its scalar, SSE4.1 and AVX2 backends gave identical bytes in all 12 cases.
+  - `intel_tex_2` ships prebuilt ISPC kernels compiled with `fast-math` for SSE2/SSE4/AVX/AVX2 and picks one at runtime, so its output may differ between CPUs, which would poison a shared DDC. `block_compression` matches ISPC bit for bit on BC4/BC5 but is 6–7× slower on BC7. `texpresso` has no BC7.
+- **Why scalar:** the measured cost was at most 2× on one texture and none on the rest, and the DDC hides encode time after the first cook. It removes the only unsafe code and makes ARM (M12) output identical by construction rather than by testing.
+- **Risks:** the crate is young (0.2.x). The encoder sits behind `fe_cook::texture_cook`, so replacing it is local. JPEG decoding determinism across CPUs is unverified (current content is PNG).
+- **Revisit** if cook times demand SIMD (verify byte identity on every CI architecture first), or when VT tiles (M5) or BC6H for HDR sources need features the crate lacks.
+
 ## D-018: Editor UI host / viewport compositing — **Accepted** (2026-11-29): (a) WebView2 composition on Win64, host-routed viewport input, CEF as the macOS/Linux fallback
 - Options:
   - (a) **WebView2 in composition mode** (Win64). Engine swapchains and the web UI are composited as DirectComposition visuals, so web popups can overlap viewports. Lightweight, since it uses the system WebView2. macOS and Linux need a separate host (WKWebView / WebKitGTK), which means different browser engines.

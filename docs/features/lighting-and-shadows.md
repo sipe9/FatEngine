@@ -36,6 +36,12 @@
 - Clouds: later (volumetric raymarching).
 - Reflection captures / sky lighting are fed by the GI system (see [global-illumination.md](global-illumination.md)).
 
+### Specular antialiasing (normal and roughness mips)
+Averaging normals into a mip loses how spread out they were, so detailed normal maps turn into mirror-like surfaces at a distance and sparkle (Toksvig 2004). The M3.3 texture processor renormalizes normal mips (required by BC5, which stores only X and Y) and box-filters roughness, so the variance is not kept anywhere yet. Deferred to M6, where the BRDF is defined, as two complementary parts:
+- **Cook time: normal variance baked into roughness.** For each mip, fit a von Mises–Fisher lobe to the normals under the texel's footprint and add the equivalent GGX roughness to the paired roughness map, which is filtered as α² (variance), not as perceptual roughness. Reference: Neubelt & Pettineo, *Crafting a Next-Gen Material Pipeline for The Order: 1886* (SIGGRAPH 2013); background in Han et al., *Frequency Domain Normal Map Filtering* (SIGGRAPH 2007) and LEAN/CLEAN mapping (Olano & Baker 2010/2011). Open design point: the roughness map's mips depend on the normal map the material pairs it with, while a processor has one output per asset; either a roughness texture names its normal map in its settings, or materials get derived textures (multi-output processors). Materials with constant roughness and a normal map need a generated roughness texture.
+- **Shading time: geometric specular antialiasing** from screen-space normal derivatives (Kaplanyan et al., *Filtering Distributions of Normals for Shading Antialiasing*, HPG 2016; Tokuyoshi & Kaplanyan, I3D 2019), which covers curvature, silhouettes and magnification that texture mips cannot.
+- **Later (M11): evaluate MIPNet** (Gauthier et al., *MIPNet: Neural Normal-to-Anisotropic-Roughness MIP Mapping*, SIGGRAPH Asia 2022; code: github.com/AlbanGauthier/mipnet_neural_mipmap). It learns normal + anisotropic roughness mips that preserve appearance better than the analytic methods, but needs anisotropic GGX, extra roughness channels and neural inference in the cooker that stays byte-deterministic for the shared DDC (D-026).
+
 ### Exposure and tonemapping
 - Histogram-based auto exposure with physical camera settings (EV100, aperture, shutter, ISO).
 - AgX or ACES tonemapping (selectable), HDR10/scRGB output with display-mapping (paper white, peak nits).
@@ -45,7 +51,7 @@
 - Clustered lighting with 1,000 visible local lights (unshadowed): ≤ 1.5 ms.
 
 ## Work breakdown
-1. Physical light units + BRDF (GGX + multi-scatter energy compensation)
+1. Physical light units + BRDF (GGX + multi-scatter energy compensation), with specular antialiasing (cook-time normal-variance → roughness bake, geometric specular AA)
 2. Clustered light culling + deferred shading
 3. VSM: page table, marking, allocation, rendering, sampling (directional first)
 4. VSM caching + invalidation

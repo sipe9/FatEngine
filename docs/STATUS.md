@@ -1,6 +1,6 @@
 # Project Status
 
-_Last updated: 2026-11-29_
+_Last updated: 2026-11-30_
 
 **Current phase:** M3, asset pipeline v1 (import, intermediate, cook, `.fpak`, runtime I/O); M2 done and tagged (`milestone-m2`)
 **Primary platform:** Win64 (D3D12)
@@ -51,7 +51,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Renderer (render graph, GPU-driven) | [renderer.md](features/renderer.md) | M2 / M6 | 🟨 |
 | Automated GPU frame capture (native manifest, PIX, RenderDoc) | [gpu-capture.md](features/gpu-capture.md) | M2.6 (native) · before M6 (PIX/RenderDoc) · M12 | 🟨 |
 | Ground-truth validation (reference path tracer, CPU reference, brute-force modes) | [reference-validation.md](features/reference-validation.md) | M2 (harness) · M3–M5 track (path tracers) · M6+ | 🟨 |
-| Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 | ⬜ |
+| Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 | 🟨 |
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 | ⬜ |
 | Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 | ⬜ |
 | Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 | ⬜ |
@@ -83,6 +83,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 - D-025: automated GPU frame capture: native manifest (render graph), PIX on D3D12, RenderDoc for Vulkan
 - D-024: rendering validated against ground truth: analytic → CPU reference → GPU reference path tracer → brute-force modes
 - D-018: editor UI host: WebView2 composition on Win64 with host-routed viewport input; CEF as the macOS/Linux fallback (M2.9 spike)
+- D-026: BCn encoder: `texture-compressor`, scalar build (M3.3 bake-off: best quality and speed, byte-identical across SIMD backends)
 
 **Still to resolve:**
 - D-011: physics; before M10
@@ -142,7 +143,7 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 |---|---|---|
 | M3.1 | Asset model + registry: typed GUID references (`AssetRef<T>`), a common intermediate header, the asset registry (GUID → path, kind, references; incremental add/move/delete/rename; duplicate-GUID and unresolved-reference errors), GUID references resolved in the cooker, hash-checked bulk sidecars with LFS-pointer detection | ✅ |
 | M3.2 | Importers: importer framework, OBJ/MTL, glTF 2.0 and image importers producing intermediate meshes, materials, textures and scenes; stable GUIDs and kept settings on reimport; unit and axis conversion (D-016) | ✅ |
-| M3.3 | Processors: mesh, texture (mips, BC encoding, DDC-cached), material and scene; deterministic output | ⬜ |
+| M3.3 | Processors: mesh, texture (mips, BC encoding, DDC-cached), material and scene; deterministic output | ✅ |
 | M3.4 | Renderer: indexed meshes from assets in the GPU scene, bindless material textures, simple shading | ⬜ |
 | M3.5 | Runtime loading (`fe_io`): async handles on the job system, the loose cooked loader, cook-on-the-fly in editor-standalone | ⬜ |
 | M3.6 | `.fpak` container: writer and reader, zstd chunks, aligned table of contents, hashes, patch mount priority; packaged builds load from it | ⬜ |
@@ -170,6 +171,19 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-30**: M3.3 done: processors for imported content.
+  - **Decision D-026 accepted by the project owner:** `texture-compressor` (pure Rust, scalar build) is the BCn encoder. Chosen by a bake-off against `intel_tex_2` and `block_compression` on the helmet and suit maps:
+    - BC7 on the 4K helmet: 58.48 dB in 0.10 s, against 57.95 dB in 1.38 s for ISPC's slow preset;
+    - BC5 and BC4 are +1.5–1.7 dB better than ISPC;
+    - its scalar, SSE4.1 and AVX2 backends give identical bytes. ISPC's `fast-math` kernels with runtime ISA dispatch could not be shown to.
+  - **Texture processor:** decode, mips in linear light (renormalized for normal maps, green-down maps flipped), BC7 / BC5 / BC4 by usage and content, RGBA8 for sizes that are not a multiple of 4. Cached in the DDC under a key that includes the encoder's identity.
+  - **Mesh processor:** stream checks, MikkTSpace tangents for meshes without them (both test models), seam vertices split, 16-bit indices, submesh bounds.
+  - **Material and scene processors:** texture usage checked against the slot; world transforms and bounds resolved at cook time.
+  - **Runtime formats:** `fe_asset::{mesh, material, texture, scene}`, and four new manifest kinds.
+  - **Determinism:** `detmath` replaces `powf` and `acos` (sRGB tables, MikkTSpace angles) with correctly rounded IEEE operations only.
+  - **SampleGame:** 31 assets cook into 92 MiB. Textures take 4.75 s cold and come from the DDC afterwards (whole project 0.2 s).
+  - **Found while cooking the real content:** `suit_ao` is gray with a meaningless alpha channel, so the gray check now ignores alpha (no linear slot reads it). `suit_roughness` has channels that differ slightly and stays BC7; a per-texture channel setting is the follow-up.
+  - **Deferred to M6:** baking normal-map variance into roughness (Toksvig / vMF, roughness filtered as α²) and geometric specular antialiasing; MIPNet noted for M11. See [lighting-and-shadows.md](features/lighting-and-shadows.md#specular-antialiasing-normal-and-roughness-mips).
 - **2026-11-29**: M3.2 done: importers.
   - **`fe_import`:** OBJ + MTL, glTF 2.0 / GLB and PNG/JPEG/TGA importers.
   - **Intermediates:** `.fmesh` + bulk, `.fmat`, `.ftex` (the source image is the sidecar) and `.fscene`.

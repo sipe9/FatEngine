@@ -10,7 +10,11 @@ pub mod font;
 pub mod guid;
 pub mod manifest;
 pub mod map;
+pub mod material;
+pub mod mesh;
+pub mod scene;
 pub mod shader;
+pub mod texture;
 
 pub use asset_ref::AssetRef;
 pub use guid::Guid;

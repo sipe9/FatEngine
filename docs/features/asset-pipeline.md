@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: incremental/parallel cooking and local DDC (M1–M2), asset model and registry (M3.1), importers (M3.2) |
+| **Status** | In progress: incremental/parallel cooking and local DDC (M1–M2), asset model and registry (M3.1), importers (M3.2), mesh/texture/material/scene processors (M3.3) |
 | **Milestone** | M3 (v1), extended by every content feature |
 | **Crates** | `fe_import`, `fe_cook`, `fe_ddc`, `fe_asset` (shared asset model), `fe_py` (scripting) |
 | **Depends on** | [Core](core.md) (reflection/serialization), [Python tooling](python-tooling.md) |
@@ -92,6 +92,28 @@
   - `fe import list`.
 - Not yet: the FBX importer (ufbx) and the USD importer (M3.9). Glob-style discovery rules per project could follow if naming conventions vary.
 
+### Implemented (M3.3: processors)
+Imported content now cooks into runtime formats (`fe_asset::{mesh, material, texture, scene}`), read by the same decoders in editor and packaged builds. Every processor is deterministic: serial and parallel cooks, incremental and clean cooks, and cooks on different machines give the same bytes.
+- **Texture** (`.ftex` + image → `.ctex`, `fe_cook::texture_cook`):
+  - Decodes the image (8 or 16 bits per channel) to linear float; sRGB color is decoded first.
+  - Mips are a full chain to 1×1 (unless `mips: false`): a 2×2 box filter **in linear light** (a black/white checkerboard mips to sRGB 188, not 128). Normal maps are averaged as vectors and renormalized, and `normal_green: down` maps are flipped to green-up.
+  - Formats: color → BC7 (`_SRGB` when `srgb`); normal → BC5 (Z reconstructed in the shader); linear gray (R = G = B, alpha ignored, since no linear slot reads it) → BC4; other linear → BC7. A mip 0 that is not a multiple of 4 is stored as RGBA8.
+  - Encoder: `texture-compressor`, scalar build (D-026); BC7 Quality, BC4/BC5 Balanced.
+  - **DDC:** the cooked payload is cached under a key of processor and format versions, encoder identity (`texture_cook::ENCODER`), image hash, container and settings. A cook with no reusable cook DB (new output directory, CI, another branch) gets every unchanged texture from the DDC. On SampleGame (9 textures, 2K–4K): 4.75 s cold, 0.2 s warm for the whole project.
+- **Mesh** (`.fmesh` + bulk → `.cmesh`, `fe_cook::mesh_cook`):
+  - Checks that streams are finite, renormalizes normals and rejects zero normals with the vertex index.
+  - **Tangents:** meshes with `uv0` and no tangents (every OBJ, many glTF files) get MikkTSpace tangents (`bevy_mikktspace`). Its `acos` is supplied by `detmath` so results do not depend on the platform's math library. Vertices whose corners get different tangents (UV seams, mirrored UVs) are split.
+  - 16-bit indices whenever every index fits; bounds per mesh and per submesh; every material reference must resolve.
+- **Material** (`.fmat` → `.cmat`): parameters and texture references by GUID, sorted by slot. Each bound texture must exist, be a texture, and have the usage its slot needs (a normal map bound as base color is an error naming the slot and texture).
+- **Scene** (`.fscene` → `.cscene`): nodes keep their local TRS and get a world matrix and world bounds (from the mesh's bounds) at cook time, plus scene bounds, so loading needs no hierarchy math.
+- **Dependencies:** materials and scenes read the intermediate files of the textures and meshes they reference (tracked), so editing a referenced file recooks them; the expensive texture and mesh cooks happen once.
+- **Determinism helpers (`fe_cook::detmath`):** sRGB transfer tables built by bisection and an `acos` from range reduction and a series. Both use only correctly rounded IEEE operations, because `powf`/`acos` come from the platform CRT and may differ between machines sharing a DDC.
+- **Known limitations:**
+  - Normal-map variance is not yet baked into roughness, and roughness mips are box-filtered rather than filtered as α². Specular antialiasing is planned with the M6 BRDF ([lighting-and-shadows.md](lighting-and-shadows.md#specular-antialiasing-normal-and-roughness-mips)).
+  - A linear texture whose channels differ slightly (SampleGame's `suit_roughness`) cooks as BC7, although single-channel slots read only R. A per-texture channel setting, filled in by the importer from the slot, would make it BC4.
+  - No vertex cache optimization or vertex quantization yet (the renderer decides its GPU layout in M3.4).
+  - JPEG decoding determinism across CPUs is unverified.
+
 ### Import
 - Importers are plugins: `Importer { extensions, import(source, settings) -> IntermediateAsset }`.
 - v1 importers:
@@ -172,7 +194,7 @@
 1. ✅ Asset model, GUIDs, intermediate serialization, registry (M3.1; file-watcher driving is the editor's, M9)
 2. ✅ Importer framework + OBJ/MTL, glTF and image importers (M3.2)
 3. Cook graph + DDC (local) + deterministic output
-4. Mesh and texture processors (simple path before virtual geometry / VT exist)
+4. ✅ Mesh, texture, material and scene processors (simple path before virtual geometry / VT exist; M3.3)
 5. Shared DDC + CI DDC warming
 6. Validation framework
 7. FBX (ufbx) and USD (Python) importers

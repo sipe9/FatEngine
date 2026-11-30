@@ -21,6 +21,10 @@ pub enum AssetKind {
     Map,
     Shader,
     Font,
+    Mesh,
+    Material,
+    Texture,
+    Scene,
 }
 
 /// One cooked asset.

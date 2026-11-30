@@ -13,17 +13,21 @@
 
 pub mod bulk;
 pub mod db;
+mod detmath;
 mod error;
 pub mod font_source;
 pub mod hash;
 pub mod imported;
 pub mod map_source;
+pub mod mesh_cook;
 mod output;
 pub mod processors;
 pub mod project;
 pub mod registry;
+pub mod scene_cook;
 mod session;
 pub mod shader_source;
+pub mod texture_cook;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -38,13 +42,16 @@ pub use db::CookDb;
 pub use error::CookError;
 pub use font_source::{FONT_SOURCE_EXTENSION, FontProcessor, FontSource};
 pub use map_source::MapSource;
+pub use mesh_cook::MeshProcessor;
 pub use output::LEDGER_FILE;
 pub use project::ProjectFile;
+pub use scene_cook::{MaterialProcessor, SceneProcessor};
 pub use session::{
     CookContext, CookJob, CookedAsset, InputSource, JobResult, LocalInput, Outcome, Processor,
     execute_job,
 };
 pub use shader_source::{SHADER_SOURCE_EXTENSION, ShaderProcessor, ShaderSource};
+pub use texture_cook::TextureProcessor;
 
 use session::{Session, Sink};
 
@@ -433,5 +440,7 @@ pub(crate) fn logical_name(content_dir: &Path, path: &Path) -> Result<String, Co
         .ok_or_else(|| CookError::invalid(path, "outside the content directory"))
 }
 
+#[cfg(test)]
+mod imported_tests;
 #[cfg(test)]
 mod tests;

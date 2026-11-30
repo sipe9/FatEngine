@@ -48,11 +48,18 @@ impl Processor for MapProcessor {
     }
 }
 
+/// The texture processor of the default set (uses the shared DDC).
+static TEXTURE_PROCESSOR: crate::TextureProcessor = crate::TextureProcessor::new();
+
 /// The processors used by `fe-cook` and cook-on-the-fly.
 pub fn default_processors() -> Vec<&'static dyn Processor> {
     vec![
         &MapProcessor,
         &crate::ShaderProcessor,
         &crate::FontProcessor,
+        &crate::MeshProcessor,
+        &crate::MaterialProcessor,
+        &TEXTURE_PROCESSOR,
+        &crate::SceneProcessor,
     ]
 }

@@ -59,8 +59,14 @@ getrandom = "0.4"
 # glTF 2.0 import (fe_import): parsing and accessor reading only; buffers and images are
 # resolved by the importer.
 gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
-# Image import (fe_import: headers) and texture processing (M3.3: decoding).
+# Image import (fe_import: headers) and the texture processor (fe_cook: decoding).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga"] }
+# BCn encoding in the texture processor (D-026): scalar only (no SIMD dispatch, no unsafe), so
+# cooked textures are byte-identical on every machine sharing a DDC. Pinned exactly: a new
+# version can change output, so bumping it means bumping `texture_cook::ENCODER` too.
+texture-compressor = { version = "=0.2.4", default-features = false, features = ["std"] }
+# MikkTSpace tangents for meshes that come without them (mesh processor, M3.3).
+bevy_mikktspace = "1"
 # Math for presentation and rendering (fe_math re-exports it; D-014: f64 world types later).
 glam = { version = "0.30", default-features = false, features = ["std"] }
 # GPU heap suballocation (D-004). Resources are created by fe_rhi_d3d12 (placed, Enhanced
