@@ -25,6 +25,7 @@ members = [
     "tools/ref",
     "tools/shader",
     "tools/ui_spike",
+    "tools/vgeo_build",
 ]
 exclude = ["projects"]
 
@@ -76,6 +77,9 @@ bevy_mikktspace = "1"
 glam = { version = "0.30", default-features = false, features = ["std"] }
 # GPU heap suballocation (D-004). Resources are created by fe_rhi_d3d12 (placed, Enhanced
 # Barrier layouts); the allocator only hands out heap ranges.
+# Mesh clustering, simplification and cluster partitioning for virtual geometry
+# (fe_vgeo_build; meshoptimizer, MIT).
+meshopt = "0.7"
 gpu-allocator = { version = "0.28", default-features = false, features = ["d3d12", "std"] }
 png = "0.18"
 proc-macro2 = "1"

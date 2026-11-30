@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Not started |
+| **Status** | Offline builder (work item 1) implemented ahead of M4, during M3 |
 | **Milestone** | M4 (v1) · later: masked, deformation, foliage, RT clusters |
 | **Crates** | `fe_vgeo` (runtime), `fe_vgeo_build` (cooker processor) |
 | **Depends on** | [Renderer](renderer.md) (GPU scene, visibility buffer, HZB), [Runtime I/O](runtime-io-and-packaging.md), [Asset pipeline](asset-pipeline.md) |
@@ -30,6 +30,42 @@
 6. **Encode:** quantized positions (per-cluster offset + bit width), octahedral normals, tangents, UVs (quantized per cluster), per-triangle material index, and compact index encoding (strips or local 7–8-bit indices).
 7. **Paginate:** pack groups into **streaming pages** (~128 KiB) in DAG order. A small **root page set** (coarsest LODs) is always resident.
 8. Build a **fallback/proxy mesh** (e.g. 1–5% of the triangles) for ray tracing, physics/collision helpers, and the non-virtual path.
+
+### Implemented (work item 1: the offline builder, `fe_vgeo_build`)
+- **`fe_vgeo_build::build(positions, indices, settings)`** builds the cluster DAG using meshoptimizer 1.3 through the `meshopt` 0.7 crate (MIT):
+  - **Clusters:** 128 triangles / 128 vertices (settings).
+  - **Groups** of ~8 clusters from `partition_clusters`, which favours clusters sharing vertices.
+  - **Simplification** to 50% with `simplify_with_locks` (sparse, absolute error), with every vertex shared with another group locked; the result is re-split into clusters.
+  - **Stuck groups:** a group that cannot shed 15% passes its clusters on to the next level.
+- **Seams:** grouping and locks work on **position-welded** vertices. Texture seams neither stop simplification nor open cracks, and clusters keep source vertex indices, so attributes come along unchanged.
+- **Coarsest levels:** once the rest fits in one group, everything is grouped together. Nothing is then locked, so `Prune` can remove whole disconnected parts (it ignores locks, so it is only enabled when nothing is shared).
+- **Error metric:** each cluster has its own LOD bounds (sphere + error; zero at level 0) and its parent group's.
+  - A group's error is the simplifier's error **plus** its members' largest error, a bound on deviation from the source.
+  - Its sphere encloses the members' spheres, so projected errors never decrease towards the root.
+- **`select::select(dag, view, τ)`** is the runtime's per-cluster test on the CPU: draw if `projected(lod) ≤ τ < projected(parent)`. A root's parent is infinitely coarse.
+- **`validate`** checks the invariants:
+  - level 0 is exactly the source mesh;
+  - cluster limits hold;
+  - errors are monotonic and spheres nest;
+  - group members and children point back to their group;
+  - every group reduces;
+  - roots exist;
+  - `closed_surface` tells whether a cut is closed (every welded edge used once in each direction).
+- **Tests (`cargo test -p fe_vgeo_build`):**
+  - **Every cut of a closed mesh is closed:** a UV sphere and a torus, both with texture seams, from far, near-one-side and inside views at τ from 0 to ∞, including cuts that mix levels.
+  - **Halving and errors:** each level roughly halves the triangles, errors grow, and the root is ≤ 2 clusters despite the seams.
+  - **Monotonic projected errors**, and open heightfields cut without duplicated edges.
+  - **Bad input** is rejected.
+  - **The SampleGame helmet and suit** build and validate.
+- **Results:**
+  - **Helmet:** 23,358 triangles become 7 levels and 387 clusters in 30 ms. The root is 328 triangles; open borders such as the neck and visor rims hold the last of it.
+  - **Suit:** 3,890 triangles reduce to a single 57-triangle root cluster.
+- **Tools:**
+  - **`fe-vgeo build <mesh.fmesh>`** prints the levels and checks the invariants.
+  - **`fe-vgeo view <mesh.fmesh> --out <dir>`** renders LOD cuts with the reference path tracer (GPU), each image at a 1-pixel threshold:
+    - one colour per cluster, as if seen from 1, 4, 16 and 64 times the distance;
+    - a close view coloured by level.
+- Not yet: the BVH over groups (item 5's companion), encoding, pages, the proxy mesh, attribute-aware simplification (UV and normal error), and a cooker processor writing the result (after M3.3).
 
 ### Runtime
 - **Culling** (compute, each frame):
@@ -59,7 +95,7 @@
 - Streaming catches up within ≤ 4 frames after a camera cut in the test scene, with no visible holes (the fallback ancestor is always drawn).
 
 ## Work breakdown
-1. Offline builder: clusterize, group, simplify, DAG, error metric (CPU only, unit tested)
+1. ✅ Offline builder: clusterize, group, simplify, DAG, error metric (CPU only, unit tested; ahead of M4)
 2. Non-streaming runtime: all pages resident, HW raster only, LOD selection debug views
 3. BVH traversal culling + two-pass HZB
 4. Software raster path + HW/SW binning

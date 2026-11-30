@@ -34,5 +34,10 @@ pub use camera::Camera;
 pub use render::{Contributions, PixelFilter, Render, RenderSettings, Strategy, render};
 pub use scene::{Emission, Scene, SceneBuilder};
 
+/// A double-precision vector (scene coordinates).
+pub fn glam_vec3(x: f64, y: f64, z: f64) -> fe_math::glam::DVec3 {
+    fe_math::glam::DVec3::new(x, y, z)
+}
+
 #[cfg(test)]
 mod tests;
