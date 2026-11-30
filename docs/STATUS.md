@@ -53,7 +53,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Ground-truth validation (reference path tracer, CPU reference, brute-force modes) | [reference-validation.md](features/reference-validation.md) | M2 (harness) · M3–M5 track (path tracers) · M6+ | 🟨 |
 | Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 | 🟨 |
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 | 🟨 |
-| Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 | ⬜ |
+| Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 (offline builder ahead, during M3) | 🟨 |
 | Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 | ⬜ |
 | Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 | ⬜ |
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
@@ -172,6 +172,23 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-30**: Parallel tracks while M3 continued on another machine.
+  - **CPU reference path tracer `fe_ref`** (D-024 level 1–2):
+    - **The tracer:** double precision, NEE + BSDF sampling with MIS, deterministic, with EXR mean + variance output.
+    - **The analytic suite:** furnace, sky plane, point light, emitting enclosures.
+    - **Agreement:** strategies agree on the Cornell box, and the noise-corrected relMSE separates noise from a lighting change 400×.
+    - **Found:** the glTF dielectric coupling gains up to ~10% energy at grazing angles (open question for the engine BSDF).
+  - **GPU reference path tracer v1** (`fe_render::reference`, level 3):
+    - **Mirrors `fe_ref` step by step:** inline ray queries, the same random streams and light choice.
+    - **Agrees with the CPU:** χ² per pixel 0.965 on the Cornell box.
+    - **Speed:** about 40× the CPU (512² at 2048 spp in 0.8 s on the RTX 5060 Ti).
+    - **Command:** `fe-ref render --gpu`.
+  - **Virtual geometry offline builder `fe_vgeo_build`** (M4 item 1):
+    - **Pipeline:** meshoptimizer clusters, groups and simplification with locked group boundaries on welded positions.
+    - **Error metric:** monotonic.
+    - **Verified:** cuts of closed meshes are crack-free from every view.
+    - **Helmet:** 23k triangles into 7 levels in 30 ms.
+    - **Commands:** `fe-vgeo build` and `fe-vgeo view`, which renders LOD cuts with the reference tracer.
 - **2026-11-30**: M3.6 done: the `.fpak` container.
   - **Format** (`fe_io::pak`):
     - a header with mount priority and its own BLAKE3 checksum;

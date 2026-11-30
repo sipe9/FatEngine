@@ -245,9 +245,24 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 
 ## Ground-truth validation
 - ✅ Unit: the compare harness. relMSE (closed form) and FLIP on synthetic images with known error; the noise correction removes ≥ 90% of the bias for a reference with known variance; EXR write/read round trips (Rust: every half value, FLOAT exact; Python writer read back by FLIP's loader). [M2.8]
-- Analytic (CPU + GPU path tracer): **white furnace** for every BSDF and parameter sweep (albedo 1 → radiance = environment, within noise); uniform sky over a Lambertian plane (E = π·L); point light inverse-square + cosine falloff; diffuse sphere in a uniformly emitting sphere. [M3–M5 track]
-- Determinism: the CPU reference renders bit-identical images for the same seed on any thread count; the GPU path tracer is bit-identical across runs on the same GPU and driver. [M3–M5 track]
-- **CPU ↔ GPU agreement:** Cornell box and material spheres converged on both; relMSE within the combined noise bound. A required gate before references are regenerated. [M3–M5 track]
+- ✅ Analytic, CPU (`cargo test -p fe_ref`, parallel track):
+  - **White furnace:** exact; albedo scales it.
+  - **Uniform sky over a Lambertian plane:** ρL exactly.
+  - **Point light:** inverse-square and cosine falloff per pixel to 1e-12.
+  - **Diffuse sphere in a uniformly emitting sphere:** ρ·Le.
+  - **Reflective emitting enclosure:** `Le / (1 − ρ)`.
+- ✅ CPU consistency:
+  - **BSDFs:** reciprocity; densities integrate to ≤ 1; importance sampling agrees with an independent quadrature, and energy stays ≤ 1 (glTF dielectrics bounded at 1.10, see the open question in reference-validation.md).
+  - **Lights:** each light's pdf matches its sampler.
+  - **Strategies:** MIS, light-only and BSDF-only agree on the Cornell box.
+  - **Masks:** the emitted, direct and indirect terms sum to the whole.
+- ✅ Analytic, GPU (`tools/gpu_tests/tests/reference.rs`, WARP; `FE_TEST_GPU=hardware`): white furnace (1 ± 1e-5), point light per pixel (1e-4), reflective enclosure.
+- Analytic, still to do: the white furnace for every BSDF and parameter sweep on both tracers. [M3–M5 track]
+- ✅ Determinism: the CPU reference renders bit-identical images for the same seed on any thread count; the GPU path tracer is bit-identical across runs on the same GPU and driver. [parallel track]
+- ✅ **CPU ↔ GPU agreement** (Cornell box, independent seeds):
+  - Per-pixel χ² between the two renders is ≈ 1 (gate < 1.5; measured 0.965 for the full image, 0.961 for direct light only).
+  - Image averages agree within 5σ (measured: within 1σ).
+  - Still to do: material spheres and a converged relMSE gate before references are regenerated. [parallel track]
 - Reference quality guard: a test refuses to compare against a reference whose estimated noise exceeds its threshold allowance. [M3–M5 track]
 - Brute-force parity: virtual geometry vs full-detail mesh (≤ 1 px error), VT vs fully resident textures, occlusion culling vs no culling (identical), streaming vs full world (within HLOD budget). [M4 / M5 / M8]
 - Feature suites against the path tracer: shadows (*direct only*), GI (*indirect*), reflections (*specular*), materials (full). Thresholds live in the per-feature sections of this doc. [M6 / M7]
@@ -321,9 +336,17 @@ Reproducible by construction: every input that affects timing is fixed and recor
 - Perf: sustained throughput and p99 latency for 64 KiB random reads (benchmark per runner). [M3]
 
 ## Virtual geometry
-- Unit (CPU builder):
-  - DAG invariants: every cluster's parent error ≥ its own error (monotonic), group boundaries are locked, and the root is reached.
-  - **Crack-free test:** for random τ, the CPU LOD cut produces a watertight mesh when the source is watertight (no open edges introduced).
+- ✅ Unit (CPU builder, `cargo test -p fe_vgeo_build`, ahead of M4):
+  - **DAG invariants:**
+    - level 0 equals the source;
+    - cluster limits hold;
+    - errors are monotonic and LOD spheres nest;
+    - group links are consistent, every group reduces, and roots exist.
+  - **Projected errors** are monotonic from every view.
+  - **Crack-free test:** a UV sphere and a torus, both with texture seams, give closed cuts from four views at τ from 0 to ∞, including cuts mixing levels.
+  - **Open heightfields** cut without duplicated edges.
+  - **Real meshes:** the SampleGame helmet and suit build and validate.
+- Unit, still to do:
   - Simplification error stays within the stored error bound (Hausdorff sampling).
   - Encoding round trip: quantization error is within tolerance and indices/materials are exact. [M4]
 - Unit: page packing respects page size. Every group's dependencies are satisfiable (root pages are self-contained). [M4]
