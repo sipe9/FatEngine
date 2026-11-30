@@ -52,7 +52,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Automated GPU frame capture (native manifest, PIX, RenderDoc) | [gpu-capture.md](features/gpu-capture.md) | M2.6 (native) · before M6 (PIX/RenderDoc) · M12 | 🟨 |
 | Ground-truth validation (reference path tracer, CPU reference, brute-force modes) | [reference-validation.md](features/reference-validation.md) | M2 (harness) · M3–M5 track (path tracers) · M6+ | 🟨 |
 | Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 | 🟨 |
-| Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 | ⬜ |
+| Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 | 🟨 |
 | Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 | ⬜ |
 | Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 | ⬜ |
 | Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 | ⬜ |
@@ -145,7 +145,7 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 | M3.2 | Importers: importer framework, OBJ/MTL, glTF 2.0 and image importers producing intermediate meshes, materials, textures and scenes; stable GUIDs and kept settings on reimport; unit and axis conversion (D-016) | ✅ |
 | M3.3 | Processors: mesh, texture (mips, BC encoding, DDC-cached), material and scene; deterministic output | ✅ |
 | M3.4 | Renderer: indexed meshes from assets in the GPU scene, bindless material textures, simple shading | ✅ |
-| M3.5 | Runtime loading (`fe_io`): async handles on the job system, the loose cooked loader, cook-on-the-fly in editor-standalone | ⬜ |
+| M3.5 | Runtime loading (`fe_io`): async handles on the job system, the loose cooked loader, cook-on-the-fly in editor-standalone | ✅ |
 | M3.6 | `.fpak` container: writer and reader, zstd chunks, aligned table of contents, hashes, patch mount priority; packaged builds load from it | ⬜ |
 | M3.7 | I/O scheduler (priorities, deadlines, cancellation) and DirectStorage with GDeflate (CPU fallback); throughput and p99 latency benchmark | ⬜ |
 | M3.8 | Shared DDC tier and CI warming, the process executor (crash isolation, D-023), validation rules, fuzzing of importers and readers | ⬜ |
@@ -172,6 +172,14 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-30**: M3.5 done: runtime loading.
+  - **`fe_io`** (new runtime crate): `AssetLoader` with reference-counted `Handle<T>`s that load as jobs on `fe_core::jobs`.
+    - Deduplicated by GUID while alive; dependencies (scene → meshes → materials → textures) gate readiness and stay alive with their dependents.
+    - Completion is callback-driven, so no job blocks on another.
+    - Failures carry the GUID chain, and panics fail handles instead of hanging them.
+  - **Sources:** `LooseSource` (the loose cooked loader, used by packaged builds) and cook-on-the-fly (editor-standalone, in `fe_game` behind the `editor` feature) implement one `AssetSource` trait; the firewall is unchanged.
+  - **Engine:** the game owns a job system and an asset loader; map load requests all placed scenes at once and waits. `Meshes` map: packaged 110 → 49 ms, editor-standalone 1.2 → 0.48 s, with pixel-identical output.
+  - **Found by tests:** two wrong expectations in my own tests (a handle can complete while its job is still returning, so live counts settle a moment later; and which assets a dropped mesh frees). The loader itself needed no fix.
 - **2026-11-30**: M3.4 done: the renderer draws meshes from assets with bindless material textures.
   - **RHI:** BC4/BC5/BC7 (+sRGB) and RGBA8 sRGB formats, textures with mip chains and per-mip uploads, index buffers, an indexed `ExecuteIndirect` signature and an anisotropic sampler.
   - **GPU scene:** one vertex and one index buffer for every mesh (built-ins included), one indirect draw per submesh with its own material, visible lists sized by each mesh's live instances. The draw and material tables live in GPU memory and upload only when they change.

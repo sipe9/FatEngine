@@ -438,6 +438,7 @@ dependencies = [
  "fe_automation",
  "fe_cook",
  "fe_core",
+ "fe_io",
  "fe_math",
  "fe_mcp",
  "fe_platform",
@@ -464,6 +465,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "fe_io"
+version = "0.1.0"
+dependencies = [
+ "fe_asset",
+ "fe_core",
+ "tracing",
 ]
 
 [[package]]

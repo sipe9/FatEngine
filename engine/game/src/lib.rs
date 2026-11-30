@@ -33,6 +33,7 @@ mod shaders;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fe_core::build_info::BUILD;
@@ -796,7 +797,13 @@ pub fn run_in_mode<G: Game>(
     let step = FixedStep::new(config.tick_rate_hz)
         .ok_or(RunError::Config(ConfigError::InvalidTickRate))?;
 
-    let content = Content::open(mode, &roots).map_err(RunError::Content)?;
+    let content = Arc::new(Content::open(mode, &roots).map_err(RunError::Content)?);
+    // Engine jobs (asset loads now; more systems later): every core but the main thread's.
+    let jobs = Arc::new(fe_core::jobs::JobSystem::with_reserved(1));
+    let assets = fe_io::AssetLoader::new(
+        Arc::clone(&content) as Arc<dyn fe_io::AssetSource>,
+        Arc::clone(&jobs),
+    );
     let map_name = args
         .map
         .clone()
@@ -857,8 +864,9 @@ pub fn run_in_mode<G: Game>(
     let mut placed_bounds = None;
     if !map.settings.scenes.is_empty() {
         let started = std::time::Instant::now();
-        let placed =
-            placement::place_scenes(&content, &map, &mut scene).map_err(RunError::Content)?;
+        let placed = placement::place_scenes(&assets, &map, &mut scene)
+            .map_err(|e| RunError::Content(ContentError::Io(e)))?;
+        let stats = assets.stats();
         // Smoke tests compare this line across run modes (parity).
         tracing::info!(
             scenes = placed.scenes,
@@ -867,6 +875,8 @@ pub fn run_in_mode<G: Game>(
             materials = placed.materials,
             textures = placed.textures,
             ms = started.elapsed().as_secs_f64() * 1000.0,
+            reads = stats.reads,
+            mib = stats.bytes as f64 / (1024.0 * 1024.0),
             "scenes placed"
         );
         placed_bounds = placed.bounds;

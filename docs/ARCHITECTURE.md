@@ -57,8 +57,8 @@ FatEngine/
 │  ├─ rhi/         fe_rhi         RHI traits and common types
 │  ├─ rhi_d3d12/   fe_rhi_d3d12
 │  ├─ rhi_vulkan/  fe_rhi_vulkan  (M12)
-│  ├─ io/          fe_io          async I/O, DirectStorage, package reader
-│  ├─ asset/       fe_asset       runtime asset registry, handles, loading
+│  ├─ io/          fe_io          asset loading (async handles), sources, package reader, I/O scheduler
+│  ├─ asset/       fe_asset       runtime asset types: GUIDs, cooked formats, content manifest
 │  ├─ render/      fe_render      render graph, GPU scene, materials, post
 │  ├─ vgeo/        fe_vgeo        virtual geometry runtime
 │  ├─ vtex/        fe_vtex        virtual texturing runtime

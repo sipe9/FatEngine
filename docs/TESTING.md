@@ -303,6 +303,15 @@ Reproducible by construction: every input that affects timing is fixed and recor
 - Intermediate text files: round trip load → save is byte-identical (stable ordering, no spurious diffs). [M3]
 
 ## Runtime I/O & Packaging
+- ✅ Unit (M3.5, `fe_io`, in-memory source with per-GUID held reads):
+  - handles return at once and become ready only after their whole dependency chain (a held texture keeps its material, mesh and scene loading);
+  - 16 threads requesting one asset share one read and one decoded value;
+  - shared dependencies are read once, live as long as a dependent does, are freed with the last one, and are read again after that;
+  - a missing texture fails its material, mesh and scene with the GUID chain while siblings stay usable;
+  - wrong kinds (from the source, or against a live handle of another type) and undecodable bytes are errors, and a panicking source fails the handle and its dependents instead of hanging;
+  - 64 meshes over 16 materials over 8 textures load concurrently, each asset read exactly once;
+  - the loose source finds files by GUID and by name and reports missing ones.
+- ✅ Integration (M3.5): the `meshes` golden and the editor-standalone/packaged parity check load through the async loader (packaged: loose cooked files; editor: cook-on-the-fly).
 - Unit: container writer/reader round trip with random chunk sets, alignments and compression types. [M3]
 - Unit: I/O scheduler priority ordering, deadlines and cancellation (simulated backend with injected latency). [M3]
 - Integration: DirectStorage + GDeflate GPU decompression output matches CPU decompression (byte-identical). [M3]

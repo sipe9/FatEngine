@@ -11,6 +11,7 @@ members = [
     "engine/rhi_d3d12",
     "engine/render",
     "engine/asset",
+    "engine/io",
     "engine/gpu_types",
     "engine/gpu_types_derive",
     "engine/automation",
@@ -41,6 +42,7 @@ fe_rhi = { path = "engine/rhi" }
 fe_rhi_d3d12 = { path = "engine/rhi_d3d12" }
 fe_render = { path = "engine/render" }
 fe_asset = { path = "engine/asset" }
+fe_io = { path = "engine/io" }
 fe_automation = { path = "engine/automation" }
 fe_mcp = { path = "engine/mcp" }
 fe_cook = { path = "tools/cook" }

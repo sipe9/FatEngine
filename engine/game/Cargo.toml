@@ -17,6 +17,7 @@ profiling = ["fe_core/profiling"]
 fe_asset.workspace = true
 fe_automation = { workspace = true, optional = true }
 fe_core.workspace = true
+fe_io.workspace = true
 fe_cook = { workspace = true, optional = true }
 fe_mcp = { workspace = true, optional = true }
 fe_platform.workspace = true

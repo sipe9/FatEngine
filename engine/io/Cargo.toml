@@ -1,0 +1,18 @@
+[package]
+name = "fe_io"
+description = "FatEngine runtime asset loading: async reference-counted handles on the job system, sources (loose cooked files; .fpak in M3.6)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+fe_asset.workspace = true
+fe_core.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
