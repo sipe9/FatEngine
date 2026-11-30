@@ -139,6 +139,46 @@ pub fn uncompressed_size(stream: &[u8]) -> Result<usize, String> {
     Ok(tiles * TILE_SIZE - if last == 0 { 0 } else { TILE_SIZE - last })
 }
 
+/// Streams with at least this many tiles decode on several threads.
+const PARALLEL_TILES: usize = 32;
+
+/// Decodes consecutive tiles into `out` (the tiles' uncompressed bytes, in order).
+fn decode_tiles(pages: &[&[u8]], out: &mut [u8], first_tile: usize) -> Result<(), String> {
+    // SAFETY: a plain allocation call; null is handled below.
+    let decompressor = Decompressor(unsafe { sys::libdeflate_alloc_gdeflate_decompressor() });
+    if decompressor.0.is_null() {
+        return Err("cannot create a GDeflate decompressor".into());
+    }
+    for (k, page_bytes) in pages.iter().enumerate() {
+        let out_start = k * TILE_SIZE;
+        let out_len = (out.len() - out_start).min(TILE_SIZE);
+        let mut page = sys::libdeflate_gdeflate_in_page {
+            data: page_bytes.as_ptr().cast(),
+            nbytes: page_bytes.len(),
+        };
+        let mut actual = 0usize;
+        // SAFETY: the input page is a bounds-checked slice of the stream; the output range is
+        // within `out` (`out_start + out_len <= out.len()`); `actual` is a valid out pointer.
+        let result = unsafe {
+            sys::libdeflate_gdeflate_decompress(
+                decompressor.0,
+                &mut page,
+                1,
+                out.as_mut_ptr().add(out_start).cast(),
+                out_len,
+                &mut actual,
+            )
+        };
+        if result != sys::libdeflate_result_LIBDEFLATE_SUCCESS || actual != out_len {
+            let i = first_tile + k;
+            return Err(format!(
+                "GDeflate tile {i} is corrupt (result {result}, {actual} of {out_len} bytes)"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Decompresses a stream, which must hold exactly `expected` bytes.
 pub fn decompress(stream: &[u8], expected: usize) -> Result<Vec<u8>, String> {
     let size = uncompressed_size(stream)?;
@@ -161,12 +201,8 @@ pub fn decompress(stream: &[u8], expected: usize) -> Result<Vec<u8>, String> {
         ]) as usize
     };
     let data = &stream[table_end..];
-    // SAFETY: a plain allocation call; null is handled below.
-    let decompressor = Decompressor(unsafe { sys::libdeflate_alloc_gdeflate_decompressor() });
-    if decompressor.0.is_null() {
-        return Err("cannot create a GDeflate decompressor".into());
-    }
-    let mut out = vec![0u8; size];
+    // Every tile's compressed range, validated up front.
+    let mut pages: Vec<&[u8]> = Vec::with_capacity(tiles);
     for i in 0..tiles {
         let start = if i == 0 { 0 } else { entry(i) };
         let end = if i + 1 < tiles {
@@ -174,34 +210,51 @@ pub fn decompress(stream: &[u8], expected: usize) -> Result<Vec<u8>, String> {
         } else {
             start + entry(0)
         };
-        let page_bytes = data
+        let page = data
             .get(start..end)
             .filter(|_| start <= end)
             .ok_or_else(|| format!("GDeflate tile {i} lies outside the stream"))?;
-        let out_start = i * TILE_SIZE;
-        let out_len = (size - out_start).min(TILE_SIZE);
-        let mut page = sys::libdeflate_gdeflate_in_page {
-            data: page_bytes.as_ptr().cast(),
-            nbytes: page_bytes.len(),
-        };
-        let mut actual = 0usize;
-        // SAFETY: the input page is a bounds-checked slice of `stream`; the output range is
-        // within `out` (`out_start + out_len <= size`); `actual` is a valid out pointer.
-        let result = unsafe {
-            sys::libdeflate_gdeflate_decompress(
-                decompressor.0,
-                &mut page,
-                1,
-                out.as_mut_ptr().add(out_start).cast(),
-                out_len,
-                &mut actual,
-            )
-        };
-        if result != sys::libdeflate_result_LIBDEFLATE_SUCCESS || actual != out_len {
-            return Err(format!(
-                "GDeflate tile {i} is corrupt (result {result}, {actual} of {out_len} bytes)"
-            ));
-        }
+        pages.push(page);
+    }
+    let mut out = vec![0u8; size];
+    // Tiles are independent: large streams decode on several threads (the CPU fallback's
+    // critical path is one large texture chunk).
+    let workers = if tiles >= PARALLEL_TILES {
+        std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(tiles / 8)
+            .max(1)
+    } else {
+        1
+    };
+    let per_worker = tiles.div_ceil(workers);
+    let results: Vec<Result<(), String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = out
+            .chunks_mut(per_worker * TILE_SIZE)
+            .zip(pages.chunks(per_worker))
+            .enumerate()
+            .map(|(w, (out_part, page_part))| {
+                let first_tile = w * per_worker;
+                let decode = move || decode_tiles(page_part, out_part, first_tile);
+                if workers == 1 {
+                    Err(decode)
+                } else {
+                    Ok(scope.spawn(decode))
+                }
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| match h {
+                Ok(handle) => handle
+                    .join()
+                    .unwrap_or_else(|_| Err("GDeflate decoder panicked".into())),
+                Err(mut decode) => decode(),
+            })
+            .collect()
+    });
+    for r in results {
+        r?;
     }
     Ok(out)
 }
@@ -235,6 +288,9 @@ mod tests {
             TILE_SIZE + 1,
             3 * TILE_SIZE + 12_345,
             5 * TILE_SIZE,
+            // These decode on several threads (≥ PARALLEL_TILES tiles).
+            40 * TILE_SIZE + 123,
+            64 * TILE_SIZE,
         ] {
             let data = sample(len);
             let stream = compress(&data, DEFAULT_LEVEL).expect("compress");
@@ -254,6 +310,14 @@ mod tests {
 
     #[test]
     fn damaged_streams_are_errors() {
+        // A damaged tile deep inside a large (parallel) stream never decodes to the original.
+        let big = sample(48 * TILE_SIZE);
+        let mut big_stream = compress(&big, DEFAULT_LEVEL).expect("compress");
+        let mid = big_stream.len() - 1000;
+        for b in &mut big_stream[mid..mid + 64] {
+            *b = !*b;
+        }
+        assert_ne!(decompress(&big_stream, big.len()).ok(), Some(big));
         let data = sample(2 * TILE_SIZE + 77);
         let stream = compress(&data, DEFAULT_LEVEL).expect("compress");
         assert!(decompress(&stream, data.len() + 1).is_err(), "wrong size");

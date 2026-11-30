@@ -328,6 +328,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "direct-storage"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "899e196dc5fab0cf2c9ec0fcaeca7693d2e85ca51c6b67f5d2363d13093e8a98"
+dependencies = [
+ "libloading",
+ "windows",
+ "windows-core",
+ "windows-link",
+]
+
+[[package]]
 name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -476,9 +488,12 @@ name = "fe_io"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "direct-storage",
  "fe_asset",
  "fe_core",
+ "gdeflate-sys",
  "tracing",
+ "windows",
  "zstd",
 ]
 
@@ -685,6 +700,15 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "gdeflate-sys"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57d037ff28c21adce29618dbe9271e8b5a7ed121efe8482b43182db9649797d0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -928,6 +952,16 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libloading"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+dependencies = [
+ "cfg-if",
+ "windows-link",
+]
 
 [[package]]
 name = "libm"

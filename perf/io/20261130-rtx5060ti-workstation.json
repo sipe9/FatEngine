@@ -1,0 +1,38 @@
+{
+  "data_mib": 1024,
+  "results": {
+    "dstorage": {
+      "critical_p50_ms": 0.2678,
+      "critical_p99_ms": 2.4336,
+      "flood_mibps": 2211.187876471471,
+      "gdeflate_mibps": 6611.194611876392,
+      "large_mibps": 5967.8458990291765,
+      "pages_mibps": 5670.64830351259,
+      "pages_p50_ms": 47.233200000000004,
+      "pages_p99_ms": 88.0726,
+      "queue_depth_peak": 64
+    },
+    "threads": {
+      "critical_p50_ms": 1.6093,
+      "critical_p99_ms": 5.5118,
+      "flood_mibps": 1382.1946335213513,
+      "gdeflate_mibps": 8440.947166594951,
+      "large_mibps": 3230.230923656773,
+      "pages_mibps": 342.6128094497966,
+      "pages_p50_ms": 612.5220999999999,
+      "pages_p99_ms": 1475.7219,
+      "queue_depth_peak": 8
+    },
+    "unbuffered": {
+      "critical_p50_ms": 1.0782,
+      "critical_p99_ms": 1.4974999999999998,
+      "flood_mibps": 1812.5687125504985,
+      "gdeflate_mibps": 8200.226467191887,
+      "large_mibps": 5215.501039534924,
+      "pages_mibps": 633.5679390864024,
+      "pages_p50_ms": 399.988,
+      "pages_p99_ms": 796.4459,
+      "queue_depth_peak": 8
+    }
+  }
+}

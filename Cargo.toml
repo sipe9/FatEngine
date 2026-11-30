@@ -22,6 +22,7 @@ members = [
     "tools/gpu",
     "tools/gpu_tests",
     "tools/import",
+    "tools/io_bench",
     "tools/ref",
     "tools/shader",
     "tools/ui_spike",
@@ -62,6 +63,8 @@ getrandom = "0.4"
 # GDeflate pages (Microsoft's reference libdeflate GDeflate, Apache-2.0/MIT): the CPU side of
 # DirectStorage GPU decompression (fe_io).
 gdeflate-sys = "0.4"
+# DirectStorage bindings (runtime-loaded dstorage.dll, Win64; fe_io).
+direct-storage = "0.7"
 # glTF 2.0 import (fe_import): parsing and accessor reading only; buffers and images are
 # resolved by the importer.
 gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }

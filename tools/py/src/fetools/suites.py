@@ -15,7 +15,18 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from fetools import cargo, cook, firewall, golden, mcpclient, package, pngdec, proc, runner
+from fetools import (
+    cargo,
+    cook,
+    dstorage,
+    firewall,
+    golden,
+    mcpclient,
+    package,
+    pngdec,
+    proc,
+    runner,
+)
 from fetools.buildcfg import BuildSpec, Config, Target
 from fetools.errors import FeError
 from fetools.paths import staged_root, target_root
@@ -879,6 +890,8 @@ def package_build(
         ctx.staged_root,
         None if loose else packer,
     )
+    # DirectStorage next to the executable: packaged runs read through it (fallback: threads).
+    dstorage.stage(ctx.root, staged)
     return staged, exe.name
 
 

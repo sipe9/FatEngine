@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from fetools import gpu, proc, shader
+from fetools import dstorage, gpu, proc, shader
 from fetools.tomlutil import table
 
 
@@ -128,4 +128,5 @@ def setup(root: Path) -> int:
         code = proc.run(cmd, cwd=root)
         if code != 0:
             return code
+    dstorage.ensure(root)
     return doctor(root)

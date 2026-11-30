@@ -305,6 +305,20 @@ fn thread_backend_reads_exact_ranges_buffered_and_unbuffered() {
         let stats = sched.stats();
         assert!(stats.peak_in_flight <= 4);
         assert_eq!(stats.completed, 200);
+        // The very end of a file whose size is not a sector multiple (unbuffered: the aligned
+        // span runs past the end).
+        let tail = ReadRequest::new(
+            Arc::clone(&file),
+            bytes.len() as u64 - 5_000,
+            5_000,
+            IoPriority::Normal,
+        );
+        let data = sched.read_blocking(tail).expect("tail");
+        assert_eq!(
+            data.bytes,
+            bytes[bytes.len() - 5_000..],
+            "tail (unbuffered {unbuffered})"
+        );
         // Reading past the end is an error, not a short read.
         let past = ReadRequest::new(
             Arc::clone(&file),

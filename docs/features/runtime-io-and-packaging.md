@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: async asset handles on the job system and the loose cooked loader, with cook-on-the-fly behind the same interface (M3.5); the `.fpak` container with patch mount priority, which packaged builds load from (M3.6) |
+| **Status** | In progress: async asset handles on the job system and the loose cooked loader, with cook-on-the-fly behind the same interface (M3.5); the `.fpak` container with patch mount priority, which packaged builds load from (M3.6); the I/O scheduler, DirectStorage and GDeflate (M3.7) |
 | **Milestone** | M3 |
 | **Crates** | `fe_io` (runtime), package writer in `fe_cook` |
 | **Depends on** | [Platform](platform.md), [Core](core.md) |
@@ -63,6 +63,62 @@
   - removing assets through a patch (the union keeps the base's entries);
   - a libFuzzer target for the reader (a corruption sweep covers it for now).
 
+## Implemented (M3.7: I/O scheduler, DirectStorage, GDeflate)
+- **`fe_io::sched::IoScheduler`:** one queue in front of a backend for every container read.
+  - **Order:** priority (critical, high, normal, background), then earliest deadline, then arrival.
+  - **Bounded queue depth:** a critical read that arrives behind a flood of background reads waits for one read, not for the flood.
+  - **Deadlines:** late completions are counted; `drop_if_late` reads still queued at their deadline are never issued.
+  - **Cancellation:** `Ticket::cancel` reports `NotStarted` (never issued), `Discarded` (result dropped) or `TooLate`; the callback runs exactly once.
+  - **Stats:** submitted, completed, failed, cancelled, dropped late, deadline misses, bytes, peak in flight and completions per priority.
+- **Backends:**
+  - **`ThreadBackend`:** positional reads on dedicated I/O threads (8 by default), optionally unbuffered (sector-aligned offset, length and buffer).
+  - **DirectStorage (Win64, `fe_io::dstorage`):**
+    - one queue per priority (critical → realtime), memory destinations, so no D3D12 device is needed;
+    - status-array slots and a set-event completion thread, with 64 reads in flight;
+    - a 64 MiB staging buffer; larger reads go to a small thread fallback.
+    - It decompresses GDeflate itself.
+  - **`IoScheduler::best_available()`** picks DirectStorage when its runtime loads (`FE_DSTORAGE_DIR`, or next to the executable), otherwise threads, and logs which.
+- **GDeflate (`fe_io::gdeflate`):**
+  - **Framing:** DirectStorage's TileStream framing, written from Microsoft's source: an 8-byte header, a tile offset table whose entry 0 is the last tile's size, then 64 KiB tiles.
+  - **Codec:** the reference libdeflate GDeflate code (`gdeflate-sys`).
+  - **Decoding** validates the header, offsets and each tile's result. Streams of 32 or more tiles decode their tiles on several threads.
+  - Tests check the framing in both directions against Microsoft's codec (`IDStorageCompressionCodec`).
+- **Containers:**
+  - `Compression::GDeflate` (code 2). The writer puts **textures and meshes in GDeflate by default** (`fe-cook pak --zstd` turns it off); everything else stays zstd.
+  - Chunk hashes cover the decompressed bytes. GDeflate pages carry padding the decoder ignores, so a flip there leaves the data intact and is not an error; the corruption sweep accounts for that.
+- **Loading:**
+  - `AssetSource::load_async` returns a *finish* step (decompress and verify), which the loader runs on a job. `PakSource::use_scheduler` routes container reads through the scheduler, so I/O threads only read.
+  - The loader takes an I/O priority (`load_with_priority`), and dependencies inherit it.
+  - Packaged content opens with `best_available()`, and map placement (which the first frame waits for) loads at critical priority.
+- **The DirectStorage runtime** (`dstorage.dll`, `dstoragecore.dll` 1.2.2) is fetched by `fe setup`/`fe test`/`fe ci` from NuGet at a pinned SHA-256 into `target/thirdparty/` (never committed) and staged next to packaged executables.
+  - Without it everything falls back to threads.
+  - **Distribution:** Microsoft's license allows shipping these two DLLs with an application, on conditions: end-user terms that protect Microsoft, and an indemnity. Decide this before shipping a game with them.
+- **Benchmark (`fe-io-bench`, `perf/io/`; RTX 5060 Ti workstation, NVMe, a 1 GiB file of random bytes):**
+
+  | Backend | 64 KiB random reads | 4 MiB reads | Critical p50 / p99 during a 256 KiB background flood | GDeflate decode (8 at once) |
+  |---|---|---|---|---|
+  | threads (OS cache) | 343 MiB/s | 3.2 GiB/s | 1.6 / 5.5 ms | 8.4 GiB/s (CPU) |
+  | threads, unbuffered | 634 MiB/s | 5.2 GiB/s | 1.1 / 1.5 ms | 8.2 GiB/s (CPU) |
+  | DirectStorage | **5.7 GiB/s** | 6.0 GiB/s | **0.27** / 2.4 ms | 6.6 GiB/s |
+
+  - **DirectStorage** is ~9× faster for page-sized reads.
+  - **Priorities work:** critical reads during the flood complete in about one read's time (the flood's drain would take seconds).
+  - Buffered-thread numbers depend on what the OS cache holds (they varied 3× between runs). The unbuffered and DirectStorage rows measure the drive.
+- **SampleGame `Meshes` map** (placement, packaged, median of 5 warm runs):
+
+  | Container | Size | DirectStorage | I/O threads |
+  |---|---|---|---|
+  | zstd only | 31.7 MiB | 89 ms | 83 ms |
+  | GDeflate textures + meshes | 34.7 MiB | 84 ms | **76 ms** |
+
+  - Loading is decode-bound, not I/O-bound: zstd decompression and asset decoding dominate. GDeflate's parallel tile decoding takes the large texture chunk off the critical path (sequential decoding took 144 ms).
+  - GPU destinations (decompressing straight into textures) pay off once cooked layouts are zero-copy.
+- **Not yet:**
+  - GPU-destination reads through the scheduler: a test does it directly, but the renderer's texture uploads still go through the CPU;
+  - request batching across priorities;
+  - an aging policy for starved background reads;
+  - overlapped-I/O (IOCP) backend: the thread backend covers non-DirectStorage machines.
+
 ## Design
 
 ### Container format (`.fpak`)
@@ -90,10 +146,10 @@
 ## Work breakdown
 1. ✅ Loose-file async loader + handle system (M3.5; reads on job workers, overlapped I/O with the scheduler in M3.7)
 2. ✅ Container writer (cook) + reader (M3.6)
-3. I/O scheduler with priorities, deadlines and cancellation
-4. DirectStorage backend + GDeflate GPU decompression + CPU fallback
+3. ✅ I/O scheduler with priorities, deadlines and cancellation (M3.7)
+4. ✅ DirectStorage backend + GDeflate GPU decompression + CPU fallback (M3.7)
 5. ✅ Patching/mount priority (M3.6; removals through patches later)
-6. Stats + perf tests
+6. ✅ Stats + perf tests (M3.7: `IoStats`, `fe-io-bench`)
 
 ## Open questions
 - Is Oodle (licensed) worth evaluating for CPU-side data on consoles, where hardware decompressors define the best format? Decide per platform.

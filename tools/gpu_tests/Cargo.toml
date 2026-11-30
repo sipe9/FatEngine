@@ -22,7 +22,10 @@ serde_json.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
+direct-storage.workspace = true
+fe_io.workspace = true
 fe_rhi_d3d12.workspace = true
+windows.workspace = true
 
 [lints]
 workspace = true

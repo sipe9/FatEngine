@@ -216,9 +216,20 @@ impl std::fmt::Debug for ThreadBackend {
     }
 }
 
-fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+/// Fills `buf` from `offset` until it is full or the file ends. With `sector_aligned` (an
+/// unbuffered handle), a short read means end of file: continuing would read at an unaligned
+/// offset, which unbuffered handles reject.
+fn read_at(
+    file: &std::fs::File,
+    buf: &mut [u8],
+    offset: u64,
+    sector_aligned: bool,
+) -> std::io::Result<usize> {
     let mut done = 0;
     while done < buf.len() {
+        if sector_aligned && !(done as u64).is_multiple_of(SECTOR) {
+            break;
+        }
         #[cfg(windows)]
         let n =
             std::os::windows::fs::FileExt::seek_read(file, &mut buf[done..], offset + done as u64)?;
@@ -240,7 +251,7 @@ fn read_aligned(file: &std::fs::File, offset: u64, len: u64) -> std::io::Result<
     let span = (end - start) as usize;
     let mut raw = vec![0u8; span + SECTOR as usize];
     let skew = raw.as_ptr().align_offset(SECTOR as usize);
-    let got = read_at(file, &mut raw[skew..skew + span], start)?;
+    let got = read_at(file, &mut raw[skew..skew + span], start, true)?;
     let from = (offset - start) as usize;
     if got < from + len as usize {
         return Err(std::io::ErrorKind::UnexpectedEof.into());
@@ -268,7 +279,7 @@ impl ThreadBackend {
                                         read_aligned(file, read.offset, read.len)
                                     } else {
                                         let mut buf = vec![0u8; read.len as usize];
-                                        read_at(file, &mut buf, read.offset).and_then(|n| {
+                                        read_at(file, &mut buf, read.offset, false).and_then(|n| {
                                             if n == buf.len() {
                                                 Ok(buf)
                                             } else {
@@ -527,7 +538,31 @@ impl IoScheduler {
     /// The best backend this machine offers: DirectStorage where available (Win64), else
     /// [`ThreadBackend`] with [`DEFAULT_IO_THREADS`] reads in flight.
     pub fn best_available() -> IoScheduler {
-        IoScheduler::with_threads(DEFAULT_IO_THREADS, false)
+        let dir = std::env::var_os("FE_DSTORAGE_DIR").map(PathBuf::from);
+        let scheduler = match IoScheduler::direct_storage(dir.as_deref()) {
+            Ok(scheduler) => scheduler,
+            Err(reason) => {
+                tracing::info!(%reason, "DirectStorage unavailable, reading on I/O threads");
+                IoScheduler::with_threads(DEFAULT_IO_THREADS, false)
+            }
+        };
+        tracing::info!(backend = scheduler.backend_name(), "I/O scheduler ready");
+        scheduler
+    }
+
+    /// A scheduler over DirectStorage (Win64), loading its runtime from `dll_dir` if given
+    /// (otherwise the executable's directory and the DLL search path).
+    pub fn direct_storage(dll_dir: Option<&Path>) -> Result<IoScheduler, String> {
+        #[cfg(windows)]
+        {
+            crate::dstorage::DirectStorageBackend::new(dll_dir)
+                .map(|backend| IoScheduler::new(Box::new(backend)))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = dll_dir;
+            Err("DirectStorage is Windows-only".into())
+        }
     }
 
     /// A scheduler over [`ThreadBackend`] (`threads` reads in flight).

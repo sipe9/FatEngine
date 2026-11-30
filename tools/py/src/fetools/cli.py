@@ -6,7 +6,20 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from fetools import cargo, cook, doctor, gpu, importer, lint, perf, proc, project, shader, suites
+from fetools import (
+    cargo,
+    cook,
+    doctor,
+    dstorage,
+    gpu,
+    importer,
+    lint,
+    perf,
+    proc,
+    project,
+    shader,
+    suites,
+)
 from fetools.buildcfg import BuildSpec, Config, Target, parse_config, parse_target
 from fetools.errors import FeError
 from fetools.paths import repo_root, target_root
@@ -172,6 +185,8 @@ def _game_args(raw: list[str]) -> list[str]:
 def _test(root: Path, args: argparse.Namespace, report: Report) -> None:
     # Every GPU test runs with API validation (TESTING.md); FE_GPU picks the adapter (CI: warp).
     os.environ.setdefault("FE_GPU_DEBUG", "layer")
+    # DirectStorage tests and packaged runs use the runtime when it can be fetched.
+    dstorage.ensure(root)
     ctx = suites.Context(root, project.load(root, args.project))
     suite: str = args.suite
     if suite in ("unit", "all"):

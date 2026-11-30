@@ -10,7 +10,7 @@ Usage:
   fe-cook format --project <DIR> [--check]
   fe-cook registry --project <DIR> [--json]
   fe-cook pak --content <DIR> --out <FILE> [--priority <N>] [--level <N>] [--base <FILE>]
-              [--gdeflate]
+              [--zstd]
 
 cook    Incrementally cook project content into <out>: only changed assets and their
         dependents are recooked (D-022), on <N> worker threads (default: one per core).
@@ -23,8 +23,8 @@ registry
 pak     Write the .fpak container of a cooked content directory (deterministic, zstd
         chunks). --base writes a patch with only the assets that differ from that container;
         give it a higher --priority so it overrides the base when both are mounted.
-        --gdeflate compresses textures and meshes with GDeflate (DirectStorage GPU
-        decompression; CPU fallback) instead of zstd.";
+        Textures and meshes are GDeflate (DirectStorage GPU decompression, CPU fallback);
+        --zstd uses zstd for every chunk.";
 
 fn main() -> ExitCode {
     fe_core::profile::init();
@@ -53,7 +53,7 @@ struct Options {
     priority: u32,
     level: Option<i32>,
     base: Option<PathBuf>,
-    gdeflate: bool,
+    zstd: bool,
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -94,7 +94,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
                 );
             }
             "--json" => opts.json = true,
-            "--gdeflate" => opts.gdeflate = true,
+            "--zstd" => opts.zstd = true,
             _ => return Err(format!("unknown argument '{arg}'")),
         }
     }
@@ -249,7 +249,7 @@ fn pak(opts: &Options) -> Result<ExitCode, String> {
         priority: opts.priority,
         level: opts.level.unwrap_or(fe_cook::pak::DEFAULT_LEVEL),
         base: opts.base.clone(),
-        gpu_compression: opts.gdeflate,
+        gpu_compression: !opts.zstd,
     };
     let started = std::time::Instant::now();
     match fe_cook::pak::write_pak(content, out, &options) {

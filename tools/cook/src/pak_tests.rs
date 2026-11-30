@@ -99,7 +99,11 @@ fn load(source: &dyn AssetSource, n: u128) -> Vec<u8> {
 #[test]
 fn every_asset_round_trips_aligned_compressed_where_it_pays() {
     let content = Content::new(40);
-    let path = content.pak("Game.fpak", &PakOptions::default());
+    let zstd_only = PakOptions {
+        gpu_compression: false,
+        ..PakOptions::default()
+    };
+    let path = content.pak("Game.fpak", &zstd_only);
     let pak = PakFile::open(&path).expect("open");
     assert_eq!(pak.manifest(), &content.manifest);
     assert_eq!(pak.entries().len(), 41, "40 assets and the manifest");
@@ -213,6 +217,14 @@ fn corrupt_and_truncated_containers_are_errors_not_panics() {
         .iter()
         .map(|e| (e.offset, e.offset + e.stored_size))
         .collect();
+    // GDeflate pages carry alignment padding the decoder never reads: a flip there leaves
+    // the chunk's data (verified by its hash) unchanged.
+    let padded: Vec<(u64, u64)> = pak
+        .entries()
+        .iter()
+        .filter(|e| e.compression == Compression::GDeflate)
+        .map(|e| (e.offset, e.offset + e.stored_size))
+        .collect();
     let toc = (pak.header().toc_offset, good.len() as u64);
     drop(pak);
     let scratch = content.dir.path().join("damaged.fpak");
@@ -229,7 +241,11 @@ fn corrupt_and_truncated_containers_are_errors_not_panics() {
             || used.iter().any(|&(s, e)| (s..e).contains(&at));
         match damaged_reads(&scratch, &bad) {
             Err(_) => detected += 1,
-            Ok(_) => assert!(!meaningful, "a flip at {at} went unnoticed"),
+            // Reads that succeed passed the hash check: the data is exactly right.
+            Ok(_) => assert!(
+                !meaningful || padded.iter().any(|&(s, e)| (s..e).contains(&at)),
+                "a flip at {at} went unnoticed"
+            ),
         }
     }
     assert!(detected > 100, "{detected} flips detected");

@@ -1,0 +1,18 @@
+[package]
+name = "fe_io_bench"
+description = "FatEngine I/O benchmark (M3.7): throughput and latency percentiles of the I/O scheduler per backend (threads, unbuffered, DirectStorage) and GDeflate decompression."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fe-io-bench"
+path = "src/main.rs"
+
+[dependencies]
+fe_io.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

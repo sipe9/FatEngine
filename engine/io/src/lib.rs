@@ -12,6 +12,8 @@
 //!   there or on the CPU.
 
 mod asset;
+#[cfg(windows)]
+pub mod dstorage;
 pub mod gdeflate;
 mod loader;
 pub mod pak;

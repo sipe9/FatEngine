@@ -147,7 +147,7 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 | M3.4 | Renderer: indexed meshes from assets in the GPU scene, bindless material textures, simple shading | ✅ |
 | M3.5 | Runtime loading (`fe_io`): async handles on the job system, the loose cooked loader, cook-on-the-fly in editor-standalone | ✅ |
 | M3.6 | `.fpak` container: writer and reader, zstd chunks, aligned table of contents, hashes, patch mount priority; packaged builds load from it | ✅ |
-| M3.7 | I/O scheduler (priorities, deadlines, cancellation) and DirectStorage with GDeflate (CPU fallback); throughput and p99 latency benchmark | ⬜ |
+| M3.7 | I/O scheduler (priorities, deadlines, cancellation) and DirectStorage with GDeflate (CPU fallback); throughput and p99 latency benchmark | ✅ |
 | M3.8 | Shared DDC tier and CI warming, the process executor (crash isolation, D-023), validation rules, fuzzing of importers and readers | ⬜ |
 | M3.9 | FBX (ufbx) and USD (Python) importers; hot reload of cooked assets into a running game | ⬜ |
 | M3.10 | `ImportedScene` exit demo: editor-standalone and packaged parity, golden images, perf | ⬜ |
@@ -172,6 +172,14 @@ Exit demo: `ImportedScene`, a glTF scene imported into intermediate assets, cook
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-30**: M3.7 done: the I/O scheduler, DirectStorage and GDeflate.
+  - **`IoScheduler`:** priorities, deadlines, cancellation and bounded depth, over I/O threads or DirectStorage (one queue per priority, which decompresses GDeflate). The engine's container reads go through it, and decompression runs on jobs.
+  - **GDeflate:** in DirectStorage's framing (tested both ways against Microsoft's codec), with a parallel CPU fallback. Textures and meshes are GDeflate in containers by default.
+  - **GPU decompression into a D3D12 buffer** works on WARP and the RTX.
+  - **The DirectStorage runtime** is fetched at a pinned hash by `fe setup`/`fe test` and staged next to packaged builds.
+  - **`fe-io-bench`:** DirectStorage reads 64 KiB pages at 5.7 GiB/s (~9× threads); critical reads take 0.27 ms p50 during a background flood.
+  - **SampleGame `Meshes` map:** 76 ms with GDeflate containers (83 ms zstd). Loading is decode-bound.
+  - **Found by the benchmark:** unbuffered reads failed at an unaligned file tail; fixed and tested.
 - **2026-11-30**: Parallel tracks while M3 continued on another machine.
   - **CPU reference path tracer `fe_ref`** (D-024 level 1–2):
     - **The tracer:** double precision, NEE + BSDF sampling with MIS, deterministic, with EXR mean + variance output.
