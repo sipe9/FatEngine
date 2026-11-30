@@ -21,6 +21,7 @@ members = [
     "tools/gpu",
     "tools/gpu_tests",
     "tools/import",
+    "tools/ref",
     "tools/shader",
     "tools/ui_spike",
 ]

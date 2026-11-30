@@ -1,0 +1,21 @@
+[package]
+name = "fe_ref"
+description = "FatEngine CPU reference path tracer (D-024): double precision, deterministic, analytic validation scenes. Tool crate: never in packaged builds."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fe-ref"
+path = "src/main.rs"
+
+[dependencies]
+fe_math.workspace = true
+fe_platform.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

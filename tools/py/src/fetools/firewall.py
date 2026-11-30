@@ -7,7 +7,7 @@ from fetools.buildcfg import BuildSpec, Config, Target
 
 # Tool and editor crates: never in any packaged build.
 FORBIDDEN_PACKAGED: frozenset[str] = frozenset(
-    {"fe_cook", "fe_import", "fe_ddc", "fe_py", "fe_shader"}
+    {"fe_cook", "fe_import", "fe_ddc", "fe_py", "fe_ref", "fe_shader"}
 )
 FORBIDDEN_PACKAGED_PREFIXES: tuple[str, ...] = ("fe_editor",)
 

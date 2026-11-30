@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Compare harness and first golden tests implemented (M2.8); reference path tracers: design |
+| **Status** | Compare harness and first golden tests implemented (M2.8); CPU reference path tracer `fe_ref` and the analytic suite implemented (parallel track, during M3); GPU path tracer: design |
 | **Milestone** | M2 (image compare harness, HDR readback) · M3–M5 parallel track (reference path tracer v1, CPU reference) · M6+ (used by every rendering feature) · M9 (editor reference viewport) |
 | **Crates** | `fe_ref` (CPU reference path tracer, analytic scenes, shared BSDF constants), `fe_render::reference` (GPU path tracer passes), `fetools.golden` (compare, reports) |
 | **Depends on** | [RHI](rhi.md) (ray queries), [Shader pipeline](shader-pipeline.md), [Renderer](renderer.md) (GPU scene), [Asset pipeline](asset-pipeline.md) (test scenes) |
@@ -98,6 +98,45 @@ Published reference data (for example the measured Cornell box) is used where it
 - **First tests:** `boot` (the 2D boot frame) and `instances1k` (scene color EXR + frame). On WARP they reproduce bit-exactly.
   - A deliberate ambient-light change (0.25 → 0.30) fails both outputs: HDR FLIP 0.023 and relMSE 8.7e-4 against limits of 0.002 and 1e-4.
 
+## Implemented (parallel track: `fe_ref` CPU reference)
+- **`fe_ref`** (`tools/ref`, tool crate, never in packaged builds) is a unidirectional path tracer in double precision:
+  - Next-event estimation and BSDF sampling, combined with MIS (power heuristic).
+  - Russian roulette after depth 5 and a maximum depth (32 by default).
+  - Light-only and BSDF-only strategies for cross-checks.
+  - Contribution masks by bounce count: **emitted** (0), **direct** (1) and **indirect** (2+). These are the CPU side of the GPU feature masks.
+- **Determinism:** every pixel sample has its own counter-based random stream (splitmix64 seeded by seed, pixel and sample index). Renders are bit-identical for any thread count, and a test checks it.
+- **Scene:**
+  - **Shapes:** spheres and triangles in a binned-SAH BVH.
+  - **Materials:**
+    - **Lambert.**
+    - **The standard metallic-roughness model:** GGX with height-correlated Smith, Schlick Fresnel with F0 = 0.04 for dielectrics, and Lambert diffuse weighted by `1 − F`. Sampling uses visible normals (Heitz 2018).
+  - **Lights:**
+    - **Emissive shapes:** chosen by power. Spheres are sampled by cone from outside and by area from inside; triangles by area.
+    - **Point lights** (intensity) and **directional lights** (irradiance).
+    - **A uniform sky,** sampled cosine-weighted.
+  - **Units** follow the engine: metres, radiance, intensity, irradiance.
+- **Camera:** the engine's pinhole projection (`Camera::from_engine`; a test projects rays through `fe_math::Camera::view_projection`). Box or pixel-center filter.
+- **Output:** linear `FLOAT` EXR of the per-pixel mean, plus the **variance of the mean**, which is what `fetools.golden` subtracts as noise. A clamped sRGB PNG preview is also available.
+- **`fe-ref render <scene> --out x.exr [--variance v.exr] [--png p.png] [--spp N] [--strategy mis|light|bsdf] [--terms emitted,direct,indirect] ...`** renders the built-in scenes: `furnace`, `sky-plane`, `point-plane`, `enclosure`, `enclosure-walls`, `cornell` and `spheres`.
+- **Analytic suite (level 1, `cargo test -p fe_ref`):**
+  - **Furnace:** a white furnace hides a perfect diffuser exactly; albedo scales it.
+  - **Lambertian plane under a uniform sky:** ρL exactly.
+  - **Point light over a plane:** every pixel matches `ρ/π · I cos θ / d²` to 1e-12.
+  - **Diffuse sphere inside an emitting sphere:** ρ·Le, through area sampling from inside plus MIS.
+  - **Reflective emitting enclosure:** `Le / (1 − ρ)`, which tests deep paths and roulette.
+- **Consistency checks:**
+  - **BSDFs:** reciprocity; densities integrate to ≤ 1; importance-sampled directional albedo equals an independent (θ, φ) quadrature.
+  - **Lights:** each light's pdf matches its sampler.
+  - **Strategies:** MIS, light-only and BSDF-only agree on the Cornell box within noise.
+  - **Masks:** the emitted, direct and indirect terms sum to the full image.
+  - **Cornell sanity:** pixels that see the light read exactly its radiance.
+  - **Output:** EXR round trip.
+- **Speed:** the 384² Cornell box at 1024 spp (151 M paths) takes 9 s on 16 threads.
+- **Harness check** (Cornell box, `fetools.golden`, against a 4096 spp reference with its variance):
+  - Another seed at 1024 spp: relMSE 2.2e-4 raw, 1.7e-4 noise-corrected. The remainder is the test image's own noise, as predicted (4× the reference's 4.8e-5).
+  - The direct-only image scores 7.1e-2: a 400× separation.
+- **Found:** the glTF dielectric mixing is not energy conserving at grazing angles (1.095 of a 0.95 base color at roughness 0.3, 74°). The test bounds it (see open questions).
+
 ## Platform notes
 - The GPU path tracer depends on D-003 (inline ray queries), so it is available on every supported GPU. WARP supports DXR, but slowly, so CI without a GPU runs only levels 1–2.
 - Vulkan (`VK_KHR_ray_query`) and Metal ray tracing come with M12. The CPU reference is platform-independent.
@@ -112,7 +151,7 @@ Not applicable: presentation and test infrastructure only, no simulation state. 
 
 ## Work breakdown
 1. ✅ **M2.8:** float (RGBA16F/32F) readback and EXR write. `fetools.golden`: FLIP + relMSE, HTML diff report, threshold files. The linear scene color before `scene-resolve` is the render graph's reference hook.
-2. **M3–M5, parallel track:** `fe_ref` CPU path tracer + analytic scene suite (white furnace, uniform sky, point light, Cornell box).
+2. ✅ **M3–M5, parallel track:** `fe_ref` CPU path tracer + analytic scene suite (white furnace, uniform sky, point light, emitting enclosures, Cornell box). Still to do: an automated harness check in `fe test`, and the CPU↔GPU agreement test with item 3.
 3. **M3–M5, parallel track:** GPU path tracer v1 (ray queries, NEE + MIS, the engine BSDF module, progressive accumulation + variance, feature masks). Must agree with the CPU reference before M6 starts.
 4. **M4 / M5:** brute-force modes for virtual geometry and virtual texturing.
 5. **M6 / M7:** shadow, lighting and GI ground-truth suites. Reference cache in the DDC + nightly regeneration.
@@ -122,3 +161,4 @@ Not applicable: presentation and test infrastructure only, no simulation state. 
 ## Open questions
 - Is our own CPU path tracer enough as an independent check, or should a third renderer (for example PBRT-v4, via a scene exporter) also be used for the level-2 scenes? Leaning: own CPU reference first, PBRT export for a few scenes if CPU↔GPU disagreements turn out hard to diagnose.
 - Should the path tracer support the virtual geometry clusters as BLAS geometry (to validate cluster-level RT for GI later)? Decide in M7.
+- **Diffuse/specular coupling of the standard material:** the glTF form (`diffuse × (1 − F(v·h))`) gains up to ~10% energy at grazing angles on low-roughness dielectrics, which `fe_ref` measured. The engine BSDF module (GPU path tracer, M6 shading) should pick an energy-conserving, reciprocal coupling, for example one based on the specular directional albedo, together with multi-scatter compensation. `fe_ref` follows, and its energy test becomes ≤ 1 for every material.

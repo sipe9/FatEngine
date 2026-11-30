@@ -553,6 +553,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fe_ref"
+version = "0.1.0"
+dependencies = [
+ "fe_math",
+ "fe_platform",
+ "tempfile",
+]
+
+[[package]]
 name = "fe_render"
 version = "0.1.0"
 dependencies = [
