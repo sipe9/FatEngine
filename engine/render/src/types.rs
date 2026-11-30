@@ -133,6 +133,10 @@ pub struct GpuMesh {
     pub draw_count: u32,
     pub first_chunk: u32,
     pub chunk_count: u32,
+    /// Virtual geometry clusters (`GpuVCluster`); none for regular meshes.
+    pub first_vcluster: u32,
+    pub vcluster_count: u32,
+    pub reserved: [u32; 2],
 }
 
 /// Most triangles of a [`GpuChunk`]: the visibility buffer keeps a 7-bit triangle index, and
@@ -160,7 +164,8 @@ pub struct VisCluster {
     pub chunk: u32,
 }
 
-/// Root constants of `Engine/Shaders/Visibility` (16 dwords; each entry uses a subset).
+/// Root constants of `Engine/Shaders/Visibility`: descriptor indices only (16 dwords; each
+/// entry uses a subset). Per-frame counts live in [`SceneFrame::vis`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
 #[repr(C)]
 pub struct VisParams {
@@ -173,6 +178,9 @@ pub struct VisParams {
     pub clusters: u32,
     /// `uint[4]`: visible cluster count, then the mesh dispatch's thread group counts.
     pub cluster_count: u32,
+    /// `uint[1]`: the visible cluster count, for shaders of the pass that dispatches from
+    /// `cluster_count` (a pass declares a buffer one way only).
+    pub cluster_total: u32,
     /// The visibility buffer (`RWTexture2D<uint64_t>`).
     pub vis: u32,
     pub vertices: u32,
@@ -181,17 +189,51 @@ pub struct VisParams {
     pub materials: u32,
     /// The linear scene color (UAV) the material pass writes.
     pub scene_color: u32,
-    /// `StructuredBuffer<GpuDraw>` and `DrawArgs` (culling counts visible instances per draw).
-    pub draws: u32,
+    /// `DrawArgs` per draw (culling counts visible instances per draw).
     pub args: u32,
-    pub slots: u32,
-    pub mesh_count: u32,
-    /// Room in the visible cluster list.
-    pub cluster_capacity: u32,
-    /// `uint[1]`: the visible cluster count, for shaders of the pass that dispatches from
-    /// `cluster_count` (a pass declares a buffer one way only).
-    pub cluster_total: u32,
+    /// `StructuredBuffer<GpuVCluster>`: every virtual geometry cluster.
+    pub vclusters: u32,
+    /// `ByteAddressBuffer`: every virtual geometry page.
+    pub pages: u32,
+    /// Visible instances of virtual meshes (`uint` slots).
+    pub vinstances: u32,
+    /// `uint[4]`: their count, then the selection dispatch's thread group counts.
+    pub vinstance_count: u32,
 }
+
+/// A virtual geometry cluster on the GPU (from [`fe_asset::vgeo::VCluster`]; 128 bytes).
+#[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
+#[repr(C)]
+pub struct GpuVCluster {
+    /// Byte offset of the cluster's data in the page buffer.
+    pub data_offset: u32,
+    pub vertex_count: u32,
+    pub triangle_count: u32,
+    /// `fe_asset::vgeo::attributes` flags.
+    pub attributes: u32,
+    pub q_min: [u32; 3],
+    /// Bits per axis, 8 bits each (x lowest).
+    pub q_bits: u32,
+    /// The mesh's position grid: `origin + q * step`.
+    pub origin: [f32; 3],
+    pub step: f32,
+    pub uv_min: [f32; 2],
+    pub uv_scale: [f32; 2],
+    /// Culling sphere (mesh space).
+    pub bounds: [f32; 4],
+    /// LOD sphere (centre, radius) and the parent's.
+    pub lod: [f32; 4],
+    pub parent_lod: [f32; 4],
+    pub lod_error: f32,
+    /// Infinite for roots.
+    pub parent_error: f32,
+    /// Scene material.
+    pub material: u32,
+    pub level: u32,
+}
+
+/// `VisCluster::chunk` with this bit set names a [`GpuVCluster`] instead of a chunk.
+pub const VGEO_CLUSTER: u32 = 1 << 31;
 
 /// Visible clusters the visibility buffer can address (25 bits beside a 7-bit triangle).
 pub const MAX_VISIBLE_CLUSTERS: u32 = 1 << 25;
@@ -326,6 +368,14 @@ pub struct SceneFrame {
     pub inverse_view_projection: [[f32; 4]; 4],
     /// Render size in pixels and its reciprocal.
     pub viewport: [f32; 4],
+    /// Visibility path counts: instance slots, meshes, visible cluster list capacity, virtual
+    /// instance list capacity.
+    pub vis: [u32; 4],
+    /// LOD selection: pixels per world unit at distance 1 (`height / (2 tan(fov_y / 2))`),
+    /// the error threshold in pixels; z, w unused.
+    pub lod: [f32; 4],
+    /// Debug view (`DebugView`), then unused.
+    pub debug: [u32; 4],
 }
 
 /// Root constants of `Engine/Shaders/Reference` (GPU reference path tracer, D-024): samples
@@ -475,6 +525,7 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<GpuChunk>(),
         info::<VisCluster>(),
         info::<VisParams>(),
+        info::<GpuVCluster>(),
         info::<GpuDraw>(),
         info::<SceneVertex>(),
         info::<GpuMaterial>(),

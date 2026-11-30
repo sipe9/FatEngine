@@ -374,7 +374,13 @@ Reproducible by construction: every input that affects timing is fixed and recor
   - **Processor and importer:** a two-material grid cooks a DAG with a proxy that survives the cooked encoding; `--virtual-geometry` is written to the `.fmesh`, kept on reimport, honoured by cook-on-the-fly and switchable off.
 - Unit, still to do: simplification error stays within the stored error bound (Hausdorff sampling).
 - ✅ GPU functional (M4.2, `tools/gpu_tests/tests/scene.rs`): the visibility buffer path matches the forward path pixel by pixel (≤ 1% of pixels differ by more than 2 of 255) on a depth scene, a 3,000-instance field and an 80,000-instance field with more than 65,535 visible clusters (2D mesh dispatch); both cull the same instances; validation clean. Golden: the forward-recorded references pass on the visibility path. Smoke: the packaged scene run uses the visibility path.
-- GPU functional: GPU LOD selection/culling matches the CPU reference cut for fixed views (identical cluster sets, frustum culling only). [M4]
+- ✅ GPU functional (M4.3, `tools/gpu_tests/tests/vgeo.rs`): a 36k-triangle sphere cooked with `fe_vgeo_build`, instanced with rotations and scales 1–4 near, far and behind the camera.
+  - **Selection:** the GPU-selected cluster sets equal the CPU reference cut (`select_flat` in mesh space plus the frustum test) at τ 0.5, 1, 4, 32 and ∞. Only decisions within 0.1% of τ are excluded (float rounding may decide them either way).
+  - **Image:** the τ = 0.5 cut renders like the full-resolution mesh drawn by the forward path (≤ 1% of pixels differ by more than 12/255) with far fewer clusters.
+  - **No pinholes** (no background pixel surrounded by drawn ones) at τ from 0 to 8.
+  - **Debug view:** the levels view shows a finer level near the camera than far away, and a finer one still at τ = 0.05.
+  - Validation clean.
+- ✅ Unit (M4.3): the cook snaps positions to its grid before building, so a sphere whose seam is not bit-identical in f32 gives closed decoded cuts from every view.
 - GPU functional: the SW raster and HW raster give the same visibility buffer for the same clusters (tolerance limited to edge pixels per fill rule). [M4]
 - Golden: high-poly scenes at multiple distances. LOD transition sequences show no popping beyond the FLIP threshold between consecutive frames of a slow dolly. [M4]
 - Streaming: camera-cut test with a constrained pool, which must never render holes (only ancestor fallbacks are allowed, verified by comparing against an "all resident" render using a coverage mask). It converges to the full-resident image within N frames. [M4]

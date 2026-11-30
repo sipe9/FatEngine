@@ -251,6 +251,29 @@ impl GpuPresenter {
         }
     }
 
+    /// The visibility path's debug view (`--vgeo-debug`).
+    pub fn set_debug_view(&mut self, view: crate::scene_gpu::DebugView) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_debug_view(view);
+        }
+    }
+
+    /// The virtual geometry LOD threshold in pixels.
+    pub fn set_lod_threshold(&mut self, pixels: f32) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_lod_threshold(pixels);
+        }
+    }
+
+    /// Tests: read back the visible cluster list of every frame (see
+    /// [`crate::scene_gpu::SceneRenderer::visible_clusters`]).
+    pub fn capture_scene_clusters(&mut self, max_clusters: u32) -> Result<()> {
+        match &mut self.scene {
+            Some(scene) => scene.capture_clusters(&self.device, max_clusters),
+            None => Ok(()),
+        }
+    }
+
     /// Whether [`GpuPresenter::enable_scene`] succeeded.
     pub fn scene_enabled(&self) -> bool {
         self.scene.is_some()

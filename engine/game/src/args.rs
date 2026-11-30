@@ -33,6 +33,8 @@ Options:
                         validation); dev/automation builds only. Default from FE_GPU_DEBUG.
   --scene-path <PATH>   How the 3D scene is drawn: visibility (default: clusters into a
                         visibility buffer, shaded in compute) or forward (indexed draws).
+  --vgeo-debug <VIEW>   Visibility path debug view: off (default), clusters, levels (virtual
+                        geometry LOD levels) or triangles.
   --screenshot-on-exit <PNG>
                         Save the last presented frame (automation builds only).
   --gpu-capture-on-exit <DIR>
@@ -71,6 +73,8 @@ pub struct LaunchArgs {
     pub gpu_debug: Option<DebugLevel>,
     /// `--scene-path`: `forward` or `visibility`; `None` = the renderer's default.
     pub scene_path: Option<String>,
+    /// `--vgeo-debug`: `off`, `clusters`, `levels` or `triangles`.
+    pub vgeo_debug: Option<String>,
     /// `--vsync`; `None` = on for visible windows only.
     pub vsync: Option<bool>,
     pub screenshot_on_exit: Option<PathBuf>,
@@ -104,6 +108,7 @@ impl Default for LaunchArgs {
             gpu: None,
             gpu_debug: None,
             scene_path: None,
+            vgeo_debug: None,
             vsync: None,
             screenshot_on_exit: None,
             gpu_capture_on_exit: None,
@@ -228,6 +233,16 @@ where
                     });
                 }
                 parsed.scene_path = Some(value);
+            }
+            "--vgeo-debug" => {
+                let value = value_for("--vgeo-debug")?;
+                if !["off", "clusters", "levels", "triangles"].contains(&value.as_str()) {
+                    return Err(ArgError::InvalidValue {
+                        flag: "--vgeo-debug".to_owned(),
+                        value,
+                    });
+                }
+                parsed.vgeo_debug = Some(value);
             }
             "--agent" => parsed.agent = true,
             "--agent-port" => {

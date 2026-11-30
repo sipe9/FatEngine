@@ -79,13 +79,16 @@ struct InstanceUpdate
     uint2 reserved2; // offset 104
 };
 
-// 16 bytes
+// 32 bytes
 struct GpuMesh
 {
     uint first_draw; // offset 0
     uint draw_count; // offset 4
     uint first_chunk; // offset 8
     uint chunk_count; // offset 12
+    uint first_vcluster; // offset 16
+    uint vcluster_count; // offset 20
+    uint2 reserved; // offset 24
 };
 
 // 16 bytes
@@ -112,17 +115,39 @@ struct VisParams
     uint chunks; // offset 8
     uint clusters; // offset 12
     uint cluster_count; // offset 16
-    uint vis; // offset 20
-    uint vertices; // offset 24
-    uint indices; // offset 28
-    uint materials; // offset 32
-    uint scene_color; // offset 36
-    uint draws; // offset 40
+    uint cluster_total; // offset 20
+    uint vis; // offset 24
+    uint vertices; // offset 28
+    uint indices; // offset 32
+    uint materials; // offset 36
+    uint scene_color; // offset 40
     uint args; // offset 44
-    uint slots; // offset 48
-    uint mesh_count; // offset 52
-    uint cluster_capacity; // offset 56
-    uint cluster_total; // offset 60
+    uint vclusters; // offset 48
+    uint pages; // offset 52
+    uint vinstances; // offset 56
+    uint vinstance_count; // offset 60
+};
+
+// 128 bytes
+struct GpuVCluster
+{
+    uint data_offset; // offset 0
+    uint vertex_count; // offset 4
+    uint triangle_count; // offset 8
+    uint attributes; // offset 12
+    uint3 q_min; // offset 16
+    uint q_bits; // offset 28
+    float3 origin; // offset 32
+    float step; // offset 44
+    float2 uv_min; // offset 48
+    float2 uv_scale; // offset 56
+    float4 bounds; // offset 64
+    float4 lod; // offset 80
+    float4 parent_lod; // offset 96
+    float lod_error; // offset 112
+    float parent_error; // offset 116
+    uint material; // offset 120
+    uint level; // offset 124
 };
 
 // 32 bytes
@@ -197,7 +222,7 @@ struct SceneParams
     uint draw; // offset 60
 };
 
-// 304 bytes
+// 352 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -214,6 +239,9 @@ struct SceneFrame
     uint3 reserved; // offset 212
     float4x4 inverse_view_projection; // offset 224
     float4 viewport; // offset 288
+    uint4 vis; // offset 304
+    float4 lod; // offset 320
+    uint4 debug; // offset 336
 };
 
 // 104 bytes

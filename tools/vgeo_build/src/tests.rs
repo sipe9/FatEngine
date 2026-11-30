@@ -488,3 +488,75 @@ fn cooked_geometry_decodes_and_stays_crack_free_after_quantization() {
         vg.bvh.len()
     );
 }
+
+/// A sphere whose seam column is computed as φ = 2π (not exactly φ = 0 in f32): bit-exact
+/// welding leaves the seam open, but the cook snaps positions to its grid first, so every
+/// decoded cut is closed.
+#[test]
+fn nearly_coincident_seams_weld_on_the_grid() {
+    let (rings, segments) = (32u32, 64u32);
+    let mut positions = Vec::new();
+    for i in 0..=rings {
+        for j in 0..=segments {
+            let theta = PI * i as f32 / rings as f32;
+            let phi = TAU * j as f32 / segments as f32;
+            positions.push(if i == 0 {
+                [0.0, 1.0, 0.0]
+            } else if i == rings {
+                [0.0, -1.0, 0.0]
+            } else {
+                [
+                    theta.sin() * phi.cos(),
+                    theta.cos(),
+                    theta.sin() * phi.sin(),
+                ]
+            });
+        }
+    }
+    let v = |i: u32, j: u32| i * (segments + 1) + j;
+    let mut indices = Vec::new();
+    for i in 0..rings {
+        for j in 0..segments {
+            if i != 0 {
+                indices.extend([v(i, j), v(i, j + 1), v(i + 1, j + 1)]);
+            }
+            if i + 1 != rings {
+                indices.extend([v(i, j), v(i + 1, j + 1), v(i + 1, j)]);
+            }
+        }
+    }
+    let mut seam = indices.clone();
+    orient_outward(&positions, &mut seam, [0.0; 3]);
+    assert!(
+        closed_surface(&positions, &seam).is_err(),
+        "the raw seam is open"
+    );
+    let normals = positions.clone();
+    let materials = vec![0; seam.len() / 3];
+    let cooked = cook::cook(
+        &cook::SourceMesh {
+            positions: &positions,
+            normals: &normals,
+            tangents: None,
+            uv0: None,
+            indices: &seam,
+            materials: &materials,
+        },
+        &cook::CookSettings::default(),
+    )
+    .expect("cook");
+    let vg = &cooked.vgeo;
+    for view in views() {
+        for tau in [0.0, 1.0, 8.0, f32::INFINITY] {
+            let mut p = Vec::new();
+            let mut t = Vec::new();
+            for c in vg.select_flat(&lod_view(&view), tau) {
+                let d = vg.decode_cluster(c).expect("decode");
+                let base = p.len() as u32;
+                p.extend_from_slice(&d.positions);
+                t.extend(d.indices.iter().map(|i| base + i));
+            }
+            closed_surface(&p, &t).unwrap_or_else(|e| panic!("τ {tau}, view {view:?}: {e}"));
+        }
+    }
+}

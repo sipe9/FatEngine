@@ -143,6 +143,7 @@ impl Presenter {
         &mut self,
         visibility: Option<&fe_asset::shader::ShaderLibrary>,
         requested: Option<&str>,
+        debug_view: Option<&str>,
     ) -> Result<(), RunError> {
         #[cfg(windows)]
         if let Presenter::Gpu(p) = self {
@@ -167,9 +168,16 @@ impl Presenter {
             };
             // Smoke tests check this line.
             tracing::info!(path = path.as_str(), "scene path");
+            if let Some(text) = debug_view {
+                let view = text
+                    .parse::<fe_render::scene_gpu::DebugView>()
+                    .map_err(RunError::Environment)?;
+                p.set_debug_view(view);
+                tracing::info!(view = text, "visibility debug view");
+            }
         }
         #[cfg(not(windows))]
-        let _ = (visibility, requested);
+        let _ = (visibility, requested, debug_view);
         Ok(())
     }
 

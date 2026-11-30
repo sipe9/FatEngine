@@ -3,7 +3,7 @@
   "schema_version": 1,
   "guid": "55a7aebe-cf37-47bf-b241-587f76ce662e",
   "name": "Visibility",
-  "notes": "Visibility buffer path (M4.2): cluster culling, mesh-shader raster with 64-bit atomics, compute material pass (fe_render::scene_gpu).",
+  "notes": "Visibility buffer path (M4.2-M4.3): cluster culling and virtual geometry LOD selection, mesh-shader raster with 64-bit atomics, compute material pass and debug views (fe_render::scene_gpu).",
   "source": "Visibility.hlsl",
   "max_permutations": 1,
   "entries": [
@@ -15,6 +15,16 @@
     {
       "name": "cull_clusters",
       "function": "cull_clusters",
+      "stage": "compute"
+    },
+    {
+      "name": "vinstance_args",
+      "function": "vinstance_args",
+      "stage": "compute"
+    },
+    {
+      "name": "select_clusters",
+      "function": "select_clusters",
       "stage": "compute"
     },
     {

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M4): offline builder (item 1, ahead of M4); cooked virtual geometry: materials, encoding, pages, BVH and proxy mesh (M4.1); the visibility buffer the runtime draws into (M4.2, [renderer.md](renderer.md#implemented-m42-visibility-buffer)) |
+| **Status** | In progress (M4): offline builder (item 1, ahead of M4); cooked virtual geometry: materials, encoding, pages, BVH and proxy mesh (M4.1); the visibility buffer the runtime draws into (M4.2, [renderer.md](renderer.md#implemented-m42-visibility-buffer)); the non-streaming runtime: GPU LOD selection, mesh-shader raster, debug views (M4.3) |
 | **Milestone** | M4 (v1) · later: masked, deformation, foliage, RT clusters |
 | **Crates** | `fe_vgeo` (runtime), `fe_vgeo_build` (offline build, used by the mesh processor), `fe_vgeo_tool` (`fe-vgeo`), `fe_asset::vgeo` (cooked format) |
 | **Depends on** | [Renderer](renderer.md) (GPU scene, visibility buffer, HZB), [Runtime I/O](runtime-io-and-packaging.md), [Asset pipeline](asset-pipeline.md) |
@@ -86,6 +86,18 @@
 - **`fe-vgeo build`** also reports the cooked form: pages, root pages, bytes per source triangle, BVH nodes and the proxy.
 - **Crates:** `fe_vgeo_build` is now a library on `meshopt` and `fe_asset` only, so the cooker can use it. The tool (`fe-vgeo`, the reference-tracer views, `.fmesh` loading) moved to `fe_vgeo_tool`.
 
+### Implemented (M4.3: non-streaming runtime)
+- **Upload:** a scene mesh with virtual geometry (`MeshData::virtual_geometry`, from the cooked mesh) has every page appended to one byte buffer and a 128-byte `GpuVCluster` per cluster. That record holds the data offset, quantization ranges, the mesh's grid origin and step, the culling and LOD spheres with their errors, its level, and its submesh material resolved to a scene material. All pages stay resident until streaming (M4.6). The instance bounds come from the level-0 clusters, because the proxy can be smaller than the surface.
+- **Selection (visibility path):**
+  - `cull-clusters` sends a virtual mesh's visible instances to a selection list instead of appending chunks.
+  - `select-clusters` (indirect compute, one group per instance) tests every cluster of the mesh. It is drawn if its own error projects within τ and its parent's does not (`error · s / (distance − radius · s) · pixels per unit`, uniform scale `s`), and if its culling sphere passes the frustum.
+  - Selected clusters join the visible cluster list, marked by bit 31 of `VisCluster::chunk`.
+  - The threshold is 1 pixel by default (`SceneRenderer::set_lod_threshold`). The flat test becomes BVH traversal in M4.4.
+- **Raster and shading:** the mesh shader (128 threads) decodes a virtual cluster from its page: a vertex and a triangle per thread, with bit-packed grid positions, octahedral normals and tangents, 16-bit UVs and 8-bit local indices. The material pass decodes a pixel's triangle the same way. Chunks keep their path.
+- **Debug views** (`--vgeo-debug clusters|levels|triangles`): a colour per cluster, per DAG level (chunks are level 0) or per triangle, keyed by instance and cluster so it is stable across frames.
+- **Grid snapping in the cook:** positions are snapped to the encoding grid **before** the DAG is built. Vertices that decode to the same point therefore weld for simplification too, and nearly coincident seams no longer leave LOD pinholes. Found by the GPU pinhole test on a naive sphere, whose seam column at φ = 2π is not bit-identical to φ = 0 in f32.
+- **Verified:** the GPU-selected cluster sets equal the CPU reference (`select_flat` in each instance's mesh space plus the same frustum test) for scaled and rotated instances at τ from 0.5 to ∞. The cut renders like the full-resolution mesh, has no pinholes at any τ, and the levels view refines up close. A virtual SampleGame helmet renders with its four materials.
+
 ### Runtime
 - **Culling** (compute, each frame):
   - Instances: frustum + two-pass HZB (shared with [renderer.md](renderer.md)).
@@ -115,7 +127,7 @@
 
 ## Work breakdown
 1. ✅ Offline builder: clusterize, group, simplify, DAG, error metric (CPU only, unit tested; ahead of M4)
-2. Non-streaming runtime: all pages resident, HW raster only, LOD selection debug views
+2. ✅ Non-streaming runtime: all pages resident, HW raster only, LOD selection debug views (M4.3)
 3. BVH traversal culling + two-pass HZB
 4. Software raster path + HW/SW binning
 5. 🟨 Encoding/compression + paging + streaming + eviction (encoding and pages: M4.1; GDeflate, streaming and eviction: M4.6)

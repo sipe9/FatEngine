@@ -17,6 +17,7 @@ fe_render.workspace = true
 fe_ref.workspace = true
 fe_rhi.workspace = true
 fe_shader.workspace = true
+fe_vgeo_build.workspace = true
 png.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

@@ -556,6 +556,7 @@ dependencies = [
  "fe_rhi",
  "fe_rhi_d3d12",
  "fe_shader",
+ "fe_vgeo_build",
  "png",
  "serde_json",
  "tempfile",

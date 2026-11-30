@@ -370,7 +370,9 @@ pub fn encode_cluster(v: &ClusterVertices<'_>, cluster: &VCluster, out: &mut Vec
 }
 
 /// Where the camera is (mesh space) and how sizes become pixels: `projection_scale` is
-/// `viewport height / (2 tan(fov_y / 2))` divided by the instance scale.
+/// `viewport height / (2 tan(fov_y / 2))`. For a scaled instance the position is the camera
+/// in mesh space and the scale stays as it is: mesh-space distances already shrink by the
+/// instance scale while errors stay in mesh units (`error · s / (distance_world − radius · s)`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LodView {
     pub position: [f32; 3],

@@ -22,9 +22,11 @@
 //! - **forward:** `cull` → `scene` (background + `ExecuteIndirect` into the linear HDR
 //!   `scene color`);
 //! - **visibility buffer** (M4.2, `Engine/Shaders/Visibility`): `vis-clear` → `cull-clusters`
-//!   (every visible instance's chunks into a visible cluster list) → `cluster-args` →
-//!   `vis-raster` (mesh shaders; a 64-bit atomic max of depth and cluster/triangle per pixel)
-//!   → `vis-shade` (compute: rebuilds each pixel's triangle and shades it);
+//!   (a regular mesh's chunks into the visible cluster list, a virtual mesh's instance into the
+//!   selection list) → `vinstance-args` → `select-clusters` (M4.3: the LOD cut of each virtual
+//!   instance) → `cluster-args` → `vis-raster` (mesh shaders; a 64-bit atomic max of depth and
+//!   cluster/triangle per pixel) → `vis-shade` (compute: rebuilds each pixel's triangle and
+//!   shades it, or a [`DebugView`]);
 //!
 //! then `scene-resolve` (scene color → sRGB frame; the tonemapper's place, M6) →
 //! `scene-stats` (visible counts for readback).
@@ -47,7 +49,7 @@ use crate::graph::{BufferUse, RenderGraph, ResourceId, TextureUse};
 use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
-    CHUNK_TRIANGLES, DrawArgs, GpuChunk, GpuDraw, GpuInstance, GpuMaterial, GpuMesh,
+    CHUNK_TRIANGLES, DrawArgs, GpuChunk, GpuDraw, GpuInstance, GpuMaterial, GpuMesh, GpuVCluster,
     InstanceUpdate, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, SceneFrame, SceneParams, SceneVertex,
     VisCluster, VisParams,
 };
@@ -77,6 +79,38 @@ impl ScenePath {
         }
     }
 }
+
+/// Debug views of the visibility path (`--vgeo-debug`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DebugView {
+    #[default]
+    Off,
+    /// A colour per cluster (chunks and virtual geometry clusters).
+    Clusters,
+    /// A colour per DAG level (chunks are level 0).
+    Levels,
+    /// A colour per triangle.
+    Triangles,
+}
+
+impl std::str::FromStr for DebugView {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<DebugView, String> {
+        match s {
+            "off" => Ok(DebugView::Off),
+            "clusters" => Ok(DebugView::Clusters),
+            "levels" => Ok(DebugView::Levels),
+            "triangles" => Ok(DebugView::Triangles),
+            other => Err(format!(
+                "debug view is off, clusters, levels or triangles, not '{other}'"
+            )),
+        }
+    }
+}
+
+/// The default LOD threshold: a cluster's error projected to the screen, in pixels.
+pub const DEFAULT_LOD_THRESHOLD: f32 = 1.0;
 
 impl std::str::FromStr for ScenePath {
     type Err = String;
@@ -130,10 +164,13 @@ fn entry<'a>(library: &'a ShaderLibrary, name: &str, stage: ShaderStage) -> Resu
 struct VisPipelines {
     clear: ComputePipeline,
     cull: ComputePipeline,
+    vinstance_args: ComputePipeline,
+    select: ComputePipeline,
     args: ComputePipeline,
     raster: GraphicsPipeline,
     shade: ComputePipeline,
     signature: CommandSignature,
+    dispatch: CommandSignature,
     digest: [u8; 32],
 }
 
@@ -160,10 +197,13 @@ impl VisPipelines {
         Ok(VisPipelines {
             clear: compute("vis_clear")?,
             cull: compute("cull_clusters")?,
+            vinstance_args: compute("vinstance_args")?,
+            select: compute("select_clusters")?,
             args: compute("cluster_args")?,
             raster,
             shade: compute("vis_shade")?,
             signature: device.create_dispatch_mesh_signature("fe.scene.vis_dispatch")?,
+            dispatch: device.create_dispatch_signature("fe.scene.vis_select_dispatch")?,
             digest: library.digest,
         })
     }
@@ -249,10 +289,15 @@ struct Geometry {
     draws: Vec<GpuDraw>,
     /// Every submesh in runs of at most [`CHUNK_TRIANGLES`] triangles (visibility path).
     chunks: Vec<GpuChunk>,
+    /// Every virtual geometry cluster, and every page (all resident until streaming, M4.6).
+    vclusters: Vec<GpuVCluster>,
+    pages: Vec<u8>,
     vertex_buffer: Option<Buffer>,
     index_buffer: Option<Buffer>,
     mesh_buffer: Option<Buffer>,
     chunk_buffer: Option<Buffer>,
+    vcluster_buffer: Option<Buffer>,
+    page_buffer: Option<Buffer>,
 }
 
 impl Geometry {
@@ -278,11 +323,63 @@ impl Geometry {
                     });
                 }
             }
+            let first_vcluster = self.vclusters.len() as u32;
+            if let Some(vgeo) = &mesh.virtual_geometry {
+                // Pages land 4-byte aligned in one buffer; clusters point into it.
+                let mut page_offsets = Vec::with_capacity(vgeo.pages.len());
+                for page in &vgeo.pages {
+                    page_offsets.push(self.pages.len() as u32);
+                    self.pages.extend_from_slice(&page.bytes);
+                    while !self.pages.len().is_multiple_of(4) {
+                        self.pages.push(0);
+                    }
+                }
+                for c in &vgeo.clusters {
+                    let material = mesh
+                        .submeshes
+                        .get(c.material as usize)
+                        .map_or(crate::mesh::MaterialId::DEFAULT, |s| s.material);
+                    self.vclusters.push(GpuVCluster {
+                        data_offset: page_offsets[c.page as usize] + c.offset,
+                        vertex_count: c.vertex_count,
+                        triangle_count: c.triangle_count,
+                        attributes: c.attributes,
+                        q_min: c.q_min,
+                        q_bits: u32::from(c.q_bits[0])
+                            | u32::from(c.q_bits[1]) << 8
+                            | u32::from(c.q_bits[2]) << 16,
+                        origin: vgeo.origin,
+                        step: vgeo.step,
+                        uv_min: c.uv_min,
+                        uv_scale: c.uv_scale,
+                        bounds: c.bounds,
+                        lod: [
+                            c.lod.center[0],
+                            c.lod.center[1],
+                            c.lod.center[2],
+                            c.lod.radius,
+                        ],
+                        parent_lod: [
+                            c.parent_lod.center[0],
+                            c.parent_lod.center[1],
+                            c.parent_lod.center[2],
+                            c.parent_lod.radius,
+                        ],
+                        lod_error: c.lod.error,
+                        parent_error: c.parent_lod.error,
+                        material: material.0,
+                        level: c.level,
+                    });
+                }
+            }
             self.meshes.push(GpuMesh {
                 first_draw: self.draws.len() as u32,
                 draw_count: mesh.submeshes.len() as u32,
                 first_chunk,
                 chunk_count: self.chunks.len() as u32 - first_chunk,
+                first_vcluster,
+                vcluster_count: self.vclusters.len() as u32 - first_vcluster,
+                reserved: [0; 2],
             });
             for s in &mesh.submeshes {
                 self.draws.push(GpuDraw {
@@ -316,6 +413,16 @@ impl Geometry {
             bytes_of(&self.chunks),
             "fe.scene.chunks",
         )?);
+        // Placeholders when no mesh is virtual: the passes always bind them, and a structured
+        // view needs at least one element (a zero-element view crashes some drivers).
+        let mut vcluster_bytes = bytes_of(&self.vclusters).to_vec();
+        vcluster_bytes.resize(vcluster_bytes.len().max(GpuVCluster::SIZE), 0);
+        self.vcluster_buffer = Some(upload_static(
+            device,
+            &vcluster_bytes,
+            "fe.scene.vclusters",
+        )?);
+        self.page_buffer = Some(upload_static(device, &self.pages, "fe.scene.vgeo_pages")?);
         tracing::debug!(
             meshes = self.meshes.len(),
             draws = self.draws.len(),
@@ -491,8 +598,11 @@ pub struct SceneFrameData {
     slots: u32,
     /// Entries of every draw's visible list together.
     visible_total: u32,
-    /// Room in the visible cluster list: every live instance's chunks (visibility path).
+    /// Room in the visible cluster list: every live instance's chunks, and every cluster of
+    /// every live virtual instance (visibility path).
     cluster_capacity: u32,
+    /// Room in the virtual instance list: every live instance of a virtual mesh.
+    vinstance_capacity: u32,
     /// Ring ranges of table updates this frame (draws, materials).
     draws_copy: Option<(u64, u64)>,
     materials_copy: Option<(u64, u64)>,
@@ -504,6 +614,10 @@ pub struct SceneRenderer {
     pipelines: Pipelines,
     vis: Option<VisPipelines>,
     path: ScenePath,
+    lod_threshold: f32,
+    debug_view: DebugView,
+    /// Tests: per frame slot, a readback of the visible cluster list (count first).
+    cluster_readback: Option<Vec<Buffer>>,
     format: Format,
     signature: CommandSignature,
     geometry: Geometry,
@@ -553,6 +667,9 @@ impl SceneRenderer {
             pipelines,
             vis: None,
             path: ScenePath::Forward,
+            lod_threshold: DEFAULT_LOD_THRESHOLD,
+            debug_view: DebugView::Off,
+            cluster_readback: None,
             format,
             signature,
             geometry: Geometry::default(),
@@ -615,6 +732,49 @@ impl SceneRenderer {
     /// How the scene is drawn.
     pub fn path(&self) -> ScenePath {
         self.path
+    }
+
+    /// The LOD threshold of virtual geometry: a cluster's error on screen, in pixels.
+    pub fn set_lod_threshold(&mut self, pixels: f32) {
+        self.lod_threshold = pixels.max(0.0);
+    }
+
+    pub fn set_debug_view(&mut self, view: DebugView) {
+        self.debug_view = view;
+    }
+
+    /// Tests: copy the visible cluster list of every frame to a readback (see
+    /// [`SceneRenderer::visible_clusters`]).
+    pub fn capture_clusters(&mut self, device: &Device, max_clusters: u32) -> Result<()> {
+        let size = 16 + u64::from(max_clusters.max(1)) * VisCluster::SIZE as u64;
+        self.cluster_readback = Some(
+            (0..self.stats.len())
+                .map(|_| device.create_buffer(size, MemoryKind::Readback, "fe.scene.clusters"))
+                .collect::<Result<_>>()?,
+        );
+        Ok(())
+    }
+
+    /// Tests: frame slot `slot`'s visible clusters (after the GPU finished it), as
+    /// `(instance slot, chunk or virtual cluster with VGEO_CLUSTER)`.
+    pub fn visible_clusters(&self, slot: usize) -> Vec<VisCluster> {
+        let Some(buffers) = &self.cluster_readback else {
+            return Vec::new();
+        };
+        let bytes = buffers[slot % buffers.len()].readback();
+        let count = u32::from_le_bytes(bytes[0..4].try_into().expect("4 bytes")) as usize;
+        let room = (bytes.len() - 16) / VisCluster::SIZE;
+        (0..count.min(room))
+            .map(|i| {
+                let at = 16 + i * VisCluster::SIZE;
+                let word =
+                    |k: usize| u32::from_le_bytes(bytes[at + k..at + k + 4].try_into().expect("4"));
+                VisCluster {
+                    instance: word(0),
+                    chunk: word(4),
+                }
+            })
+            .collect()
     }
 
     /// Instances the GPU drew in the last frame read back (all draws).
@@ -766,9 +926,23 @@ impl SceneRenderer {
         let cluster_capacity = counts
             .iter()
             .zip(&self.geometry.meshes)
-            .map(|(n, m)| u64::from(*n) * u64::from(m.chunk_count))
+            .map(|(n, m)| {
+                // A virtual instance draws at most every one of its clusters.
+                let per = if m.vcluster_count > 0 {
+                    m.vcluster_count
+                } else {
+                    m.chunk_count
+                };
+                u64::from(*n) * u64::from(per)
+            })
             .sum::<u64>()
             .min(u64::from(MAX_VISIBLE_CLUSTERS)) as u32;
+        let vinstance_capacity = counts
+            .iter()
+            .zip(&self.geometry.meshes)
+            .filter(|(_, m)| m.vcluster_count > 0)
+            .map(|(n, _)| *n)
+            .sum::<u32>();
         let draws_copy = self.draws_gpu.stage(
             device,
             &mut self.ring,
@@ -814,6 +988,19 @@ impl SceneRenderer {
                 1.0 / size.0.max(1) as f32,
                 1.0 / size.1.max(1) as f32,
             ],
+            vis: [
+                needed,
+                self.geometry.meshes.len() as u32,
+                cluster_capacity,
+                vinstance_capacity,
+            ],
+            lod: [
+                size.1 as f32 / (2.0 * (scene.camera.fov_y * 0.5).tan()),
+                self.lod_threshold,
+                0.0,
+                0.0,
+            ],
+            debug: [self.debug_view as u32, 0, 0, 0],
         };
         let bytes = bytes_of(std::slice::from_ref(&frame));
         let slice = self.ring.alloc(device, bytes.len() as u64, 256)?;
@@ -826,6 +1013,7 @@ impl SceneRenderer {
             slots: needed,
             visible_total,
             cluster_capacity,
+            vinstance_capacity,
             draws_copy,
             materials_copy,
         })
@@ -1061,6 +1249,36 @@ impl SceneRenderer {
                 BufferAccess::ShaderRead,
                 BufferAccess::ShaderRead,
             );
+            let vclusters = graph.import_buffer(
+                "vgeo clusters",
+                geometry
+                    .vcluster_buffer
+                    .as_ref()
+                    .expect("uploaded with the meshes"),
+                BufferAccess::ShaderRead,
+                BufferAccess::ShaderRead,
+            );
+            let pages = graph.import_buffer(
+                "vgeo pages",
+                geometry
+                    .page_buffer
+                    .as_ref()
+                    .expect("uploaded with the meshes"),
+                BufferAccess::ShaderRead,
+                BufferAccess::ShaderRead,
+            );
+            let readback = self
+                .cluster_readback
+                .as_ref()
+                .map(|r| &r[slot % r.len()])
+                .map(|b| {
+                    graph.import_buffer(
+                        "cluster readback",
+                        b,
+                        BufferAccess::CopyDest,
+                        BufferAccess::CopyDest,
+                    )
+                });
             add_visibility_passes(
                 graph,
                 vis,
@@ -1068,16 +1286,17 @@ impl SceneRenderer {
                     instances,
                     meshes,
                     vertices,
-                    draws,
                     materials,
                     args,
                     chunks,
                     indices,
                     scene_color,
+                    vclusters,
+                    pages,
+                    readback,
                 },
                 size,
                 frame,
-                mesh_count,
             );
         }
         if !visibility {
@@ -1193,22 +1412,24 @@ struct VisInputs {
     instances: ResourceId,
     meshes: ResourceId,
     vertices: ResourceId,
-    draws: ResourceId,
     materials: ResourceId,
     args: ResourceId,
     chunks: ResourceId,
     indices: ResourceId,
     scene_color: ResourceId,
+    vclusters: ResourceId,
+    pages: ResourceId,
+    readback: Option<ResourceId>,
 }
 
-/// The visibility buffer path: clear, cull into clusters, raster, shade.
+/// The visibility buffer path: clear, cull into clusters, select virtual clusters, raster,
+/// shade.
 fn add_visibility_passes<'a>(
     graph: &mut RenderGraph<'a>,
     vis: &'a VisPipelines,
     r: VisInputs,
     size: (u32, u32),
     frame: SceneFrameData,
-    mesh_count: u32,
 ) {
     const INSTANCE: BufferView = BufferView::Structured {
         stride: GpuInstance::SIZE as u32,
@@ -1223,9 +1444,6 @@ fn add_visibility_passes<'a>(
         stride: DrawArgs::SIZE as u32,
     };
     const U32: BufferView = BufferView::Structured { stride: 4 };
-    const DRAW: BufferView = BufferView::Structured {
-        stride: GpuDraw::SIZE as u32,
-    };
     const MATERIAL: BufferView = BufferView::Structured {
         stride: GpuMaterial::SIZE as u32,
     };
@@ -1235,6 +1453,10 @@ fn add_visibility_passes<'a>(
     const CLUSTER: BufferView = BufferView::Structured {
         stride: VisCluster::SIZE as u32,
     };
+    const VCLUSTER: BufferView = BufferView::Structured {
+        stride: GpuVCluster::SIZE as u32,
+    };
+    const RAW: BufferView = BufferView::Raw;
     let capacity = frame.cluster_capacity;
     let clusters = graph.create_buffer(
         "visible clusters",
@@ -1243,6 +1465,13 @@ fn add_visibility_passes<'a>(
     // Count, then the mesh dispatch's group counts (indirect arguments at byte 4).
     let count = graph.create_buffer("visible cluster count", 16);
     let total = graph.create_buffer("visible cluster total", 16);
+    // Virtual instances: the count at element 0 (select-clusters reads it there, beside the
+    // indirect arguments in `vcount`), the instance slots after it.
+    let vinstances = graph.create_buffer(
+        "virtual instances",
+        u64::from(frame.vinstance_capacity + 1) * 4,
+    );
+    let vcount = graph.create_buffer("virtual instance count", 16);
     let vis_texture = graph.create_texture(
         "visibility",
         size.0,
@@ -1254,12 +1483,6 @@ fn add_visibility_passes<'a>(
             ..TextureUsage::default()
         },
     );
-    let base = VisParams {
-        slots: frame.slots,
-        mesh_count,
-        cluster_capacity: capacity,
-        ..VisParams::default()
-    };
     let constants = |cmd: &mut fe_rhi_d3d12::CommandList, params: &VisParams| {
         cmd.set_constants(params).map_err(|e| invalid(e.0))
     };
@@ -1268,6 +1491,7 @@ fn add_visibility_passes<'a>(
         .add_pass("vis-clear")
         .texture(vis_texture, TextureUse::Storage)
         .buffer(count, BufferUse::Storage(U32))
+        .buffer(vcount, BufferUse::Storage(U32))
         .execute(move |ctx| {
             ctx.cmd.set_compute_pipeline(&vis.clear);
             ctx.cmd.set_frame_constants(frame.frame_constants);
@@ -1276,7 +1500,8 @@ fn add_visibility_passes<'a>(
                 &VisParams {
                     vis: ctx.res.uav(vis_texture),
                     cluster_count: ctx.res.buffer_uav(count, U32),
-                    ..base
+                    vinstance_count: ctx.res.buffer_uav(vcount, U32),
+                    ..VisParams::default()
                 },
             )?;
             ctx.cmd.dispatch(tiles.0, tiles.1, 1);
@@ -1289,6 +1514,8 @@ fn add_visibility_passes<'a>(
         .buffer(r.args, BufferUse::Storage(ARGS))
         .buffer(count, BufferUse::Storage(U32))
         .buffer(clusters, BufferUse::Storage(CLUSTER))
+        .buffer(vcount, BufferUse::Storage(U32))
+        .buffer(vinstances, BufferUse::Storage(U32))
         .execute(move |ctx| {
             ctx.cmd.set_compute_pipeline(&vis.cull);
             ctx.cmd.set_frame_constants(frame.frame_constants);
@@ -1300,10 +1527,58 @@ fn add_visibility_passes<'a>(
                     args: ctx.res.buffer_uav(r.args, ARGS),
                     cluster_count: ctx.res.buffer_uav(count, U32),
                     clusters: ctx.res.buffer_uav(clusters, CLUSTER),
-                    ..base
+                    vinstance_count: ctx.res.buffer_uav(vcount, U32),
+                    vinstances: ctx.res.buffer_uav(vinstances, U32),
+                    ..VisParams::default()
                 },
             )?;
             ctx.cmd.dispatch(frame.slots.div_ceil(GROUP).max(1), 1, 1);
+            Ok(())
+        });
+    graph
+        .add_pass("vinstance-args")
+        .buffer(vcount, BufferUse::Storage(U32))
+        .buffer(vinstances, BufferUse::Storage(U32))
+        .execute(move |ctx| {
+            ctx.cmd.set_compute_pipeline(&vis.vinstance_args);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            constants(
+                ctx.cmd,
+                &VisParams {
+                    vinstance_count: ctx.res.buffer_uav(vcount, U32),
+                    vinstances: ctx.res.buffer_uav(vinstances, U32),
+                    ..VisParams::default()
+                },
+            )?;
+            ctx.cmd.dispatch(1, 1, 1);
+            Ok(())
+        });
+    graph
+        .add_pass("select-clusters")
+        .buffer(vcount, BufferUse::Indirect)
+        .buffer(vinstances, BufferUse::ShaderRead(U32))
+        .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+        .buffer(r.meshes, BufferUse::ShaderRead(MESH))
+        .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
+        .buffer(count, BufferUse::Storage(U32))
+        .buffer(clusters, BufferUse::Storage(CLUSTER))
+        .execute(move |ctx| {
+            ctx.cmd.set_compute_pipeline(&vis.select);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            constants(
+                ctx.cmd,
+                &VisParams {
+                    vinstances: ctx.res.buffer_srv(vinstances, U32),
+                    instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                    meshes: ctx.res.buffer_srv(r.meshes, MESH),
+                    vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
+                    cluster_count: ctx.res.buffer_uav(count, U32),
+                    clusters: ctx.res.buffer_uav(clusters, CLUSTER),
+                    ..VisParams::default()
+                },
+            )?;
+            ctx.cmd
+                .draw_indirect(&vis.dispatch, 1, ctx.res.buffer(vcount), 4, None);
             Ok(())
         });
     graph
@@ -1312,12 +1587,13 @@ fn add_visibility_passes<'a>(
         .buffer(total, BufferUse::Storage(U32))
         .execute(move |ctx| {
             ctx.cmd.set_compute_pipeline(&vis.args);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
             constants(
                 ctx.cmd,
                 &VisParams {
                     cluster_count: ctx.res.buffer_uav(count, U32),
                     cluster_total: ctx.res.buffer_uav(total, U32),
-                    ..base
+                    ..VisParams::default()
                 },
             )?;
             ctx.cmd.dispatch(1, 1, 1);
@@ -1334,6 +1610,8 @@ fn add_visibility_passes<'a>(
         .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
         .buffer(r.indices, BufferUse::ShaderRead(U32))
         .buffer(r.materials, BufferUse::ShaderRead(MATERIAL))
+        .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
+        .buffer(r.pages, BufferUse::ShaderRead(RAW))
         .execute(move |ctx| {
             ctx.cmd.begin_render_size(size);
             ctx.cmd.set_graphics_pipeline(&vis.raster);
@@ -1349,7 +1627,9 @@ fn add_visibility_passes<'a>(
                     vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
                     indices: ctx.res.buffer_srv(r.indices, U32),
                     materials: ctx.res.buffer_srv(r.materials, MATERIAL),
-                    ..base
+                    vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
+                    pages: ctx.res.buffer_srv(r.pages, RAW),
+                    ..VisParams::default()
                 },
             )?;
             ctx.cmd
@@ -1366,7 +1646,8 @@ fn add_visibility_passes<'a>(
         .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
         .buffer(r.indices, BufferUse::ShaderRead(U32))
         .buffer(r.materials, BufferUse::ShaderRead(MATERIAL))
-        .buffer(r.draws, BufferUse::ShaderRead(DRAW))
+        .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
+        .buffer(r.pages, BufferUse::ShaderRead(RAW))
         .execute(move |ctx| {
             ctx.cmd.set_compute_pipeline(&vis.shade);
             ctx.cmd.set_frame_constants(frame.frame_constants);
@@ -1381,12 +1662,31 @@ fn add_visibility_passes<'a>(
                     vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
                     indices: ctx.res.buffer_srv(r.indices, U32),
                     materials: ctx.res.buffer_srv(r.materials, MATERIAL),
-                    ..base
+                    vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
+                    pages: ctx.res.buffer_srv(r.pages, RAW),
+                    ..VisParams::default()
                 },
             )?;
             ctx.cmd.dispatch(tiles.0, tiles.1, 1);
             Ok(())
         });
+    if let Some(readback) = r.readback {
+        graph
+            .add_pass("vis-readback")
+            .buffer(total, BufferUse::CopySource)
+            .buffer(clusters, BufferUse::CopySource)
+            .buffer(readback, BufferUse::CopyDest)
+            .execute(move |ctx| {
+                let dest = ctx.res.buffer(readback);
+                ctx.cmd
+                    .copy_buffer_region(dest, 0, ctx.res.buffer(total), 0, 16);
+                let room = dest.size() - 16;
+                let list = ctx.res.buffer(clusters);
+                ctx.cmd
+                    .copy_buffer_region(dest, 16, list, 0, room.min(list.size()));
+                Ok(())
+            });
+    }
 }
 
 /// A readback of `draws` draws' arguments.

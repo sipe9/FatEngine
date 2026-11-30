@@ -76,6 +76,10 @@ pub struct MeshData {
     pub submeshes: Vec<Submesh>,
     /// Object-space bounds.
     pub bounds: Sphere,
+    /// The cluster-LOD DAG (M4) of a virtual mesh: the visibility buffer path draws its
+    /// clusters (every page resident until streaming, M4.6), and `vertices`/`indices` hold the
+    /// proxy the forward path draws. A cluster's material is `submeshes[cluster.material]`.
+    pub virtual_geometry: Option<std::sync::Arc<fe_asset::vgeo::VirtualGeometry>>,
 }
 
 /// No tangent basis: any unit tangent will do for meshes without normal maps.
@@ -94,11 +98,18 @@ impl MeshData {
             })
             .collect();
         let center = Vec3::from_array(asset.bounds.center());
-        let radius = asset
+        let mut radius = asset
             .positions
             .iter()
             .map(|p| Vec3::from_array(*p).distance(center))
             .fold(0.0, f32::max);
+        // A virtual mesh's proxy may not reach every extreme: its source clusters do.
+        if let Some(vgeo) = &asset.virtual_geometry {
+            for c in vgeo.clusters.iter().filter(|c| c.level == 0) {
+                let b = Vec3::new(c.bounds[0], c.bounds[1], c.bounds[2]);
+                radius = radius.max(b.distance(center) + c.bounds[3]);
+            }
+        }
         MeshData {
             name: asset.name.clone(),
             vertices,
@@ -113,6 +124,7 @@ impl MeshData {
                 })
                 .collect(),
             bounds: Sphere::new(center, radius),
+            virtual_geometry: asset.virtual_geometry.clone().map(std::sync::Arc::new),
         }
     }
 }
@@ -295,6 +307,7 @@ pub fn builtin_meshes() -> Vec<MeshData> {
                     material: MaterialId::DEFAULT,
                 }],
                 bounds: Sphere::new(Vec3::ZERO, radius),
+                virtual_geometry: None,
             }
         })
         .collect()

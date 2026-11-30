@@ -403,10 +403,29 @@ impl Device {
     /// An indirect mesh-shader dispatch layout (`D3D12_DISPATCH_MESH_ARGUMENTS`), for
     /// [`crate::CommandList::draw_indirect`] with a mesh pipeline bound.
     pub fn create_dispatch_mesh_signature(&self, name: &str) -> Result<CommandSignature> {
+        self.create_group_signature(
+            windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH,
+            name,
+        )
+    }
+
+    /// An indirect compute dispatch layout (`D3D12_DISPATCH_ARGUMENTS`, the same 12 bytes),
+    /// for [`crate::CommandList::draw_indirect`] with a compute pipeline bound.
+    pub fn create_dispatch_signature(&self, name: &str) -> Result<CommandSignature> {
+        self.create_group_signature(
+            windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH,
+            name,
+        )
+    }
+
+    fn create_group_signature(
+        &self,
+        kind: windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE,
+        name: &str,
+    ) -> Result<CommandSignature> {
         let arguments = [
             windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_DESC {
-                Type:
-                    windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH,
+                Type: kind,
                 ..Default::default()
             },
         ];

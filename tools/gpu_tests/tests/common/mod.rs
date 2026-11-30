@@ -204,6 +204,8 @@ pub fn visibility_library() -> ShaderLibrary {
         &[
             ("vis_clear", Stage::Compute, ShaderStage::Compute),
             ("cull_clusters", Stage::Compute, ShaderStage::Compute),
+            ("vinstance_args", Stage::Compute, ShaderStage::Compute),
+            ("select_clusters", Stage::Compute, ShaderStage::Compute),
             ("cluster_args", Stage::Compute, ShaderStage::Compute),
             ("vis_ms", Stage::Mesh, ShaderStage::Mesh),
             ("vis_ps", Stage::Pixel, ShaderStage::Pixel),

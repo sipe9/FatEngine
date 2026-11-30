@@ -160,7 +160,7 @@ Exit demo: `VGeoField`, an instanced field of high-polygon meshes (about a billi
 |---|---|---|
 | M4.1 | Cooked virtual geometry: a cook processor over `fe_vgeo_build` for meshes marked virtual; the BVH over cluster groups; cluster encoding (quantized positions, octahedral normals and tangents, quantized UVs, 8-bit local indices, a material per cluster); ~128 KiB pages in DAG order with a root page set; the proxy mesh; the runtime decoder and invariants after quantization | ✅ |
 | M4.2 | Visibility buffer (64-bit: depth, instance and cluster, triangle) and a compute material pass that shades it with the M3.4 materials; regular meshes enter it as 64-triangle clusters (it replaces the forward path by default) | ✅ |
-| M4.3 | Non-streaming runtime: every page resident, GPU LOD selection matching the CPU `select`, hardware raster with mesh shaders, debug views (clusters, LOD levels, triangles) | ⬜ |
+| M4.3 | Non-streaming runtime: every page resident, GPU LOD selection matching the CPU `select`, hardware raster with mesh shaders, debug views (clusters, LOD levels, triangles) | ✅ |
 | M4.4 | BVH traversal culling (frustum, LOD error) and two-pass HZB occlusion for instances and clusters | ⬜ |
 | M4.5 | Software raster in compute (64-bit atomics) for small triangles, per-cluster hardware/software binning, raster parity tests | ⬜ |
 | M4.6 | Streaming: page requests from culling, readback, I/O through the scheduler (GDeflate), the GPU page pool and page table, LRU eviction under a budget, fallback to resident ancestors | ⬜ |
@@ -188,6 +188,12 @@ Later milestones take the rest of the work breakdown: masked materials (with the
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-11-30**: M4.3 done: virtual geometry renders on the GPU.
+  - **Selection:** virtual meshes upload every page and a record per cluster. A GPU pass picks each instance's LOD cut (frustum plus the "own error ≤ τ < parent error" rule in pixels) into the visible cluster list.
+  - **Decoding:** the mesh shader and the material pass decode clusters from the pages.
+  - **Verified:** the GPU-selected clusters equal the CPU reference exactly at every threshold tested. A cut renders like the full-resolution mesh with no pinholes. A virtual SampleGame helmet renders with all its materials.
+  - **Debug views:** `--vgeo-debug clusters|levels|triangles`.
+  - **Bug found:** a naive test sphere left pinholes, because its f32 seam is not bit-identical. The cook now snaps positions to its encoding grid before building the DAG, so such seams weld.
 - **2026-11-30**: M4.2 done: the visibility buffer is the default scene path.
   - **Clusters:** regular meshes are split into 64-triangle chunks; culling builds a GPU list of visible clusters, the list M4.3's virtual clusters join.
   - **Raster:** mesh shaders write depth, cluster and triangle with a 64-bit atomic max per pixel; no depth buffer or render target.

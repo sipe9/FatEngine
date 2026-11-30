@@ -95,6 +95,28 @@ pub fn cook(mesh: &SourceMesh<'_>, settings: &CookSettings) -> Result<Cooked, Bu
     if !(1..=24).contains(&settings.precision_bits) {
         return Err(BuildError("precision_bits must be 1..=24".into()));
     }
+    // Snap positions to the encoding grid first: vertices that decode to the same point weld
+    // in the DAG too, so nearly coincident seams (e.g. a UV seam computed as sin 2π against
+    // sin 0) close instead of leaving pinholes between LOD levels.
+    let snapped: Vec<[f32; 3]> = if mesh.positions.iter().flatten().all(|v| v.is_finite()) {
+        let (origin, step) = grid(mesh.positions, settings.precision_bits);
+        mesh.positions
+            .iter()
+            .map(|p| {
+                [0, 1, 2].map(|k| {
+                    let q = ((p[k] - origin[k]) / step).round().max(0.0) as u32;
+                    origin[k] + q as f32 * step
+                })
+            })
+            .collect()
+    } else {
+        // Rejected by the build below.
+        mesh.positions.to_vec()
+    };
+    let mesh = SourceMesh {
+        positions: &snapped,
+        ..*mesh
+    };
     let dag = build_with_materials(
         mesh.positions,
         mesh.indices,
@@ -102,7 +124,7 @@ pub fn cook(mesh: &SourceMesh<'_>, settings: &CookSettings) -> Result<Cooked, Bu
         &settings.build,
     )?;
     let dag_seconds = dag.seconds;
-    let vgeo = encode(mesh, &dag, settings)?;
+    let vgeo = encode(&mesh, &dag, settings)?;
     let (proxy, proxy_error) = proxy(&dag, mesh.indices.len() / 3, settings.proxy_fraction);
     Ok(Cooked {
         vgeo,
