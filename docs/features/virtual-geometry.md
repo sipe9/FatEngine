@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M4): offline builder (item 1, ahead of M4); cooked virtual geometry: materials, encoding, pages, BVH and proxy mesh (M4.1); the visibility buffer the runtime draws into (M4.2, [renderer.md](renderer.md#implemented-m42-visibility-buffer)); the non-streaming runtime: GPU LOD selection, mesh-shader raster, debug views (M4.3) |
+| **Status** | In progress (M4): offline builder (item 1, ahead of M4); cooked virtual geometry: materials, encoding, pages, BVH and proxy mesh (M4.1); the visibility buffer the runtime draws into (M4.2, [renderer.md](renderer.md#implemented-m42-visibility-buffer)); the non-streaming runtime: GPU LOD selection, mesh-shader raster, debug views (M4.3); BVH traversal and two-pass HZB occlusion (M4.4) |
 | **Milestone** | M4 (v1) · later: masked, deformation, foliage, RT clusters |
 | **Crates** | `fe_vgeo` (runtime), `fe_vgeo_build` (offline build, used by the mesh processor), `fe_vgeo_tool` (`fe-vgeo`), `fe_asset::vgeo` (cooked format) |
 | **Depends on** | [Renderer](renderer.md) (GPU scene, visibility buffer, HZB), [Runtime I/O](runtime-io-and-packaging.md), [Asset pipeline](asset-pipeline.md) |
@@ -98,6 +98,24 @@
 - **Grid snapping in the cook:** positions are snapped to the encoding grid **before** the DAG is built. Vertices that decode to the same point therefore weld for simplification too, and nearly coincident seams no longer leave LOD pinholes. Found by the GPU pinhole test on a naive sphere, whose seam column at φ = 2π is not bit-identical to φ = 0 in f32.
 - **Verified:** the GPU-selected cluster sets equal the CPU reference (`select_flat` in each instance's mesh space plus the same frustum test) for scaled and rotated instances at τ from 0.5 to ∞. The cut renders like the full-resolution mesh, has no pinholes at any τ, and the levels view refines up close. A virtual SampleGame helmet renders with its four materials.
 
+### Implemented (M4.4: BVH traversal, two-pass HZB occlusion)
+- **BVH traversal:** `select-clusters` walks each virtual instance's BVH breadth first, one group per instance, with two 1,024-entry frontiers in group memory.
+  - A node is skipped when its culling sphere is outside the frustum, or when its parents' largest error already projects within τ (nothing below could be selected). Leaves test their clusters as before.
+  - Each mesh records its widest BVH level. One wider than the queue walks every cluster instead, with the same result.
+  - The GPU selection still equals the CPU reference exactly, now through the BVH.
+- **HZB** (in [renderer.md](renderer.md) terms, the two-pass occlusion of the frame pipeline): a min-depth pyramid (the farthest depth under each texel, reversed depth) in one persistent buffer holding every level.
+  - Level 0 is half the render size, rounded up; odd edges fold in a third row or column so every pixel is covered.
+  - `hzb_build` makes every level in one pass, with a dispatch per level and UAV barriers between.
+  - **Occlusion test:** the eight corners of a sphere's box give a conservative screen rectangle and its nearest depth. The level where the rectangle spans at most 2 × 2 texels gives the farthest depth there, and the sphere is hidden if its nearest depth is farther. Anything crossing the camera plane counts as visible.
+- **Two passes** (visibility path, `--occlusion on|off`, on by default):
+  - **Pass 1:** instances and virtual clusters are tested against the previous frame's HZB, projected with the previous view-projection. What is visible is rasterized; what is hidden goes to an occluded-instance list and an occluded-cluster list.
+  - **Pass 2:** the HZB is rebuilt from pass 1's depth. The occluded instances are re-culled against it (a virtual one runs selection, dropping clusters still hidden), the occluded clusters are re-tested, and what became visible is rasterized into the same visibility buffer.
+  - **Shared list:** both passes append to one visible cluster list. Each raster draws its own range (end and start in a small buffer the mesh shader reads), so shading is unchanged.
+  - **Final HZB:** rebuilt after pass 2, for the next frame.
+  - The first frame, and any frame after a resize, skips the pass-1 test.
+- **Verified:** a wall hides a field of virtual spheres and built-in meshes while the camera slides past its edge. Every frame with occlusion culling is pixel-identical to the frame without it (disocclusions appear in the same frame through pass 2), and occluded frames draw less than half the clusters. The golden references pass with occlusion on.
+- **Root constants:** the universal root signature grew from 16 to 32 dwords for the extra descriptor indices, and the GPU profiler from 16 to 64 scopes for the extra passes.
+
 ### Runtime
 - **Culling** (compute, each frame):
   - Instances: frustum + two-pass HZB (shared with [renderer.md](renderer.md)).
@@ -128,7 +146,7 @@
 ## Work breakdown
 1. ✅ Offline builder: clusterize, group, simplify, DAG, error metric (CPU only, unit tested; ahead of M4)
 2. ✅ Non-streaming runtime: all pages resident, HW raster only, LOD selection debug views (M4.3)
-3. BVH traversal culling + two-pass HZB
+3. ✅ BVH traversal culling + two-pass HZB (M4.4)
 4. Software raster path + HW/SW binning
 5. 🟨 Encoding/compression + paging + streaming + eviction (encoding and pages: M4.1; GDeflate, streaming and eviction: M4.6)
 6. Masked material support

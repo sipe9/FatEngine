@@ -241,6 +241,8 @@ fn gpu_selection(rig: &Rig) -> BTreeSet<(u64, u32)> {
 fn gpu_lod_selection_matches_the_cpu_reference() {
     let device = Arc::new(device());
     let mut rig = rig(&device, ScenePath::Visibility);
+    // The CPU reference is frustum and LOD only.
+    rig.presenter.set_occlusion(false);
     for tau in [0.5, 1.0, 4.0, 32.0, f32::INFINITY] {
         rig.presenter.set_lod_threshold(tau);
         frames(&mut rig);
@@ -467,5 +469,124 @@ fn lod_cuts_have_no_pinholes() {
         assert!(holes.is_empty(), "τ {tau}: pinholes at {holes:?}");
     }
     drop(rig);
+    assert_clean(&device);
+}
+
+/// Two-pass occlusion: a wall hides a field of virtual spheres and built-in meshes. While the
+/// camera slides past the wall's edge, frame after frame, the image with occlusion culling
+/// equals the image without (nothing visible is ever culled, disocclusions included), and the
+/// culled frame draws far fewer clusters.
+#[test]
+fn occlusion_culling_never_hides_what_is_visible() {
+    let device = Arc::new(device());
+    let make = |occlusion: bool| {
+        let mut rig = rig(&device, ScenePath::Visibility);
+        rig.presenter.set_occlusion(occlusion);
+        // Remove the default instances; build the occlusion scene.
+        for (key, _) in rig.instances.clone() {
+            rig.scene.remove(key);
+        }
+        let sphere = rig.instances[0].1.mesh;
+        let mut instances = Vec::new();
+        let mut key = 100u64;
+        for x in -6..=6 {
+            for z in 0..6 {
+                let desc = InstanceDesc {
+                    mesh: if (x + z) % 3 == 0 {
+                        fe_render::mesh::BuiltinMesh::Cube.id()
+                    } else {
+                        sphere
+                    },
+                    transform: Affine3A::from_scale_rotation_translation(
+                        Vec3::splat(0.8),
+                        Quat::IDENTITY,
+                        Vec3::new(x as f32 * 2.0, 0.0, -10.0 - z as f32 * 2.5),
+                    ),
+                    color: [0.7, 0.75, 0.8],
+                };
+                rig.scene.set(key, &desc);
+                instances.push((key, desc));
+                key += 1;
+            }
+        }
+        // The wall: a big flat cube between the camera and the field.
+        let wall = InstanceDesc {
+            mesh: fe_render::mesh::BuiltinMesh::Cube.id(),
+            transform: Affine3A::from_scale_rotation_translation(
+                Vec3::new(9.0, 6.0, 0.4),
+                Quat::IDENTITY,
+                Vec3::new(-3.0, 0.0, -6.0),
+            ),
+            color: [0.9, 0.5, 0.3],
+        };
+        rig.scene.set(1, &wall);
+        rig.instances = instances;
+        rig
+    };
+    let mut culled = make(true);
+    let mut reference = make(false);
+    let list = DrawList::default();
+    let mut fewer = false;
+    for step in 0..10 {
+        // Slide sideways past the wall's edge: newly revealed spheres must appear at once.
+        let camera = Camera {
+            position: Vec3::new(-6.0 + step as f32 * 1.4, 0.5, 2.0),
+            target: Vec3::new(-6.0 + step as f32 * 1.4, 0.0, -20.0),
+            far: 400.0,
+            ..Camera::default()
+        };
+        culled.scene.camera = camera;
+        reference.scene.camera = camera;
+        culled
+            .presenter
+            .present_scene(&list, Some(&mut culled.scene), SIZE)
+            .expect("present");
+        reference
+            .presenter
+            .present_scene(&list, Some(&mut reference.scene), SIZE)
+            .expect("present");
+        let a = culled.presenter.capture().expect("capture").expect("frame");
+        let b = reference
+            .presenter
+            .capture()
+            .expect("capture")
+            .expect("frame");
+        let differing = a
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.rgba.as_chunks::<4>().0)
+            .filter(|(p, q)| (0..3).any(|k| p[k].abs_diff(q[k]) > 2))
+            .count();
+        if let Ok(dir) = std::env::var("FE_TEST_DUMP_DIR") {
+            a.save_png(&std::path::Path::new(&dir).join(format!("occlusion-{step}.png")))
+                .expect("dump");
+        }
+        assert_eq!(
+            differing, 0,
+            "step {step}: occlusion culling changed {differing} pixels"
+        );
+        if step >= 2 {
+            // Readbacks of earlier frames are complete: compare what was drawn.
+            let slot = (step as usize + 2) % 3;
+            let drawn = culled
+                .presenter
+                .scene_renderer()
+                .expect("scene")
+                .visible_clusters(slot)
+                .len();
+            let all = reference
+                .presenter
+                .scene_renderer()
+                .expect("scene")
+                .visible_clusters(slot)
+                .len();
+            fewer |= drawn * 2 < all;
+        }
+    }
+    assert!(fewer, "occlusion culling dropped clusters behind the wall");
+    drop(culled);
+    drop(reference);
     assert_clean(&device);
 }

@@ -136,7 +136,30 @@ pub struct GpuMesh {
     /// Virtual geometry clusters (`GpuVCluster`); none for regular meshes.
     pub first_vcluster: u32,
     pub vcluster_count: u32,
-    pub reserved: [u32; 2],
+    /// The BVH root (`GpuBvhNode`) of a virtual mesh.
+    pub first_bvh_node: u32,
+    /// The most nodes on one level of its BVH: a traversal queue must hold that many (0: walk
+    /// every cluster instead).
+    pub bvh_frontier: u32,
+}
+
+/// A BVH node of a virtual mesh (from [`fe_asset::vgeo::BvhNode`]; 64 bytes). Indices are
+/// global: children into the node buffer, the leaf range into the BVH cluster list, whose
+/// entries are global `GpuVCluster` indices.
+#[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
+#[repr(C)]
+pub struct GpuBvhNode {
+    /// Encloses every cluster's culling sphere below (mesh space).
+    pub bounds: [f32; 4],
+    /// Encloses every parent LOD sphere below; `lod_error` is their largest error.
+    pub lod: [f32; 4],
+    pub lod_error: f32,
+    pub first_cluster: u32,
+    /// 0 for an inner node.
+    pub cluster_count: u32,
+    pub reserved: u32,
+    /// Child nodes (`u32::MAX` unused).
+    pub children: [u32; 4],
 }
 
 /// Most triangles of a [`GpuChunk`]: the visibility buffer keeps a 7-bit triangle index, and
@@ -164,8 +187,8 @@ pub struct VisCluster {
     pub chunk: u32,
 }
 
-/// Root constants of `Engine/Shaders/Visibility`: descriptor indices only (16 dwords; each
-/// entry uses a subset). Per-frame counts live in [`SceneFrame::vis`].
+/// Root constants of `Engine/Shaders/Visibility`: descriptor indices and the pass (each entry
+/// uses a subset). Per-frame counts live in [`SceneFrame::vis`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
 #[repr(C)]
 pub struct VisParams {
@@ -199,7 +222,28 @@ pub struct VisParams {
     pub vinstances: u32,
     /// `uint[4]`: their count, then the selection dispatch's thread group counts.
     pub vinstance_count: u32,
+    /// `StructuredBuffer<GpuBvhNode>` and the BVH cluster list (`uint`).
+    pub bvh_nodes: u32,
+    pub bvh_clusters: u32,
+    /// The hierarchical depth buffer (`float` per texel, every mip level; see
+    /// [`SceneFrame::hzb`]).
+    pub hzb: u32,
+    /// Instances the first pass found occluded (`uint` slots, the count at element 0).
+    pub occluded_instances: u32,
+    /// Virtual clusters the first pass found occluded (`VisCluster`, the count in element 0's
+    /// `instance`).
+    pub occluded_clusters: u32,
+    /// `uint[8]`: the second pass's dispatches, occluded instances at 0, occluded clusters at
+    /// byte 16.
+    pub occlusion_args: u32,
+    /// 1: the first pass (previous frame's depth), 2: the second (this frame's).
+    pub pass: u32,
+    /// The HZB level an `hzb_build` dispatch writes.
+    pub hzb_level: u32,
 }
+
+/// Most HZB levels ([`SceneFrame::hzb_offsets0`] … `hzb_offsets3`).
+pub const MAX_HZB_LEVELS: usize = 16;
 
 /// A virtual geometry cluster on the GPU (from [`fe_asset::vgeo::VCluster`]; 128 bytes).
 #[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
@@ -376,6 +420,17 @@ pub struct SceneFrame {
     pub lod: [f32; 4],
     /// Debug view (`DebugView`), then unused.
     pub debug: [u32; 4],
+    /// The previous frame's `view_projection` (the first occlusion pass tests against the
+    /// previous frame's depth, so it projects with the previous camera).
+    pub prev_view_projection: [[f32; 4]; 4],
+    /// HZB: level 0 width and height (half the render size, rounded up), levels, flags (bit 0:
+    /// occlusion on, bit 1: the HZB holds the previous frame's depth at this size).
+    pub hzb: [u32; 4],
+    /// Element offset of each HZB level in the HZB buffer (levels 0–3, 4–7, 8–11, 12–15).
+    pub hzb_offsets0: [u32; 4],
+    pub hzb_offsets1: [u32; 4],
+    pub hzb_offsets2: [u32; 4],
+    pub hzb_offsets3: [u32; 4],
 }
 
 /// Root constants of `Engine/Shaders/Reference` (GPU reference path tracer, D-024): samples
@@ -526,6 +581,7 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<VisCluster>(),
         info::<VisParams>(),
         info::<GpuVCluster>(),
+        info::<GpuBvhNode>(),
         info::<GpuDraw>(),
         info::<SceneVertex>(),
         info::<GpuMaterial>(),

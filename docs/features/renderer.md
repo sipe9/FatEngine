@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6), GPU scene with GPU culling and indirect draws (M2.7), linear HDR scene color (M2.8), meshes from assets with bindless material textures and simple shading (M3.4), the visibility buffer with mesh-shader raster and compute material shading (M4.2) |
+| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6), GPU scene with GPU culling and indirect draws (M2.7), linear HDR scene color (M2.8), meshes from assets with bindless material textures and simple shading (M3.4), the visibility buffer with mesh-shader raster and compute material shading (M4.2), virtual geometry clusters in it (M4.3), two-pass HZB occlusion (M4.4) |
 | **Milestone** | M2 (graph, GPU scene) · M6 (materials, post, upscaling) |
 | **Crates** | `fe_render` |
 | **Depends on** | [RHI](rhi.md), [Shader pipeline](shader-pipeline.md) |
@@ -99,7 +99,7 @@
   - `Engine/Shaders/Scene` hot reloads.
   - SampleGame's 3D maps fly a scripted camera (a function of the tick) and spin 64 cubes every frame.
 - **Not yet:**
-  - **HZB occlusion culling** (two-pass): planned before M6 together with depth pyramids; frustum culling only for now.
+  - **HZB occlusion culling** (two-pass) in this forward path: none (frustum only). The visibility path has it since M4.4.
   - Mesh assets, materials and LODs (M3/M4/M6). Positions are `f32` (D-014 later).
   - Previous-frame transforms (motion vectors, M6).
 
@@ -194,7 +194,7 @@ GPU scene update
 1. ✅ Render graph core (+ tests without a GPU) (M2.6); async compute and parallel recording later
 2. ✅ Swapchain, frame pacing, frames-in-flight management
 3. ✅ GPU scene + instance culling (frustum) + indirect draws (pre-virtual-geometry path) (M2.7)
-4. Two-pass HZB occlusion (needs depth pyramids; before M6)
+4. ✅ Two-pass HZB occlusion (M4.4, in the visibility path: instances and virtual geometry clusters; see [virtual-geometry.md](virtual-geometry.md#implemented-m44-bvh-traversal-two-pass-hzb-occlusion))
 5. 🟨 Visibility buffer + material classification + compute material shading (visibility buffer and compute shading: M4.2; material classification by tile: M6)
 6. Material graph → shader codegen
 7. Post stack + TAA + upscaler interface

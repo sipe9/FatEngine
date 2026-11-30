@@ -72,7 +72,7 @@
   - render target views in a CPU-only heap;
   - views: raw/structured buffer SRV/UAV, texture SRV/UAV, TLAS, samplers, RTVs (`Descriptor::index()` is the shader index);
   - freed indices return to the free list only after the GPU is done.
-- **Universal root signature:** 16 dwords of root constants at `b0` plus a root CBV at `b1`, with direct heap indexing. Every pipeline uses it. Graphics/compute command lists come with the heaps and root signature bound. `set_constants::<T: GpuStruct>` checks that `T` is also valid constant-buffer layout (no field crossing a 16-byte register, size ≤ 64).
+- **Universal root signature:** 32 dwords of root constants at `b0` (16 until M4.4, when the visibility path's two-pass occlusion needed more descriptor indices) plus a root CBV at `b1`, with direct heap indexing. Every pipeline uses it. Graphics/compute command lists come with the heaps and root signature bound. `set_constants::<T: GpuStruct>` checks that `T` is also valid constant-buffer layout (no field crossing a 16-byte register, size ≤ 128).
 - **Pipelines:** compute pipelines, and graphics pipelines through one pipeline-state-stream path with either vertex + pixel shaders (vertex pulling, no input layouts) or amplification/mesh + pixel shaders. Configurable color targets, cull mode and opaque/alpha blending; depth arrives with the render graph.
 - **Barriers:** buffer barriers (`BufferAccess`: copy, shader read, UAV, indirect, acceleration structure read/write) and texture layouts `RenderTarget`, `ShaderResource` and `UnorderedAccess`. A barrier from `Undefined` discards, which initializes placed render targets.
 - **Commands:** dispatch, draw, mesh dispatch, `begin_render` (targets + clear + viewport/scissor), buffer region copies.

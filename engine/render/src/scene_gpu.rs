@@ -49,9 +49,9 @@ use crate::graph::{BufferUse, RenderGraph, ResourceId, TextureUse};
 use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
-    CHUNK_TRIANGLES, DrawArgs, GpuChunk, GpuDraw, GpuInstance, GpuMaterial, GpuMesh, GpuVCluster,
-    InstanceUpdate, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, SceneFrame, SceneParams, SceneVertex,
-    VisCluster, VisParams,
+    CHUNK_TRIANGLES, DrawArgs, GpuBvhNode, GpuChunk, GpuDraw, GpuInstance, GpuMaterial, GpuMesh,
+    GpuVCluster, InstanceUpdate, MAX_HZB_LEVELS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, SceneFrame,
+    SceneParams, SceneVertex, VisCluster, VisParams,
 };
 
 /// Shader library of the GPU scene.
@@ -166,6 +166,9 @@ struct VisPipelines {
     cull: ComputePipeline,
     vinstance_args: ComputePipeline,
     select: ComputePipeline,
+    retest: ComputePipeline,
+    occlusion_args: ComputePipeline,
+    hzb: ComputePipeline,
     args: ComputePipeline,
     raster: GraphicsPipeline,
     shade: ComputePipeline,
@@ -199,6 +202,9 @@ impl VisPipelines {
             cull: compute("cull_clusters")?,
             vinstance_args: compute("vinstance_args")?,
             select: compute("select_clusters")?,
+            retest: compute("retest_clusters")?,
+            occlusion_args: compute("occlusion_args")?,
+            hzb: compute("hzb_build")?,
             args: compute("cluster_args")?,
             raster,
             shade: compute("vis_shade")?,
@@ -292,12 +298,17 @@ struct Geometry {
     /// Every virtual geometry cluster, and every page (all resident until streaming, M4.6).
     vclusters: Vec<GpuVCluster>,
     pages: Vec<u8>,
+    /// Every virtual mesh's BVH (global indices) and its leaves' cluster lists.
+    bvh_nodes: Vec<GpuBvhNode>,
+    bvh_clusters: Vec<u32>,
     vertex_buffer: Option<Buffer>,
     index_buffer: Option<Buffer>,
     mesh_buffer: Option<Buffer>,
     chunk_buffer: Option<Buffer>,
     vcluster_buffer: Option<Buffer>,
     page_buffer: Option<Buffer>,
+    bvh_node_buffer: Option<Buffer>,
+    bvh_cluster_buffer: Option<Buffer>,
 }
 
 impl Geometry {
@@ -324,7 +335,40 @@ impl Geometry {
                 }
             }
             let first_vcluster = self.vclusters.len() as u32;
+            let first_bvh_node = self.bvh_nodes.len() as u32;
+            let mut bvh_frontier = 0u32;
             if let Some(vgeo) = &mesh.virtual_geometry {
+                let first_leaf_cluster = self.bvh_clusters.len() as u32;
+                self.bvh_clusters
+                    .extend(vgeo.bvh_clusters.iter().map(|c| first_vcluster + c));
+                for node in &vgeo.bvh {
+                    let leaf = node.is_leaf();
+                    self.bvh_nodes.push(GpuBvhNode {
+                        bounds: node.bounds,
+                        lod: [
+                            node.lod.center[0],
+                            node.lod.center[1],
+                            node.lod.center[2],
+                            node.lod.radius,
+                        ],
+                        lod_error: node.lod.error,
+                        first_cluster: if leaf {
+                            first_leaf_cluster + node.first_cluster
+                        } else {
+                            0
+                        },
+                        cluster_count: node.cluster_count,
+                        reserved: 0,
+                        children: node.children.map(|c| {
+                            if c == fe_asset::vgeo::NONE {
+                                u32::MAX
+                            } else {
+                                first_bvh_node + c
+                            }
+                        }),
+                    });
+                }
+                bvh_frontier = widest_level(&vgeo.bvh);
                 // Pages land 4-byte aligned in one buffer; clusters point into it.
                 let mut page_offsets = Vec::with_capacity(vgeo.pages.len());
                 for page in &vgeo.pages {
@@ -379,7 +423,8 @@ impl Geometry {
                 chunk_count: self.chunks.len() as u32 - first_chunk,
                 first_vcluster,
                 vcluster_count: self.vclusters.len() as u32 - first_vcluster,
-                reserved: [0; 2],
+                first_bvh_node,
+                bvh_frontier,
             });
             for s in &mesh.submeshes {
                 self.draws.push(GpuDraw {
@@ -423,6 +468,19 @@ impl Geometry {
             "fe.scene.vclusters",
         )?);
         self.page_buffer = Some(upload_static(device, &self.pages, "fe.scene.vgeo_pages")?);
+        let mut node_bytes = bytes_of(&self.bvh_nodes).to_vec();
+        node_bytes.resize(node_bytes.len().max(GpuBvhNode::SIZE), 0);
+        self.bvh_node_buffer = Some(upload_static(device, &node_bytes, "fe.scene.bvh_nodes")?);
+        let cluster_bytes: Vec<u8> = self
+            .bvh_clusters
+            .iter()
+            .flat_map(|c| c.to_le_bytes())
+            .collect();
+        self.bvh_cluster_buffer = Some(upload_static(
+            device,
+            &cluster_bytes,
+            "fe.scene.bvh_clusters",
+        )?);
         tracing::debug!(
             meshes = self.meshes.len(),
             draws = self.draws.len(),
@@ -603,6 +661,10 @@ pub struct SceneFrameData {
     cluster_capacity: u32,
     /// Room in the virtual instance list: every live instance of a virtual mesh.
     vinstance_capacity: u32,
+    /// Two-pass occlusion this frame.
+    occlusion: bool,
+    /// Render size.
+    size: (u32, u32),
     /// Ring ranges of table updates this frame (draws, materials).
     draws_copy: Option<(u64, u64)>,
     materials_copy: Option<(u64, u64)>,
@@ -618,6 +680,11 @@ pub struct SceneRenderer {
     debug_view: DebugView,
     /// Tests: per frame slot, a readback of the visible cluster list (count first).
     cluster_readback: Option<Vec<Buffer>>,
+    occlusion: bool,
+    /// The hierarchical depth buffer (every level), kept across frames.
+    hzb: Option<Hzb>,
+    /// The previous frame's view-projection, if a frame was drawn.
+    prev_view_projection: Option<fe_math::Mat4>,
     format: Format,
     signature: CommandSignature,
     geometry: Geometry,
@@ -670,6 +737,9 @@ impl SceneRenderer {
             lod_threshold: DEFAULT_LOD_THRESHOLD,
             debug_view: DebugView::Off,
             cluster_readback: None,
+            occlusion: true,
+            hzb: None,
+            prev_view_projection: None,
             format,
             signature,
             geometry: Geometry::default(),
@@ -741,6 +811,24 @@ impl SceneRenderer {
 
     pub fn set_debug_view(&mut self, view: DebugView) {
         self.debug_view = view;
+    }
+
+    /// Two-pass HZB occlusion culling in the visibility path (on by default).
+    pub fn set_occlusion(&mut self, enabled: bool) {
+        self.occlusion = enabled;
+        if !enabled {
+            self.hzb = None;
+        }
+    }
+
+    /// Tests: how many of frame slot `slot`'s visible clusters the first pass drew (the rest
+    /// became visible in the second).
+    pub fn first_pass_clusters(&self, slot: usize) -> u32 {
+        let Some(buffers) = &self.cluster_readback else {
+            return 0;
+        };
+        let bytes = buffers[slot % buffers.len()].readback();
+        u32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes"))
     }
 
     /// Tests: copy the visible cluster list of every frame to a readback (see
@@ -960,6 +1048,30 @@ impl SceneRenderer {
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let view_projection = scene.camera.view_projection(aspect);
         let inverse_view_projection = view_projection.inverse();
+        // The HZB: kept across frames at this size; it holds the previous frame's depth if it
+        // was built last frame (occlusion on, visibility path) at the same size.
+        let hzb_levels = hzb_levels(size);
+        let mut hzb_offsets = [[0u32; 4]; 4];
+        let mut elements = 0u32;
+        for (level, (w, h)) in hzb_levels.iter().enumerate() {
+            hzb_offsets[level / 4][level % 4] = elements;
+            elements += w * h;
+        }
+        let visibility_occlusion = self.occlusion && self.path == ScenePath::Visibility;
+        let hzb_previous =
+            visibility_occlusion && self.hzb.as_ref().is_some_and(|h| h.size == size && h.built);
+        if visibility_occlusion && self.hzb.as_ref().is_none_or(|h| h.size != size) {
+            self.hzb = Some(Hzb {
+                buffer: device.create_buffer(
+                    u64::from(elements.max(1)) * 4,
+                    MemoryKind::Gpu,
+                    "fe.scene.hzb",
+                )?,
+                state: BufferAccess::None,
+                size,
+                built: false,
+            });
+        }
         let planes = Frustum::from_view_projection(&view_projection).to_arrays();
         let light = scene.light.normalize_or_zero();
         let eye = scene.camera.position;
@@ -1001,7 +1113,23 @@ impl SceneRenderer {
                 0.0,
             ],
             debug: [self.debug_view as u32, 0, 0, 0],
+            prev_view_projection: self
+                .prev_view_projection
+                .unwrap_or(view_projection)
+                .transpose()
+                .to_cols_array_2d(),
+            hzb: [
+                hzb_levels[0].0,
+                hzb_levels[0].1,
+                hzb_levels.len() as u32,
+                u32::from(self.occlusion) | (u32::from(hzb_previous) << 1),
+            ],
+            hzb_offsets0: hzb_offsets[0],
+            hzb_offsets1: hzb_offsets[1],
+            hzb_offsets2: hzb_offsets[2],
+            hzb_offsets3: hzb_offsets[3],
         };
+        self.prev_view_projection = Some(view_projection);
         let bytes = bytes_of(std::slice::from_ref(&frame));
         let slice = self.ring.alloc(device, bytes.len() as u64, 256)?;
         slice.bytes.copy_from_slice(bytes);
@@ -1014,6 +1142,8 @@ impl SceneRenderer {
             visible_total,
             cluster_capacity,
             vinstance_capacity,
+            occlusion: visibility_occlusion,
+            size,
             draws_copy,
             materials_copy,
         })
@@ -1267,6 +1397,29 @@ impl SceneRenderer {
                 BufferAccess::ShaderRead,
                 BufferAccess::ShaderRead,
             );
+            let bvh_nodes = graph.import_buffer(
+                "bvh nodes",
+                geometry
+                    .bvh_node_buffer
+                    .as_ref()
+                    .expect("uploaded with the meshes"),
+                BufferAccess::ShaderRead,
+                BufferAccess::ShaderRead,
+            );
+            let bvh_clusters = graph.import_buffer(
+                "bvh clusters",
+                geometry
+                    .bvh_cluster_buffer
+                    .as_ref()
+                    .expect("uploaded with the meshes"),
+                BufferAccess::ShaderRead,
+                BufferAccess::ShaderRead,
+            );
+            let hzb = self.hzb.as_mut().filter(|_| frame.occlusion).map(|h| {
+                let from = std::mem::replace(&mut h.state, BufferAccess::ShaderRead);
+                h.built = true;
+                graph.import_buffer("hzb", &h.buffer, from, BufferAccess::ShaderRead)
+            });
             let readback = self
                 .cluster_readback
                 .as_ref()
@@ -1294,6 +1447,9 @@ impl SceneRenderer {
                     vclusters,
                     pages,
                     readback,
+                    bvh_nodes,
+                    bvh_clusters,
+                    hzb,
                 },
                 size,
                 frame,
@@ -1408,6 +1564,7 @@ impl SceneRenderer {
 }
 
 /// Resources the visibility passes use.
+#[derive(Clone, Copy)]
 struct VisInputs {
     instances: ResourceId,
     meshes: ResourceId,
@@ -1420,10 +1577,108 @@ struct VisInputs {
     vclusters: ResourceId,
     pages: ResourceId,
     readback: Option<ResourceId>,
+    bvh_nodes: ResourceId,
+    bvh_clusters: ResourceId,
+    /// The HZB when occlusion is on this frame.
+    hzb: Option<ResourceId>,
 }
 
-/// The visibility buffer path: clear, cull into clusters, select virtual clusters, raster,
-/// shade.
+/// The hierarchical depth buffer and what it holds.
+#[derive(Debug)]
+struct Hzb {
+    buffer: Buffer,
+    state: BufferAccess,
+    /// The render size it was built for.
+    size: (u32, u32),
+    /// Built by a frame (so it holds the previous frame's depth for the next one).
+    built: bool,
+}
+
+/// HZB level sizes: level 0 is half the render size (rounded up), each next one half again.
+fn hzb_levels(size: (u32, u32)) -> Vec<(u32, u32)> {
+    let mut levels = vec![(size.0.div_ceil(2).max(1), size.1.div_ceil(2).max(1))];
+    while levels.len() < MAX_HZB_LEVELS {
+        let (w, h) = *levels.last().expect("a level");
+        if w == 1 && h == 1 {
+            break;
+        }
+        levels.push((w.div_ceil(2).max(1), h.div_ceil(2).max(1)));
+    }
+    levels
+}
+
+/// The most nodes on one level of a BVH (node 0 the root): a breadth-first queue's size.
+fn widest_level(bvh: &[fe_asset::vgeo::BvhNode]) -> u32 {
+    let mut level = vec![0u32];
+    let mut widest = 1usize;
+    while !level.is_empty() {
+        let next: Vec<u32> = level
+            .iter()
+            .filter_map(|n| bvh.get(*n as usize))
+            .flat_map(|node| node.children)
+            .filter(|c| *c != fe_asset::vgeo::NONE && (*c as usize) < bvh.len())
+            .collect();
+        widest = widest.max(next.len());
+        level = next;
+    }
+    widest as u32
+}
+
+const INSTANCE: BufferView = BufferView::Structured {
+    stride: GpuInstance::SIZE as u32,
+};
+const MESH: BufferView = BufferView::Structured {
+    stride: GpuMesh::SIZE as u32,
+};
+const VERTEX: BufferView = BufferView::Structured {
+    stride: SceneVertex::SIZE as u32,
+};
+const ARGS: BufferView = BufferView::Structured {
+    stride: DrawArgs::SIZE as u32,
+};
+const U32: BufferView = BufferView::Structured { stride: 4 };
+const F32: BufferView = BufferView::Structured { stride: 4 };
+const MATERIAL: BufferView = BufferView::Structured {
+    stride: GpuMaterial::SIZE as u32,
+};
+const CHUNK: BufferView = BufferView::Structured {
+    stride: GpuChunk::SIZE as u32,
+};
+const CLUSTER: BufferView = BufferView::Structured {
+    stride: VisCluster::SIZE as u32,
+};
+const VCLUSTER: BufferView = BufferView::Structured {
+    stride: GpuVCluster::SIZE as u32,
+};
+const BVH_NODE: BufferView = BufferView::Structured {
+    stride: GpuBvhNode::SIZE as u32,
+};
+const RAW: BufferView = BufferView::Raw;
+
+/// The visibility path's per-frame lists and targets.
+#[derive(Clone, Copy)]
+struct VisLists {
+    clusters: ResourceId,
+    /// Count, then the mesh dispatch's group counts (indirect arguments at byte 4).
+    count: ResourceId,
+    /// The current raster range: end, start.
+    total: ResourceId,
+    /// Virtual instances: the count at element 0, then instance slots.
+    vinstances: ResourceId,
+    vcount: ResourceId,
+    occluded_instances: ResourceId,
+    occluded_clusters: ResourceId,
+    occlusion_args: ResourceId,
+    vis: ResourceId,
+}
+
+fn set_vis_constants(cmd: &mut fe_rhi_d3d12::CommandList, params: &VisParams) -> Result<()> {
+    cmd.set_constants(params).map_err(|e| invalid(e.0))
+}
+
+/// The visibility buffer path: clear; pass 1 (cull, select, raster against the previous
+/// frame's HZB); with occlusion, the HZB from pass 1's depth, then pass 2 (re-test what pass 1
+/// found occluded, raster it) and the final HZB for the next frame; then shade.
 fn add_visibility_passes<'a>(
     graph: &mut RenderGraph<'a>,
     vis: &'a VisPipelines,
@@ -1431,216 +1686,105 @@ fn add_visibility_passes<'a>(
     size: (u32, u32),
     frame: SceneFrameData,
 ) {
-    const INSTANCE: BufferView = BufferView::Structured {
-        stride: GpuInstance::SIZE as u32,
-    };
-    const MESH: BufferView = BufferView::Structured {
-        stride: GpuMesh::SIZE as u32,
-    };
-    const VERTEX: BufferView = BufferView::Structured {
-        stride: SceneVertex::SIZE as u32,
-    };
-    const ARGS: BufferView = BufferView::Structured {
-        stride: DrawArgs::SIZE as u32,
-    };
-    const U32: BufferView = BufferView::Structured { stride: 4 };
-    const MATERIAL: BufferView = BufferView::Structured {
-        stride: GpuMaterial::SIZE as u32,
-    };
-    const CHUNK: BufferView = BufferView::Structured {
-        stride: GpuChunk::SIZE as u32,
-    };
-    const CLUSTER: BufferView = BufferView::Structured {
-        stride: VisCluster::SIZE as u32,
-    };
-    const VCLUSTER: BufferView = BufferView::Structured {
-        stride: GpuVCluster::SIZE as u32,
-    };
-    const RAW: BufferView = BufferView::Raw;
     let capacity = frame.cluster_capacity;
-    let clusters = graph.create_buffer(
-        "visible clusters",
-        u64::from(capacity.max(1)) * VisCluster::SIZE as u64,
-    );
-    // Count, then the mesh dispatch's group counts (indirect arguments at byte 4).
-    let count = graph.create_buffer("visible cluster count", 16);
-    let total = graph.create_buffer("visible cluster total", 16);
-    // Virtual instances: the count at element 0 (select-clusters reads it there, beside the
-    // indirect arguments in `vcount`), the instance slots after it.
-    let vinstances = graph.create_buffer(
-        "virtual instances",
-        u64::from(frame.vinstance_capacity + 1) * 4,
-    );
-    let vcount = graph.create_buffer("virtual instance count", 16);
-    let vis_texture = graph.create_texture(
-        "visibility",
-        size.0,
-        size.1,
-        VIS_FORMAT,
-        TextureUsage {
-            sampled: true,
-            storage: true,
-            ..TextureUsage::default()
-        },
-    );
-    let constants = |cmd: &mut fe_rhi_d3d12::CommandList, params: &VisParams| {
-        cmd.set_constants(params).map_err(|e| invalid(e.0))
+    let l = VisLists {
+        clusters: graph.create_buffer(
+            "visible clusters",
+            u64::from(capacity.max(1)) * VisCluster::SIZE as u64,
+        ),
+        count: graph.create_buffer("visible cluster count", 16),
+        total: graph.create_buffer("visible cluster range", 16),
+        vinstances: graph.create_buffer(
+            "virtual instances",
+            u64::from(frame.vinstance_capacity + 1) * 4,
+        ),
+        vcount: graph.create_buffer("virtual instance count", 16),
+        occluded_instances: graph
+            .create_buffer("occluded instances", u64::from(frame.slots + 1) * 4),
+        occluded_clusters: graph.create_buffer(
+            "occluded clusters",
+            u64::from(capacity + 1) * VisCluster::SIZE as u64,
+        ),
+        occlusion_args: graph.create_buffer("occlusion args", 32),
+        vis: graph.create_texture(
+            "visibility",
+            size.0,
+            size.1,
+            VIS_FORMAT,
+            TextureUsage {
+                sampled: true,
+                storage: true,
+                ..TextureUsage::default()
+            },
+        ),
     };
     let tiles = (size.0.div_ceil(8), size.1.div_ceil(8));
     graph
         .add_pass("vis-clear")
-        .texture(vis_texture, TextureUse::Storage)
-        .buffer(count, BufferUse::Storage(U32))
-        .buffer(vcount, BufferUse::Storage(U32))
+        .texture(l.vis, TextureUse::Storage)
+        .buffer(l.count, BufferUse::Storage(U32))
+        .buffer(l.vcount, BufferUse::Storage(U32))
+        .buffer(l.total, BufferUse::Storage(U32))
+        .buffer(l.occluded_instances, BufferUse::Storage(U32))
+        .buffer(l.occluded_clusters, BufferUse::Storage(CLUSTER))
         .execute(move |ctx| {
             ctx.cmd.set_compute_pipeline(&vis.clear);
             ctx.cmd.set_frame_constants(frame.frame_constants);
-            constants(
+            set_vis_constants(
                 ctx.cmd,
                 &VisParams {
-                    vis: ctx.res.uav(vis_texture),
-                    cluster_count: ctx.res.buffer_uav(count, U32),
-                    vinstance_count: ctx.res.buffer_uav(vcount, U32),
+                    vis: ctx.res.uav(l.vis),
+                    cluster_count: ctx.res.buffer_uav(l.count, U32),
+                    vinstance_count: ctx.res.buffer_uav(l.vcount, U32),
+                    cluster_total: ctx.res.buffer_uav(l.total, U32),
+                    occluded_instances: ctx.res.buffer_uav(l.occluded_instances, U32),
+                    occluded_clusters: ctx.res.buffer_uav(l.occluded_clusters, CLUSTER),
                     ..VisParams::default()
                 },
             )?;
             ctx.cmd.dispatch(tiles.0, tiles.1, 1);
             Ok(())
         });
-    graph
-        .add_pass("cull-clusters")
-        .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
-        .buffer(r.meshes, BufferUse::ShaderRead(MESH))
-        .buffer(r.args, BufferUse::Storage(ARGS))
-        .buffer(count, BufferUse::Storage(U32))
-        .buffer(clusters, BufferUse::Storage(CLUSTER))
-        .buffer(vcount, BufferUse::Storage(U32))
-        .buffer(vinstances, BufferUse::Storage(U32))
-        .execute(move |ctx| {
-            ctx.cmd.set_compute_pipeline(&vis.cull);
-            ctx.cmd.set_frame_constants(frame.frame_constants);
-            constants(
-                ctx.cmd,
-                &VisParams {
-                    instances: ctx.res.buffer_srv(r.instances, INSTANCE),
-                    meshes: ctx.res.buffer_srv(r.meshes, MESH),
-                    args: ctx.res.buffer_uav(r.args, ARGS),
-                    cluster_count: ctx.res.buffer_uav(count, U32),
-                    clusters: ctx.res.buffer_uav(clusters, CLUSTER),
-                    vinstance_count: ctx.res.buffer_uav(vcount, U32),
-                    vinstances: ctx.res.buffer_uav(vinstances, U32),
-                    ..VisParams::default()
-                },
-            )?;
-            ctx.cmd.dispatch(frame.slots.div_ceil(GROUP).max(1), 1, 1);
-            Ok(())
-        });
-    graph
-        .add_pass("vinstance-args")
-        .buffer(vcount, BufferUse::Storage(U32))
-        .buffer(vinstances, BufferUse::Storage(U32))
-        .execute(move |ctx| {
-            ctx.cmd.set_compute_pipeline(&vis.vinstance_args);
-            ctx.cmd.set_frame_constants(frame.frame_constants);
-            constants(
-                ctx.cmd,
-                &VisParams {
-                    vinstance_count: ctx.res.buffer_uav(vcount, U32),
-                    vinstances: ctx.res.buffer_uav(vinstances, U32),
-                    ..VisParams::default()
-                },
-            )?;
-            ctx.cmd.dispatch(1, 1, 1);
-            Ok(())
-        });
-    graph
-        .add_pass("select-clusters")
-        .buffer(vcount, BufferUse::Indirect)
-        .buffer(vinstances, BufferUse::ShaderRead(U32))
-        .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
-        .buffer(r.meshes, BufferUse::ShaderRead(MESH))
-        .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
-        .buffer(count, BufferUse::Storage(U32))
-        .buffer(clusters, BufferUse::Storage(CLUSTER))
-        .execute(move |ctx| {
-            ctx.cmd.set_compute_pipeline(&vis.select);
-            ctx.cmd.set_frame_constants(frame.frame_constants);
-            constants(
-                ctx.cmd,
-                &VisParams {
-                    vinstances: ctx.res.buffer_srv(vinstances, U32),
-                    instances: ctx.res.buffer_srv(r.instances, INSTANCE),
-                    meshes: ctx.res.buffer_srv(r.meshes, MESH),
-                    vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
-                    cluster_count: ctx.res.buffer_uav(count, U32),
-                    clusters: ctx.res.buffer_uav(clusters, CLUSTER),
-                    ..VisParams::default()
-                },
-            )?;
-            ctx.cmd
-                .draw_indirect(&vis.dispatch, 1, ctx.res.buffer(vcount), 4, None);
-            Ok(())
-        });
-    graph
-        .add_pass("cluster-args")
-        .buffer(count, BufferUse::Storage(U32))
-        .buffer(total, BufferUse::Storage(U32))
-        .execute(move |ctx| {
-            ctx.cmd.set_compute_pipeline(&vis.args);
-            ctx.cmd.set_frame_constants(frame.frame_constants);
-            constants(
-                ctx.cmd,
-                &VisParams {
-                    cluster_count: ctx.res.buffer_uav(count, U32),
-                    cluster_total: ctx.res.buffer_uav(total, U32),
-                    ..VisParams::default()
-                },
-            )?;
-            ctx.cmd.dispatch(1, 1, 1);
-            Ok(())
-        });
-    graph
-        .add_pass("vis-raster")
-        .texture(vis_texture, TextureUse::Storage)
-        .buffer(count, BufferUse::Indirect)
-        .buffer(total, BufferUse::ShaderRead(U32))
-        .buffer(clusters, BufferUse::ShaderRead(CLUSTER))
-        .buffer(r.chunks, BufferUse::ShaderRead(CHUNK))
-        .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
-        .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
-        .buffer(r.indices, BufferUse::ShaderRead(U32))
-        .buffer(r.materials, BufferUse::ShaderRead(MATERIAL))
-        .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
-        .buffer(r.pages, BufferUse::ShaderRead(RAW))
-        .execute(move |ctx| {
-            ctx.cmd.begin_render_size(size);
-            ctx.cmd.set_graphics_pipeline(&vis.raster);
-            ctx.cmd.set_frame_constants(frame.frame_constants);
-            constants(
-                ctx.cmd,
-                &VisParams {
-                    vis: ctx.res.uav(vis_texture),
-                    cluster_total: ctx.res.buffer_srv(total, U32),
-                    clusters: ctx.res.buffer_srv(clusters, CLUSTER),
-                    chunks: ctx.res.buffer_srv(r.chunks, CHUNK),
-                    instances: ctx.res.buffer_srv(r.instances, INSTANCE),
-                    vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
-                    indices: ctx.res.buffer_srv(r.indices, U32),
-                    materials: ctx.res.buffer_srv(r.materials, MATERIAL),
-                    vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
-                    pages: ctx.res.buffer_srv(r.pages, RAW),
-                    ..VisParams::default()
-                },
-            )?;
-            ctx.cmd
-                .draw_indirect(&vis.signature, 1, ctx.res.buffer(count), 4, None);
-            Ok(())
-        });
+    let passes: &[u32] = if r.hzb.is_some() { &[1, 2] } else { &[1] };
+    for &pass in passes {
+        if pass == 2 {
+            let hzb = r.hzb.expect("pass 2 needs the HZB");
+            add_hzb_pass(graph, vis, l, hzb, frame, "hzb-build");
+            graph
+                .add_pass("occlusion-args")
+                .buffer(l.occluded_instances, BufferUse::Storage(U32))
+                .buffer(l.occluded_clusters, BufferUse::Storage(CLUSTER))
+                .buffer(l.occlusion_args, BufferUse::Storage(U32))
+                .buffer(l.vcount, BufferUse::Storage(U32))
+                .execute(move |ctx| {
+                    ctx.cmd.set_compute_pipeline(&vis.occlusion_args);
+                    ctx.cmd.set_frame_constants(frame.frame_constants);
+                    set_vis_constants(
+                        ctx.cmd,
+                        &VisParams {
+                            occluded_instances: ctx.res.buffer_uav(l.occluded_instances, U32),
+                            occluded_clusters: ctx.res.buffer_uav(l.occluded_clusters, CLUSTER),
+                            occlusion_args: ctx.res.buffer_uav(l.occlusion_args, U32),
+                            vinstance_count: ctx.res.buffer_uav(l.vcount, U32),
+                            ..VisParams::default()
+                        },
+                    )?;
+                    ctx.cmd.dispatch(1, 1, 1);
+                    Ok(())
+                });
+        }
+        add_cull_pass(graph, vis, r, l, frame, pass);
+        add_select_passes(graph, vis, r, l, frame, pass);
+        add_raster_passes(graph, vis, r, l, size, frame, pass);
+    }
+    if let Some(hzb) = r.hzb {
+        add_hzb_pass(graph, vis, l, hzb, frame, "hzb-final");
+    }
     graph
         .add_pass("vis-shade")
-        .texture(vis_texture, TextureUse::Sampled)
+        .texture(l.vis, TextureUse::Sampled)
         .texture(r.scene_color, TextureUse::Storage)
-        .buffer(clusters, BufferUse::ShaderRead(CLUSTER))
+        .buffer(l.clusters, BufferUse::ShaderRead(CLUSTER))
         .buffer(r.chunks, BufferUse::ShaderRead(CHUNK))
         .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
         .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
@@ -1651,12 +1795,12 @@ fn add_visibility_passes<'a>(
         .execute(move |ctx| {
             ctx.cmd.set_compute_pipeline(&vis.shade);
             ctx.cmd.set_frame_constants(frame.frame_constants);
-            constants(
+            set_vis_constants(
                 ctx.cmd,
                 &VisParams {
-                    vis: ctx.res.srv(vis_texture),
+                    vis: ctx.res.srv(l.vis),
                     scene_color: ctx.res.uav(r.scene_color),
-                    clusters: ctx.res.buffer_srv(clusters, CLUSTER),
+                    clusters: ctx.res.buffer_srv(l.clusters, CLUSTER),
                     chunks: ctx.res.buffer_srv(r.chunks, CHUNK),
                     instances: ctx.res.buffer_srv(r.instances, INSTANCE),
                     vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
@@ -1673,20 +1817,292 @@ fn add_visibility_passes<'a>(
     if let Some(readback) = r.readback {
         graph
             .add_pass("vis-readback")
-            .buffer(total, BufferUse::CopySource)
-            .buffer(clusters, BufferUse::CopySource)
+            .buffer(l.total, BufferUse::CopySource)
+            .buffer(l.clusters, BufferUse::CopySource)
             .buffer(readback, BufferUse::CopyDest)
             .execute(move |ctx| {
                 let dest = ctx.res.buffer(readback);
                 ctx.cmd
-                    .copy_buffer_region(dest, 0, ctx.res.buffer(total), 0, 16);
+                    .copy_buffer_region(dest, 0, ctx.res.buffer(l.total), 0, 16);
                 let room = dest.size() - 16;
-                let list = ctx.res.buffer(clusters);
+                let list = ctx.res.buffer(l.clusters);
                 ctx.cmd
                     .copy_buffer_region(dest, 16, list, 0, room.min(list.size()));
                 Ok(())
             });
     }
+}
+
+fn pass_name(base: &str, pass: u32) -> String {
+    if pass == 1 {
+        base.to_owned()
+    } else {
+        format!("{base}-{pass}")
+    }
+}
+
+/// Instances: pass 1 tests every slot, pass 2 the ones pass 1 found occluded (indirect).
+fn add_cull_pass<'a>(
+    graph: &mut RenderGraph<'a>,
+    vis: &'a VisPipelines,
+    r: VisInputs,
+    l: VisLists,
+    frame: SceneFrameData,
+    pass: u32,
+) {
+    let mut builder = graph
+        .add_pass(&pass_name("cull-clusters", pass))
+        .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+        .buffer(r.meshes, BufferUse::ShaderRead(MESH))
+        .buffer(r.args, BufferUse::Storage(ARGS))
+        .buffer(l.count, BufferUse::Storage(U32))
+        .buffer(l.clusters, BufferUse::Storage(CLUSTER))
+        .buffer(l.vcount, BufferUse::Storage(U32))
+        .buffer(l.vinstances, BufferUse::Storage(U32))
+        .buffer(l.occluded_instances, BufferUse::Storage(U32));
+    if let Some(hzb) = r.hzb {
+        builder = builder.buffer(hzb, BufferUse::ShaderRead(F32));
+    }
+    if pass == 2 {
+        builder = builder.buffer(l.occlusion_args, BufferUse::Indirect);
+    }
+    builder.execute(move |ctx| {
+        ctx.cmd.set_compute_pipeline(&vis.cull);
+        ctx.cmd.set_frame_constants(frame.frame_constants);
+        set_vis_constants(
+            ctx.cmd,
+            &VisParams {
+                instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                meshes: ctx.res.buffer_srv(r.meshes, MESH),
+                args: ctx.res.buffer_uav(r.args, ARGS),
+                cluster_count: ctx.res.buffer_uav(l.count, U32),
+                clusters: ctx.res.buffer_uav(l.clusters, CLUSTER),
+                vinstance_count: ctx.res.buffer_uav(l.vcount, U32),
+                vinstances: ctx.res.buffer_uav(l.vinstances, U32),
+                occluded_instances: ctx.res.buffer_uav(l.occluded_instances, U32),
+                hzb: r.hzb.map_or(0, |h| ctx.res.buffer_srv(h, F32)),
+                pass,
+                ..VisParams::default()
+            },
+        )?;
+        if pass == 2 {
+            ctx.cmd
+                .draw_indirect(&vis.dispatch, 1, ctx.res.buffer(l.occlusion_args), 0, None);
+        } else {
+            ctx.cmd.dispatch(frame.slots.div_ceil(GROUP).max(1), 1, 1);
+        }
+        Ok(())
+    });
+}
+
+/// Virtual instances: the selection dispatch's arguments, the BVH selection, and in pass 2
+/// the re-test of the clusters pass 1 found occluded.
+fn add_select_passes<'a>(
+    graph: &mut RenderGraph<'a>,
+    vis: &'a VisPipelines,
+    r: VisInputs,
+    l: VisLists,
+    frame: SceneFrameData,
+    pass: u32,
+) {
+    graph
+        .add_pass(&pass_name("vinstance-args", pass))
+        .buffer(l.vcount, BufferUse::Storage(U32))
+        .buffer(l.vinstances, BufferUse::Storage(U32))
+        .execute(move |ctx| {
+            ctx.cmd.set_compute_pipeline(&vis.vinstance_args);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            set_vis_constants(
+                ctx.cmd,
+                &VisParams {
+                    vinstance_count: ctx.res.buffer_uav(l.vcount, U32),
+                    vinstances: ctx.res.buffer_uav(l.vinstances, U32),
+                    ..VisParams::default()
+                },
+            )?;
+            ctx.cmd.dispatch(1, 1, 1);
+            Ok(())
+        });
+    let mut select = graph
+        .add_pass(&pass_name("select-clusters", pass))
+        .buffer(l.vcount, BufferUse::Indirect)
+        .buffer(l.vinstances, BufferUse::ShaderRead(U32))
+        .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+        .buffer(r.meshes, BufferUse::ShaderRead(MESH))
+        .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
+        .buffer(r.bvh_nodes, BufferUse::ShaderRead(BVH_NODE))
+        .buffer(r.bvh_clusters, BufferUse::ShaderRead(U32))
+        .buffer(l.count, BufferUse::Storage(U32))
+        .buffer(l.clusters, BufferUse::Storage(CLUSTER))
+        .buffer(l.occluded_clusters, BufferUse::Storage(CLUSTER));
+    if let Some(hzb) = r.hzb {
+        select = select.buffer(hzb, BufferUse::ShaderRead(F32));
+    }
+    select.execute(move |ctx| {
+        ctx.cmd.set_compute_pipeline(&vis.select);
+        ctx.cmd.set_frame_constants(frame.frame_constants);
+        set_vis_constants(
+            ctx.cmd,
+            &VisParams {
+                vinstances: ctx.res.buffer_srv(l.vinstances, U32),
+                instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                meshes: ctx.res.buffer_srv(r.meshes, MESH),
+                vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
+                bvh_nodes: ctx.res.buffer_srv(r.bvh_nodes, BVH_NODE),
+                bvh_clusters: ctx.res.buffer_srv(r.bvh_clusters, U32),
+                cluster_count: ctx.res.buffer_uav(l.count, U32),
+                clusters: ctx.res.buffer_uav(l.clusters, CLUSTER),
+                occluded_clusters: ctx.res.buffer_uav(l.occluded_clusters, CLUSTER),
+                hzb: r.hzb.map_or(0, |h| ctx.res.buffer_srv(h, F32)),
+                pass,
+                ..VisParams::default()
+            },
+        )?;
+        ctx.cmd
+            .draw_indirect(&vis.dispatch, 1, ctx.res.buffer(l.vcount), 4, None);
+        Ok(())
+    });
+    if pass == 2 {
+        let hzb = r.hzb.expect("pass 2 needs the HZB");
+        graph
+            .add_pass("retest-clusters")
+            .buffer(l.occlusion_args, BufferUse::Indirect)
+            .buffer(l.occluded_clusters, BufferUse::ShaderRead(CLUSTER))
+            .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+            .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
+            .buffer(hzb, BufferUse::ShaderRead(F32))
+            .buffer(l.count, BufferUse::Storage(U32))
+            .buffer(l.clusters, BufferUse::Storage(CLUSTER))
+            .execute(move |ctx| {
+                ctx.cmd.set_compute_pipeline(&vis.retest);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                set_vis_constants(
+                    ctx.cmd,
+                    &VisParams {
+                        occluded_clusters: ctx.res.buffer_srv(l.occluded_clusters, CLUSTER),
+                        instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                        vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
+                        hzb: ctx.res.buffer_srv(hzb, F32),
+                        cluster_count: ctx.res.buffer_uav(l.count, U32),
+                        clusters: ctx.res.buffer_uav(l.clusters, CLUSTER),
+                        pass,
+                        ..VisParams::default()
+                    },
+                )?;
+                ctx.cmd
+                    .draw_indirect(&vis.dispatch, 1, ctx.res.buffer(l.occlusion_args), 16, None);
+                Ok(())
+            });
+    }
+}
+
+/// This pass's range of the visible cluster list: its mesh dispatch, then the raster.
+fn add_raster_passes<'a>(
+    graph: &mut RenderGraph<'a>,
+    vis: &'a VisPipelines,
+    r: VisInputs,
+    l: VisLists,
+    size: (u32, u32),
+    frame: SceneFrameData,
+    pass: u32,
+) {
+    graph
+        .add_pass(&pass_name("cluster-args", pass))
+        .buffer(l.count, BufferUse::Storage(U32))
+        .buffer(l.total, BufferUse::Storage(U32))
+        .execute(move |ctx| {
+            ctx.cmd.set_compute_pipeline(&vis.args);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            set_vis_constants(
+                ctx.cmd,
+                &VisParams {
+                    cluster_count: ctx.res.buffer_uav(l.count, U32),
+                    cluster_total: ctx.res.buffer_uav(l.total, U32),
+                    pass,
+                    ..VisParams::default()
+                },
+            )?;
+            ctx.cmd.dispatch(1, 1, 1);
+            Ok(())
+        });
+    graph
+        .add_pass(&pass_name("vis-raster", pass))
+        .texture(l.vis, TextureUse::Storage)
+        .buffer(l.count, BufferUse::Indirect)
+        .buffer(l.total, BufferUse::ShaderRead(U32))
+        .buffer(l.clusters, BufferUse::ShaderRead(CLUSTER))
+        .buffer(r.chunks, BufferUse::ShaderRead(CHUNK))
+        .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+        .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
+        .buffer(r.indices, BufferUse::ShaderRead(U32))
+        .buffer(r.materials, BufferUse::ShaderRead(MATERIAL))
+        .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
+        .buffer(r.pages, BufferUse::ShaderRead(RAW))
+        .execute(move |ctx| {
+            ctx.cmd.begin_render_size(size);
+            ctx.cmd.set_graphics_pipeline(&vis.raster);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            set_vis_constants(
+                ctx.cmd,
+                &VisParams {
+                    vis: ctx.res.uav(l.vis),
+                    cluster_total: ctx.res.buffer_srv(l.total, U32),
+                    clusters: ctx.res.buffer_srv(l.clusters, CLUSTER),
+                    chunks: ctx.res.buffer_srv(r.chunks, CHUNK),
+                    instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                    vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
+                    indices: ctx.res.buffer_srv(r.indices, U32),
+                    materials: ctx.res.buffer_srv(r.materials, MATERIAL),
+                    vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
+                    pages: ctx.res.buffer_srv(r.pages, RAW),
+                    ..VisParams::default()
+                },
+            )?;
+            ctx.cmd
+                .draw_indirect(&vis.signature, 1, ctx.res.buffer(l.count), 4, None);
+            Ok(())
+        });
+}
+
+/// Every HZB level from the visibility buffer's depth (a dispatch per level, UAV barriers in
+/// between).
+fn add_hzb_pass<'a>(
+    graph: &mut RenderGraph<'a>,
+    vis: &'a VisPipelines,
+    l: VisLists,
+    hzb: ResourceId,
+    frame: SceneFrameData,
+    name: &str,
+) {
+    graph
+        .add_pass(name)
+        .texture(l.vis, TextureUse::Sampled)
+        .buffer(hzb, BufferUse::Storage(F32))
+        .execute(move |ctx| {
+            ctx.cmd.set_compute_pipeline(&vis.hzb);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            let levels = hzb_levels(frame.size);
+            for (level, (w, h)) in levels.iter().enumerate() {
+                if level > 0 {
+                    ctx.cmd.buffer_barrier(
+                        ctx.res.buffer(hzb),
+                        BufferAccess::UnorderedAccess,
+                        BufferAccess::UnorderedAccess,
+                    );
+                }
+                set_vis_constants(
+                    ctx.cmd,
+                    &VisParams {
+                        vis: ctx.res.srv(l.vis),
+                        hzb: ctx.res.buffer_uav(hzb, F32),
+                        hzb_level: level as u32,
+                        ..VisParams::default()
+                    },
+                )?;
+                ctx.cmd.dispatch(w.div_ceil(8), h.div_ceil(8), 1);
+            }
+            Ok(())
+        });
 }
 
 /// A readback of `draws` draws' arguments.
@@ -1709,4 +2125,55 @@ fn upload_static(device: &Device, bytes: &[u8], name: &str) -> Result<Buffer> {
     let done = device.submit(cmd)?;
     device.wait(QueueKind::Graphics, done, UPLOAD_TIMEOUT_MS)?;
     Ok(buffer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hzb_levels_halve_down_to_one_texel() {
+        let levels = hzb_levels((1280, 720));
+        assert_eq!(levels[0], (640, 360));
+        assert_eq!(levels[1], (320, 180));
+        assert_eq!(*levels.last().expect("levels"), (1, 1));
+        // Odd sizes round up, so every pixel is under some texel.
+        let odd = hzb_levels((641, 359));
+        assert_eq!(odd[0], (321, 180));
+        assert_eq!(odd[1], (161, 90));
+        assert_eq!(hzb_levels((1, 1)), vec![(1, 1)]);
+        assert!(hzb_levels((16384, 16384)).len() <= MAX_HZB_LEVELS);
+    }
+
+    #[test]
+    fn the_widest_bvh_level_sizes_the_traversal_queue() {
+        use fe_asset::vgeo::{BvhNode, LodSphere, NONE};
+        let node = |children: [u32; 4]| BvhNode {
+            bounds: [0.0; 4],
+            lod: LodSphere {
+                center: [0.0; 3],
+                radius: 0.0,
+                error: 0.0,
+            },
+            children,
+            first_cluster: 0,
+            cluster_count: u32::from(children == [NONE; 4]),
+        };
+        // Root → 3 inner nodes → 2 + 4 + 1 leaves: the widest level holds 7.
+        let bvh = vec![
+            node([1, 2, 3, NONE]),
+            node([4, 5, NONE, NONE]),
+            node([6, 7, 8, 9]),
+            node([10, NONE, NONE, NONE]),
+            node([NONE; 4]),
+            node([NONE; 4]),
+            node([NONE; 4]),
+            node([NONE; 4]),
+            node([NONE; 4]),
+            node([NONE; 4]),
+            node([NONE; 4]),
+        ];
+        assert_eq!(widest_level(&bvh), 7);
+        assert_eq!(widest_level(&bvh[4..5]), 1);
+    }
 }

@@ -35,6 +35,7 @@ Options:
                         visibility buffer, shaded in compute) or forward (indexed draws).
   --vgeo-debug <VIEW>   Visibility path debug view: off (default), clusters, levels (virtual
                         geometry LOD levels) or triangles.
+  --occlusion <on|off>  Two-pass HZB occlusion culling in the visibility path (default on).
   --screenshot-on-exit <PNG>
                         Save the last presented frame (automation builds only).
   --gpu-capture-on-exit <DIR>
@@ -75,6 +76,8 @@ pub struct LaunchArgs {
     pub scene_path: Option<String>,
     /// `--vgeo-debug`: `off`, `clusters`, `levels` or `triangles`.
     pub vgeo_debug: Option<String>,
+    /// `--occlusion`; `None` = on.
+    pub occlusion: Option<bool>,
     /// `--vsync`; `None` = on for visible windows only.
     pub vsync: Option<bool>,
     pub screenshot_on_exit: Option<PathBuf>,
@@ -109,6 +112,7 @@ impl Default for LaunchArgs {
             gpu_debug: None,
             scene_path: None,
             vgeo_debug: None,
+            occlusion: None,
             vsync: None,
             screenshot_on_exit: None,
             gpu_capture_on_exit: None,
@@ -243,6 +247,19 @@ where
                     });
                 }
                 parsed.vgeo_debug = Some(value);
+            }
+            "--occlusion" => {
+                let value = value_for("--occlusion")?;
+                parsed.occlusion = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--occlusion".to_owned(),
+                            value,
+                        });
+                    }
+                });
             }
             "--agent" => parsed.agent = true,
             "--agent-port" => {

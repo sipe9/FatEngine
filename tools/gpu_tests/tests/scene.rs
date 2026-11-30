@@ -339,6 +339,9 @@ fn render_path(
     p.enable_visibility(&visibility_library())
         .expect("visibility");
     p.set_scene_path(path).expect("path");
+    // Path parity: frustum culling only, like the forward path (occlusion has its own test in
+    // vgeo.rs).
+    p.set_occlusion(false);
     let mut scene = scene.clone();
     let list = DrawList::default();
     let mut image = None;

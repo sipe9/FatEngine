@@ -146,7 +146,8 @@ impl GpuPresenter {
         };
         let targets = Targets::create(&device, width, height)?;
         let slots = vec![0; desc.frames_in_flight.clamp(1, 3) as usize];
-        let profiler = GpuProfiler::new(&device, slots.len(), 16)?;
+        // The visibility path with two-pass occlusion records ~25 passes.
+        let profiler = GpuProfiler::new(&device, slots.len(), 64)?;
         let overlay = OverlayRenderer::new(&device, overlay_library, font, FRAME_FORMAT)?;
         let presenter = GpuPresenter {
             device,
@@ -255,6 +256,13 @@ impl GpuPresenter {
     pub fn set_debug_view(&mut self, view: crate::scene_gpu::DebugView) {
         if let Some(scene) = &mut self.scene {
             scene.set_debug_view(view);
+        }
+    }
+
+    /// Two-pass HZB occlusion culling in the visibility path (on by default).
+    pub fn set_occlusion(&mut self, enabled: bool) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_occlusion(enabled);
         }
     }
 

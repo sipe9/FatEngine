@@ -907,6 +907,7 @@ pub fn run_in_mode<G: Game>(
         shaders.get(fe_render::scene_gpu::VISIBILITY_LIBRARY),
         args.scene_path.as_deref(),
         args.vgeo_debug.as_deref(),
+        args.occlusion,
     )?;
     let mut services = Services {
         presenter,

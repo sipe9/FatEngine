@@ -88,7 +88,8 @@ struct GpuMesh
     uint chunk_count; // offset 12
     uint first_vcluster; // offset 16
     uint vcluster_count; // offset 20
-    uint2 reserved; // offset 24
+    uint first_bvh_node; // offset 24
+    uint bvh_frontier; // offset 28
 };
 
 // 16 bytes
@@ -107,7 +108,7 @@ struct VisCluster
     uint chunk; // offset 4
 };
 
-// 64 bytes
+// 96 bytes
 struct VisParams
 {
     uint instances; // offset 0
@@ -126,6 +127,14 @@ struct VisParams
     uint pages; // offset 52
     uint vinstances; // offset 56
     uint vinstance_count; // offset 60
+    uint bvh_nodes; // offset 64
+    uint bvh_clusters; // offset 68
+    uint hzb; // offset 72
+    uint occluded_instances; // offset 76
+    uint occluded_clusters; // offset 80
+    uint occlusion_args; // offset 84
+    uint pass; // offset 88
+    uint hzb_level; // offset 92
 };
 
 // 128 bytes
@@ -148,6 +157,18 @@ struct GpuVCluster
     float parent_error; // offset 116
     uint material; // offset 120
     uint level; // offset 124
+};
+
+// 64 bytes
+struct GpuBvhNode
+{
+    float4 bounds; // offset 0
+    float4 lod; // offset 16
+    float lod_error; // offset 32
+    uint first_cluster; // offset 36
+    uint cluster_count; // offset 40
+    uint reserved; // offset 44
+    uint4 children; // offset 48
 };
 
 // 32 bytes
@@ -222,7 +243,7 @@ struct SceneParams
     uint draw; // offset 60
 };
 
-// 352 bytes
+// 496 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -242,6 +263,12 @@ struct SceneFrame
     uint4 vis; // offset 304
     float4 lod; // offset 320
     uint4 debug; // offset 336
+    float4x4 prev_view_projection; // offset 352
+    uint4 hzb; // offset 416
+    uint4 hzb_offsets0; // offset 432
+    uint4 hzb_offsets1; // offset 448
+    uint4 hzb_offsets2; // offset 464
+    uint4 hzb_offsets3; // offset 480
 };
 
 // 104 bytes

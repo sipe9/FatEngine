@@ -144,6 +144,7 @@ impl Presenter {
         visibility: Option<&fe_asset::shader::ShaderLibrary>,
         requested: Option<&str>,
         debug_view: Option<&str>,
+        occlusion: Option<bool>,
     ) -> Result<(), RunError> {
         #[cfg(windows)]
         if let Presenter::Gpu(p) = self {
@@ -168,6 +169,10 @@ impl Presenter {
             };
             // Smoke tests check this line.
             tracing::info!(path = path.as_str(), "scene path");
+            if let Some(enabled) = occlusion {
+                p.set_occlusion(enabled);
+                tracing::info!(enabled, "visibility occlusion culling");
+            }
             if let Some(text) = debug_view {
                 let view = text
                     .parse::<fe_render::scene_gpu::DebugView>()
@@ -177,7 +182,7 @@ impl Presenter {
             }
         }
         #[cfg(not(windows))]
-        let _ = (visibility, requested, debug_view);
+        let _ = (visibility, requested, debug_view, occlusion);
         Ok(())
     }
 

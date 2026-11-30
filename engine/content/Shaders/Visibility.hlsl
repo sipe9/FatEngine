@@ -12,6 +12,12 @@
 //   threshold and its parent's does not), decoded from the page buffer (fe_asset::vgeo).
 // Reversed depth: nearer is larger, so the atomic max keeps the nearest surface without a depth
 // buffer (alpha-tested pixels simply do not write).
+//
+// Two-pass occlusion (M4.4): pass 1 tests instances and virtual clusters against the previous
+// frame's HZB (a min-depth pyramid: the farthest depth under each texel) projected with the
+// previous camera, draws what is visible and lists what is not; the HZB is rebuilt from this
+// frame's depth; pass 2 re-tests the lists against it and draws what became visible. Both
+// passes append to one visible cluster list; each raster draws its own range of it.
 #include <Engine/Shaders/Generated/GpuTypes.hlsl>
 
 ConstantBuffer<VisParams> params : register(b0);
@@ -29,6 +35,12 @@ static const uint ATTR_UV0 = 2;
 static const uint DEBUG_CLUSTERS = 1;
 static const uint DEBUG_LEVELS = 2;
 static const uint DEBUG_TRIANGLES = 3;
+
+static const uint NO_NODE = 0xFFFFFFFF;
+static const uint HZB_OCCLUSION = 1;
+static const uint HZB_PREVIOUS = 2;
+// BVH traversal queue per frontier (meshes with wider BVH levels walk every cluster).
+static const uint QUEUE = 1024;
 
 uint slots() { return frame.vis.x; }
 uint mesh_count() { return frame.vis.y; }
@@ -51,6 +63,16 @@ void vis_clear(uint3 id : SV_DispatchThreadID)
         vcount[1] = 0;
         vcount[2] = 1;
         vcount[3] = 1;
+        RWStructuredBuffer<uint> hidden = ResourceDescriptorHeap[params.occluded_instances];
+        hidden[0] = 0;
+        RWStructuredBuffer<VisCluster> occluded_clusters = ResourceDescriptorHeap[params.occluded_clusters];
+        VisCluster none;
+        none.instance = 0;
+        none.chunk = 0;
+        occluded_clusters[0] = none;
+        RWStructuredBuffer<uint> total = ResourceDescriptorHeap[params.cluster_total];
+        total[0] = 0;
+        total[1] = 0;
     }
     if (id.x >= (uint)frame.viewport.x || id.y >= (uint)frame.viewport.y)
     {
@@ -75,6 +97,132 @@ bool sphere_visible(float4 s)
     return true;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Hierarchical depth (HZB)
+
+uint2 hzb_size(uint level)
+{
+    uint2 size = frame.hzb.xy;
+    for (uint l = 0; l < level; l++)
+    {
+        size = max((size + 1) / 2, uint2(1, 1));
+    }
+    return size;
+}
+
+uint hzb_offset(uint level)
+{
+    uint4 o = level < 4 ? frame.hzb_offsets0 : level < 8 ? frame.hzb_offsets1 : level < 12 ? frame.hzb_offsets2 : frame.hzb_offsets3;
+    return o[level % 4];
+}
+
+// Whether the sphere is hidden behind the depth in the HZB: its nearest depth (over its
+// bounding box's corners, projected with the previous camera in pass 1) is farther than the
+// farthest depth under its screen rectangle. Conservative: anything uncertain is visible.
+bool occluded(float3 center, float radius, bool previous)
+{
+    uint flags = frame.hzb.w;
+    if ((flags & HZB_OCCLUSION) == 0 || (previous && (flags & HZB_PREVIOUS) == 0))
+    {
+        return false;
+    }
+    float4x4 vp = previous ? frame.prev_view_projection : frame.view_projection;
+    float2 lo = float2(1e30, 1e30);
+    float2 hi = float2(-1e30, -1e30);
+    float nearest = 0.0;
+    [unroll]
+    for (uint k = 0; k < 8; k++)
+    {
+        float3 corner = center + radius * float3((k & 1) ? 1.0 : -1.0, (k & 2) ? 1.0 : -1.0, (k & 4) ? 1.0 : -1.0);
+        float4 c = mul(vp, float4(corner, 1.0));
+        if (c.w <= 1e-5)
+        {
+            return false; // crosses the camera plane
+        }
+        float3 ndc = c.xyz / c.w;
+        lo = min(lo, ndc.xy);
+        hi = max(hi, ndc.xy);
+        nearest = max(nearest, ndc.z);
+    }
+    // Screen pixels (y down), clamped to the screen.
+    float2 screen = frame.viewport.xy;
+    float2 p0 = clamp(float2(lo.x * 0.5 + 0.5, 0.5 - hi.y * 0.5) * screen, 0.0, screen - 1.0);
+    float2 p1 = clamp(float2(hi.x * 0.5 + 0.5, 0.5 - lo.y * 0.5) * screen, 0.0, screen - 1.0);
+    // Level 0 texels cover 2 × 2 pixels; pick the level where the rectangle spans ≤ 2 texels.
+    uint2 t0 = uint2(p0) / 2;
+    uint2 t1 = uint2(p1) / 2;
+    uint levels = frame.hzb.z;
+    uint level = 0;
+    while (level + 1 < levels && any((t1 >> level) - (t0 >> level) > 1))
+    {
+        level++;
+    }
+    uint2 size = hzb_size(level);
+    uint2 a = min(t0 >> level, size - 1);
+    uint2 b = min(t1 >> level, size - 1);
+    StructuredBuffer<float> hzb = ResourceDescriptorHeap[params.hzb];
+    uint base = hzb_offset(level);
+    float farthest = min(min(hzb[base + a.y * size.x + a.x], hzb[base + a.y * size.x + b.x]),
+                         min(hzb[base + b.y * size.x + a.x], hzb[base + b.y * size.x + b.x]));
+    return nearest < farthest;
+}
+
+// One HZB level per dispatch (`params.hzb_level`): level 0 from the visibility buffer's depth,
+// the others from the level below. A texel holds the minimum (farthest, reversed depth) of its
+// 2 × 2 sources, and of a third row or column at an odd-sized edge.
+[numthreads(8, 8, 1)]
+void hzb_build(uint3 id : SV_DispatchThreadID)
+{
+    uint level = params.hzb_level;
+    uint2 size = hzb_size(level);
+    if (any(id.xy >= size))
+    {
+        return;
+    }
+    RWStructuredBuffer<float> hzb = ResourceDescriptorHeap[params.hzb];
+    uint2 source = level == 0 ? uint2(frame.viewport.xy) : hzb_size(level - 1);
+    uint2 extra = uint2(
+        (source.x & 1) != 0 && id.x == size.x - 1 ? 3 : 2,
+        (source.y & 1) != 0 && id.y == size.y - 1 ? 3 : 2);
+    float m = 1e30;
+    Texture2D<uint2> vis = ResourceDescriptorHeap[params.vis];
+    uint below = level == 0 ? 0 : hzb_offset(level - 1);
+    for (uint y = 0; y < extra.y; y++)
+    {
+        for (uint x = 0; x < extra.x; x++)
+        {
+            uint2 s = min(id.xy * 2 + uint2(x, y), source - 1);
+            float d = level == 0 ? asfloat(vis.Load(int3(s, 0)).y) : hzb[below + s.y * source.x + s.x];
+            m = min(m, d);
+        }
+    }
+    hzb[hzb_offset(level) + id.y * size.x + id.x] = m;
+}
+
+// One thread, between the passes: the second pass's dispatches over the occluded lists, and
+// the virtual instance list emptied for the second pass's selection.
+[numthreads(1, 1, 1)]
+void occlusion_args(uint3 id : SV_DispatchThreadID)
+{
+    RWStructuredBuffer<uint> hidden = ResourceDescriptorHeap[params.occluded_instances];
+    RWStructuredBuffer<VisCluster> occluded_clusters = ResourceDescriptorHeap[params.occluded_clusters];
+    RWStructuredBuffer<uint> args = ResourceDescriptorHeap[params.occlusion_args];
+    RWStructuredBuffer<uint> vcount = ResourceDescriptorHeap[params.vinstance_count];
+    uint instances = min(hidden[0], slots());
+    hidden[0] = instances;
+    uint clusters = min(occluded_clusters[0].instance, cluster_capacity());
+    VisCluster head = occluded_clusters[0];
+    head.instance = clusters;
+    occluded_clusters[0] = head;
+    args[0] = (instances + 63) / 64;
+    args[1] = 1;
+    args[2] = 1;
+    args[4] = (clusters + 63) / 64;
+    args[5] = 1;
+    args[6] = 1;
+    vcount[0] = 0;
+}
+
 void append_cluster(uint instance, uint chunk)
 {
     RWStructuredBuffer<uint> count = ResourceDescriptorHeap[params.cluster_count];
@@ -96,14 +244,38 @@ void append_cluster(uint instance, uint chunk)
 [numthreads(64, 1, 1)]
 void cull_clusters(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= slots())
+    RWStructuredBuffer<uint> hidden = ResourceDescriptorHeap[params.occluded_instances];
+    uint slot = id.x;
+    if (params.pass == 2)
+    {
+        // The instances pass 1 found occluded.
+        if (id.x >= hidden[0])
+        {
+            return;
+        }
+        slot = hidden[id.x + 1];
+    }
+    else if (id.x >= slots())
     {
         return;
     }
     StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
-    GpuInstance i = instances[id.x];
+    GpuInstance i = instances[slot];
     if ((i.flags & INSTANCE_ALIVE) == 0 || i.mesh >= mesh_count() || !sphere_visible(i.bounds))
     {
+        return;
+    }
+    if (occluded(i.bounds.xyz, i.bounds.w, params.pass == 1))
+    {
+        if (params.pass == 1)
+        {
+            uint at;
+            InterlockedAdd(hidden[0], 1, at);
+            if (at < slots())
+            {
+                hidden[at + 1] = slot;
+            }
+        }
         return;
     }
     StructuredBuffer<GpuMesh> meshes = ResourceDescriptorHeap[params.meshes];
@@ -117,11 +289,11 @@ void cull_clusters(uint3 id : SV_DispatchThreadID)
     {
         RWStructuredBuffer<uint> vcount = ResourceDescriptorHeap[params.vinstance_count];
         RWStructuredBuffer<uint> vinstances = ResourceDescriptorHeap[params.vinstances];
-        uint slot;
-        InterlockedAdd(vcount[0], 1, slot);
-        if (slot < vinstance_capacity())
+        uint at;
+        InterlockedAdd(vcount[0], 1, at);
+        if (at < vinstance_capacity())
         {
-            vinstances[slot + 1] = id.x;
+            vinstances[at + 1] = slot;
         }
         return;
     }
@@ -131,13 +303,13 @@ void cull_clusters(uint3 id : SV_DispatchThreadID)
     InterlockedAdd(count[0], m.chunk_count, first);
     for (uint c = 0; c < m.chunk_count; c++)
     {
-        uint slot = first + c;
-        if (slot < cluster_capacity())
+        uint at = first + c;
+        if (at < cluster_capacity())
         {
             VisCluster v;
-            v.instance = id.x;
+            v.instance = slot;
             v.chunk = m.first_chunk + c;
-            clusters[slot] = v;
+            clusters[at] = v;
         }
     }
 }
@@ -166,20 +338,64 @@ float projected_error(float4 sphere, float error, float3x4 transform, float scal
     return error * scale / max(distance, 1e-6) * frame.lod.x;
 }
 
-// One group per visible virtual instance: every cluster of its mesh is tested (frustum, then the
-// LOD rule) and the selected ones join the visible cluster list.
+// One cluster of a selected instance: the LOD rule, the frustum, then occlusion (pass 1: listed
+// for pass 2 when hidden; pass 2: dropped).
+void test_cluster(uint slot, uint c, float3x4 t, float scale, float tau)
+{
+    StructuredBuffer<GpuVCluster> vclusters = ResourceDescriptorHeap[params.vclusters];
+    GpuVCluster v = vclusters[c];
+    float own = projected_error(v.lod, v.lod_error, t, scale);
+    bool parent_coarse = isinf(v.parent_error) || projected_error(v.parent_lod, v.parent_error, t, scale) > tau;
+    if (own > tau || !parent_coarse)
+    {
+        return;
+    }
+    float3 center = mul(t, float4(v.bounds.xyz, 1.0));
+    float radius = v.bounds.w * scale;
+    if (!sphere_visible(float4(center, radius)))
+    {
+        return;
+    }
+    if (occluded(center, radius, params.pass == 1))
+    {
+        if (params.pass == 1)
+        {
+            RWStructuredBuffer<VisCluster> list = ResourceDescriptorHeap[params.occluded_clusters];
+            uint at;
+            InterlockedAdd(list[0].instance, 1, at);
+            if (at < cluster_capacity())
+            {
+                VisCluster e;
+                e.instance = slot;
+                e.chunk = c;
+                list[at + 1] = e;
+            }
+        }
+        return;
+    }
+    append_cluster(slot, VGEO_CLUSTER | c);
+}
+
+groupshared uint g_queue[2][QUEUE];
+groupshared uint g_count[2];
+
+// One group per visible virtual instance: its mesh's BVH is walked breadth first (frontiers in
+// group memory). A node is skipped when its culling sphere is outside the frustum or its
+// parents' error already projects within the threshold (nothing below could be selected);
+// a leaf's clusters are tested. Meshes whose widest BVH level does not fit the queue test every
+// cluster instead: the same result.
 [numthreads(64, 1, 1)]
 void select_clusters(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
 {
     StructuredBuffer<uint> vinstances = ResourceDescriptorHeap[params.vinstances];
     uint index = group.y * MESH_DISPATCH_WIDTH + group.x;
+    // Uniform per group: every thread leaves, or none does.
     if (index >= vinstances[0])
     {
         return;
     }
     StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
     StructuredBuffer<GpuMesh> meshes = ResourceDescriptorHeap[params.meshes];
-    StructuredBuffer<GpuVCluster> vclusters = ResourceDescriptorHeap[params.vclusters];
     uint slot = vinstances[index + 1];
     GpuInstance inst = instances[slot];
     GpuMesh m = meshes[inst.mesh];
@@ -187,35 +403,113 @@ void select_clusters(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     // Uniform scale: the length of the first axis.
     float scale = length(float3(t[0][0], t[1][0], t[2][0]));
     float tau = frame.lod.y;
-    for (uint c = thread; c < m.vcluster_count; c += 64)
+    if (m.bvh_frontier == 0 || m.bvh_frontier > QUEUE)
     {
-        GpuVCluster v = vclusters[m.first_vcluster + c];
-        float own = projected_error(v.lod, v.lod_error, t, scale);
-        bool parent_coarse = isinf(v.parent_error) || projected_error(v.parent_lod, v.parent_error, t, scale) > tau;
-        if (own > tau || !parent_coarse)
+        for (uint c = thread; c < m.vcluster_count; c += 64)
         {
-            continue;
+            test_cluster(slot, m.first_vcluster + c, t, scale, tau);
         }
-        float3 center = mul(t, float4(v.bounds.xyz, 1.0));
-        if (!sphere_visible(float4(center, v.bounds.w * scale)))
+        return;
+    }
+    StructuredBuffer<GpuBvhNode> nodes = ResourceDescriptorHeap[params.bvh_nodes];
+    StructuredBuffer<uint> leaf_clusters = ResourceDescriptorHeap[params.bvh_clusters];
+    if (thread == 0)
+    {
+        g_queue[0][0] = m.first_bvh_node;
+        g_count[0] = 1;
+        g_count[1] = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint cur = 0;
+    for (uint depth = 0; depth < 64; depth++)
+    {
+        uint n = g_count[cur];
+        if (n == 0)
         {
-            continue;
+            break;
         }
-        append_cluster(slot, VGEO_CLUSTER | (m.first_vcluster + c));
+        for (uint i = thread; i < n; i += 64)
+        {
+            GpuBvhNode node = nodes[g_queue[cur][i]];
+            float3 center = mul(t, float4(node.bounds.xyz, 1.0));
+            if (!sphere_visible(float4(center, node.bounds.w * scale)))
+            {
+                continue;
+            }
+            if (!isinf(node.lod_error) && projected_error(node.lod, node.lod_error, t, scale) <= tau)
+            {
+                continue;
+            }
+            if (node.cluster_count > 0)
+            {
+                for (uint k = 0; k < node.cluster_count; k++)
+                {
+                    test_cluster(slot, leaf_clusters[node.first_cluster + k], t, scale, tau);
+                }
+            }
+            else
+            {
+                [unroll]
+                for (uint k = 0; k < 4; k++)
+                {
+                    if (node.children[k] != NO_NODE)
+                    {
+                        uint at;
+                        InterlockedAdd(g_count[1 - cur], 1, at);
+                        g_queue[1 - cur][at] = node.children[k];
+                    }
+                }
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (thread == 0)
+        {
+            g_count[cur] = 0;
+        }
+        cur = 1 - cur;
+        GroupMemoryBarrierWithGroupSync();
     }
 }
 
-// One thread: the mesh dispatch's group counts for the visible clusters (2D past 65,535).
+// Pass 2: the virtual clusters pass 1 found occluded, tested against this frame's HZB.
+[numthreads(64, 1, 1)]
+void retest_clusters(uint3 id : SV_DispatchThreadID)
+{
+    StructuredBuffer<VisCluster> list = ResourceDescriptorHeap[params.occluded_clusters];
+    if (id.x >= list[0].instance)
+    {
+        return;
+    }
+    VisCluster e = list[id.x + 1];
+    StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
+    StructuredBuffer<GpuVCluster> vclusters = ResourceDescriptorHeap[params.vclusters];
+    GpuInstance inst = instances[e.instance];
+    GpuVCluster v = vclusters[e.chunk];
+    float3x4 t = inst.transform;
+    float scale = length(float3(t[0][0], t[1][0], t[2][0]));
+    float3 center = mul(t, float4(v.bounds.xyz, 1.0));
+    if (!occluded(center, v.bounds.w * scale, false))
+    {
+        append_cluster(e.instance, VGEO_CLUSTER | e.chunk);
+    }
+}
+
+// One thread: the mesh dispatch's group counts for this pass's range of the visible cluster
+// list (2D past 65,535 groups); `total` holds the range's end and start.
 [numthreads(1, 1, 1)]
 void cluster_args(uint3 id : SV_DispatchThreadID)
 {
     RWStructuredBuffer<uint> count = ResourceDescriptorHeap[params.cluster_count];
     RWStructuredBuffer<uint> total = ResourceDescriptorHeap[params.cluster_total];
     uint n = min(count[0], cluster_capacity());
+    // Pass 2 draws what it appended after pass 1's range.
+    uint base = params.pass == 2 ? total[0] : 0;
     count[0] = n;
     total[0] = n;
-    count[1] = min(n, MESH_DISPATCH_WIDTH);
-    count[2] = max((n + MESH_DISPATCH_WIDTH - 1) / MESH_DISPATCH_WIDTH, 1);
+    total[1] = base;
+    uint draw = n - min(base, n);
+    count[1] = min(draw, MESH_DISPATCH_WIDTH);
+    count[2] = max((draw + MESH_DISPATCH_WIDTH - 1) / MESH_DISPATCH_WIDTH, 1);
     count[3] = 1;
 }
 
@@ -355,7 +649,7 @@ void vis_ms(
     out primitives VisPrimitive prims[128])
 {
     StructuredBuffer<uint> total = ResourceDescriptorHeap[params.cluster_total];
-    uint cluster = group.y * MESH_DISPATCH_WIDTH + group.x;
+    uint cluster = total[1] + group.y * MESH_DISPATCH_WIDTH + group.x;
     // The last row of a 2D dispatch can run past the list: those groups emit nothing.
     bool valid = cluster < total[0];
     StructuredBuffer<VisCluster> clusters = ResourceDescriptorHeap[params.clusters];

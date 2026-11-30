@@ -87,7 +87,7 @@
   - An import never overwrites a file it does not own.
   - Output is deterministic: the same inputs and record give byte-identical files, and unchanged files are not rewritten.
 - **Tools:**
-  - `fe import SOURCE --as NAME [--up/--forward/--scale/--normals/--texture/--reset-materials/--dry-run]`;
+  - `fe import SOURCE --as NAME [--up/--forward/--scale/--normals/--texture/--virtual-geometry/--reset-materials/--dry-run]` (`--virtual-geometry on` since M4.1: see [virtual-geometry.md](virtual-geometry.md#implemented-m41-cooked-virtual-geometry));
   - `fe import reimport [NAME…] [--force]`, which reimports records whose inputs or importer changed;
   - `fe import list`.
 - FBX and USD followed in M3.9 (below). Glob-style discovery rules per project could follow if naming conventions vary.

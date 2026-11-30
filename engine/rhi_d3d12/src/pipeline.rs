@@ -46,7 +46,7 @@ use crate::resource::dxgi_format;
 use crate::util::{api, set_name};
 
 /// 32-bit root constants available to every dispatch/draw (64 bytes).
-pub const ROOT_CONSTANT_DWORDS: u32 = 16;
+pub const ROOT_CONSTANT_DWORDS: u32 = 32;
 /// Root parameter index of the root constants.
 pub(crate) const ROOT_CONSTANTS: u32 = 0;
 /// Root parameter index of the per-frame constant buffer view.
