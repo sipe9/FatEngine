@@ -28,6 +28,7 @@ fn map_json(guid: u128, name: &str, red: f32) -> String {
         settings: map_source::MapSettingsSource {
             clear_color: [red, 0.5, 1.0],
             instance_field: None,
+            scenes: Vec::new(),
         },
     }
     .to_canonical_json()
@@ -428,13 +429,13 @@ fn parallel_cook_equals_serial_cook() {
 
 #[test]
 fn processor_version_bump_recooks_its_assets() {
-    struct MapV2;
-    impl Processor for MapV2 {
+    struct MapNext;
+    impl Processor for MapNext {
         fn id(&self) -> &'static str {
             MapProcessor.id()
         }
         fn version(&self) -> u32 {
-            2
+            MapProcessor.version() + 1
         }
         fn format_version(&self) -> u32 {
             MapProcessor.format_version()
@@ -454,7 +455,7 @@ fn processor_version_bump_recooks_its_assets() {
     }
     let fx = Fixture::new().with_graph();
     fx.cook("out");
-    let report = cook_project_with(&fx.request("out"), &[&MapV2, &TestProcessor]).expect("cook");
+    let report = cook_project_with(&fx.request("out"), &[&MapNext, &TestProcessor]).expect("cook");
     assert_eq!(report.cooked, names(&["Maps/Boot"]));
 }
 

@@ -4,7 +4,7 @@
 //! state only advances in `simulate`, from the tick's `InputCommand` and tick time, never from
 //! devices or wall-clock time. `present` only reads state (rule N1).
 
-use fe_game::math::{Affine3A, Camera, Quat, Vec3};
+use fe_game::math::{Affine3A, Camera, Quat, Sphere, Vec3};
 use fe_game::{
     BuiltinMesh, Game, GamepadAxis, InitContext, InputCommand, InstanceDesc, InstanceField, Key,
     LinearRgb, PresentContext, SimContext,
@@ -50,6 +50,8 @@ pub struct SampleGame {
     pub mode: &'static str,
     /// The map's instance field (3D maps such as `Instances100k`).
     pub field: Option<InstanceField>,
+    /// World bounds of the scene assets the map places (maps such as `Meshes`).
+    pub placed: Option<Sphere>,
     quit: bool,
 }
 
@@ -59,6 +61,27 @@ pub const SPINNERS: u64 = 64;
 
 /// The scripted camera of 3D maps at `tick`: an orbit around the field's centre, a function of
 /// the simulation tick only (reproducible perf runs).
+/// The camera of maps that place scene assets: a slow orbit around their bounds, framing them
+/// whole (60° vertical field of view).
+pub fn orbit_camera(bounds: &Sphere, tick: u64) -> Camera {
+    let radius = bounds.radius.max(0.1);
+    let angle = tick as f32 * 0.004 + 0.6;
+    let distance = radius * 2.1;
+    Camera {
+        position: bounds.center
+            + Vec3::new(
+                distance * angle.sin(),
+                radius * 0.35,
+                distance * angle.cos(),
+            ),
+        target: bounds.center,
+        up: Vec3::Y,
+        fov_y: 60f32.to_radians(),
+        near: radius * 0.02,
+        far: radius * 6.0,
+    }
+}
+
 pub fn flight_camera(field: &InstanceField, tick: u64) -> Camera {
     let extent = field.extent();
     let angle = tick as f32 * 0.004;
@@ -143,6 +166,7 @@ impl Game for SampleGame {
             seed: f.seed,
             spacing: f.spacing,
         });
+        self.placed = ctx.placed_bounds;
     }
 
     fn simulate(&mut self, ctx: &SimContext<'_>) {
@@ -217,6 +241,11 @@ impl Game for SampleGame {
     fn present(&self, ctx: &mut PresentContext<'_>) {
         if let Some(field) = &self.field {
             self.present_field(field, ctx);
+            return;
+        }
+        if let Some(bounds) = &self.placed {
+            ctx.scene.camera = orbit_camera(bounds, ctx.tick.0);
+            self.present_header(ctx);
             return;
         }
         let scale = ctx.scale.max(1.0);
@@ -335,6 +364,12 @@ impl SampleGame {
                 },
             );
         }
+        self.present_header(ctx);
+    }
+
+    /// The header over 3D maps: map name, instance count, tick and run mode.
+    fn present_header(&self, ctx: &mut PresentContext<'_>) {
+        let tick = ctx.tick.0;
         let scale = ctx.scale.max(1.0);
         let text_size = (16.0 * scale) as u32;
         let line = (text_size as f32 * 1.45) as i32;

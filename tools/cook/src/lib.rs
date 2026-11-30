@@ -287,6 +287,36 @@ pub fn cook_in_memory(
     Ok(session.sink.take(file).expect("cooked output present"))
 }
 
+/// Cook-on-the-fly by GUID (editor builds): the asset with `guid` in the project or the engine
+/// content, cooked in memory like [`cook_in_memory`], with its kind. Scenes, meshes and
+/// materials reference each other by GUID.
+pub fn cook_asset_on_the_fly(
+    project_dir: &Path,
+    guid: fe_asset::Guid,
+) -> Result<(AssetKind, Vec<u8>), CookError> {
+    let engine = default_engine_content_dir();
+    let processors = processors::default_processors();
+    let session = Session::new(
+        project_dir,
+        Some(&engine),
+        "Win64",
+        "editor",
+        &processors,
+        None,
+        Sink::Memory(std::sync::Mutex::new(BTreeMap::new())),
+    )?;
+    let name = session
+        .name_of(guid)
+        .ok_or(CookError::UnresolvedReference(guid))?;
+    let results = session.run(std::slice::from_ref(&name), 1)?;
+    let record = &results[&name].0;
+    let bytes = session
+        .sink
+        .take(&record.output.file)
+        .expect("cooked output present");
+    Ok((record.kind, bytes))
+}
+
 /// Loads a map for editor-standalone: cooked on the fly, then decoded by the runtime decoder,
 /// so the runtime sees exactly what a packaged build would load.
 pub fn cook_map_on_the_fly(project_dir: &Path, name: &str) -> Result<MapAsset, CookError> {

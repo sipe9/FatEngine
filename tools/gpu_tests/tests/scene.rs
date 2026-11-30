@@ -16,7 +16,7 @@ use fe_platform::DrawList;
 use fe_render::mesh::BuiltinMesh;
 use fe_render::scene::{InstanceDesc, InstanceField, Scene};
 use fe_render::scene_gpu::MAX_UPDATES_PER_FRAME;
-use fe_render::types::GpuInstance;
+use fe_render::types::{DrawArgs, GpuInstance};
 use fe_render::{GpuPresenter, PresentTarget};
 use fe_rhi::{BufferAccess, MemoryKind, QueueKind};
 use fe_rhi_d3d12::Device;
@@ -204,12 +204,22 @@ fn gpu_culling_matches_the_cpu_frustum_test() {
         .expect("capture");
     let args = words(&std::fs::read(dir.path().join("draw_args.bin")).expect("args"));
     let visible = words(&std::fs::read(dir.path().join("visible_instances.bin")).expect("visible"));
-    let capacity = visible.len() / 3;
+    // One draw per built-in mesh; each draw's list starts at its `visible_offset`, sized by
+    // its mesh's live instances.
+    let table = p.scene_renderer().expect("scene").draw_table().to_vec();
+    assert_eq!(table.len(), 3);
+    let words_per_draw = DrawArgs::SIZE / 4;
     let mut gpu_visible = BTreeSet::new();
     for m in 0..3 {
-        let count = args[m * 5 + 2] as usize;
+        assert_eq!(table[m].mesh as usize, m);
+        let count = args[m * words_per_draw + 2] as usize;
         assert_eq!(count as u32, gpu_counts[m], "capture and readback agree");
-        for &slot in &visible[m * capacity..m * capacity + count] {
+        let offset = table[m].visible_offset as usize;
+        assert!(
+            count as u32 <= scene.mesh_instances()[m],
+            "within the draw's list"
+        );
+        for &slot in &visible[offset..offset + count] {
             assert_eq!(
                 scene.slot(slot as usize).mesh as usize,
                 m,

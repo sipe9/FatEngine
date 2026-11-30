@@ -239,6 +239,14 @@ impl<'p> Session<'p> {
             .collect()
     }
 
+    /// The logical name of the cookable asset with `guid`, if there is one.
+    pub(crate) fn name_of(&self, guid: Guid) -> Option<String> {
+        self.registry
+            .get(guid)
+            .map(|e| e.name.clone())
+            .filter(|name| self.sources.contains_key(name))
+    }
+
     pub(crate) fn source_names(&self) -> Vec<String> {
         self.sources.keys().cloned().collect()
     }

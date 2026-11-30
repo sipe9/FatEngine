@@ -764,11 +764,23 @@ impl Device {
         usage: TextureUsage,
         name: &str,
     ) -> Result<Texture> {
+        self.create_texture_mips(width, height, 1, format, usage, name)
+    }
+
+    /// A 2D texture with `mip_levels` mips (sampled material textures: one per cooked mip).
+    pub fn create_texture_mips(
+        &self,
+        width: u32,
+        height: u32,
+        mip_levels: u32,
+        format: Format,
+        usage: TextureUsage,
+        name: &str,
+    ) -> Result<Texture> {
         self.removal_aware(Texture::create_2d(
             &self.shared,
             &self.memory,
-            width,
-            height,
+            (width, height, mip_levels),
             format,
             usage,
             name,
@@ -780,9 +792,15 @@ impl Device {
         self.memory.report()
     }
 
-    /// How `texture`'s pixels are laid out in a buffer for copies.
+    /// How `texture`'s pixels (mip 0) are laid out in a buffer for copies.
     pub fn footprint(&self, texture: &Texture) -> Footprint {
         footprint(&self.raw10, texture)
+    }
+
+    /// How mip `mip` of `texture` is laid out in a buffer for copies (offset 0; place it with
+    /// [`Footprint::at`]).
+    pub fn footprint_mip(&self, texture: &Texture, mip: u32) -> Footprint {
+        crate::resource::footprint_mip(&self.raw10, texture, mip)
     }
 
     /// A flip-model swapchain for the Win32 window `hwnd`, presenting on the graphics queue.

@@ -224,6 +224,13 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 - ✅ Unit: scene change tracking (dedup, identical sets, batches, freed slot reuse), bounds under transforms, deterministic instance fields, built-in meshes closed and outward-facing. [M2.7]
 - ✅ GPU functional: instance culling matches a CPU reference (frustum). Per-mesh visible counts lie between the CPU counts with radii ∓1 mm, and the GPU's visible lists (from a native capture) equal the CPU-visible set up to float noise (≤ 2 slots). [M2.7]
 - ✅ GPU functional: instances render with depth (the nearer of two objects wins, either order), over the background and under the overlay; the scene passes are timed. [M2.7]
+- ✅ GPU functional (M3.4, WARP, validation on):
+  - **RHI:** a BC7 texture with a full mip chain (partial blocks below 4×4) uploads from one buffer at aligned offsets and reads back byte for byte; a view covers every mip.
+  - **Materials:** an sRGB base color texture is sampled in linear light (code 188 → linear 0.5 → 188 again); BC4 occlusion darkens the ambient term only; a BC5 normal map tilted towards the top of the image is lit by a light from world up and not from below, and a flat one equally.
+  - **Tables:** the draw and material tables upload on the first frame and again only when they change (an instance that moves a draw's list does; one that does not, or a new light, does not).
+  - **Culling** (updated): per-draw visible lists at the draw table's offsets hold exactly the CPU-visible slots.
+- ✅ Unit (M3.4): mesh and material assets convert (16-bit indices widen, missing tangents and UVs default, materials map by GUID, missing textures are skipped); the scene queues meshes, materials and textures, counts instances per mesh and rejects instances of unknown meshes; maps validate scene placements and the map processor rejects placements that do not resolve or are not scenes; on-the-fly cooks by GUID equal the project cook.
+- ✅ Golden (M3.4): `meshes` on WARP: the helmet and suit (BC7/BC5/BC4 textures, indexed draws), linear scene color EXR + frame; editor-standalone and packaged match (parity).
 - ✅ Smoke: the packaged build renders `Maps/Instances1k` on WARP (field populated, scene enabled, a screenshot with many instance colors, no validation errors). [M2.7]
 - GPU functional: HZB occlusion has no false negatives (an object is visible in the reference render ⇒ it is drawn). [before M6]
 - ✅ Golden: first scenes on WARP, bit-exact: the boot frame (LDR) and `Instances1k` (linear scene color EXR + frame). [M2.8]

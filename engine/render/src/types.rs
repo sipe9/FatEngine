@@ -124,31 +124,83 @@ impl InstanceUpdate {
     }
 }
 
-/// A mesh's range in the scene vertex buffer.
+/// A mesh: its range of [`GpuDraw`]s (one per submesh).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
 #[repr(C)]
 pub struct GpuMesh {
-    pub first_vertex: u32,
-    pub vertex_count: u32,
+    pub first_draw: u32,
+    pub draw_count: u32,
     pub reserved: [u32; 2],
 }
 
-/// A scene mesh vertex (non-indexed triangle lists).
+/// One submesh draw: an index range drawn with one material. Every instance of its mesh that
+/// survives culling is appended to the draw's visible list at `visible_offset`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
+#[repr(C)]
+pub struct GpuDraw {
+    /// Range in the scene index buffer.
+    pub first_index: u32,
+    pub index_count: u32,
+    /// Added to every index in the vertex shader (`SV_VertexID` does not include it).
+    pub base_vertex: u32,
+    pub material: u32,
+    /// Start of this draw's visible instance list (room for every instance of its mesh).
+    pub visible_offset: u32,
+    pub mesh: u32,
+    pub reserved: [u32; 2],
+}
+
+/// A scene mesh vertex (pulled from a structured buffer; indexed draws).
 #[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
 #[repr(C)]
 pub struct SceneVertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
+    /// Unit tangent and bitangent sign (MikkTSpace).
+    pub tangent: [f32; 4],
+    /// Texture coordinates, origin top left.
+    pub uv: [f32; 2],
 }
 
-/// One indirect draw: the `draw` root constant (mesh index) and `D3D12_DRAW_ARGUMENTS`.
+/// No texture: the material's factor alone.
+pub const NO_TEXTURE: u32 = u32::MAX;
+
+/// A material as the scene shaders read it. Texture fields are bindless SRV indices or
+/// [`NO_TEXTURE`].
+#[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
+#[repr(C)]
+pub struct GpuMaterial {
+    /// Linear RGBA factor.
+    pub base_color: [f32; 4],
+    /// Linear RGB (w unused).
+    pub emissive: [f32; 4],
+    pub metallic: f32,
+    pub roughness: f32,
+    /// Alpha below this is discarded (0: opaque).
+    pub alpha_cutoff: f32,
+    /// Scales the dielectric F0 of 0.04 (0: no specular, the built-in meshes' look).
+    pub specular: f32,
+    pub base_color_texture: u32,
+    pub normal_texture: u32,
+    /// glTF packing: roughness in G, metallic in B.
+    pub metallic_roughness_texture: u32,
+    pub roughness_texture: u32,
+    pub metallic_texture: u32,
+    pub occlusion_texture: u32,
+    pub emissive_texture: u32,
+    pub reserved: u32,
+}
+
+/// One indexed indirect draw: the `draw` root constant (draw index) and
+/// `D3D12_DRAW_INDEXED_ARGUMENTS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
 #[repr(C)]
 pub struct DrawArgs {
     pub draw: u32,
-    pub vertex_count: u32,
+    pub index_count: u32,
     pub instance_count: u32,
-    pub start_vertex: u32,
+    pub start_index: u32,
+    pub base_vertex: i32,
     pub start_instance: u32,
 }
 
@@ -161,23 +213,26 @@ pub struct SceneParams {
     pub instances: u32,
     pub meshes: u32,
     pub vertices: u32,
-    /// Visible instance indices: `capacity` slots per mesh.
+    /// Visible instance indices: one list per draw (`GpuDraw::visible_offset`).
     pub visible: u32,
-    /// `DrawArgs` per mesh.
+    /// `DrawArgs` per draw.
     pub args: u32,
     /// `StructuredBuffer<InstanceUpdate>` and the range of this frame's updates.
     pub updates: u32,
     pub update_first: u32,
     pub update_count: u32,
-    /// Instance slots (also the per-mesh stride of `visible`).
+    /// Instance slots of the buffer.
     pub capacity: u32,
     pub mesh_count: u32,
     /// Slots in use (culled); `capacity` is the buffer size.
     pub slots: u32,
     /// The linear scene color texture (SRV) read by the resolve pass.
     pub scene_color: u32,
-    pub reserved: [u32; 3],
-    /// Mesh index of the current indirect draw.
+    /// `StructuredBuffer<GpuDraw>` and `StructuredBuffer<GpuMaterial>`.
+    pub draws: u32,
+    pub materials: u32,
+    pub draw_count: u32,
+    /// Draw index of the current indirect draw.
     pub draw: u32,
 }
 
@@ -197,6 +252,11 @@ pub struct SceneFrame {
     pub light: [f32; 4],
     /// Linear RGB background.
     pub background: [f32; 4],
+    /// World-space camera position (w unused).
+    pub camera: [f32; 4],
+    /// The material sampler (anisotropic, wrap).
+    pub sampler: u32,
+    pub reserved: [u32; 3],
 }
 
 /// Root constants of `Engine/Shaders/Reference` (GPU reference path tracer, D-024): samples
@@ -343,7 +403,9 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<GpuInstance>(),
         info::<InstanceUpdate>(),
         info::<GpuMesh>(),
+        info::<GpuDraw>(),
         info::<SceneVertex>(),
+        info::<GpuMaterial>(),
         info::<DrawArgs>(),
         info::<SceneParams>(),
         info::<SceneFrame>(),

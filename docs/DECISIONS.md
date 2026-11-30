@@ -223,6 +223,7 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
 - Right-handed, Y-up, meters, −Z forward, reverse-Z depth. Importers convert from DCC conventions at import time.
 - In use since M2.7: `fe_math::Camera` is right-handed with reversed depth (near 1, far 0; depth clears to 0, tests `GreaterEqual`), and front faces are counter-clockwise.
 - Importers convert since M3.2 (`fe_import::geometry::Basis`): the import settings name the source's up and forward axes and its scale. Texture coordinates start at the top left (OBJ `v` is flipped; glTF is unchanged).
+- Tangent space since M3.4: tangents are MikkTSpace (`w` = bitangent sign) and normal maps are green-up (cooked green-down maps are flipped). Because V grows down the image, `w · (N × T)` points down the image, so shaders take the map's +Y as `−w · (N × T)` (`Engine/Shaders/Scene`, locked in by a GPU test).
 
 ## D-017: Profiling and diagnostics — **Accepted** (Tracy part implemented in M1.8)
 - Tracy for CPU and GPU profiling, PIX markers on Win64, D3D12 DRED plus breadcrumbs for GPU crash diagnosis, and minidumps for crash reports.

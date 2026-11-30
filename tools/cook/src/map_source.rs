@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use fe_asset::Guid;
-use fe_asset::map::{InstanceFieldSettings, MapAsset, MapSettings};
+use fe_asset::map::{InstanceFieldSettings, MapAsset, MapSettings, ScenePlacement};
 use serde::{Deserialize, Serialize};
 
 use crate::CookError;
@@ -35,6 +35,31 @@ pub struct MapSettingsSource {
     /// Procedural instanced test content (see `fe_asset::map::InstanceFieldSettings`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_field: Option<InstanceFieldSource>,
+    /// Scene assets placed in the map.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenes: Vec<ScenePlacementSource>,
+}
+
+/// A scene asset placed in a map: its GUID and a transform (uniform scale).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScenePlacementSource {
+    pub scene: Guid,
+    #[serde(default)]
+    pub translation: [f32; 3],
+    /// Unit quaternion `[x, y, z, w]`.
+    #[serde(default = "identity")]
+    pub rotation: [f32; 4],
+    #[serde(default = "one")]
+    pub scale: f32,
+}
+
+fn identity() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 /// Intermediate instance field settings.
@@ -124,6 +149,23 @@ impl MapSource {
                 ),
             ));
         }
+        for (i, p) in self.settings.scenes.iter().enumerate() {
+            let length: f32 = p.rotation.iter().map(|v| v * v).sum::<f32>().sqrt();
+            let finite = p.translation.iter().all(|v| v.is_finite());
+            if p.scene.is_nil()
+                || !finite
+                || (length - 1.0).abs() > 1e-3
+                || !(p.scale.is_finite() && p.scale > 0.0)
+            {
+                return Err(CookError::invalid(
+                    path,
+                    format!(
+                        "settings.scenes[{i}]: needs a scene GUID, a finite translation, a unit \
+                         rotation and a positive scale"
+                    ),
+                ));
+            }
+        }
         Ok(MapAsset {
             guid: self.guid,
             name: self.name.clone(),
@@ -134,6 +176,17 @@ impl MapSource {
                     seed: f.seed,
                     spacing: f.spacing,
                 }),
+                scenes: self
+                    .settings
+                    .scenes
+                    .iter()
+                    .map(|p| ScenePlacement {
+                        scene: p.scene,
+                        translation: p.translation,
+                        rotation: p.rotation,
+                        scale: p.scale,
+                    })
+                    .collect(),
             },
         })
     }
@@ -153,6 +206,7 @@ mod tests {
             settings: MapSettingsSource {
                 clear_color: [0.05, 0.07, 0.1],
                 instance_field: None,
+                scenes: Vec::new(),
             },
         }
     }
@@ -210,6 +264,51 @@ mod tests {
             let mut bad = source();
             bad.settings.instance_field = Some(field(count, spacing));
             assert!(bad.to_asset(path).is_err(), "{count} {spacing}");
+        }
+    }
+
+    #[test]
+    fn scene_placements_default_validate_and_round_trip() {
+        let path = Path::new("Maps/Boot.fmap");
+        let text = source().to_canonical_json();
+        assert!(!text.contains("scenes"), "empty placements are omitted");
+        let with = text.replace(
+            "\"clear_color\"",
+            "\"scenes\": [{\"scene\": \"00000000-0000-0000-0000-000000000009\"}],\n    \"clear_color\"",
+        );
+        let parsed = MapSource::parse(&with, path).expect("defaults fill the transform");
+        let p = parsed.settings.scenes[0];
+        assert_eq!(
+            (p.translation, p.rotation, p.scale),
+            ([0.0; 3], identity(), 1.0)
+        );
+        let asset = parsed.to_asset(path).expect("valid");
+        assert_eq!(asset.settings.scenes[0].scene, Guid::from_u128(9));
+        let canonical = parsed.to_canonical_json();
+        assert_eq!(
+            MapSource::parse(&canonical, path)
+                .expect("parses")
+                .to_canonical_json(),
+            canonical
+        );
+        for broken in [
+            ScenePlacementSource { scale: 0.0, ..p },
+            ScenePlacementSource {
+                rotation: [0.0; 4],
+                ..p
+            },
+            ScenePlacementSource {
+                scene: Guid::NIL,
+                ..p
+            },
+            ScenePlacementSource {
+                translation: [f32::NAN, 0.0, 0.0],
+                ..p
+            },
+        ] {
+            let mut bad = parsed.clone();
+            bad.settings.scenes = vec![broken];
+            assert!(bad.to_asset(path).is_err(), "{broken:?}");
         }
     }
 

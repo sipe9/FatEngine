@@ -37,6 +37,7 @@ fn boot_map() -> String {
         settings: map_source::MapSettingsSource {
             clear_color: [0.0, 0.0, 0.0],
             instance_field: None,
+            scenes: Vec::new(),
         },
     }
     .to_canonical_json()
@@ -492,4 +493,55 @@ fn odd_sizes_fall_back_to_rgba8_and_mips_can_be_disabled() {
     assert_eq!(color.mips.len(), 3); // 6x3, 3x1, 1x1
     let normal = fe_asset::texture::decode(&project.output("out", "Tex/Normal.ctex")).expect("tex");
     assert_eq!(normal.mips.len(), 1);
+}
+
+#[test]
+fn on_the_fly_cooks_by_guid_match_the_project_cook() {
+    let project = Project::new();
+    project.cook("out");
+    for (guid, file, kind) in [
+        (SCENE, "Scene.cscene", AssetKind::Scene),
+        (MESH, "Mesh/Quad.cmesh", AssetKind::Mesh),
+        (MATERIAL, "Mat/Mat.cmat", AssetKind::Material),
+        (COLOR, "Tex/Color.ctex", AssetKind::Texture),
+    ] {
+        let (fly_kind, bytes) =
+            cook_asset_on_the_fly(&project.root(), Guid::from_u128(guid)).expect("on the fly");
+        assert_eq!(fly_kind, kind);
+        assert_eq!(bytes, project.output("out", file), "{file}");
+    }
+    let err = cook_asset_on_the_fly(&project.root(), Guid::from_u128(0xDEAD)).unwrap_err();
+    assert!(matches!(err, CookError::UnresolvedReference(_)), "{err}");
+}
+
+#[test]
+fn maps_place_scenes_and_reject_anything_else() {
+    let project = Project::new();
+    let place = |guid: u128| {
+        boot_map().replace(
+            "\"clear_color\"",
+            &format!(
+                "\"scenes\": [{{\"scene\": \"{}\", \"scale\": 2.0}}],\n    \"clear_color\"",
+                Guid::from_u128(guid)
+            ),
+        )
+    };
+    project.write("Content/Maps/Boot.fmap", place(SCENE).as_bytes());
+    project.cook("out");
+    let map = fe_asset::map::decode(&project.output("out", "Maps/Boot.cmap")).expect("map");
+    assert_eq!(map.settings.scenes.len(), 1);
+    assert_eq!(map.settings.scenes[0].scene, Guid::from_u128(SCENE));
+    assert_eq!(map.settings.scenes[0].scale, 2.0);
+
+    for (guid, expected, out) in [
+        (0xDEAD, "not in the project", "dangling"),
+        (MESH, "is not a scene", "mesh"),
+    ] {
+        project.write("Content/Maps/Boot.fmap", place(guid).as_bytes());
+        let err = project
+            .cook_with(out, 1, &project.ddc())
+            .expect_err("bad placement")
+            .to_string();
+        assert!(err.contains(expected), "{err}");
+    }
 }

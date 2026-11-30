@@ -429,12 +429,13 @@ const TEXTURE_USES: [TextureUse; 5] = [
     TextureUse::CopySource,
     TextureUse::CopyDest,
 ];
-const BUFFER_USES: [BufferUse; 5] = [
+const BUFFER_USES: [BufferUse; 6] = [
     BufferUse::ShaderRead(RAW),
     BufferUse::Storage(BufferView::Structured { stride: 16 }),
     BufferUse::CopySource,
     BufferUse::CopyDest,
     BufferUse::Indirect,
+    BufferUse::Index,
 ];
 
 /// A random valid graph: transients are written before they are read.
@@ -487,7 +488,7 @@ fn random_graph(seed: u64) -> RenderGraph<'static> {
             let mut use_ = if is_texture {
                 Use::Texture(TEXTURE_USES[rng.below(5)])
             } else {
-                Use::Buffer(BUFFER_USES[rng.below(5)])
+                Use::Buffer(BUFFER_USES[rng.below(BUFFER_USES.len())])
             };
             if !imported && !written[r] && !use_.writes() {
                 use_ = if is_texture {

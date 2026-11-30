@@ -99,6 +99,11 @@ impl ContentManifest {
             .find(|e| e.kind == kind && e.name == name)
     }
 
+    /// Finds an asset by GUID (references between cooked assets are GUIDs).
+    pub fn find_guid(&self, guid: Guid) -> Option<&ManifestEntry> {
+        self.assets.iter().find(|e| e.guid == guid)
+    }
+
     /// Serializes to TOML (deterministic for equal manifests).
     pub fn to_toml(&self) -> String {
         let body = toml::to_string(self).expect("manifest serialization");
@@ -165,6 +170,13 @@ mod tests {
         let manifest = sample();
         assert!(manifest.find(AssetKind::Map, "Maps/Boot").is_some());
         assert!(manifest.find(AssetKind::Map, "Maps/Other").is_none());
+        assert_eq!(
+            manifest
+                .find_guid(Guid::from_u128(2))
+                .map(|e| e.name.as_str()),
+            Some("Maps/Boot")
+        );
+        assert!(manifest.find_guid(Guid::from_u128(3)).is_none());
     }
 
     #[test]

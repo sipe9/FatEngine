@@ -82,26 +82,60 @@ struct InstanceUpdate
 // 16 bytes
 struct GpuMesh
 {
-    uint first_vertex; // offset 0
-    uint vertex_count; // offset 4
+    uint first_draw; // offset 0
+    uint draw_count; // offset 4
     uint2 reserved; // offset 8
 };
 
-// 24 bytes
+// 32 bytes
+struct GpuDraw
+{
+    uint first_index; // offset 0
+    uint index_count; // offset 4
+    uint base_vertex; // offset 8
+    uint material; // offset 12
+    uint visible_offset; // offset 16
+    uint mesh; // offset 20
+    uint2 reserved; // offset 24
+};
+
+// 48 bytes
 struct SceneVertex
 {
     float3 position; // offset 0
     float3 normal; // offset 12
+    float4 tangent; // offset 24
+    float2 uv; // offset 40
 };
 
-// 20 bytes
+// 80 bytes
+struct GpuMaterial
+{
+    float4 base_color; // offset 0
+    float4 emissive; // offset 16
+    float metallic; // offset 32
+    float roughness; // offset 36
+    float alpha_cutoff; // offset 40
+    float specular; // offset 44
+    uint base_color_texture; // offset 48
+    uint normal_texture; // offset 52
+    uint metallic_roughness_texture; // offset 56
+    uint roughness_texture; // offset 60
+    uint metallic_texture; // offset 64
+    uint occlusion_texture; // offset 68
+    uint emissive_texture; // offset 72
+    uint reserved; // offset 76
+};
+
+// 24 bytes
 struct DrawArgs
 {
     uint draw; // offset 0
-    uint vertex_count; // offset 4
+    uint index_count; // offset 4
     uint instance_count; // offset 8
-    uint start_vertex; // offset 12
-    uint start_instance; // offset 16
+    uint start_index; // offset 12
+    int base_vertex; // offset 16
+    uint start_instance; // offset 20
 };
 
 // 64 bytes
@@ -119,11 +153,13 @@ struct SceneParams
     uint mesh_count; // offset 36
     uint slots; // offset 40
     uint scene_color; // offset 44
-    uint3 reserved; // offset 48
+    uint draws; // offset 48
+    uint materials; // offset 52
+    uint draw_count; // offset 56
     uint draw; // offset 60
 };
 
-// 192 bytes
+// 224 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -135,6 +171,9 @@ struct SceneFrame
     float4 plane5; // offset 144
     float4 light; // offset 160
     float4 background; // offset 176
+    float4 camera; // offset 192
+    uint sampler; // offset 208
+    uint3 reserved; // offset 212
 };
 
 // 104 bytes

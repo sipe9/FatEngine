@@ -107,6 +107,10 @@ fn buffer_state(access: BufferAccess) -> (D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCE
             D3D12_BARRIER_SYNC_EXECUTE_INDIRECT,
             D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT,
         ),
+        BufferAccess::IndexBuffer => (
+            windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_SYNC_INDEX_INPUT,
+            windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_ACCESS_INDEX_BUFFER,
+        ),
         BufferAccess::AccelerationStructureWrite => (
             D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
             D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
@@ -395,6 +399,31 @@ impl CommandList {
         unsafe { self.list.Dispatch(x, y, z) };
     }
 
+    /// Binds `size` bytes of `buffer` from `offset` as the index buffer of indexed draws (the
+    /// buffer is in `IndexBuffer` access).
+    pub fn set_index_buffer(
+        &mut self,
+        buffer: &Buffer,
+        offset: u64,
+        size: u32,
+        format: fe_rhi::IndexFormat,
+    ) {
+        let view = windows::Win32::Graphics::Direct3D12::D3D12_INDEX_BUFFER_VIEW {
+            BufferLocation: buffer.gpu_address() + offset,
+            SizeInBytes: size,
+            Format: match format {
+                fe_rhi::IndexFormat::U16 => {
+                    windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT
+                }
+                fe_rhi::IndexFormat::U32 => {
+                    windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_UINT
+                }
+            },
+        };
+        // SAFETY: a recording graphics list; the view lies inside the buffer (caller).
+        unsafe { self.list.IASetIndexBuffer(Some(&raw const view)) };
+    }
+
     /// Draws `vertices` vertices × `instances` instances (vertex pulling; no vertex buffers).
     pub fn draw(&mut self, vertices: u32, instances: u32) {
         // SAFETY: recording list with a vertex graphics pipeline and render targets bound.
@@ -402,7 +431,8 @@ impl CommandList {
     }
 
     /// Up to `max_commands` draws from `args` (at `offset`; layout of the signature). With
-    /// `count`, the GPU-written `u32` there limits the number of draws.
+    /// `count`, the GPU-written `u32` there limits the number of draws. Indexed signatures
+    /// need an index buffer bound ([`CommandList::set_index_buffer`]).
     pub fn draw_indirect(
         &mut self,
         signature: &crate::pipeline::CommandSignature,
@@ -537,13 +567,14 @@ impl CommandList {
 
     /// Copies a buffer laid out per `footprint` (see [`crate::Device::footprint`]) into a
     /// texture in `CopyDest` layout.
+    /// Copies buffer data laid out per `footprint` into mip `footprint.mip` of `dst`.
     pub fn copy_buffer_to_texture(&mut self, src: &Buffer, footprint: &Footprint, dst: &Texture) {
         let dst_loc = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: used only for the call below, within the borrow.
             pResource: unsafe { borrowed(dst.raw()) },
             Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                SubresourceIndex: 0,
+                SubresourceIndex: footprint.mip,
             },
         };
         let src_loc = D3D12_TEXTURE_COPY_LOCATION {
@@ -561,7 +592,8 @@ impl CommandList {
         }
     }
 
-    /// Copies a texture in `CopySource` layout into a buffer laid out per `footprint`.
+    /// Copies mip `footprint.mip` of a texture in `CopySource` layout into a buffer laid out
+    /// per `footprint`.
     pub fn copy_texture_to_buffer(&mut self, src: &Texture, dst: &Buffer, footprint: &Footprint) {
         let dst_loc = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: used only for the call below, within the borrow.
@@ -576,7 +608,7 @@ impl CommandList {
             pResource: unsafe { borrowed(src.raw()) },
             Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                SubresourceIndex: 0,
+                SubresourceIndex: footprint.mip,
             },
         };
         // SAFETY: valid locations; the texture is in CopySource layout (caller).

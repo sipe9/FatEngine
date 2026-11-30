@@ -333,6 +333,8 @@ pub enum Format {
     /// 8-bit BGRA, values already sRGB-encoded (swapchains, the CPU canvas).
     Bgra8Unorm,
     Rgba8Unorm,
+    /// 8-bit RGBA, sampled with sRGB → linear conversion.
+    Rgba8UnormSrgb,
     R8Unorm,
     R32Uint,
     R32Float,
@@ -340,23 +342,52 @@ pub enum Format {
     Rgba32Float,
     /// 32-bit float depth (reversed: near = 1, far = 0; cleared to [`DEPTH_CLEAR`]).
     D32Float,
+    /// Block-compressed (4×4 texel blocks), sample-only formats of cooked textures (D-026).
+    /// One channel, 8 bytes per block.
+    Bc4Unorm,
+    /// Two channels (normal maps), 16 bytes per block.
+    Bc5Unorm,
+    /// RGBA, 16 bytes per block.
+    Bc7Unorm,
+    /// RGBA sampled with sRGB → linear conversion of RGB, 16 bytes per block.
+    Bc7UnormSrgb,
 }
 
 /// The depth clear value: the far plane under reversed depth.
 pub const DEPTH_CLEAR: f32 = 0.0;
 
 impl Format {
-    pub const fn bytes_per_pixel(self) -> u32 {
+    /// Whether the format stores 4×4 texel blocks.
+    pub const fn is_block_compressed(self) -> bool {
+        matches!(
+            self,
+            Format::Bc4Unorm | Format::Bc5Unorm | Format::Bc7Unorm | Format::Bc7UnormSrgb
+        )
+    }
+
+    /// Bytes per element: per texel, or per 4×4 block for block-compressed formats.
+    pub const fn bytes_per_element(self) -> u32 {
         match self {
             Format::Bgra8Unorm
             | Format::Rgba8Unorm
+            | Format::Rgba8UnormSrgb
             | Format::R32Uint
             | Format::R32Float
             | Format::D32Float => 4,
             Format::R8Unorm => 1,
-            Format::Rgba16Float => 8,
-            Format::Rgba32Float => 16,
+            Format::Rgba16Float | Format::Bc4Unorm => 8,
+            Format::Rgba32Float | Format::Bc5Unorm | Format::Bc7Unorm | Format::Bc7UnormSrgb => 16,
         }
+    }
+
+    /// Bytes of tightly packed data for a `width` × `height` image (partial blocks round up).
+    pub const fn image_size(self, width: u32, height: u32) -> u64 {
+        let (w, h) = if self.is_block_compressed() {
+            (width.div_ceil(4), height.div_ceil(4))
+        } else {
+            (width, height)
+        };
+        w as u64 * h as u64 * self.bytes_per_element() as u64
     }
 }
 
@@ -402,11 +433,20 @@ pub enum BufferView {
     Structured { stride: u32 },
 }
 
+/// Element type of an index buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IndexFormat {
+    U16,
+    U32,
+}
+
 /// Texture filtering of a sampler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Filter {
     Point,
     Linear,
+    /// 16× anisotropic (material textures).
+    Anisotropic,
 }
 
 /// Texture addressing of a sampler.
@@ -507,6 +547,8 @@ pub enum BufferAccess {
     UnorderedAccess,
     /// Indirect draw/dispatch arguments.
     IndirectArgument,
+    /// Bound as the index buffer of draws.
+    IndexBuffer,
     /// Written by acceleration structure builds (results and scratch).
     AccelerationStructureWrite,
     /// Read by acceleration structure builds (BLAS → TLAS) and ray queries.

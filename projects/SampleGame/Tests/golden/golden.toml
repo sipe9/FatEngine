@@ -23,3 +23,13 @@ outputs = [
     { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
     { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
 ]
+
+# M3.4: imported meshes with bindless material textures (BC7/BC5/BC4) and simple shading.
+[[test]]
+name = "meshes"
+map = "Maps/Meshes"
+frames = 30
+outputs = [
+    { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
+    { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
+]

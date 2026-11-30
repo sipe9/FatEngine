@@ -1,36 +1,54 @@
-//! The GPU scene (renderer.md: GPU scene; M2.7): persistent instance buffer with delta
-//! (scatter) upload, frustum culling on the GPU into one indirect draw per mesh, and the
-//! instanced draw. Per-frame CPU work is constant: it does not depend on how many instances the
-//! scene holds, only on how many changed.
+//! The GPU scene (renderer.md: GPU scene; M2.7, M3.4): meshes, materials and textures on the
+//! GPU, a persistent instance buffer with delta (scatter) upload, frustum culling on the GPU
+//! into one indexed indirect draw per submesh, and the instanced draw. Per-frame CPU work does
+//! not depend on how many instances the scene holds, only on how many changed (plus the small
+//! per-draw and per-material tables).
+//!
+//! - **Geometry:** one vertex buffer (pulled in the vertex shader) and one `u32` index buffer
+//!   hold every mesh. Meshes added to the [`Scene`] are appended and the buffers rebuilt before
+//!   the next frame (streaming arrives with M3.5).
+//! - **Draws:** every submesh is a draw with its own material. Culling appends each visible
+//!   instance to every draw of its mesh, into a list sized by that mesh's live instances, so
+//!   memory follows the instances, not draws × capacity.
+//! - **Materials and textures:** textures are uploaded with all their mips and read bindless;
+//!   the material table holds their descriptor indices.
+//! - **Tables in GPU memory:** the draw and material tables live in GPU buffers that are
+//!   re-uploaded (copied from the upload ring) only when they change; shaders read them per
+//!   instance, vertex and pixel, which must not go over PCIe.
 //!
 //! Frame passes (render graph):
-//! `scene-clear` (new buffer only) → `scene-upload` (if changes) → `cull-reset` → `cull` →
+//! `scene-tables` (if changed) → `scene-clear` (new buffer only) → `scene-upload` (if changes)
+//! → `cull-reset` → `cull` →
 //! `scene` (background + `ExecuteIndirect` into the linear HDR `scene color`) →
 //! `scene-resolve` (scene color → sRGB frame; the tonemapper's place, M6) → `scene-stats`
 //! (visible counts for readback).
 
+use fe_asset::material::TextureSlot;
 use fe_asset::shader::{ShaderLibrary, ShaderStage};
+use fe_asset::texture::{PixelFormat, TextureAsset};
 use fe_gpu_types::{GpuType, bytes_of};
 use fe_math::Frustum;
 use fe_rhi::{
-    BufferAccess, BufferView, CompareOp, CullMode, DepthState, Format, MemoryKind, QueueKind,
-    Result, RhiError, TextureUsage,
+    AddressMode, BufferAccess, BufferView, CompareOp, CullMode, DepthState, Filter, Format,
+    IndexFormat, MemoryKind, QueueKind, Result, RhiError, TextureLayout, TextureUsage,
 };
 use fe_rhi_d3d12::{
-    Buffer, CommandSignature, ComputePipeline, Descriptor, Device, GraphicsPipeline,
-    GraphicsPipelineDesc, GraphicsShaders, UploadRing,
+    Buffer, CommandSignature, ComputePipeline, Descriptor, Device, FOOTPRINT_ALIGNMENT,
+    GraphicsPipeline, GraphicsPipelineDesc, GraphicsShaders, Texture, UploadRing,
 };
 
 use crate::graph::{BufferUse, RenderGraph, ResourceId, TextureUse};
-use crate::mesh::builtin_meshes;
+use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
-    DrawArgs, GpuInstance, GpuMesh, InstanceUpdate, SceneFrame, SceneParams, SceneVertex,
+    DrawArgs, GpuDraw, GpuInstance, GpuMaterial, GpuMesh, InstanceUpdate, NO_TEXTURE, SceneFrame,
+    SceneParams, SceneVertex,
 };
 
 /// Shader library of the GPU scene.
 pub const SCENE_LIBRARY: &str = "Engine/Shaders/Scene";
-/// Upload memory for instance updates and frame constants (all frames in flight).
+/// Upload memory for instance updates, per-frame tables and frame constants (all frames in
+/// flight).
 const RING_BYTES: u64 = 16 * 1024 * 1024;
 /// Most instance updates uploaded per frame; the rest follow in later frames.
 pub const MAX_UPDATES_PER_FRAME: usize = (RING_BYTES / 4) as usize / InstanceUpdate::SIZE;
@@ -39,6 +57,8 @@ pub const SCENE_COLOR_FORMAT: Format = Format::Rgba16Float;
 /// Smallest instance buffer (slots).
 const MIN_CAPACITY: u32 = 1024;
 const GROUP: u32 = 64;
+/// How long a synchronous upload (meshes, textures) may take.
+const UPLOAD_TIMEOUT_MS: u32 = 30_000;
 
 fn invalid(message: String) -> RhiError {
     RhiError::Api {
@@ -130,6 +150,227 @@ impl Pipelines {
     }
 }
 
+/// Every mesh of the scene, CPU copy and GPU buffers.
+#[derive(Debug, Default)]
+struct Geometry {
+    vertices: Vec<SceneVertex>,
+    indices: Vec<u32>,
+    meshes: Vec<GpuMesh>,
+    /// Draw templates (`visible_offset` is filled per frame).
+    draws: Vec<GpuDraw>,
+    vertex_buffer: Option<Buffer>,
+    index_buffer: Option<Buffer>,
+    mesh_buffer: Option<Buffer>,
+}
+
+impl Geometry {
+    /// Appends `meshes` and rebuilds the GPU buffers (waits for the upload).
+    fn add(&mut self, device: &Device, meshes: Vec<MeshData>) -> Result<()> {
+        if meshes.is_empty() {
+            return Ok(());
+        }
+        fe_core::profile_scope!("upload meshes");
+        for mesh in meshes {
+            let mesh_index = self.meshes.len() as u32;
+            let base_vertex = self.vertices.len() as u32;
+            let first_index = self.indices.len() as u32;
+            self.meshes.push(GpuMesh {
+                first_draw: self.draws.len() as u32,
+                draw_count: mesh.submeshes.len() as u32,
+                reserved: [0; 2],
+            });
+            for s in &mesh.submeshes {
+                self.draws.push(GpuDraw {
+                    first_index: first_index + s.first_index,
+                    index_count: s.index_count,
+                    base_vertex,
+                    material: s.material.0,
+                    visible_offset: 0,
+                    mesh: mesh_index,
+                    reserved: [0; 2],
+                });
+            }
+            self.vertices.extend(&mesh.vertices);
+            self.indices.extend(&mesh.indices);
+        }
+        // The old buffers retire themselves once the GPU is done with them.
+        self.vertex_buffer = Some(upload_static(
+            device,
+            bytes_of(&self.vertices),
+            "fe.scene.vertices",
+        )?);
+        let index_bytes: Vec<u8> = self.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        self.index_buffer = Some(upload_static(device, &index_bytes, "fe.scene.indices")?);
+        self.mesh_buffer = Some(upload_static(
+            device,
+            bytes_of(&self.meshes),
+            "fe.scene.meshes",
+        )?);
+        tracing::debug!(
+            meshes = self.meshes.len(),
+            draws = self.draws.len(),
+            vertices = self.vertices.len(),
+            indices = self.indices.len(),
+            "scene geometry"
+        );
+        Ok(())
+    }
+}
+
+/// A texture on the GPU and its bindless view.
+#[derive(Debug)]
+struct GpuTexture {
+    #[allow(dead_code, reason = "kept alive while the view is used")]
+    texture: Texture,
+    srv: Descriptor,
+}
+
+/// A table the shaders read (draws, materials): a GPU buffer re-uploaded when its bytes change.
+#[derive(Debug, Default)]
+struct GpuTable {
+    buffer: Option<Buffer>,
+    state: Option<BufferAccess>,
+    /// The bytes last uploaded.
+    uploaded: Vec<u8>,
+}
+
+impl GpuTable {
+    /// If `bytes` differ from what the buffer holds: stages them in the ring (growing the buffer
+    /// if needed) and returns the ring range to copy.
+    fn stage(
+        &mut self,
+        device: &Device,
+        ring: &mut UploadRing,
+        bytes: &[u8],
+        name: &str,
+    ) -> Result<Option<(u64, u64)>> {
+        if self.buffer.is_some() && self.uploaded == bytes {
+            return Ok(None);
+        }
+        let size = (bytes.len() as u64).max(16);
+        if self.buffer.as_ref().is_none_or(|b| b.size() < size) {
+            // The old buffer retires itself after the GPU is done with it.
+            self.buffer =
+                Some(device.create_buffer(size.next_power_of_two(), MemoryKind::Gpu, name)?);
+            self.state = None;
+        }
+        let slice = ring.alloc(device, size, 16)?;
+        slice.bytes[..bytes.len()].copy_from_slice(bytes);
+        self.uploaded = bytes.to_vec();
+        Ok(Some((slice.offset, size)))
+    }
+
+    fn buffer(&self) -> &Buffer {
+        self.buffer.as_ref().expect("staged before the first frame")
+    }
+}
+
+const fn rhi_format(format: PixelFormat) -> Format {
+    match format {
+        PixelFormat::Rgba8 => Format::Rgba8Unorm,
+        PixelFormat::Rgba8Srgb => Format::Rgba8UnormSrgb,
+        PixelFormat::Bc4 => Format::Bc4Unorm,
+        PixelFormat::Bc5 => Format::Bc5Unorm,
+        PixelFormat::Bc7 => Format::Bc7Unorm,
+        PixelFormat::Bc7Srgb => Format::Bc7UnormSrgb,
+    }
+}
+
+/// Creates a texture with every mip of `asset` and uploads them (waits for the copy).
+fn upload_texture(device: &Device, asset: &TextureAsset) -> Result<GpuTexture> {
+    fe_core::profile_scope!("upload texture", asset.name);
+    let format = rhi_format(asset.format);
+    let texture = device.create_texture_mips(
+        asset.width,
+        asset.height,
+        asset.mips.len() as u32,
+        format,
+        TextureUsage {
+            sampled: true,
+            ..TextureUsage::default()
+        },
+        &format!("fe.texture.{}", asset.name),
+    )?;
+    let mut footprints = Vec::with_capacity(asset.mips.len());
+    let mut offset = 0u64;
+    for mip in 0..asset.mips.len() as u32 {
+        let fp = device.footprint_mip(&texture, mip).at(offset);
+        offset = (offset + fp.total_bytes).next_multiple_of(FOOTPRINT_ALIGNMENT);
+        footprints.push(fp);
+    }
+    let mut upload = device.create_buffer(
+        offset,
+        MemoryKind::Upload,
+        &format!("fe.texture.{}.upload", asset.name),
+    )?;
+    {
+        let bytes = upload.upload_mut();
+        for (fp, data) in footprints.iter().zip(&asset.mips) {
+            let row = fp.row_bytes as usize;
+            if data.len() != row * fp.rows as usize {
+                return Err(invalid(format!(
+                    "texture '{}' mip {} has {} bytes, the GPU layout needs {}",
+                    asset.name,
+                    fp.mip,
+                    data.len(),
+                    row * fp.rows as usize
+                )));
+            }
+            for (r, src) in data.chunks_exact(row).enumerate() {
+                let at = (fp.offset() + (r as u64) * u64::from(fp.row_pitch)) as usize;
+                bytes[at..at + row].copy_from_slice(src);
+            }
+        }
+    }
+    let mut cmd = device.command_list(QueueKind::Graphics)?;
+    cmd.texture_barrier(&texture, texture.initial_layout(), TextureLayout::CopyDest);
+    for fp in &footprints {
+        cmd.copy_buffer_to_texture(&upload, fp, &texture);
+    }
+    cmd.texture_barrier(
+        &texture,
+        TextureLayout::CopyDest,
+        TextureLayout::ShaderResource,
+    );
+    let done = device.submit(cmd)?;
+    device.wait(QueueKind::Graphics, done, UPLOAD_TIMEOUT_MS)?;
+    let srv = device.create_texture_srv(&texture)?;
+    Ok(GpuTexture { texture, srv })
+}
+
+/// The GPU form of `material` (texture ids resolved to bindless views).
+fn gpu_material(material: &MaterialData, textures: &[GpuTexture]) -> GpuMaterial {
+    let texture = |slot: TextureSlot| {
+        material
+            .textures
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .and_then(|(_, id)| textures.get(id.0 as usize))
+            .map_or(NO_TEXTURE, |t| t.srv.index())
+    };
+    GpuMaterial {
+        base_color: material.base_color,
+        emissive: [
+            material.emissive[0],
+            material.emissive[1],
+            material.emissive[2],
+            0.0,
+        ],
+        metallic: material.metallic,
+        roughness: material.roughness,
+        alpha_cutoff: material.alpha_cutoff,
+        specular: material.specular,
+        base_color_texture: texture(TextureSlot::BaseColor),
+        normal_texture: texture(TextureSlot::Normal),
+        metallic_roughness_texture: texture(TextureSlot::MetallicRoughness),
+        roughness_texture: texture(TextureSlot::Roughness),
+        metallic_texture: texture(TextureSlot::Metallic),
+        occlusion_texture: texture(TextureSlot::Occlusion),
+        emissive_texture: texture(TextureSlot::Emissive),
+        reserved: 0,
+    }
+}
+
 /// What [`SceneRenderer::prepare`] uploaded for this frame.
 #[derive(Debug, Clone, Copy)]
 pub struct SceneFrameData {
@@ -138,6 +379,11 @@ pub struct SceneFrameData {
     update_count: u32,
     clear: bool,
     slots: u32,
+    /// Entries of every draw's visible list together.
+    visible_total: u32,
+    /// Ring ranges of table updates this frame (draws, materials).
+    draws_copy: Option<(u64, u64)>,
+    materials_copy: Option<(u64, u64)>,
 }
 
 /// Draws a [`Scene`] through the render graph.
@@ -146,23 +392,31 @@ pub struct SceneRenderer {
     pipelines: Pipelines,
     format: Format,
     signature: CommandSignature,
-    vertices: Buffer,
-    meshes: Buffer,
-    mesh_count: u32,
+    geometry: Geometry,
+    textures: Vec<GpuTexture>,
+    materials: Vec<GpuMaterial>,
+    materials_version: u64,
+    sampler: Descriptor,
     instances: Option<Buffer>,
     instances_state: BufferAccess,
     capacity: u32,
     ring: UploadRing,
-    /// The ring viewed as `StructuredBuffer<InstanceUpdate>`.
+    /// The ring viewed as structured buffers of instance updates.
     updates_srv: Descriptor,
     scratch: Vec<InstanceUpdate>,
-    /// Per frame-in-flight slot: visible counts per mesh, read when the slot comes around.
+    draw_table: Vec<GpuDraw>,
+    draws_gpu: GpuTable,
+    materials_gpu: GpuTable,
+    /// Table uploads so far (draws and materials counted separately).
+    table_uploads: u64,
+    /// Per frame-in-flight slot: visible counts per draw, read when the slot comes around.
     stats: Vec<(Buffer, bool)>,
     visible: u64,
 }
 
 impl SceneRenderer {
-    /// Builds the pipelines and uploads the built-in meshes (waits for the upload).
+    /// Builds the pipelines and the per-frame resources. Meshes, materials and textures come
+    /// from the [`Scene`] in [`SceneRenderer::prepare`].
     pub fn new(
         device: &Device,
         library: &ShaderLibrary,
@@ -170,34 +424,10 @@ impl SceneRenderer {
         frames_in_flight: usize,
     ) -> Result<SceneRenderer> {
         let pipelines = Pipelines::build(device, library, format)?;
-        let signature = device.create_draw_signature(
+        let signature = device.create_draw_indexed_signature(
             (std::mem::offset_of!(SceneParams, draw) / 4) as u32,
             "fe.scene.draw_signature",
         )?;
-        let mut vertices: Vec<SceneVertex> = Vec::new();
-        let mut meshes: Vec<GpuMesh> = Vec::new();
-        for mesh in builtin_meshes() {
-            meshes.push(GpuMesh {
-                first_vertex: vertices.len() as u32,
-                vertex_count: mesh.vertices.len() as u32,
-                reserved: [0; 2],
-            });
-            vertices.extend(&mesh.vertices);
-        }
-        let vertices = upload_static(device, bytes_of(&vertices), "fe.scene.vertices")?;
-        let meshes_buffer = upload_static(device, bytes_of(&meshes), "fe.scene.meshes")?;
-        let stats = (0..frames_in_flight.max(1))
-            .map(|i| {
-                Ok((
-                    device.create_buffer(
-                        (meshes.len() * DrawArgs::SIZE) as u64,
-                        MemoryKind::Readback,
-                        &format!("fe.scene.stats{i}"),
-                    )?,
-                    false,
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
         let ring = UploadRing::new(device, RING_BYTES, "fe.scene.upload")?;
         let updates_srv = device.create_buffer_srv(
             ring.buffer(),
@@ -209,16 +439,24 @@ impl SceneRenderer {
             pipelines,
             format,
             signature,
-            vertices,
-            meshes: meshes_buffer,
-            mesh_count: meshes.len() as u32,
+            geometry: Geometry::default(),
+            textures: Vec::new(),
+            materials: Vec::new(),
+            materials_version: 0,
+            sampler: device.create_sampler(Filter::Anisotropic, AddressMode::Wrap)?,
             instances: None,
             instances_state: BufferAccess::None,
             capacity: 0,
             ring,
             updates_srv,
             scratch: Vec::new(),
-            stats,
+            draw_table: Vec::new(),
+            draws_gpu: GpuTable::default(),
+            materials_gpu: GpuTable::default(),
+            table_uploads: 0,
+            stats: (0..frames_in_flight.max(1))
+                .map(|_| Ok((stats_buffer(device, 1)?, false)))
+                .collect::<Result<Vec<_>>>()?,
             visible: 0,
         })
     }
@@ -232,7 +470,7 @@ impl SceneRenderer {
         Ok(true)
     }
 
-    /// Instances the GPU drew in the last frame read back (all meshes).
+    /// Instances the GPU drew in the last frame read back (all draws).
     pub fn visible_instances(&self) -> u64 {
         self.visible
     }
@@ -247,21 +485,56 @@ impl SceneRenderer {
         self.instances.as_ref()
     }
 
-    /// Readback of frame slot `slot`'s visible counts per mesh (tests; valid once the GPU has
+    /// Draws (submeshes of every mesh).
+    pub fn draw_count(&self) -> usize {
+        self.geometry.draws.len()
+    }
+
+    /// The draw table of the last prepared frame: each draw's mesh, material and visible-list
+    /// offset (tests).
+    pub fn draw_table(&self) -> &[GpuDraw] {
+        &self.draw_table
+    }
+
+    /// Draw and material table uploads so far: they happen only when a table changed.
+    pub fn table_uploads(&self) -> u64 {
+        self.table_uploads
+    }
+
+    /// Textures on the GPU.
+    pub fn texture_count(&self) -> usize {
+        self.textures.len()
+    }
+
+    /// Readback of frame slot `slot`'s visible counts per draw (tests; valid once the GPU has
     /// finished that frame).
     pub fn visible_counts(&self, slot: usize) -> Vec<u32> {
-        let bytes = self.stats[slot % self.stats.len()].0.readback();
-        (0..self.mesh_count as usize)
-            .map(|m| {
-                let at = m * DrawArgs::SIZE + 8;
+        let buffer = &self.stats[slot % self.stats.len()].0;
+        let bytes = buffer.readback();
+        let draws = (bytes.len() / DrawArgs::SIZE).min(self.geometry.draws.len());
+        (0..draws)
+            .map(|d| {
+                let at = d * DrawArgs::SIZE + 8;
                 u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes"))
             })
             .collect()
     }
 
-    /// Before recording frame slot `slot` (whose previous GPU use has finished): reads that
-    /// slot's visible counts, grows the instance buffer if needed, uploads pending changes
-    /// (at most [`MAX_UPDATES_PER_FRAME`]) and the frame constants.
+    /// Copies `data` into the ring at an element boundary of `element` bytes; the index of its
+    /// first element in the ring viewed as `StructuredBuffer<T>`.
+    fn ring_elements(&mut self, device: &Device, data: &[u8], element: usize) -> Result<u32> {
+        let element = element as u64;
+        // Over-allocate one element and start at the next element boundary of the ring.
+        let slice = self.ring.alloc(device, data.len() as u64 + element, 16)?;
+        let pad = (element - slice.offset % element) % element;
+        slice.bytes[pad as usize..pad as usize + data.len()].copy_from_slice(data);
+        Ok(((slice.offset + pad) / element) as u32)
+    }
+
+    /// Before recording frame slot `slot` (whose previous GPU use has finished): uploads new
+    /// meshes and textures, reads that slot's visible counts, grows the instance buffer if
+    /// needed, and uploads pending changes (at most [`MAX_UPDATES_PER_FRAME`]), the draw and
+    /// material tables and the frame constants.
     pub fn prepare(
         &mut self,
         device: &Device,
@@ -270,7 +543,28 @@ impl SceneRenderer {
         slot: usize,
     ) -> Result<SceneFrameData> {
         fe_core::profile_scope!("scene prepare");
+        let draws_before = self.geometry.draws.len();
+        self.geometry.add(device, scene.take_new_meshes())?;
+        for asset in scene.take_new_textures() {
+            let texture = upload_texture(device, &asset)?;
+            self.textures.push(texture);
+        }
+        let (materials, version) = scene.materials();
+        if version != self.materials_version {
+            self.materials = materials
+                .iter()
+                .map(|m| gpu_material(m, &self.textures))
+                .collect();
+            self.materials_version = version;
+        }
+
         let stats_slot = slot % self.stats.len();
+        if self.geometry.draws.len() != draws_before {
+            // More draws: bigger stats readbacks (their old counts no longer line up).
+            for entry in &mut self.stats {
+                *entry = (stats_buffer(device, self.geometry.draws.len())?, false);
+            }
+        }
         if std::mem::replace(&mut self.stats[stats_slot].1, false) {
             self.visible = self
                 .visible_counts(stats_slot)
@@ -302,25 +596,45 @@ impl SceneRenderer {
         let (update_first, update_count) = if self.scratch.is_empty() {
             (0, 0)
         } else {
-            let bytes = bytes_of(&self.scratch);
-            // Elements are 112 bytes (not a power of two): over-allocate one and start at the
-            // next element boundary of the ring.
-            let element = InstanceUpdate::SIZE as u64;
-            let slice = self.ring.alloc(device, bytes.len() as u64 + element, 16)?;
-            let pad = (element - slice.offset % element) % element;
-            slice.bytes[pad as usize..pad as usize + bytes.len()].copy_from_slice(bytes);
+            let bytes = bytes_of(&self.scratch).to_vec();
             (
-                ((slice.offset + pad) / element) as u32,
+                self.ring_elements(device, &bytes, InstanceUpdate::SIZE)?,
                 self.scratch.len() as u32,
             )
         };
         fe_core::stat_set!("render.instance_updates", i64::from(update_count));
         fe_core::stat_set!("render.instances", scene.len() as i64);
 
+        // Every draw's visible list has room for every live instance of its mesh.
+        let counts = scene.mesh_instances();
+        let mut visible_total = 0u32;
+        self.draw_table.clear();
+        for draw in &self.geometry.draws {
+            self.draw_table.push(GpuDraw {
+                visible_offset: visible_total,
+                ..*draw
+            });
+            visible_total += counts.get(draw.mesh as usize).copied().unwrap_or(0);
+        }
+        let draws_copy = self.draws_gpu.stage(
+            device,
+            &mut self.ring,
+            bytes_of(&self.draw_table),
+            "fe.scene.draws",
+        )?;
+        let materials_copy = self.materials_gpu.stage(
+            device,
+            &mut self.ring,
+            bytes_of(&self.materials),
+            "fe.scene.materials",
+        )?;
+        self.table_uploads += u64::from(draws_copy.is_some()) + u64::from(materials_copy.is_some());
+
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let view_projection = scene.camera.view_projection(aspect);
         let planes = Frustum::from_view_projection(&view_projection).to_arrays();
         let light = scene.light.normalize_or_zero();
+        let eye = scene.camera.position;
         let frame = SceneFrame {
             view_projection: view_projection.transpose().to_cols_array_2d(),
             plane0: planes[0],
@@ -336,6 +650,9 @@ impl SceneRenderer {
                 scene.background[2],
                 1.0,
             ],
+            camera: [eye.x, eye.y, eye.z, 1.0],
+            sampler: self.sampler.index(),
+            reserved: [0; 3],
         };
         let bytes = bytes_of(std::slice::from_ref(&frame));
         let slice = self.ring.alloc(device, bytes.len() as u64, 256)?;
@@ -346,6 +663,9 @@ impl SceneRenderer {
             update_count,
             clear,
             slots: needed,
+            visible_total,
+            draws_copy,
+            materials_copy,
         })
     }
 
@@ -360,6 +680,14 @@ impl SceneRenderer {
         frame: SceneFrameData,
         slot: usize,
     ) {
+        let geometry = &self.geometry;
+        let (Some(vertex_buffer), Some(index_buffer), Some(mesh_buffer)) = (
+            geometry.vertex_buffer.as_ref(),
+            geometry.index_buffer.as_ref(),
+            geometry.mesh_buffer.as_ref(),
+        ) else {
+            unreachable!("prepare uploads the built-in meshes before the first frame");
+        };
         let instances_buffer = self.instances.as_ref().expect("prepared");
         let instances = graph.import_buffer(
             "instances",
@@ -370,14 +698,41 @@ impl SceneRenderer {
         self.instances_state = BufferAccess::ShaderRead;
         let meshes = graph.import_buffer(
             "meshes",
-            &self.meshes,
+            mesh_buffer,
             BufferAccess::ShaderRead,
             BufferAccess::ShaderRead,
         );
         let vertices = graph.import_buffer(
             "vertices",
-            &self.vertices,
+            vertex_buffer,
             BufferAccess::ShaderRead,
+            BufferAccess::ShaderRead,
+        );
+        let indices = graph.import_buffer(
+            "indices",
+            index_buffer,
+            BufferAccess::IndexBuffer,
+            BufferAccess::IndexBuffer,
+        );
+        let index_bytes = (geometry.indices.len() * 4) as u32;
+        let import_table = |table: &mut GpuTable| {
+            table
+                .state
+                .replace(BufferAccess::ShaderRead)
+                .unwrap_or(BufferAccess::None)
+        };
+        let draws_from = import_table(&mut self.draws_gpu);
+        let materials_from = import_table(&mut self.materials_gpu);
+        let draws = graph.import_buffer(
+            "draws",
+            self.draws_gpu.buffer(),
+            draws_from,
+            BufferAccess::ShaderRead,
+        );
+        let materials = graph.import_buffer(
+            "materials",
+            self.materials_gpu.buffer(),
+            materials_from,
             BufferAccess::ShaderRead,
         );
         let stats_slot = slot % self.stats.len();
@@ -388,13 +743,12 @@ impl SceneRenderer {
             BufferAccess::CopyDest,
             BufferAccess::CopyDest,
         );
-        let args = graph.create_buffer(
-            "draw args",
-            u64::from(self.mesh_count) * DrawArgs::SIZE as u64,
-        );
+        let draw_count = geometry.draws.len() as u32;
+        let mesh_count = geometry.meshes.len() as u32;
+        let args = graph.create_buffer("draw args", u64::from(draw_count) * DrawArgs::SIZE as u64);
         let visible = graph.create_buffer(
             "visible instances",
-            u64::from(self.mesh_count) * u64::from(self.capacity) * 4,
+            u64::from(frame.visible_total.max(1)) * 4,
         );
         let scene_color = graph.create_texture(
             "scene color",
@@ -431,12 +785,19 @@ impl SceneRenderer {
             stride: DrawArgs::SIZE as u32,
         };
         const INDEX: BufferView = BufferView::Structured { stride: 4 };
+        const DRAW: BufferView = BufferView::Structured {
+            stride: GpuDraw::SIZE as u32,
+        };
+        const MATERIAL: BufferView = BufferView::Structured {
+            stride: GpuMaterial::SIZE as u32,
+        };
 
-        let (capacity, mesh_count) = (self.capacity, self.mesh_count);
+        let capacity = self.capacity;
         let pipelines = &self.pipelines;
         let base = SceneParams {
             capacity,
             mesh_count,
+            draw_count,
             slots: frame.slots,
             ..SceneParams::default()
         };
@@ -445,6 +806,29 @@ impl SceneRenderer {
         };
         let groups = |n: u32| n.div_ceil(GROUP).max(1);
 
+        if frame.draws_copy.is_some() || frame.materials_copy.is_some() {
+            let ring = self.ring.buffer();
+            graph
+                .add_pass("scene-tables")
+                .buffer(draws, BufferUse::CopyDest)
+                .buffer(materials, BufferUse::CopyDest)
+                .execute(move |ctx| {
+                    for (table, copy) in
+                        [(draws, frame.draws_copy), (materials, frame.materials_copy)]
+                    {
+                        if let Some((offset, size)) = copy {
+                            ctx.cmd.copy_buffer_region(
+                                ctx.res.buffer(table),
+                                0,
+                                ring,
+                                offset,
+                                size,
+                            );
+                        }
+                    }
+                    Ok(())
+                });
+        }
         if frame.clear {
             graph
                 .add_pass("scene-clear")
@@ -485,24 +869,27 @@ impl SceneRenderer {
         }
         graph
             .add_pass("cull-reset")
-            .buffer(meshes, BufferUse::ShaderRead(MESH))
+            .buffer(draws, BufferUse::ShaderRead(DRAW))
             .buffer(args, BufferUse::Storage(ARGS))
             .execute(move |ctx| {
                 ctx.cmd.set_compute_pipeline(&pipelines.cull_reset);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
                 constants(
                     ctx.cmd,
                     &SceneParams {
-                        meshes: ctx.res.buffer_srv(meshes, MESH),
+                        draws: ctx.res.buffer_srv(draws, DRAW),
                         args: ctx.res.buffer_uav(args, ARGS),
                         ..base
                     },
                 )?;
-                ctx.cmd.dispatch(groups(mesh_count), 1, 1);
+                ctx.cmd.dispatch(groups(draw_count), 1, 1);
                 Ok(())
             });
         graph
             .add_pass("cull")
             .buffer(instances, BufferUse::ShaderRead(INSTANCE))
+            .buffer(meshes, BufferUse::ShaderRead(MESH))
+            .buffer(draws, BufferUse::ShaderRead(DRAW))
             .buffer(args, BufferUse::Storage(ARGS))
             .buffer(visible, BufferUse::Storage(INDEX))
             .execute(move |ctx| {
@@ -512,6 +899,8 @@ impl SceneRenderer {
                     ctx.cmd,
                     &SceneParams {
                         instances: ctx.res.buffer_srv(instances, INSTANCE),
+                        meshes: ctx.res.buffer_srv(meshes, MESH),
+                        draws: ctx.res.buffer_srv(draws, DRAW),
                         args: ctx.res.buffer_uav(args, ARGS),
                         visible: ctx.res.buffer_uav(visible, INDEX),
                         ..base
@@ -526,8 +915,10 @@ impl SceneRenderer {
             .texture(scene_color, TextureUse::RenderTarget)
             .texture(depth, TextureUse::DepthWrite)
             .buffer(instances, BufferUse::ShaderRead(INSTANCE))
-            .buffer(meshes, BufferUse::ShaderRead(MESH))
             .buffer(vertices, BufferUse::ShaderRead(VERTEX))
+            .buffer(draws, BufferUse::ShaderRead(DRAW))
+            .buffer(materials, BufferUse::ShaderRead(MATERIAL))
+            .buffer(indices, BufferUse::Index)
             .buffer(visible, BufferUse::ShaderRead(INDEX))
             .buffer(args, BufferUse::Indirect)
             .execute(move |ctx| {
@@ -542,18 +933,21 @@ impl SceneRenderer {
                 ctx.cmd.draw(3, 1);
                 ctx.cmd.set_graphics_pipeline(&pipelines.draw);
                 ctx.cmd.set_frame_constants(frame.frame_constants);
+                ctx.cmd
+                    .set_index_buffer(ctx.res.buffer(indices), 0, index_bytes, IndexFormat::U32);
                 constants(
                     ctx.cmd,
                     &SceneParams {
                         instances: ctx.res.buffer_srv(instances, INSTANCE),
-                        meshes: ctx.res.buffer_srv(meshes, MESH),
                         vertices: ctx.res.buffer_srv(vertices, VERTEX),
+                        draws: ctx.res.buffer_srv(draws, DRAW),
+                        materials: ctx.res.buffer_srv(materials, MATERIAL),
                         visible: ctx.res.buffer_srv(visible, INDEX),
                         ..base
                     },
                 )?;
                 ctx.cmd
-                    .draw_indirect(signature, mesh_count, ctx.res.buffer(args), 0, None);
+                    .draw_indirect(signature, draw_count, ctx.res.buffer(args), 0, None);
                 Ok(())
             });
         graph
@@ -581,7 +975,7 @@ impl SceneRenderer {
                 ctx.cmd.copy_buffer(
                     ctx.res.buffer(stats),
                     ctx.res.buffer(args),
-                    u64::from(mesh_count) * DrawArgs::SIZE as u64,
+                    u64::from(draw_count) * DrawArgs::SIZE as u64,
                 );
                 Ok(())
             });
@@ -593,18 +987,24 @@ impl SceneRenderer {
     }
 }
 
+/// A readback of `draws` draws' arguments.
+fn stats_buffer(device: &Device, draws: usize) -> Result<Buffer> {
+    device.create_buffer(
+        (draws.max(1) * DrawArgs::SIZE) as u64,
+        MemoryKind::Readback,
+        "fe.scene.stats",
+    )
+}
+
 /// A GPU buffer initialized with `bytes` (waits for the copy).
 fn upload_static(device: &Device, bytes: &[u8], name: &str) -> Result<Buffer> {
-    let buffer = device.create_buffer(bytes.len() as u64, MemoryKind::Gpu, name)?;
-    let mut upload = device.create_buffer(
-        bytes.len() as u64,
-        MemoryKind::Upload,
-        &format!("{name}.upload"),
-    )?;
+    let size = (bytes.len() as u64).max(16);
+    let buffer = device.create_buffer(size, MemoryKind::Gpu, name)?;
+    let mut upload = device.create_buffer(size, MemoryKind::Upload, &format!("{name}.upload"))?;
     upload.upload_mut()[..bytes.len()].copy_from_slice(bytes);
     let mut cmd = device.command_list(QueueKind::Graphics)?;
-    cmd.copy_buffer(&buffer, &upload, bytes.len() as u64);
+    cmd.copy_buffer(&buffer, &upload, size);
     let done = device.submit(cmd)?;
-    device.wait(QueueKind::Graphics, done, 10_000)?;
+    device.wait(QueueKind::Graphics, done, UPLOAD_TIMEOUT_MS)?;
     Ok(buffer)
 }

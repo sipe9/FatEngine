@@ -346,7 +346,8 @@ fn depth_desc(state: fe_rhi::DepthState) -> D3D12_DEPTH_STENCIL_DESC {
 }
 
 /// An `ExecuteIndirect` layout: per command, one root constant (`draw`, written to the root
-/// constants at a fixed dword) followed by `D3D12_DRAW_ARGUMENTS` (20 bytes per command).
+/// constants at a fixed dword) followed by `D3D12_DRAW_ARGUMENTS` (20 bytes per command) or
+/// `D3D12_DRAW_INDEXED_ARGUMENTS` (24 bytes per command).
 #[derive(Debug)]
 pub struct CommandSignature {
     raw: Option<windows::Win32::Graphics::Direct3D12::ID3D12CommandSignature>,
@@ -354,8 +355,10 @@ pub struct CommandSignature {
 }
 
 impl CommandSignature {
-    /// Bytes per command.
+    /// Bytes per command of [`Device::create_draw_signature`].
     pub const DRAW_STRIDE: u32 = 20;
+    /// Bytes per command of [`Device::create_draw_indexed_signature`].
+    pub const DRAW_INDEXED_STRIDE: u32 = 24;
 
     pub fn raw(&self) -> &windows::Win32::Graphics::Direct3D12::ID3D12CommandSignature {
         self.raw.as_ref().expect("live signature")
@@ -383,6 +386,24 @@ impl Device {
         draw_constant: u32,
         name: &str,
     ) -> Result<CommandSignature> {
+        self.create_signature(draw_constant, false, name)
+    }
+
+    /// An indirect indexed draw layout setting root constant dword `draw_constant` per command.
+    pub fn create_draw_indexed_signature(
+        &self,
+        draw_constant: u32,
+        name: &str,
+    ) -> Result<CommandSignature> {
+        self.create_signature(draw_constant, true, name)
+    }
+
+    fn create_signature(
+        &self,
+        draw_constant: u32,
+        indexed: bool,
+        name: &str,
+    ) -> Result<CommandSignature> {
         let arguments = [
             windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_DESC {
                 Type: windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT,
@@ -396,12 +417,20 @@ impl Device {
                 },
             },
             windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_DESC {
-                Type: windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_DRAW,
+                Type: if indexed {
+                    windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED
+                } else {
+                    windows::Win32::Graphics::Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_DRAW
+                },
                 ..Default::default()
             },
         ];
         let desc = windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_SIGNATURE_DESC {
-            ByteStride: CommandSignature::DRAW_STRIDE,
+            ByteStride: if indexed {
+                CommandSignature::DRAW_INDEXED_STRIDE
+            } else {
+                CommandSignature::DRAW_STRIDE
+            },
             NumArgumentDescs: arguments.len() as u32,
             pArgumentDescs: arguments.as_ptr(),
             NodeMask: 0,

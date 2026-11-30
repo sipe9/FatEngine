@@ -24,6 +24,7 @@ mod data;
 mod gpu;
 mod input;
 mod perf;
+pub mod placement;
 mod present;
 pub mod replay;
 mod run_mode;
@@ -124,6 +125,9 @@ pub struct InitContext<'a> {
     pub step: FixedStep,
     /// The loaded startup map (cooked form, identical in every run mode).
     pub map: &'a MapAsset,
+    /// World bounds of the scene assets the map places (`None` if it places none), e.g. to
+    /// frame a camera.
+    pub placed_bounds: Option<fe_math::Sphere>,
 }
 
 /// Information available to one simulation step.
@@ -850,6 +854,24 @@ pub fn run_in_mode<G: Game>(
             "scene populated"
         );
     }
+    let mut placed_bounds = None;
+    if !map.settings.scenes.is_empty() {
+        let started = std::time::Instant::now();
+        let placed =
+            placement::place_scenes(&content, &map, &mut scene).map_err(RunError::Content)?;
+        // Smoke tests compare this line across run modes (parity).
+        tracing::info!(
+            scenes = placed.scenes,
+            instances = placed.instances,
+            meshes = placed.meshes,
+            materials = placed.materials,
+            textures = placed.textures,
+            ms = started.elapsed().as_secs_f64() * 1000.0,
+            "scenes placed"
+        );
+        placed_bounds = placed.bounds;
+        scene.activate();
+    }
     let mut presenter = presenter;
     presenter.enable_scene(
         shaders.get(fe_render::scene_gpu::SCENE_LIBRARY),
@@ -898,6 +920,7 @@ pub fn run_in_mode<G: Game>(
         project,
         step,
         map: &map,
+        placed_bounds,
     });
     let info = RunInfo {
         project,
@@ -1335,6 +1358,7 @@ mod tests {
             settings: MapSettings {
                 clear_color: [0.1, 0.2, 0.3],
                 instance_field: None,
+                scenes: Vec::new(),
             },
         };
         fs::write(content.join("Maps/Boot.cmap"), fe_asset::map::encode(&map)).expect("map");

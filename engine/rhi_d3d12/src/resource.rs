@@ -16,9 +16,11 @@ use windows::Win32::Graphics::Direct3D12::{
     ID3D12Device10, ID3D12Resource,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
-    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_UINT,
-    DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_BC4_UNORM, DXGI_FORMAT_BC5_UNORM,
+    DXGI_FORMAT_BC7_UNORM, DXGI_FORMAT_BC7_UNORM_SRGB, DXGI_FORMAT_R8_UNORM,
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R16G16B16A16_FLOAT,
+    DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+    DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 
 use crate::device::Shared;
@@ -29,12 +31,17 @@ pub(crate) const fn dxgi_format(format: Format) -> DXGI_FORMAT {
     match format {
         Format::Bgra8Unorm => DXGI_FORMAT_B8G8R8A8_UNORM,
         Format::Rgba8Unorm => DXGI_FORMAT_R8G8B8A8_UNORM,
+        Format::Rgba8UnormSrgb => DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
         Format::R8Unorm => DXGI_FORMAT_R8_UNORM,
         Format::R32Uint => DXGI_FORMAT_R32_UINT,
         Format::R32Float => DXGI_FORMAT_R32_FLOAT,
         Format::Rgba16Float => DXGI_FORMAT_R16G16B16A16_FLOAT,
         Format::Rgba32Float => DXGI_FORMAT_R32G32B32A32_FLOAT,
         Format::D32Float => windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_D32_FLOAT,
+        Format::Bc4Unorm => DXGI_FORMAT_BC4_UNORM,
+        Format::Bc5Unorm => DXGI_FORMAT_BC5_UNORM,
+        Format::Bc7Unorm => DXGI_FORMAT_BC7_UNORM,
+        Format::Bc7UnormSrgb => DXGI_FORMAT_BC7_UNORM_SRGB,
     }
 }
 
@@ -122,6 +129,17 @@ pub(crate) fn texture_desc(
     format: Format,
     usage: TextureUsage,
 ) -> D3D12_RESOURCE_DESC {
+    texture_desc_mips(width, height, 1, format, usage)
+}
+
+/// Descriptor of a 2D texture with `mip_levels` mips.
+pub(crate) fn texture_desc_mips(
+    width: u32,
+    height: u32,
+    mip_levels: u32,
+    format: Format,
+    usage: TextureUsage,
+) -> D3D12_RESOURCE_DESC {
     let mut flags = D3D12_RESOURCE_FLAGS(0);
     if usage.render_target {
         flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
@@ -145,7 +163,7 @@ pub(crate) fn texture_desc(
         Width: u64::from(width.max(1)),
         Height: height.max(1),
         DepthOrArraySize: 1,
-        MipLevels: 1,
+        MipLevels: mip_levels.clamp(1, u32::from(u16::MAX)) as u16,
         Format: dxgi,
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
@@ -303,7 +321,7 @@ impl Drop for Buffer {
     }
 }
 
-/// A 2D texture (single mip, single slice for now).
+/// A 2D texture (single slice; one or more mips).
 #[derive(Debug)]
 pub struct Texture {
     raw: ID3D12Resource,
@@ -311,6 +329,7 @@ pub struct Texture {
     owned: Option<(Owned, Arc<Shared>)>,
     width: u32,
     height: u32,
+    mip_levels: u32,
     format: Format,
     usage: TextureUsage,
     initial_layout: TextureLayout,
@@ -320,14 +339,14 @@ impl Texture {
     pub(crate) fn create_2d(
         shared: &Arc<Shared>,
         memory: &Arc<Memory>,
-        width: u32,
-        height: u32,
+        (width, height, mip_levels): (u32, u32, u32),
         format: Format,
         usage: TextureUsage,
         name: &str,
     ) -> Result<Texture> {
         let (width, height) = (width.max(1), height.max(1));
-        let desc = texture_desc(width, height, format, usage);
+        let mip_levels = mip_levels.max(1);
+        let desc = texture_desc_mips(width, height, mip_levels, format, usage);
         // Placed render-target / UAV textures must be initialized by a discarding barrier
         // before first use, so they start undefined; copy/sample-only textures start common.
         let (layout, initial_layout) =
@@ -353,6 +372,7 @@ impl Texture {
             )),
             width,
             height,
+            mip_levels,
             format,
             usage,
             initial_layout,
@@ -381,6 +401,7 @@ impl Texture {
             raw,
             width,
             height,
+            mip_levels: 1,
             format,
             usage,
             initial_layout: TextureLayout::Undefined,
@@ -394,6 +415,7 @@ impl Texture {
             owned: None,
             width,
             height,
+            mip_levels: 1,
             format,
             usage: TextureUsage {
                 render_target: true,
@@ -409,6 +431,11 @@ impl Texture {
 
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    /// Mips, from the full-size mip 0 down.
+    pub fn mip_levels(&self) -> u32 {
+        self.mip_levels
     }
 
     pub fn format(&self) -> Format {
@@ -438,16 +465,49 @@ impl Drop for Texture {
 #[derive(Debug, Clone, Copy)]
 pub struct Footprint {
     pub(crate) raw: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    /// The texture mip (subresource) the footprint describes.
+    pub mip: u32,
     /// Bytes from one row to the next in the buffer.
     pub row_pitch: u32,
     pub rows: u32,
-    /// Meaningful bytes per row (`width * bytes_per_pixel`).
+    /// Meaningful bytes per row (a row of texels, or of 4×4 blocks).
     pub row_bytes: u32,
     /// Buffer size needed.
     pub total_bytes: u64,
 }
 
+/// Alignment of a footprint's offset in its buffer (D3D12 texture data placement).
+pub const FOOTPRINT_ALIGNMENT: u64 = 512;
+
+impl Footprint {
+    /// The same layout starting `offset` bytes into the buffer (a multiple of
+    /// [`FOOTPRINT_ALIGNMENT`]), to copy several mips from one buffer.
+    pub fn at(mut self, offset: u64) -> Footprint {
+        assert!(
+            offset.is_multiple_of(FOOTPRINT_ALIGNMENT),
+            "footprint offset {offset} is not {FOOTPRINT_ALIGNMENT}-byte aligned"
+        );
+        self.raw.Offset = offset;
+        self
+    }
+
+    /// Byte offset of the footprint in its buffer.
+    pub fn offset(&self) -> u64 {
+        self.raw.Offset
+    }
+}
+
 pub(crate) fn footprint(device: &ID3D12Device10, texture: &Texture) -> Footprint {
+    footprint_mip(device, texture, 0)
+}
+
+/// The copy layout of mip `mip` (block-compressed formats: rows of 4×4 blocks).
+pub(crate) fn footprint_mip(device: &ID3D12Device10, texture: &Texture, mip: u32) -> Footprint {
+    assert!(
+        mip < texture.mip_levels,
+        "mip {mip} of a {}-mip texture",
+        texture.mip_levels
+    );
     // SAFETY: plain query on a valid resource.
     let desc = unsafe { texture.raw.GetDesc() };
     let mut layout = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
@@ -458,7 +518,7 @@ pub(crate) fn footprint(device: &ID3D12Device10, texture: &Texture) -> Footprint
     unsafe {
         device.GetCopyableFootprints(
             &desc,
-            0,
+            mip,
             1,
             0,
             Some(&mut layout),
@@ -469,6 +529,7 @@ pub(crate) fn footprint(device: &ID3D12Device10, texture: &Texture) -> Footprint
     }
     Footprint {
         raw: layout,
+        mip,
         row_pitch: layout.Footprint.RowPitch,
         rows,
         row_bytes: row_bytes as u32,

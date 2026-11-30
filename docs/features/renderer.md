@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6), GPU scene with GPU culling and indirect draws (M2.7), linear HDR scene color (M2.8) |
+| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6), GPU scene with GPU culling and indirect draws (M2.7), linear HDR scene color (M2.8), meshes from assets with bindless material textures and simple shading (M3.4) |
 | **Milestone** | M2 (graph, GPU scene) · M6 (materials, post, upscaling) |
 | **Crates** | `fe_render` |
 | **Depends on** | [RHI](rhi.md), [Shader pipeline](shader-pipeline.md) |
@@ -23,6 +23,36 @@
 - **Vsync:** `--vsync on|off`. The default is on for visible windows and off for hidden windows and headless runs. Without vsync, frames tear where the display allows it.
 - `engine_info.presenter` reports `d3d12-swapchain`, `d3d12-offscreen` or `software`. Stats: `render.frames`, `render.occluded`, `render.upload_bytes`, `rhi.retired_pending`.
 
+## Implemented (M3.4: meshes from assets, materials, simple shading)
+- **The scene owns meshes, materials and textures** (`fe_render::scene::Scene`):
+  - `add_mesh`, `add_material` and `add_texture` return ids and queue the data for the GPU, the same delta model as instances. The built-in meshes are added the same way (ids 0–2), and `MaterialId::DEFAULT` is their material.
+  - `fe_render::mesh::{MeshData, MaterialData}` convert cooked assets (`from_asset`); textures go in as cooked `TextureAsset`s.
+  - The scene counts live instances per mesh.
+- **Geometry:** every mesh is indexed; built-ins are drawn through the same path.
+  - One vertex buffer (`SceneVertex`: position, normal, tangent with sign, uv; 48 bytes) is pulled in the vertex shader, and one `u32` index buffer is bound for **indexed `ExecuteIndirect`** (`D3D12_DRAW_INDEXED_ARGUMENTS` plus the draw-index root constant).
+  - New meshes are appended and the buffers rebuilt before the next frame (synchronous; streaming comes with M3.5).
+  - The base vertex is added in the vertex shader, because `SV_VertexID` does not include it.
+- **Draws:** every submesh is a draw (`GpuDraw`: index range, base vertex, material, mesh).
+  - Culling appends each visible instance to every draw of its mesh. Each draw's visible list is sized by the live instances of its mesh, so the transient visible buffer follows the instance count, not draws × capacity.
+  - The draw and material tables live in GPU buffers, re-uploaded through a `scene-tables` copy pass **only when their bytes change** (new meshes or materials, or instance counts that move a list). A steady frame uploads neither. Shaders read them per instance, vertex and pixel, so they must not sit in upload memory.
+- **Textures:** uploaded with every cooked mip (BC4/BC5/BC7, sRGB variants, RGBA8) from one buffer at aligned offsets, then read bindless through a 16× anisotropic wrap sampler.
+- **Materials** (`GpuMaterial`): metallic-roughness factors, bindless indices of the base color, normal, metallic-roughness, roughness, metallic, occlusion and emissive textures (or none), an alpha cutoff (masked materials) and a specular scale.
+- **Simple shading** until M6: one directional light and a constant ambient, Lambert diffuse plus GGX specular (Smith-Schlick visibility, Schlick Fresnel), occlusion on the ambient term, emissive.
+  - **Normal maps:** BC5 X and Y, Z reconstructed. Maps are green-up and texture coordinates start at the top left (D-016), so MikkTSpace's bitangent `w · (N × T)` points down the image and the map's +Y is its negation. A GPU test locks this in.
+  - With no textures, no metal and specular 0 (the default material) the formula is exactly the M2.7 one, so instance fields look as before.
+- **Maps place scene assets:** `settings.scenes` lists scenes with a transform (uniform scale).
+  - The map processor checks that each one resolves to a scene.
+  - At map load the engine (`fe_game::placement`) loads every scene with its meshes, materials and textures, once each by GUID: packaged builds through the manifest (`ContentManifest::find_guid`), editor-standalone through `fe_cook::cook_asset_on_the_fly`.
+  - Nodes become instances (keys from `PLACED_KEY_BASE`), and games get the placed bounds in `InitContext::placed_bounds`.
+  - Logged as `scenes placed` with the counts.
+- **SampleGame `Meshes` map:** the helmet and suit side by side, orbited by the camera. Editor-standalone and packaged captures are pixel-identical; the WARP golden `meshes` covers it.
+- **Not yet:**
+  - double-sided materials (drawn single-sided) and alpha blending (drawn opaque), which come with the M6 material domains;
+  - a second UV set in materials (the shader samples `uv0`);
+  - non-uniform scale (normals use the instance's linear part);
+  - specular antialiasing (M6, [lighting-and-shadows.md](lighting-and-shadows.md#specular-antialiasing-normal-and-roughness-mips));
+  - texture streaming (VT, M5) and async loading (M3.5).
+
 ## Implemented (M2.8: linear scene color)
 - The scene draws into a transient linear **`Rgba16Float` scene color**. The pass `scene-resolve` converts it into the sRGB frame texture, and the overlay draws on top.
 - The resolve is where tonemapping and exposure go (M6). Golden tests and later the reference path tracer compare the linear scene color, before tonemapping (D-024; [reference-validation.md](reference-validation.md)).
@@ -33,7 +63,7 @@
   - **Slots:** the GPU layout of every slot (`GpuInstance`, 96 bytes) is mirrored on the CPU, with a free list.
   - **Change tracking:** every change marks its slot dirty, oldest first and deduplicated. Setting an identical instance changes nothing.
   - **Frame settings:** the camera (`fe_math::Camera`), background and light.
-- **Instance fields:** a map's optional `instance_field` (count, seed, spacing) populates the scene procedurally, identically on every machine and at constant density. This is how the `Instances*` maps are built until scene assets exist (M3).
+- **Instance fields:** a map's optional `instance_field` (count, seed, spacing) populates the scene procedurally, identically on every machine and at constant density. This is how the `Instances*` maps are built.
 - **Built-in meshes** (`fe_render::mesh`): cube, sphere and cone. They are non-indexed triangle lists with outward normals, counter-clockwise from outside; a test checks the winding and closed volumes.
 - **`fe_render::scene_gpu::SceneRenderer`** adds these passes to the render graph:
   - `scene-clear` (new buffer only), then `scene-upload`: delta upload. Only dirty slots go up, at most 37,449 per frame (the rest follow next frame), and a scatter compute shader writes them into the persistent instance buffer. The buffer grows in powers of two.

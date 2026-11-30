@@ -1,6 +1,15 @@
-//! The built-in mesh set (until mesh assets arrive with the M3 importers): procedural,
-//! non-indexed triangle lists with outward normals, counter-clockwise seen from outside.
+//! Meshes, materials and textures of the scene (renderer side).
+//!
+//! - **Built-in meshes:** procedural cube, sphere and cone with outward normals,
+//!   counter-clockwise seen from outside; [`MeshId`]s 0–2, drawn with the default material.
+//! - **Loaded meshes:** cooked mesh assets (`fe_asset::mesh`) converted with
+//!   [`MeshData::from_asset`]; every submesh has its own material.
+//!
+//! Everything is indexed (`u32` indices into one shared vertex buffer on the GPU).
 
+use fe_asset::Guid;
+use fe_asset::material::{MaterialAsset, TextureSlot};
+use fe_asset::mesh::MeshAsset;
 use fe_math::{Sphere, Vec3};
 
 use crate::types::SceneVertex;
@@ -8,6 +17,19 @@ use crate::types::SceneVertex;
 /// A mesh of the scene.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MeshId(pub u32);
+
+/// A material of the scene; [`MaterialId::DEFAULT`] is the built-in meshes' material.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MaterialId(pub u32);
+
+impl MaterialId {
+    /// White, diffuse only: instance colors show as they are.
+    pub const DEFAULT: MaterialId = MaterialId(0);
+}
+
+/// A texture of the scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TextureId(pub u32);
 
 /// The built-in meshes, in [`MeshId`] order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -36,19 +58,131 @@ impl BuiltinMesh {
     }
 }
 
+/// A range of a mesh's indices drawn with one material.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Submesh {
+    pub first_index: u32,
+    pub index_count: u32,
+    pub material: MaterialId,
+}
+
 /// Geometry of one mesh.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshData {
-    pub name: &'static str,
+    pub name: String,
     pub vertices: Vec<SceneVertex>,
+    /// Triangle list into `vertices`.
+    pub indices: Vec<u32>,
+    pub submeshes: Vec<Submesh>,
     /// Object-space bounds.
     pub bounds: Sphere,
+}
+
+/// No tangent basis: any unit tangent will do for meshes without normal maps.
+const DEFAULT_TANGENT: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
+impl MeshData {
+    /// A cooked mesh asset; `material` maps each submesh's material GUID to a scene material.
+    pub fn from_asset(asset: &MeshAsset, mut material: impl FnMut(Guid) -> MaterialId) -> MeshData {
+        let n = asset.vertex_count as usize;
+        let vertices = (0..n)
+            .map(|i| SceneVertex {
+                position: asset.positions[i],
+                normal: asset.normals[i],
+                tangent: asset.tangents.as_ref().map_or(DEFAULT_TANGENT, |t| t[i]),
+                uv: asset.uv0.as_ref().map_or([0.0; 2], |t| t[i]),
+            })
+            .collect();
+        let center = Vec3::from_array(asset.bounds.center());
+        let radius = asset
+            .positions
+            .iter()
+            .map(|p| Vec3::from_array(*p).distance(center))
+            .fold(0.0, f32::max);
+        MeshData {
+            name: asset.name.clone(),
+            vertices,
+            indices: asset.indices.iter().collect(),
+            submeshes: asset
+                .submeshes
+                .iter()
+                .map(|s| Submesh {
+                    first_index: s.first_index,
+                    index_count: s.index_count,
+                    material: material(s.material),
+                })
+                .collect(),
+            bounds: Sphere::new(center, radius),
+        }
+    }
+}
+
+/// A material: metallic-roughness factors and the textures that modulate them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterialData {
+    pub name: String,
+    /// Linear RGBA.
+    pub base_color: [f32; 4],
+    pub metallic: f32,
+    pub roughness: f32,
+    /// Linear RGB.
+    pub emissive: [f32; 3],
+    /// Alpha below this is discarded (0: opaque).
+    pub alpha_cutoff: f32,
+    /// Scales the dielectric F0 of 0.04 (0: diffuse only).
+    pub specular: f32,
+    pub textures: Vec<(TextureSlot, TextureId)>,
+}
+
+impl MaterialData {
+    /// [`MaterialId::DEFAULT`]: white, rough, no specular (instance colors as they are).
+    pub fn default_material() -> MaterialData {
+        MaterialData {
+            name: "default".into(),
+            base_color: [1.0; 4],
+            metallic: 0.0,
+            roughness: 1.0,
+            emissive: [0.0; 3],
+            alpha_cutoff: 0.0,
+            specular: 0.0,
+            textures: Vec::new(),
+        }
+    }
+
+    /// A cooked material; `texture` maps texture GUIDs to scene textures (`None`: the texture
+    /// is unavailable and its factor applies alone).
+    pub fn from_asset(
+        asset: &MaterialAsset,
+        mut texture: impl FnMut(Guid) -> Option<TextureId>,
+    ) -> MaterialData {
+        use fe_asset::material::AlphaMode;
+        MaterialData {
+            name: asset.name.clone(),
+            base_color: asset.base_color,
+            metallic: asset.metallic,
+            roughness: asset.roughness,
+            emissive: asset.emissive,
+            alpha_cutoff: match asset.alpha_mode {
+                AlphaMode::Mask => asset.alpha_cutoff.max(1e-3),
+                // Blending arrives with the transparency pass (M6); drawn opaque until then.
+                AlphaMode::Opaque | AlphaMode::Blend => 0.0,
+            },
+            specular: 1.0,
+            textures: asset
+                .textures
+                .iter()
+                .filter_map(|t| texture(t.texture).map(|id| (t.slot, id)))
+                .collect(),
+        }
+    }
 }
 
 fn vertex(position: Vec3, normal: Vec3) -> SceneVertex {
     SceneVertex {
         position: position.to_array(),
         normal: normal.normalize_or_zero().to_array(),
+        tangent: DEFAULT_TANGENT,
+        uv: [0.0; 2],
     }
 }
 
@@ -149,9 +283,17 @@ pub fn builtin_meshes() -> Vec<MeshData> {
                 .iter()
                 .map(|v| Vec3::from_array(v.position).length())
                 .fold(0.0, f32::max);
+            let count = vertices.len() as u32;
             MeshData {
-                name: mesh.name(),
+                name: mesh.name().to_owned(),
                 vertices,
+                // Unindexed triangle lists, drawn through the same indexed path.
+                indices: (0..count).collect(),
+                submeshes: vec![Submesh {
+                    first_index: 0,
+                    index_count: count,
+                    material: MaterialId::DEFAULT,
+                }],
                 bounds: Sphere::new(Vec3::ZERO, radius),
             }
         })
@@ -160,7 +302,80 @@ pub fn builtin_meshes() -> Vec<MeshData> {
 
 #[cfg(test)]
 mod tests {
+    use fe_asset::mesh::{Aabb, Indices, MeshSubmesh};
+
     use super::*;
+
+    #[test]
+    fn mesh_assets_convert_with_defaults_and_mapped_materials() {
+        let positions = vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
+        let bounds = Aabb::of(positions.iter().copied()).unwrap();
+        let asset = MeshAsset {
+            guid: Guid::from_u128(1),
+            name: "Tri".into(),
+            bounds,
+            vertex_count: 3,
+            positions,
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            tangents: None,
+            uv0: Some(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+            uv1: None,
+            colors: None,
+            indices: Indices::U16(vec![0, 1, 2]),
+            submeshes: vec![MeshSubmesh {
+                slot: "S".into(),
+                material: Guid::from_u128(9),
+                first_index: 0,
+                index_count: 3,
+                bounds,
+            }],
+        };
+        let mesh = MeshData::from_asset(&asset, |g| {
+            assert_eq!(g, Guid::from_u128(9));
+            MaterialId(4)
+        });
+        assert_eq!(mesh.indices, [0, 1, 2], "16-bit indices widen");
+        assert_eq!(mesh.submeshes[0].material, MaterialId(4));
+        assert_eq!(mesh.vertices[1].uv, [1.0, 0.0]);
+        assert_eq!(mesh.vertices[1].tangent, DEFAULT_TANGENT);
+        // The sphere is centred on the bounds and holds every vertex.
+        assert_eq!(mesh.bounds.center, Vec3::new(1.0, 1.0, 0.0));
+        assert!((mesh.bounds.radius - 2f32.sqrt()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn material_assets_convert_and_skip_missing_textures() {
+        use fe_asset::material::{AlphaMode, MaterialTexture};
+        let asset = MaterialAsset {
+            guid: Guid::from_u128(1),
+            name: "M".into(),
+            base_color: [1.0, 0.5, 0.25, 1.0],
+            metallic: 1.0,
+            roughness: 0.25,
+            emissive: [0.0; 3],
+            alpha_mode: AlphaMode::Mask,
+            alpha_cutoff: 0.5,
+            double_sided: false,
+            textures: vec![
+                MaterialTexture {
+                    slot: TextureSlot::BaseColor,
+                    texture: Guid::from_u128(2),
+                    uv: 0,
+                },
+                MaterialTexture {
+                    slot: TextureSlot::Normal,
+                    texture: Guid::from_u128(3),
+                    uv: 0,
+                },
+            ],
+        };
+        let m = MaterialData::from_asset(&asset, |g| {
+            (g == Guid::from_u128(2)).then_some(TextureId(7))
+        });
+        assert_eq!(m.textures, [(TextureSlot::BaseColor, TextureId(7))]);
+        assert_eq!((m.alpha_cutoff, m.specular), (0.5, 1.0));
+        assert_eq!(MaterialData::default_material().specular, 0.0);
+    }
 
     #[test]
     fn meshes_are_closed_outward_and_bounded() {
@@ -194,7 +409,8 @@ mod tests {
                     a.dot(b.cross(c)) / 6.0
                 })
                 .sum();
-            let expected = match mesh.name {
+            assert_eq!(mesh.indices.len(), mesh.vertices.len());
+            let expected = match mesh.name.as_str() {
                 "cube" => 1.0,
                 "sphere" => 4.0 / 3.0 * std::f32::consts::PI * 0.125,
                 _ => std::f32::consts::PI * 0.25 / 3.0,

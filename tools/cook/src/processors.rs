@@ -17,7 +17,7 @@ impl Processor for MapProcessor {
     }
 
     fn version(&self) -> u32 {
-        1
+        2 // 2: scene placements
     }
 
     fn format_version(&self) -> u32 {
@@ -41,6 +41,34 @@ impl Processor for MapProcessor {
         let path = ctx.display_path(&format!("Content/{name}.{MAP_SOURCE_EXTENSION}"));
         let text = String::from_utf8(bytes).map_err(|_| CookError::invalid(&path, "not UTF-8"))?;
         let asset = MapSource::parse(&text, &path)?.to_asset(&path)?;
+        for placement in &asset.settings.scenes {
+            let scene = ctx.resolve(placement.scene).map_err(|_| {
+                CookError::invalid(
+                    &path,
+                    format!(
+                        "places scene {}, which is not in the project",
+                        placement.scene
+                    ),
+                )
+            })?;
+            let scene = scene.to_owned();
+            // Tracked: the map recooks if the scene file goes away or changes.
+            if ctx
+                .read_file(&crate::source_path(
+                    &scene,
+                    crate::imported::SCENE_EXTENSION,
+                ))
+                .is_err()
+            {
+                return Err(CookError::invalid(
+                    &path,
+                    format!(
+                        "places '{scene}' ({}), which is not a scene",
+                        placement.scene
+                    ),
+                ));
+            }
+        }
         Ok(CookedAsset {
             guid: asset.guid,
             bytes: map::encode(&asset),

@@ -89,6 +89,8 @@ pub enum BufferUse {
     CopySource,
     CopyDest,
     Indirect,
+    /// Bound as the index buffer of draws.
+    Index,
 }
 
 /// A texture or buffer use.
@@ -144,6 +146,7 @@ impl Use {
                 BufferUse::CopySource => BufferAccess::CopySource,
                 BufferUse::CopyDest => BufferAccess::CopyDest,
                 BufferUse::Indirect => BufferAccess::IndirectArgument,
+                BufferUse::Index => BufferAccess::IndexBuffer,
             }),
         }
     }

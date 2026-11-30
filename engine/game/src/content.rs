@@ -6,11 +6,16 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use fe_asset::Guid;
 use fe_asset::cooked::CookedError;
 use fe_asset::font::{self, FontAsset};
 use fe_asset::manifest::{AssetKind, ContentManifest, ManifestError};
 use fe_asset::map::{self, MapAsset};
+use fe_asset::material::{self, MaterialAsset};
+use fe_asset::mesh::{self, MeshAsset};
+use fe_asset::scene::{self, SceneAsset};
 use fe_asset::shader::{self, ShaderLibrary};
+use fe_asset::texture::{self, TextureAsset};
 
 use crate::{DataRoots, RunMode};
 
@@ -19,6 +24,12 @@ use crate::{DataRoots, RunMode};
 pub enum ContentError {
     Manifest(ManifestError),
     NotInManifest(String),
+    /// A GUID reference names an asset of another kind.
+    WrongKind {
+        guid: Guid,
+        expected: AssetKind,
+        found: AssetKind,
+    },
     Read {
         path: PathBuf,
         error: std::io::Error,
@@ -40,6 +51,11 @@ impl fmt::Display for ContentError {
             ContentError::NotInManifest(name) => {
                 write!(f, "asset '{name}' is not in the packaged content manifest")
             }
+            ContentError::WrongKind {
+                guid,
+                expected,
+                found,
+            } => write!(f, "asset {guid} is a {found:?}, expected a {expected:?}"),
             ContentError::Read { path, error } => {
                 write!(f, "cannot read {}: {error}", path.display())
             }
@@ -192,6 +208,66 @@ impl Content {
                 fe_cook::cook_font_on_the_fly(project_dir, name).map_err(ContentError::Cook)
             }
         }
+    }
+
+    /// The cooked bytes of the asset with `guid` (references between cooked assets are GUIDs),
+    /// checked to be of `kind`, and a path for error messages.
+    fn cooked_by_guid(
+        &self,
+        guid: Guid,
+        kind: AssetKind,
+    ) -> Result<(Vec<u8>, PathBuf), ContentError> {
+        let (found, bytes, path) = match self {
+            Content::Packaged { dir, manifest } => {
+                let entry = manifest
+                    .find_guid(guid)
+                    .ok_or_else(|| ContentError::NotInManifest(guid.to_string()))?;
+                let path = dir.join(&entry.file);
+                let bytes = std::fs::read(&path).map_err(|error| ContentError::Read {
+                    path: path.clone(),
+                    error,
+                })?;
+                (entry.kind, bytes, path)
+            }
+            #[cfg(feature = "editor")]
+            Content::OnTheFly { project_dir, .. } => {
+                let (found, bytes) = fe_cook::cook_asset_on_the_fly(project_dir, guid)
+                    .map_err(ContentError::Cook)?;
+                (found, bytes, PathBuf::from(guid.to_string()))
+            }
+        };
+        if found != kind {
+            return Err(ContentError::WrongKind {
+                guid,
+                expected: kind,
+                found,
+            });
+        }
+        Ok((bytes, path))
+    }
+
+    /// Loads a scene asset by GUID.
+    pub fn load_scene(&self, guid: Guid) -> Result<SceneAsset, ContentError> {
+        let (bytes, path) = self.cooked_by_guid(guid, AssetKind::Scene)?;
+        scene::decode(&bytes).map_err(|error| ContentError::Cooked { path, error })
+    }
+
+    /// Loads a mesh asset by GUID.
+    pub fn load_mesh(&self, guid: Guid) -> Result<MeshAsset, ContentError> {
+        let (bytes, path) = self.cooked_by_guid(guid, AssetKind::Mesh)?;
+        mesh::decode(&bytes).map_err(|error| ContentError::Cooked { path, error })
+    }
+
+    /// Loads a material asset by GUID.
+    pub fn load_material(&self, guid: Guid) -> Result<MaterialAsset, ContentError> {
+        let (bytes, path) = self.cooked_by_guid(guid, AssetKind::Material)?;
+        material::decode(&bytes).map_err(|error| ContentError::Cooked { path, error })
+    }
+
+    /// Loads a texture asset by GUID.
+    pub fn load_texture(&self, guid: Guid) -> Result<TextureAsset, ContentError> {
+        let (bytes, path) = self.cooked_by_guid(guid, AssetKind::Texture)?;
+        texture::decode(&bytes).map_err(|error| ContentError::Cooked { path, error })
     }
 
     /// Directories whose shader sources hot reload watches (editor builds; empty otherwise).

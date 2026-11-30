@@ -1,13 +1,19 @@
-//! The scene the renderer draws (CPU side, backend-neutral): instances of built-in meshes keyed
-//! by caller-chosen ids, the camera, and the background. Every change marks its slot dirty;
-//! the GPU scene uploads only dirty slots (delta upload), so per-frame CPU cost follows the
-//! number of changes, not the number of instances.
+//! The scene the renderer draws (CPU side, backend-neutral): meshes, materials and textures,
+//! instances keyed by caller-chosen ids, the camera, and the background.
+//!
+//! Every change is queued for the GPU scene, which uploads only what changed: dirty instance
+//! slots (delta upload), new meshes and textures, and the material table when it changed. So
+//! per-frame CPU cost follows the number of changes, not the size of the scene.
 
 use std::collections::HashMap;
 
 use fe_math::{Affine3A, Camera, Quat, Sphere, SplitMix64, Vec3};
 
-use crate::mesh::{BuiltinMesh, MeshId, builtin_meshes};
+use fe_asset::texture::TextureAsset;
+
+use crate::mesh::{
+    BuiltinMesh, MaterialData, MaterialId, MeshData, MeshId, TextureId, builtin_meshes,
+};
 use crate::types::{GpuInstance, INSTANCE_ALIVE, InstanceUpdate};
 
 /// One instance.
@@ -31,6 +37,17 @@ pub struct Scene {
     dirty_next: usize,
     dirty_mark: Vec<bool>,
     mesh_bounds: Vec<Sphere>,
+    /// Live instances per mesh (the GPU scene sizes each draw's visible list by it).
+    mesh_instances: Vec<u32>,
+    /// Draws (submeshes) per mesh.
+    mesh_draws: Vec<u32>,
+    /// Meshes and textures added but not yet taken by the GPU scene.
+    new_meshes: Vec<MeshData>,
+    new_textures: Vec<TextureAsset>,
+    texture_count: u32,
+    materials: Vec<MaterialData>,
+    /// Bumped on every material change (the GPU scene re-uploads the table).
+    materials_version: u64,
     pub camera: Camera,
     /// Linear RGB behind everything.
     pub background: [f32; 3],
@@ -56,20 +73,88 @@ fn rows(t: &Affine3A) -> [[f32; 4]; 3] {
 }
 
 impl Scene {
+    /// An empty scene with the built-in meshes ([`BuiltinMesh`]) and the default material.
     pub fn new() -> Scene {
-        Scene {
+        let mut scene = Scene {
             slots: Vec::new(),
             keys: HashMap::new(),
             free: Vec::new(),
             dirty: Vec::new(),
             dirty_next: 0,
             dirty_mark: Vec::new(),
-            mesh_bounds: builtin_meshes().iter().map(|m| m.bounds).collect(),
+            mesh_bounds: Vec::new(),
+            mesh_instances: Vec::new(),
+            mesh_draws: Vec::new(),
+            new_meshes: Vec::new(),
+            new_textures: Vec::new(),
+            texture_count: 0,
+            materials: vec![MaterialData::default_material()],
+            materials_version: 1,
             camera: Camera::default(),
             background: [0.0; 3],
             light: Vec3::new(0.4, 1.0, 0.3).normalize(),
             active: false,
+        };
+        for mesh in builtin_meshes() {
+            scene.add_mesh(mesh);
         }
+        scene
+    }
+
+    /// Adds a mesh; its submeshes' materials must exist ([`Scene::add_material`]). Uploaded
+    /// by the GPU scene before the next frame that draws.
+    pub fn add_mesh(&mut self, mesh: MeshData) -> MeshId {
+        let id = MeshId(self.mesh_bounds.len() as u32);
+        self.mesh_bounds.push(mesh.bounds);
+        self.mesh_instances.push(0);
+        self.mesh_draws.push(mesh.submeshes.len() as u32);
+        self.new_meshes.push(mesh);
+        id
+    }
+
+    /// Adds a material. Texture references must exist ([`Scene::add_texture`]).
+    pub fn add_material(&mut self, material: MaterialData) -> MaterialId {
+        self.materials.push(material);
+        self.materials_version += 1;
+        MaterialId((self.materials.len() - 1) as u32)
+    }
+
+    /// Adds a cooked texture (uploaded with all its mips by the GPU scene).
+    pub fn add_texture(&mut self, texture: TextureAsset) -> TextureId {
+        let id = TextureId(self.texture_count);
+        self.texture_count += 1;
+        self.new_textures.push(texture);
+        id
+    }
+
+    /// Meshes added since the last call, in [`MeshId`] order (the GPU scene uploads them).
+    pub fn take_new_meshes(&mut self) -> Vec<MeshData> {
+        std::mem::take(&mut self.new_meshes)
+    }
+
+    /// Textures added since the last call, in [`TextureId`] order.
+    pub fn take_new_textures(&mut self) -> Vec<TextureAsset> {
+        std::mem::take(&mut self.new_textures)
+    }
+
+    /// Every material, in [`MaterialId`] order, and a version that changes with them.
+    pub fn materials(&self) -> (&[MaterialData], u64) {
+        (&self.materials, self.materials_version)
+    }
+
+    /// Live instances of each mesh, in [`MeshId`] order.
+    pub fn mesh_instances(&self) -> &[u32] {
+        &self.mesh_instances
+    }
+
+    /// Bounds of mesh `mesh` (object space).
+    pub fn mesh_bounds(&self, mesh: MeshId) -> Option<Sphere> {
+        self.mesh_bounds.get(mesh.0 as usize).copied()
+    }
+
+    /// Draws (submeshes) of each mesh, in [`MeshId`] order.
+    pub fn mesh_draws(&self) -> &[u32] {
+        &self.mesh_draws
     }
 
     /// Whether the frame renders the 3D scene (set by the first instance or by
@@ -101,6 +186,14 @@ impl Scene {
         self.mesh_bounds.len()
     }
 
+    pub fn material_count(&self) -> usize {
+        self.materials.len()
+    }
+
+    pub fn texture_count(&self) -> usize {
+        self.texture_count as usize
+    }
+
     /// The GPU form of slot `index` (zeroed if empty).
     pub fn slot(&self, index: usize) -> &GpuInstance {
         &self.slots[index]
@@ -119,7 +212,15 @@ impl Scene {
     }
 
     /// Adds or replaces the instance `key`. Setting an identical instance changes nothing.
+    ///
+    /// # Panics
+    /// If `desc.mesh` was not added to this scene.
     pub fn set(&mut self, key: u64, desc: &InstanceDesc) {
+        assert!(
+            (desc.mesh.0 as usize) < self.mesh_bounds.len(),
+            "instance of unknown mesh {:?}",
+            desc.mesh
+        );
         self.active = true;
         let bounds = self
             .mesh_bounds
@@ -137,12 +238,17 @@ impl Scene {
         };
         let slot = match self.keys.get(&key) {
             Some(&slot) => {
-                if self.slots[slot as usize] == gpu {
+                let old = &self.slots[slot as usize];
+                if *old == gpu {
                     return;
                 }
+                let old_mesh = old.mesh as usize;
+                self.mesh_instances[old_mesh] -= 1;
+                self.mesh_instances[desc.mesh.0 as usize] += 1;
                 slot
             }
             None => {
+                self.mesh_instances[desc.mesh.0 as usize] += 1;
                 let slot = self.free.pop().unwrap_or_else(|| {
                     self.slots.push(GpuInstance::default());
                     self.dirty_mark.push(false);
@@ -161,6 +267,7 @@ impl Scene {
         let Some(slot) = self.keys.remove(&key) else {
             return false;
         };
+        self.mesh_instances[self.slots[slot as usize].mesh as usize] -= 1;
         self.slots[slot as usize] = GpuInstance::default();
         self.free.push(slot);
         self.mark(slot);
@@ -335,6 +442,48 @@ mod tests {
         assert_eq!(out[7].transform[0][3], 70.0);
         scene.mark_all_dirty();
         assert_eq!(scene.pending_updates(), 10);
+    }
+
+    #[test]
+    fn meshes_materials_and_textures_are_queued_and_counted() {
+        let mut scene = Scene::new();
+        assert_eq!(scene.take_new_meshes().len(), 3, "built-ins first");
+        assert!(scene.take_new_meshes().is_empty());
+        assert_eq!(scene.mesh_draws(), [1, 1, 1]);
+        let (_, v0) = scene.materials();
+        let material = scene.add_material(MaterialData::default_material());
+        assert_eq!(material, MaterialId(1));
+        assert!(
+            scene.materials().1 > v0,
+            "material changes bump the version"
+        );
+        let mut quad = builtin_meshes().remove(0);
+        quad.submeshes.push(quad.submeshes[0]);
+        let mesh = scene.add_mesh(quad);
+        assert_eq!(mesh, MeshId(3));
+        assert_eq!(scene.mesh_draws(), [1, 1, 1, 2]);
+        assert_eq!(scene.take_new_meshes().len(), 1);
+        // Instance counts per mesh follow set, re-set to another mesh and remove.
+        scene.set(1, &InstanceDesc { mesh, ..desc(0.0) });
+        scene.set(2, &InstanceDesc { mesh, ..desc(1.0) });
+        scene.set(3, &desc(2.0));
+        assert_eq!(scene.mesh_instances(), [1, 0, 0, 2]);
+        scene.set(2, &desc(1.0));
+        assert_eq!(scene.mesh_instances(), [2, 0, 0, 1]);
+        scene.remove(1);
+        assert_eq!(scene.mesh_instances(), [2, 0, 0, 0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown mesh")]
+    fn instances_of_unknown_meshes_are_rejected() {
+        Scene::new().set(
+            1,
+            &InstanceDesc {
+                mesh: MeshId(99),
+                ..desc(0.0)
+            },
+        );
     }
 
     #[test]

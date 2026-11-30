@@ -39,7 +39,7 @@ pub use pipeline::{
 };
 pub use query::TimestampPool;
 pub use raytracing::{AccelerationStructureSizes, BlasTriangles, TlasInstance};
-pub use resource::{Buffer, Footprint, Texture};
+pub use resource::{Buffer, FOOTPRINT_ALIGNMENT, Footprint, Texture};
 pub use swapchain::{PresentStatus, Swapchain, SwapchainDesc};
 pub use transient::TransientHeap;
 pub use upload::{UploadRing, UploadSlice};

@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use fe_rhi::{
     AdapterSelect, DebugLevel, Format, InstanceDesc, MemoryKind, QueueKind, TextureLayout,
+    TextureUsage,
 };
-use fe_rhi_d3d12::{Device, Instance};
+use fe_rhi_d3d12::{Device, FOOTPRINT_ALIGNMENT, Instance};
 use windows::Win32::Graphics::Direct3D12::{D3D12_FENCE_FLAG_NONE, ID3D12Fence};
 
 fn device() -> Device {
@@ -87,6 +88,97 @@ fn texture_upload_copy_and_readback_round_trip() {
             assert_eq!(bytes[at..at + 4], pattern(x, y), "pixel ({x}, {y})");
         }
     }
+    assert_clean(&device);
+}
+
+#[test]
+fn block_compressed_mip_chains_upload_from_one_buffer_and_read_back() {
+    let device = device();
+    // 12x8 BC7: mips 12x8 (3x2 blocks), 6x4 (2x1), 3x2 (1x1 partial), 1x1 (1x1 partial).
+    let (w, h, mips) = (12, 8, 4);
+    let tex = device
+        .create_texture_mips(
+            w,
+            h,
+            mips,
+            Format::Bc7UnormSrgb,
+            TextureUsage {
+                sampled: true,
+                ..TextureUsage::default()
+            },
+            "test.bc7",
+        )
+        .expect("texture");
+    assert_eq!(tex.mip_levels(), mips);
+    let blocks = [(3, 2), (2, 1), (1, 1), (1, 1)];
+    // Every mip at an aligned offset of one upload buffer.
+    let mut footprints = Vec::new();
+    let mut offset = 0u64;
+    for (mip, &(bw, bh)) in blocks.iter().enumerate() {
+        let fp = device.footprint_mip(&tex, mip as u32).at(offset);
+        assert_eq!(
+            (fp.mip, fp.rows, fp.row_bytes),
+            (mip as u32, bh, bw * 16),
+            "{fp:?}"
+        );
+        assert_eq!(
+            Format::Bc7UnormSrgb.image_size(w >> mip, (h >> mip).max(1)),
+            u64::from(bw * bh * 16)
+        );
+        offset = (offset + fp.total_bytes).next_multiple_of(FOOTPRINT_ALIGNMENT);
+        footprints.push(fp);
+    }
+    let byte = |mip: usize, row: u32, i: usize| (mip * 64 + row as usize * 32 + i) as u8 ^ 0x5A;
+    let mut upload = device
+        .create_buffer(offset, MemoryKind::Upload, "test.bc7.upload")
+        .expect("upload");
+    {
+        let bytes = upload.upload_mut();
+        for (mip, fp) in footprints.iter().enumerate() {
+            for row in 0..fp.rows {
+                let at = (fp.offset() + u64::from(row * fp.row_pitch)) as usize;
+                for i in 0..fp.row_bytes as usize {
+                    bytes[at + i] = byte(mip, row, i);
+                }
+            }
+        }
+    }
+    let readback = device
+        .create_buffer(offset, MemoryKind::Readback, "test.bc7.readback")
+        .expect("readback");
+    let mut list = device.command_list(QueueKind::Graphics).expect("list");
+    list.texture_barrier(&tex, tex.initial_layout(), TextureLayout::CopyDest);
+    for fp in &footprints {
+        list.copy_buffer_to_texture(&upload, fp, &tex);
+    }
+    list.texture_barrier(&tex, TextureLayout::CopyDest, TextureLayout::CopySource);
+    for fp in &footprints {
+        list.copy_texture_to_buffer(&tex, &readback, fp);
+    }
+    list.texture_barrier(
+        &tex,
+        TextureLayout::CopySource,
+        TextureLayout::ShaderResource,
+    );
+    let done = device.submit(list).expect("submit");
+    device
+        .wait(QueueKind::Graphics, done, 10_000)
+        .expect("wait");
+    let bytes = readback.readback();
+    for (mip, fp) in footprints.iter().enumerate() {
+        for row in 0..fp.rows {
+            let at = (fp.offset() + u64::from(row * fp.row_pitch)) as usize;
+            for i in 0..fp.row_bytes as usize {
+                assert_eq!(
+                    bytes[at + i],
+                    byte(mip, row, i),
+                    "mip {mip} row {row} byte {i}"
+                );
+            }
+        }
+    }
+    // A view over every mip.
+    device.create_texture_srv(&tex).expect("srv");
     assert_clean(&device);
 }
 

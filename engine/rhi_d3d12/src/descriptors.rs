@@ -382,7 +382,7 @@ impl Device {
             Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
                 Texture2D: D3D12_TEX2D_SRV {
                     MostDetailedMip: 0,
-                    MipLevels: 1,
+                    MipLevels: texture.mip_levels(),
                     PlaneSlice: 0,
                     ResourceMinLODClamp: 0.0,
                 },
@@ -460,12 +460,15 @@ impl Device {
             Filter: match filter {
                 Filter::Point => D3D12_FILTER_MIN_MAG_MIP_POINT,
                 Filter::Linear => D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+                Filter::Anisotropic => {
+                    windows::Win32::Graphics::Direct3D12::D3D12_FILTER_ANISOTROPIC
+                }
             },
             AddressU: mode,
             AddressV: mode,
             AddressW: mode,
             MipLODBias: 0.0,
-            MaxAnisotropy: 1,
+            MaxAnisotropy: if filter == Filter::Anisotropic { 16 } else { 1 },
             ComparisonFunc: D3D12_COMPARISON_FUNC_NEVER,
             BorderColor: [0.0; 4],
             MinLOD: 0.0,
