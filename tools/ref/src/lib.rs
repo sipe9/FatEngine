@@ -14,11 +14,16 @@
 //! - **Lights:** emissive spheres and triangles, point and directional lights, uniform sky.
 //! - **Output:** linear HDR EXR of the mean and of the variance of the mean per pixel.
 //!
+//! - **GPU:** [`gpu`] renders the same scenes with the GPU reference path tracer
+//!   (`fe_render::reference`) for the CPU↔GPU agreement test and `fe-ref render --gpu`.
+//!
 //! This is a tool crate: it is never linked into packaged builds.
 
 pub mod bsdf;
 pub mod camera;
 pub mod geometry;
+#[cfg(windows)]
+pub mod gpu;
 pub mod render;
 pub mod sampling;
 pub mod scene;

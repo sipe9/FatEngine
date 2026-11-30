@@ -462,6 +462,7 @@ dependencies = [
  "fe_gpu_types",
  "fe_math",
  "fe_platform",
+ "fe_ref",
  "fe_render",
  "fe_rhi",
  "fe_rhi_d3d12",
@@ -556,8 +557,13 @@ dependencies = [
 name = "fe_ref"
 version = "0.1.0"
 dependencies = [
+ "fe_asset",
  "fe_math",
  "fe_platform",
+ "fe_render",
+ "fe_rhi",
+ "fe_rhi_d3d12",
+ "fe_shader",
  "tempfile",
 ]
 

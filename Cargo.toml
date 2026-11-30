@@ -45,6 +45,7 @@ fe_automation = { path = "engine/automation" }
 fe_mcp = { path = "engine/mcp" }
 fe_cook = { path = "tools/cook" }
 fe_ddc = { path = "tools/ddc" }
+fe_ref = { path = "tools/ref" }
 fe_gpu_types = { path = "engine/gpu_types" }
 fe_gpu_types_derive = { path = "engine/gpu_types_derive" }
 fe_shader = { path = "tools/shader" }

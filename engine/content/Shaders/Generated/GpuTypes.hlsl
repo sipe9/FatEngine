@@ -148,3 +148,71 @@ struct LayoutProbe
     float3x4 transform; // offset 44
     int3 offset; // offset 92
 };
+
+// 52 bytes
+struct RefPass
+{
+    uint first_sample; // offset 0
+    uint sample_count; // offset 4
+    uint width; // offset 8
+    uint height; // offset 12
+    uint tlas; // offset 16
+    uint positions; // offset 20
+    uint indices; // offset 24
+    uint triangle_materials; // offset 28
+    uint materials; // offset 32
+    uint emissive; // offset 36
+    uint lights; // offset 40
+    uint mean; // offset 44
+    uint m2; // offset 48
+};
+
+// 96 bytes
+struct RefFrame
+{
+    float3 origin; // offset 0
+    uint max_depth; // offset 12
+    float3 forward; // offset 16
+    uint roulette_depth; // offset 28
+    float3 right; // offset 32
+    uint flags; // offset 44
+    float3 up; // offset 48
+    uint seed_lo; // offset 60
+    float3 sky; // offset 64
+    uint seed_hi; // offset 76
+    uint emissive_count; // offset 80
+    uint point_count; // offset 84
+    uint directional_count; // offset 88
+    float emissive_total; // offset 92
+};
+
+// 48 bytes
+struct RefMaterial
+{
+    float3 base_color; // offset 0
+    float metallic; // offset 12
+    float3 emission; // offset 16
+    float roughness; // offset 28
+    uint kind; // offset 32
+    uint two_sided; // offset 36
+    uint pad0; // offset 40
+    uint pad1; // offset 44
+};
+
+// 16 bytes
+struct RefEmissive
+{
+    uint triangle_index; // offset 0
+    float cdf; // offset 4
+    float weight; // offset 8
+    uint pad; // offset 12
+};
+
+// 32 bytes
+struct RefLight
+{
+    float3 vector; // offset 0
+    float pad0; // offset 12
+    float3 value; // offset 16
+    float pad1; // offset 28
+};

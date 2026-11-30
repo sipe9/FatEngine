@@ -199,6 +199,103 @@ pub struct SceneFrame {
     pub background: [f32; 4],
 }
 
+/// Root constants of `Engine/Shaders/Reference` (GPU reference path tracer, D-024): samples
+/// `first_sample .. first_sample + sample_count` of every pixel, descriptor indices of the
+/// scene and the accumulation buffers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
+#[repr(C)]
+pub struct RefPass {
+    pub first_sample: u32,
+    pub sample_count: u32,
+    pub width: u32,
+    pub height: u32,
+    pub tlas: u32,
+    /// `StructuredBuffer<float3>` world-space vertex positions.
+    pub positions: u32,
+    /// `StructuredBuffer<uint3>` triangle indices (counter-clockwise front faces).
+    pub indices: u32,
+    /// `StructuredBuffer<uint>` material per triangle.
+    pub triangle_materials: u32,
+    /// `StructuredBuffer<RefMaterial>`.
+    pub materials: u32,
+    /// `StructuredBuffer<RefEmissive>`, power CDF over emissive triangles.
+    pub emissive: u32,
+    /// `StructuredBuffer<RefLight>`: point lights, then directional lights.
+    pub lights: u32,
+    /// `RWStructuredBuffer<float4>`: running mean (rgb) and valid sample count (w).
+    pub mean: u32,
+    /// `RWStructuredBuffer<float4>`: Welford sum of squared deviations (rgb), invalid
+    /// samples (w).
+    pub m2: u32,
+}
+
+/// Per-render constants of `Engine/Shaders/Reference` (root CBV `b1`).
+#[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
+#[repr(C)]
+pub struct RefFrame {
+    pub origin: [f32; 3],
+    pub max_depth: u32,
+    /// Unit view direction.
+    pub forward: [f32; 3],
+    pub roulette_depth: u32,
+    /// Camera right × tan(fov/2) × aspect.
+    pub right: [f32; 3],
+    /// Strategy (bits 0-1: MIS, light, BSDF), terms (bit 2 emitted, 3 direct, 4 indirect),
+    /// pixel-center filter (bit 5), sky present (bit 6).
+    pub flags: u32,
+    /// Camera up × tan(fov/2).
+    pub up: [f32; 3],
+    pub seed_lo: u32,
+    /// Uniform sky radiance.
+    pub sky: [f32; 3],
+    pub seed_hi: u32,
+    pub emissive_count: u32,
+    pub point_count: u32,
+    pub directional_count: u32,
+    /// Sum of emissive weights (the CDF's last value).
+    pub emissive_total: f32,
+}
+
+/// A material of the GPU reference path tracer (the `fe_ref` materials).
+#[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
+#[repr(C)]
+pub struct RefMaterial {
+    pub base_color: [f32; 3],
+    pub metallic: f32,
+    /// Emitted radiance (zero for non-emitters).
+    pub emission: [f32; 3],
+    pub roughness: f32,
+    /// 0 Lambert (albedo = base color), 1 standard metallic-roughness, 2 black.
+    pub kind: u32,
+    /// Emits from both faces (otherwise the counter-clockwise front face only).
+    pub two_sided: u32,
+    pub pad0: u32,
+    pub pad1: u32,
+}
+
+/// An emissive triangle in the light-selection CDF.
+#[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
+#[repr(C)]
+pub struct RefEmissive {
+    pub triangle_index: u32,
+    /// Cumulative weight up to and including this triangle.
+    pub cdf: f32,
+    /// This triangle's weight (area × luminance × faces).
+    pub weight: f32,
+    pub pad: u32,
+}
+
+/// A punctual light: point (position, intensity) or directional (direction towards the
+/// light, irradiance).
+#[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
+#[repr(C)]
+pub struct RefLight {
+    pub vector: [f32; 3],
+    pub pad0: f32,
+    pub value: [f32; 3],
+    pub pad1: f32,
+}
+
 /// Layout parity probe: vectors, a matrix and scalars in the order that breaks naive packing
 /// (`float3` followed by `uint`, `float2` before a matrix). `Engine/Shaders/Test/LayoutProbe`
 /// fills these on the GPU and tests read them back as this Rust struct.
@@ -251,5 +348,10 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<SceneParams>(),
         info::<SceneFrame>(),
         info::<LayoutProbe>(),
+        info::<RefPass>(),
+        info::<RefFrame>(),
+        info::<RefMaterial>(),
+        info::<RefEmissive>(),
+        info::<RefLight>(),
     ]
 }

@@ -11,8 +11,15 @@ name = "fe-ref"
 path = "src/main.rs"
 
 [dependencies]
+fe_asset.workspace = true
 fe_math.workspace = true
 fe_platform.workspace = true
+fe_render.workspace = true
+fe_rhi.workspace = true
+fe_shader.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+fe_rhi_d3d12.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Compare harness and first golden tests implemented (M2.8); CPU reference path tracer `fe_ref` and the analytic suite implemented (parallel track, during M3); GPU path tracer: design |
+| **Status** | Compare harness and first golden tests implemented (M2.8); CPU reference path tracer `fe_ref` and the analytic suite implemented (parallel track, during M3); GPU path tracer v1 implemented and agreeing with it |
 | **Milestone** | M2 (image compare harness, HDR readback) · M3–M5 parallel track (reference path tracer v1, CPU reference) · M6+ (used by every rendering feature) · M9 (editor reference viewport) |
 | **Crates** | `fe_ref` (CPU reference path tracer, analytic scenes, shared BSDF constants), `fe_render::reference` (GPU path tracer passes), `fetools.golden` (compare, reports) |
 | **Depends on** | [RHI](rhi.md) (ray queries), [Shader pipeline](shader-pipeline.md), [Renderer](renderer.md) (GPU scene), [Asset pipeline](asset-pipeline.md) (test scenes) |
@@ -137,6 +137,23 @@ Published reference data (for example the measured Cornell box) is used where it
   - The direct-only image scores 7.1e-2: a 400× separation.
 - **Found:** the glTF dielectric mixing is not energy conserving at grazing angles (1.095 of a 0.95 base color at roughness 0.3, 74°). The test bounds it (see open questions).
 
+## Implemented (parallel track: GPU reference path tracer v1)
+- **`fe_render::reference::ReferenceTracer`** renders with `Engine/Shaders/Reference`: one compute thread per pixel, inline `RayQuery` against a TLAS (one BLAS of every triangle).
+  - Progressive: N samples per dispatch, bounded submissions. A Welford running mean and M2 per pixel (`float4`, with valid and invalid sample counts) give the mean and the variance of the mean.
+- **Mirrors `fe_ref` step by step:** the same splitmix64 per-sample streams and the same order of random numbers, light choice (uniform over lights, emissive triangles by power, cosine-weighted sky), MIS weights, roulette, strategies and contribution masks.
+  - The materials live in **`Engine/Shaders/ReferenceBsdf.hlsl`**, a port of `fe_ref::bsdf`, and the seed of the shared engine BSDF module (the rasterizer adopts it with M6 shading).
+  - Ray origins are offset with the Wächter-Binder method (Ray Tracing Gems ch. 6).
+- **Input:** v1 takes its own scene, `ReferenceScene`: world-space triangles, the `fe_ref` materials, point, directional and sky lights. Reading the real GPU scene and material tables comes with the M3/M6 renderer.
+  - `fe_ref::gpu` converts `fe_ref` scenes: spheres become 1280-triangle icospheres, and the CPU renders the same tessellation when the two are compared.
+- **`fe-ref render <scene> --gpu`** (or `--warp`) gives the same outputs as the CPU path.
+  - The RTX 5060 Ti renders the 512² Cornell box at 2048 spp in 0.8 s (670 M paths/s; the CPU takes 33 s).
+  - Its image average equals the CPU's to five digits.
+- **Tests** (`tools/gpu_tests/tests/reference.rs`, WARP by default, `FE_TEST_GPU=hardware` on a real GPU):
+  - **Analytic:** a GPU white furnace (every pixel 1 ± 1e-5), point light over a plane (analytic per pixel to 1e-4), and a reflective enclosure converging to `Le / (1 − ρ)`.
+  - **Bit-identical repeat renders.**
+  - **The CPU↔GPU agreement test (Cornell box, independent seeds):** χ² per pixel is 0.965 for the full image and 0.961 for direct light only (~1 when the two estimate the same image; any bias raises it), and the image averages agree within 1σ.
+- Not yet: textures, smooth shading normals, sphere and area-light primitives, reading the engine's GPU scene, the reference cache, and `fe golden reference`.
+
 ## Platform notes
 - The GPU path tracer depends on D-003 (inline ray queries), so it is available on every supported GPU. WARP supports DXR, but slowly, so CI without a GPU runs only levels 1–2.
 - Vulkan (`VK_KHR_ray_query`) and Metal ray tracing come with M12. The CPU reference is platform-independent.
@@ -152,7 +169,7 @@ Not applicable: presentation and test infrastructure only, no simulation state. 
 ## Work breakdown
 1. ✅ **M2.8:** float (RGBA16F/32F) readback and EXR write. `fetools.golden`: FLIP + relMSE, HTML diff report, threshold files. The linear scene color before `scene-resolve` is the render graph's reference hook.
 2. ✅ **M3–M5, parallel track:** `fe_ref` CPU path tracer + analytic scene suite (white furnace, uniform sky, point light, emitting enclosures, Cornell box). Still to do: an automated harness check in `fe test`, and the CPU↔GPU agreement test with item 3.
-3. **M3–M5, parallel track:** GPU path tracer v1 (ray queries, NEE + MIS, the engine BSDF module, progressive accumulation + variance, feature masks). Must agree with the CPU reference before M6 starts.
+3. ✅ **M3–M5, parallel track:** GPU path tracer v1 (ray queries, NEE + MIS, the engine BSDF module, progressive accumulation + variance, feature masks), agreeing with the CPU reference. Next: the real GPU scene, materials with textures and smooth normals, and the reference cache.
 4. **M4 / M5:** brute-force modes for virtual geometry and virtual texturing.
 5. **M6 / M7:** shadow, lighting and GI ground-truth suites. Reference cache in the DDC + nightly regeneration.
 6. **M8:** streaming and HLOD brute-force references.

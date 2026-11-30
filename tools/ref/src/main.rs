@@ -12,12 +12,15 @@ Usage:
                 [--width <N>] [--height <N>]
                 [--spp <N>] [--seed <N>] [--max-depth <N>] [--strategy mis|light|bsdf]
                 [--terms all|emitted,direct,indirect] [--filter box|center] [--threads <N>]
+                [--gpu | --warp]
   fe-ref scenes
 
 render  Path-trace a built-in scene into a linear HDR EXR (FLOAT RGBA) of the per-pixel mean;
         --variance also writes the variance of each pixel's mean; --png a clamped sRGB
         preview at exposure 2^EV (default 0). Defaults: 256 x 256,
         256 samples, seed 1, depth 32, MIS, all terms, box filter, one thread per core.
+        --gpu renders with the GPU reference path tracer on the first adapter meeting the
+        baseline (--warp: on WARP); spheres are tessellated into icospheres (1280 triangles).
 scenes  List the built-in scenes.";
 
 fn main() -> ExitCode {
@@ -28,6 +31,35 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+#[cfg(windows)]
+fn gpu_render(
+    setup: &scenes::Setup,
+    settings: &RenderSettings,
+    warp: bool,
+) -> Result<(fe_ref::Render, f64), String> {
+    let library = fe_ref::gpu::compile_library()?;
+    let renderer = fe_ref::gpu::GpuRenderer::new(warp, &library)?;
+    let scene = fe_ref::gpu::tessellate(&setup.scene, 3);
+    // Warm-up: pipeline creation and first-use costs stay out of the timing.
+    let warm = RenderSettings {
+        samples: 1,
+        ..*settings
+    };
+    renderer.render(&scene, &setup.camera, &warm)?;
+    let start = Instant::now();
+    let image = renderer.render(&scene, &setup.camera, settings)?;
+    Ok((image, start.elapsed().as_secs_f64()))
+}
+
+#[cfg(not(windows))]
+fn gpu_render(
+    _: &scenes::Setup,
+    _: &RenderSettings,
+    _: bool,
+) -> Result<(fe_ref::Render, f64), String> {
+    Err("the GPU tracer needs Windows (D3D12) for now".into())
 }
 
 fn number<T: std::str::FromStr>(name: &str, text: &str) -> Result<T, String> {
@@ -62,6 +94,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             let mut variance: Option<PathBuf> = None;
             let mut png: Option<PathBuf> = None;
             let mut ev = 0.0f64;
+            let mut device: Option<bool> = None; // Some(warp)
             while let Some(arg) = args.next() {
                 let mut value = || args.next().ok_or(format!("missing value for {arg}"));
                 match arg.as_str() {
@@ -69,6 +102,8 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                     "--variance" => variance = Some(PathBuf::from(value()?)),
                     "--png" => png = Some(PathBuf::from(value()?)),
                     "--ev" => ev = number("--ev", &value()?)?,
+                    "--gpu" => device = Some(false),
+                    "--warp" => device = Some(true),
                     "--width" => settings.width = number("--width", &value()?)?,
                     "--height" => settings.height = number("--height", &value()?)?,
                     "--spp" => settings.samples = number("--spp", &value()?)?,
@@ -115,9 +150,14 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                 }
             }
             let out = out.ok_or("--out is required")?;
-            let start = Instant::now();
-            let image = render(&setup.scene, &setup.camera, &settings);
-            let seconds = start.elapsed().as_secs_f64();
+            let (image, seconds) = match device {
+                None => {
+                    let start = Instant::now();
+                    let image = render(&setup.scene, &setup.camera, &settings);
+                    (image, start.elapsed().as_secs_f64())
+                }
+                Some(warp) => gpu_render(&setup, &settings, warp)?,
+            };
             image
                 .save_exr(&out)
                 .map_err(|e| format!("{}: {e}", out.display()))?;

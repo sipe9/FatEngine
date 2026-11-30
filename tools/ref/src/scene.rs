@@ -194,6 +194,18 @@ impl Scene {
         self.shapes.len()
     }
 
+    pub fn shape(&self, index: usize) -> &Shape {
+        &self.shapes[index]
+    }
+
+    pub fn point_lights(&self) -> &[PointLight] {
+        &self.point_lights
+    }
+
+    pub fn directional_lights(&self) -> &[DirectionalLight] {
+        &self.directional_lights
+    }
+
     pub fn intersect(&self, ray: &Ray) -> Option<Hit> {
         self.bvh
             .intersect(&self.shapes, ray, 0.0, f64::INFINITY)

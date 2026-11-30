@@ -27,6 +27,8 @@ mod present;
 #[cfg(windows)]
 mod profiler;
 #[cfg(windows)]
+pub mod reference;
+#[cfg(windows)]
 pub mod scene_gpu;
 #[cfg(windows)]
 pub mod selftest;
