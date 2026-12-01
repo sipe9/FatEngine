@@ -282,6 +282,7 @@ mod tests {
                 })
                 .collect(),
             virtual_texture: None,
+            roughness: None,
         };
         let tiles: Vec<Vec<u8>> = (0..4u32)
             .map(|k| {
@@ -321,6 +322,7 @@ mod tests {
         assert!(read(&disk, 4).is_err());
         let regular = TextureAsset {
             virtual_texture: None,
+            roughness: None,
             ..decoded
         };
         assert!(SectionPages::for_texture(&regular).is_none());

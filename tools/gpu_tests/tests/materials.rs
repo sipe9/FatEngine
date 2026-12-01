@@ -61,6 +61,7 @@ fn constant_texture(name: &str, format: PixelFormat, block: &[u8]) -> TextureAss
         height: 4,
         mips: vec![block.to_vec(); 3],
         virtual_texture: None,
+        roughness: None,
     }
 }
 
@@ -143,6 +144,7 @@ fn srgb_base_color_textures_are_sampled_in_linear_light() {
         height: 1,
         mips: vec![vec![188, 188, 188, 255]],
         virtual_texture: None,
+        roughness: None,
     });
     let m = rig
         .scene

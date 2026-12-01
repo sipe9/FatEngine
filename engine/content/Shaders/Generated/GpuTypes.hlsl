@@ -202,7 +202,7 @@ struct SceneVertex
     float2 uv; // offset 40
 };
 
-// 80 bytes
+// 96 bytes
 struct GpuMaterial
 {
     float4 base_color; // offset 0
@@ -218,7 +218,9 @@ struct GpuMaterial
     uint metallic_texture; // offset 64
     uint occlusion_texture; // offset 68
     uint emissive_texture; // offset 72
-    uint reserved; // offset 76
+    uint normal_roughness_texture; // offset 76
+    float2 normal_size; // offset 80
+    uint2 reserved; // offset 88
 };
 
 // 32 bytes

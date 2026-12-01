@@ -160,6 +160,13 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
 - **Risks:** the crate is young (0.2.x). The encoder sits behind `fe_cook::texture_cook`, so replacing it is local. JPEG decoding determinism across CPUs is unverified (current content is PNG).
 - **Revisit** if cook times demand SIMD (verify byte identity on every CI architecture first), or when VT tiles (M5) or BC6H for HDR sources need features the crate lacks.
 
+## D-027: Specular antialiasing from normal maps — **Accepted** (2026-12-01): a roughness companion per normal map
+- **Decision:** the texture processor gives every regular normal map with mips a **roughness companion**: a BC4 chain (RGBA8 when the size is not a multiple of 4) starting at the normal map's level 1, each texel `(Δα²)^¼`, the GGX roughness the spread of the level-0 normals beneath it is worth (`Δα² = 1.0 / κ`, κ the vMF concentration from their mean's length). Shading samples it with the normal map's coordinates and adds `Δα²` to the material's `α²` (fading in across level 0 to 1). Virtual normal maps get none yet.
+- **Rejected: baking the variance into roughness maps** (the M6 plan's first idea, Neubelt & Pettineo 2013). A roughness map would have to name its normal map, a roughness map shared by materials with different normal maps would conflict, and materials with a constant roughness would need generated roughness textures (multi-output processors). The companion depends on the normal map alone, so it works with any roughness source.
+- **Cost:** one extra BC4 sample per pixel of normal-mapped materials, and memory of an eighth of the normal map (half resolution, half the bytes per texel of BC5).
+- **The constant:** matching lobe shapes gives 2 to 2.9, but that ignores masking, which dims a widened lobe at grazing views; against a supersampled reference at a grazing view the error is flat from 0.4 to 1.0 and 25% higher at 2.5, so 1.0.
+- **Revisit** with MIPNet (M11, anisotropic roughness), or if the extra sample shows in the material pass's cost.
+
 ## D-018: Editor UI host / viewport compositing — **Accepted** (2026-11-29): (a) WebView2 composition on Win64, host-routed viewport input, CEF as the macOS/Linux fallback
 - Options:
   - (a) **WebView2 in composition mode** (Win64). Engine swapchains and the web UI are composited as DirectComposition visuals, so web popups can overlap viewports. Lightweight, since it uses the system WebView2. macOS and Linux need a separate host (WKWebView / WebKitGTK), which means different browser engines.

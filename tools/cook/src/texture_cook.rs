@@ -86,8 +86,9 @@ impl Processor for TextureProcessor {
         "fe.texture"
     }
 
+    /// 3: the roughness companion of normal maps (M6.2).
     fn version(&self) -> u32 {
-        2
+        3
     }
 
     fn format_version(&self) -> u32 {
@@ -255,10 +256,20 @@ fn process(source: &TextureSource, bytes: &[u8]) -> Result<(TextureAsset, Vec<u8
     };
     let mut mips = Vec::with_capacity(levels as usize);
     let mut tiles: Vec<Vec<u8>> = Vec::new();
+    // Normal maps (regular, with mips): the mean of level 0's unit normals under each texel,
+    // not renormalized, whose length measures their spread (the roughness companion).
+    let companion =
+        settings.usage == TextureUsage::Normal && !settings.virtual_texture && levels > 1;
+    let mut mean = companion.then(|| plane.clone());
+    let mut companion_mips = Vec::new();
     for level in 0..levels {
         fe_core::profile_scope!("encode mip");
         if level > 0 {
             plane = downsample(&plane, settings.usage == TextureUsage::Normal);
+            if let Some(m) = &mut mean {
+                *m = downsample(m, false);
+                companion_mips.push(spread_roughness(m));
+            }
         }
         if level < tail {
             tiles.extend(encode_tiles(&plane, pixel_format, settings)?);
@@ -274,7 +285,25 @@ fn process(source: &TextureSource, bytes: &[u8]) -> Result<(TextureAsset, Vec<u8
         height,
         mips,
         virtual_texture: None,
+        roughness: None,
     };
+    if let Some(first) = companion_mips.first() {
+        let linear = TextureSettings::for_usage(TextureUsage::Linear);
+        let format = if first.width.is_multiple_of(4) && first.height.is_multiple_of(4) {
+            PixelFormat::Bc4
+        } else {
+            PixelFormat::Rgba8
+        };
+        cooked.roughness = Some(fe_asset::texture::RoughnessCompanion {
+            format,
+            width: first.width,
+            height: first.height,
+            mips: companion_mips
+                .iter()
+                .map(|p| encode_level(p, format, linear))
+                .collect::<Result<_, _>>()?,
+        });
+    }
     let mut section = Vec::new();
     if settings.virtual_texture {
         fe_core::profile_scope!("compress tiles");
@@ -500,6 +529,25 @@ fn downsample(src: &Plane, normals: bool) -> Plane {
     }
 }
 
+/// A roughness companion level from mean normals: `(Δα²)^¼` in every channel (see
+/// [`fe_asset::texture::RoughnessCompanion`]).
+fn spread_roughness(mean: &Plane) -> Plane {
+    let texels = mean
+        .texels
+        .iter()
+        .map(|t| {
+            let r = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+            let v = fe_asset::texture::spread_alpha2(r).sqrt().sqrt();
+            [v, v, v, 1.0]
+        })
+        .collect();
+    Plane {
+        width: mean.width,
+        height: mean.height,
+        texels,
+    }
+}
+
 /// Quantizes one level to 8 bits per channel and encodes it in `format`.
 fn encode_level(
     plane: &Plane,
@@ -592,6 +640,80 @@ pub(crate) mod tests {
             height,
             texels,
         }
+    }
+
+    /// Decodes BC4 blocks (tests): one byte per texel.
+    fn decode_bc4(data: &[u8], width: u32, height: u32) -> Vec<u8> {
+        let mut out = vec![0u8; (width * height) as usize];
+        for (b, block) in data.chunks(8).enumerate() {
+            let (bx, by) = (b as u32 % (width / 4), b as u32 / (width / 4));
+            let (e0, e1) = (f32::from(block[0]), f32::from(block[1]));
+            let palette: Vec<f32> = (0..8)
+                .map(|i| match i {
+                    0 => e0,
+                    1 => e1,
+                    _ if e0 > e1 => (e0 * (8 - i) as f32 + e1 * (i - 1) as f32) / 7.0,
+                    6 => 0.0,
+                    7 => 255.0,
+                    _ => (e0 * (6 - i) as f32 + e1 * (i - 1) as f32) / 5.0,
+                })
+                .collect();
+            let bits = block[2..8]
+                .iter()
+                .enumerate()
+                .fold(0u64, |acc, (k, v)| acc | (u64::from(*v) << (8 * k)));
+            for t in 0..16u32 {
+                let index = ((bits >> (3 * t)) & 7) as usize;
+                let (x, y) = (bx * 4 + t % 4, by * 4 + t / 4);
+                out[(y * width + x) as usize] = palette[index].round() as u8;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn normal_maps_carry_the_roughness_of_their_spread() {
+        let normal = TextureSettings::for_usage(TextureUsage::Normal);
+        // Flat: no companion roughness anywhere.
+        let flat = png(32, 32, |_, _| [128, 128, 255, 255]);
+        let (texture, _) = process(&source(32, 32, normal), &flat).expect("flat");
+        let c = texture.roughness.as_ref().expect("companion");
+        assert_eq!((c.format, c.width, c.height), (PixelFormat::Bc4, 16, 16));
+        assert_eq!(c.mips.len(), texture.mips.len() - 1);
+        assert!(decode_bc4(&c.mips[0], 16, 16).iter().all(|v| *v == 0));
+        // Columns tilted ±45° about Y: level 1 averages two directions (r = cos 45°).
+        let tilted = png(32, 32, |x, _| {
+            let s = std::f32::consts::FRAC_1_SQRT_2;
+            let nx = if x % 2 == 0 { s } else { -s };
+            [unorm8(nx * 0.5 + 0.5), 128, unorm8(s * 0.5 + 0.5), 255]
+        });
+        let (texture, _) = process(&source(32, 32, normal), &tilted).expect("tilted");
+        let c = texture.roughness.as_ref().expect("companion");
+        let level1 = decode_bc4(&c.mips[0], 16, 16);
+        let expected = fe_asset::texture::spread_alpha2(std::f32::consts::FRAC_1_SQRT_2)
+            .sqrt()
+            .sqrt();
+        // 8-bit quantization of both the normals and the companion.
+        for v in level1 {
+            assert!(
+                (f32::from(v) / 255.0 - expected).abs() < 0.02,
+                "{v} vs {expected}"
+            );
+        }
+        // Color and linear textures have none; neither do textures without mips.
+        let (color, _) = process(
+            &source(32, 32, TextureSettings::for_usage(TextureUsage::Color)),
+            &flat,
+        )
+        .expect("color");
+        assert!(color.roughness.is_none());
+        let no_mips = TextureSettings {
+            mips: false,
+            ..normal
+        };
+        let (single, _) = process(&source(32, 32, no_mips), &flat).expect("single");
+        assert!(single.roughness.is_none());
+        texture.validate().expect("valid");
     }
 
     #[test]

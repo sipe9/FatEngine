@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1) |
+| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2) |
 | **Milestone** | M6 |
 | **Crates** | `fe_render` (lighting module) |
 | **Depends on** | [Renderer](renderer.md), [Virtual geometry](virtual-geometry.md) |
@@ -33,6 +33,15 @@
   - **White furnace:** a white rough metal sphere under a white sky reflects 0.9999 with energy compensation (0.41 single scattering).
   - **Local lights:** a white Lambertian surface under a point light shows `lm / 4π / d² / π` at two distances (within 2%), nothing past the range; a spot light is full on its axis and dark outside its cone.
 
+## Implemented (M6.2: specular antialiasing from normal maps)
+- **A roughness companion per normal map** (D-027; `fe_asset::texture::RoughnessCompanion`): the texture processor keeps the mean of level 0's unit normals under each mip texel (not renormalized). Its length `r` gives the von Mises–Fisher concentration `κ = (3r − r³) / (1 − r²)` and the roughness that spread is worth, `Δα² = 1.0 / κ`. Each companion texel stores `(Δα²)^¼` in BC4 (8 bits keep small values), starting at the normal map's level 1, so it is half the normal map's size.
+- **Shading** samples the companion with the normal map's coordinates and gradients (its size makes the hardware pick the matching level), fades it in across levels 0 to 1 (level 0 has no spread; the level comes from the UV derivatives and the normal map's size, which the material record carries), and adds `Δα²` to `α²` before the lighting. It composes with the geometric specular antialiasing of M6.1 and with any roughness source (constant, roughness map, metallic-roughness map).
+- **Not yet:** virtual normal maps (no companion), anisotropic lobes (MIPNet, M11).
+- **Verified:**
+  - **Cook:** a flat normal map's companion is 0; columns tilted ±45° give exactly the companion of `r = cos 45°` (within 8-bit quantization); color, linear and mip-less textures get none.
+  - **GPU** (`tools/gpu_tests/tests/lighting.rs`): a glossy plane with a fine random-bump normal map, minified about 6× at a grazing view, against a 12 × 12 supersampled render without the companion (the bumps resolved). Without the companion the bumps average to a flat mirror and the sun's highlight comes out 2.3 times too bright (mean error 2.34 of the reference); with it the error is 0.82.
+- **WARP:** calling `GetDimensions` on the normal texture in the material pass broke WARP (black frames, no error) in one map; the material record carries the normal map's size instead.
+
 ## Design
 
 ### Light culling
@@ -56,6 +65,7 @@
 - Reflection captures / sky lighting are fed by the GI system (see [global-illumination.md](global-illumination.md)).
 
 ### Specular antialiasing (normal and roughness mips)
+_Implemented in M6.1 (geometric) and M6.2 (from normal maps, as a roughness companion per normal map rather than a bake into roughness maps: D-027)._ The original analysis follows.
 Averaging normals into a mip loses how spread out they were, so detailed normal maps turn into mirror-like surfaces at a distance and sparkle (Toksvig 2004). The M3.3 texture processor renormalizes normal mips (required by BC5, which stores only X and Y) and box-filters roughness, so the variance is not kept anywhere yet. Deferred to M6, where the BRDF is defined, as two complementary parts:
 - **Cook time: normal variance baked into roughness.** For each mip, fit a von Mises–Fisher lobe to the normals under the texel's footprint and add the equivalent GGX roughness to the paired roughness map, which is filtered as α² (variance), not as perceptual roughness. Reference: Neubelt & Pettineo, *Crafting a Next-Gen Material Pipeline for The Order: 1886* (SIGGRAPH 2013); background in Han et al., *Frequency Domain Normal Map Filtering* (SIGGRAPH 2007) and LEAN/CLEAN mapping (Olano & Baker 2010/2011). Open design point: the roughness map's mips depend on the normal map the material pairs it with, while a processor has one output per asset; either a roughness texture names its normal map in its settings, or materials get derived textures (multi-output processors). Materials with constant roughness and a normal map need a generated roughness texture.
 - **Shading time: geometric specular antialiasing** from screen-space normal derivatives (Kaplanyan et al., *Filtering Distributions of Normals for Shading Antialiasing*, HPG 2016; Tokuyoshi & Kaplanyan, I3D 2019), which covers curvature, silhouettes and magnification that texture mips cannot.

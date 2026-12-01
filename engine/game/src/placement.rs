@@ -609,6 +609,7 @@ mod tests {
             height: 1,
             mips: vec![vec![pixel; 4]],
             virtual_texture: None,
+            roughness: None,
         };
         source.put(
             g(TEXTURE),

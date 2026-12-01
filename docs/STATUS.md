@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-01_
 
-**Current phase:** M6, lighting: M6.1 done, M6.2 (cook-time specular antialiasing) next ([plan](#m6-plan-lighting)). M5 done and tagged (`milestone-m5`)
+**Current phase:** M6, lighting: M6.1–M6.2 done, M6.3 (many lights) next ([plan](#m6-plan-lighting)). M5 done and tagged (`milestone-m5`)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0–M5 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
@@ -55,7 +55,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 (v1 done) · page streaming M4.6 | 🟨 |
 | Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 (v1 done, M4.1–M4.7) | 🟩 |
 | Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 (v1 done, M5.1–M5.7) · RVT M8 | 🟩 |
-| Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 (M6.1 done) | 🟨 |
+| Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 (M6.1–M6.2 done) | 🟨 |
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
 | World streaming & large worlds | [world-streaming.md](features/world-streaming.md) | M8 | ⬜ |
 | Terrain | [terrain.md](features/terrain.md) | M8 | ⬜ |
@@ -191,7 +191,7 @@ Exit demo: `LightingLab`, a room and a courtyard of material samples (dielectric
 | Step | Work | Status |
 |---|---|---|
 | M6.1 | Physical lights and the BRDF: scene lights in physical units (a directional light in lux, point and spot lights in lumens with inverse-square falloff and a range window), a physical camera with manual exposure (EV100), GGX with height-correlated Smith visibility and multiple-scattering energy compensation (a DFG lookup table), Lambert diffuse, geometric specular antialiasing; one shading function for the forward and visibility paths; direct lighting checked against the GPU reference path tracer | ✅ |
-| M6.2 | Cook-time specular antialiasing: each roughness mip gains the variance of the normals beneath it (a roughness texture names its normal map; constant-roughness materials with a normal map get a generated roughness texture), filtered as α² | ⬜ |
+| M6.2 | Cook-time specular antialiasing: normal maps carry a roughness companion (the GGX roughness the spread of the normals beneath each mip texel is worth), added to α² in shading (D-027; it replaced baking the variance into roughness maps, which needed roughness textures to know their normal maps) | ✅ |
 | M6.3 | Many lights: clustered (froxel) light lists built on the GPU each frame, shared by both paths; map and scene light APIs; a light-count debug view; the 1,000-light target | ⬜ |
 | M6.4 | Virtual shadow maps for the directional light: a clipmap of 16K virtual maps in 128 × 128 pages, page marking from the visibility buffer's depth, allocation into a physical page pool, depth-only rendering of the marked pages through the virtual geometry culling and raster (and chunks for regular meshes), filtered sampling, debug views | ⬜ |
 | M6.5 | VSM caching and invalidation (static pages survive frames; moved instances invalidate theirs), spot and point light VSMs | ⬜ |
@@ -203,15 +203,16 @@ Exit demo: `LightingLab`, a room and a courtyard of material samples (dielectric
 Later milestones take the rest of the work breakdown: volumetric fog (with the froxel lights, after M6), rect area lights (LTC), IES profiles, RT shadows (with GI, M7), and reflection captures and sky lighting from GI (M7).
 
 ### Where we are and what's next
-_As of 2026-12-01, after M6.1._
+_As of 2026-12-01, after M6.2._
 - **Working now:**
   - **Virtual geometry (M4):** meshes imported with `--virtual-geometry on` cook into a cluster-LOD DAG. The visibility buffer path (the default) selects clusters per instance on the GPU through each mesh's BVH, culls instances and clusters with two-pass HZB occlusion, rasterizes small clusters in compute and the rest with mesh shaders, and streams pages into a GPU pool with LRU eviction (`--page-pool <MiB>`). `Maps/VGeoField` (about 1.26 billion source triangles) meets its targets.
   - **Virtual texturing (M5):** textures imported with `--virtual-texture on` cook into 128 × 128 tiles plus a resident mip tail. The material pass writes feedback for 1 pixel in 16, tiles stream into per-format atlases (`--vt-cache <MiB>`), stacks share a page table, and `--vt-debug mip|residency` shows what streams. `Maps/VTGallery` (8K panels) runs without holes and meets its GPU cost target.
   - **Lighting (M6.1):** a sun in lux, point and spot lights in lumens (`Scene::lights`, every light evaluated per pixel until M6.3 clusters them), a uniform sky in nits, and the camera exposure (pre-exposed scene color; the resolve pass still only encodes sRGB until M6.8's tonemapper). Shading is the reference path tracer's standard material (GGX, height-correlated Smith, Schlick, Lambert weighted by `1 − F`) with multiple-scattering energy compensation and geometric specular antialiasing, and its direct lighting matches the reference per pixel.
-- **Next: M6.2, cook-time specular antialiasing** ([plan](#m6-plan-lighting)).
-  - Each roughness mip gains the variance of the normals beneath it, filtered as α²: the open design point is how a roughness texture learns its normal map (a roughness texture names its normal map in its settings, or materials get derived textures; see [lighting-and-shadows.md](features/lighting-and-shadows.md#specular-antialiasing-normal-and-roughness-mips)). Materials with constant roughness and a normal map need a generated roughness texture.
-  - Where it plugs in: the texture processor (`fe_cook`, `texture_cook`), the material processor, and the DDC keys (the roughness output depends on the normal map's bytes).
-- **Then:** M6.3 clustered lights, M6.4–M6.6 virtual shadow maps, M6.7 sky, M6.8 exposure, tonemapping and TAA, M6.9 the `LightingLab` demo.
+  - **Specular antialiasing (M6.2):** normal maps carry a roughness companion (D-027) that widens the lobe where minified normals spread, on top of M6.1's geometric antialiasing.
+- **Next: M6.3, many lights** ([plan](#m6-plan-lighting)).
+  - Clustered (froxel) light lists built on the GPU each frame, shared by both paths; map and scene light APIs (lights placed in maps, not only set from code); a light-count debug view; the 1,000-light target.
+  - Where it plugs in: `shade()` loops over every `Scene::lights` entry today (`frame.lights` in `SceneShading.hlsli`, uploaded through the ring each frame); a culling pass writes per-froxel light lists and shading reads the pixel's froxel instead. The GPU test should compare the lists with a brute-force CPU assignment for random light sets (TESTING.md).
+- **Then:** M6.4–M6.6 virtual shadow maps, M6.7 sky, M6.8 exposure, tonemapping and TAA, M6.9 the `LightingLab` demo.
 - **Open items:**
   - **Performance targets were measured on an RTX 5080**, not the RTX 3070-class reference GPU (none here): `VGeoField` culling and raster 0.45 of 3 ms, catch-up 3 of 4 frames; `VTGallery` feedback and update 0.0045 of 0.3 ms. Re-measure on reference hardware when there is one.
   - **Perf baselines are stale:** `fe perf run` has not been re-baselined since M3.10.
@@ -246,6 +247,10 @@ _As of 2026-12-01, after M6.1._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-01**: M6.2 done: specular antialiasing from normal maps.
+  - **Design (D-027):** every regular normal map with mips cooks a roughness companion, a BC4 chain from level 1 storing `(Δα²)^¼`, the GGX roughness the spread of the level-0 normals under each texel is worth (vMF concentration from the mean normal's length). Shading adds it to `α²`. It replaced baking the variance into roughness maps, which needed roughness textures to know their normal maps.
+  - **Verified:** cook unit tests (flat 0, a known spread exact); a glossy plane with minified bumps against a supersampled reference: mean error 0.82 with the companion, 2.34 without. The constant (1.0) was chosen from that comparison: lobe-shape fitting gave 2–2.9 but ignores masking at grazing views.
+  - **WARP:** `GetDimensions` on the normal texture in the material pass gave black frames in `ImportedScene`; the material record carries the normal map's size instead. The `meshes` golden was re-recorded (minified normal maps on the helmet and suit), under LFS locks.
 - **2026-12-01**: M6.1 done: physical lights and the BRDF.
   - **Lights:** a sun in lux, point and spot lights in lumens with inverse-square falloff, a range window and spot cones, a uniform sky in nits, and the camera exposure (EV100). The defaults keep the M3 look for the default material, so the `boot` and `instances1k` goldens did not change.
   - **BRDF:** the reference path tracer's standard material in both scene paths, the glTF specular factor on the dielectric Fresnel, a lookup table that integrates the uniform sky exactly, multiple-scattering energy compensation and geometric specular antialiasing.

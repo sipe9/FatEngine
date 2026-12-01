@@ -393,7 +393,13 @@ pub struct GpuMaterial {
     pub metallic_texture: u32,
     pub occlusion_texture: u32,
     pub emissive_texture: u32,
-    pub reserved: u32,
+    /// The normal map's roughness companion (M6.2, `fe_asset::texture::RoughnessCompanion`):
+    /// `(Δα²)^¼` the normals' spread adds, from the normal map's level 1.
+    pub normal_roughness_texture: u32,
+    /// The normal map's size in texels (its mip level from UV derivatives; shaders do not call
+    /// `GetDimensions`, which breaks WARP in the material pass).
+    pub normal_size: [f32; 2],
+    pub reserved: [u32; 2],
 }
 
 /// One indexed indirect draw: the `draw` root constant (draw index) and

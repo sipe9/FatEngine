@@ -5,6 +5,9 @@
 //! - Multiple-scattering energy compensation conserves energy: a white rough metal sphere in a
 //!   white furnace disappears.
 //! - Local lights follow the inverse-square law in lumens and their spot cones.
+//! - Cook-time specular antialiasing (M6.2): a glossy plane with a fine bumpy normal map, much
+//!   minified, matches a supersampled render far better with the normal map's roughness
+//!   companion than without.
 //!
 //! WARP, validation on.
 
@@ -95,7 +98,11 @@ fn raster_scene(triangles: &[[Vec3; 3]], material: MaterialData) -> Scene {
 }
 
 fn raster_presenter(device: &Arc<Device>) -> GpuPresenter {
-    let mut p = presenter(device, PresentTarget::Offscreen, (SIZE, SIZE));
+    sized_presenter(device, (SIZE, SIZE))
+}
+
+fn sized_presenter(device: &Arc<Device>, size: (u32, u32)) -> GpuPresenter {
+    let mut p = presenter(device, PresentTarget::Offscreen, size);
     p.enable_scene(&scene_library()).expect("scene");
     p.enable_visibility(&visibility_library())
         .expect("visibility");
@@ -103,11 +110,13 @@ fn raster_presenter(device: &Arc<Device>) -> GpuPresenter {
     p
 }
 
-/// The linear scene color after a few frames (RGB per pixel), from a native capture.
+/// The linear scene color after a few frames (RGB per pixel, the presenter's size), from a
+/// native capture.
 fn scene_color(p: &mut GpuPresenter, scene: &mut Scene) -> Vec<[f32; 3]> {
     let list = DrawList::default();
+    let (width, height) = p.size();
     for _ in 0..3 {
-        p.present_scene(&list, Some(scene), (SIZE, SIZE))
+        p.present_scene(&list, Some(scene), (width, height))
             .expect("present");
     }
     let dir = tempfile::tempdir().expect("dir");
@@ -132,9 +141,9 @@ fn scene_color(p: &mut GpuPresenter, scene: &mut Scene) -> Vec<[f32; 3]> {
             .expect("an RGB channel")
     };
     let rgb = [channel("R"), channel("G"), channel("B")];
-    (0..SIZE * SIZE)
+    (0..width * height)
         .map(|i| {
-            let (x, y) = (i % SIZE, i / SIZE);
+            let (x, y) = (i % width, i / width);
             rgb.map(|c| image.get(x, y, c))
         })
         .collect()
@@ -401,5 +410,162 @@ fn local_lights_follow_lumens_distance_and_cones() {
         "outside the cone"
     );
     drop(raster);
+    assert_clean(&device);
+}
+
+/// A 256² normal map of random tilts per texel, slopes uniform within ±20° on each axis (a
+/// fine bump pattern), as PNG bytes.
+fn bumpy_normal_png() -> Vec<u8> {
+    let size = 256u32;
+    let tilt = 20f32.to_radians().tan();
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut uniform = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0
+    };
+    for _ in 0..size * size {
+        let sx = uniform() * tilt;
+        let sy = uniform() * tilt;
+        let n = Vec3::new(sx, sy, 1.0).normalize();
+        let enc = |v: f32| ((v * 0.5 + 0.5) * 255.0).round() as u8;
+        rgba.extend_from_slice(&[enc(n.x), enc(n.y), enc(n.z), 255]);
+    }
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, size, size);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .expect("png header")
+        .write_image_data(&rgba)
+        .expect("png data");
+    out
+}
+
+/// The bumpy glossy plane under a low sun reflected towards the camera.
+fn bumpy_plane_scene(normal_map: fe_asset::texture::TextureAsset) -> Scene {
+    let mut scene = Scene::new();
+    scene.background = [0.0; 3];
+    scene.exposure = 1.0;
+    scene.sky = [0.05; 3];
+    let eye = Vec3::new(0.0, 1.5, 4.0);
+    let centre = Vec3::new(0.0, 0.0, -2.0);
+    scene.camera = Camera {
+        position: eye,
+        target: centre,
+        ..Camera::default()
+    };
+    // The mirror direction of the view at the plane's centre: a highlight there.
+    let v = (eye - centre).normalize();
+    scene.sun.direction = Vec3::new(-v.x, v.y, -v.z);
+    scene.sun.illuminance = 3.0;
+    let texture = scene.add_texture(normal_map);
+    let material = scene.add_material(MaterialData {
+        base_color: [0.02, 0.02, 0.02, 1.0],
+        metallic: 0.0,
+        roughness: 0.15,
+        specular: 1.0,
+        textures: vec![(fe_asset::material::TextureSlot::Normal, texture)],
+        ..MaterialData::default_material()
+    });
+    // A 6 × 6 m plane facing up, the normal map repeated twice across (85 texels per metre):
+    // near enough that 12 × supersampling resolves the bumps the 1 × render minifies.
+    let corner = |x: f32, z: f32, u: f32, v: f32| SceneVertex {
+        position: [x, 0.0, z],
+        normal: [0.0, 1.0, 0.0],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+        uv: [u, v],
+    };
+    let mesh = scene.add_mesh(MeshData {
+        name: "plane".into(),
+        vertices: vec![
+            corner(-3.0, -4.0, 0.0, 0.0),
+            corner(3.0, -4.0, 2.0, 0.0),
+            corner(3.0, 2.0, 2.0, 2.0),
+            corner(-3.0, 2.0, 0.0, 2.0),
+        ],
+        // Counter-clockwise seen from above.
+        indices: vec![0, 2, 1, 0, 3, 2],
+        submeshes: vec![Submesh {
+            first_index: 0,
+            index_count: 6,
+            material,
+        }],
+        bounds: Sphere::new(Vec3::new(0.0, 0.0, -1.0), 4.5),
+        virtual_geometry: None,
+        page_source: None,
+    });
+    scene.set(
+        1,
+        &InstanceDesc {
+            mesh,
+            transform: fe_math::Affine3A::IDENTITY,
+            color: [1.0; 3],
+        },
+    );
+    scene
+}
+
+#[test]
+fn the_normal_map_roughness_companion_antialiases_minified_bumps() {
+    let device = Arc::new(device());
+    let bytes = fe_cook::texture_cook::cook_png(
+        &bumpy_normal_png(),
+        fe_cook::imported::TextureSettings::for_usage(fe_cook::imported::TextureUsage::Normal),
+    )
+    .expect("cook");
+    let with = fe_asset::texture::decode(&bytes).expect("decode");
+    assert!(with.roughness.is_some(), "normal maps carry the companion");
+    let mut without = with.clone();
+    without.roughness = None;
+    let size = 96u32;
+    let factor = 12u32;
+    let render = |normal_map: &fe_asset::texture::TextureAsset, scale: u32| {
+        let mut scene = bumpy_plane_scene(normal_map.clone());
+        let mut p = sized_presenter(&device, (size * scale, size * scale));
+        scene_color(&mut p, &mut scene)
+    };
+    // Ground truth by brute force: 12 × 12 supersampled without the companion (the bumps
+    // resolved), box filtered down.
+    let fine = render(&without, factor);
+    let truth: Vec<f32> = (0..size * size)
+        .map(|i| {
+            let (x, y) = (i % size, i / size);
+            let mut sum = 0.0;
+            for sy in 0..factor {
+                for sx in 0..factor {
+                    let at = ((y * factor + sy) * size * factor + x * factor + sx) as usize;
+                    sum += fine[at][1];
+                }
+            }
+            sum / (factor * factor) as f32
+        })
+        .collect();
+    let error = |image: &[[f32; 3]]| {
+        let total: f32 = truth.iter().sum();
+        image
+            .iter()
+            .zip(&truth)
+            .map(|(p, t)| (p[1] - t).abs())
+            .sum::<f32>()
+            / total
+    };
+    let with_error = error(&render(&with, 1));
+    let without_error = error(&render(&without, 1));
+    eprintln!("relative error: with the companion {with_error:.4}, without {without_error:.4}");
+    // Without it the minified bumps average to a flat mirror and the sun's highlight blows up
+    // (2.3 times the reference); with it the error drops to about a third (a single widened lobe
+    // cannot match the highlight's shape exactly).
+    assert!(
+        without_error > 1.0,
+        "the bumps alias without it: {without_error}"
+    );
+    assert!(
+        with_error < without_error * 0.5,
+        "with {with_error}, without {without_error}"
+    );
     assert_clean(&device);
 }

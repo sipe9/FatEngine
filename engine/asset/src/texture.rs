@@ -25,7 +25,7 @@ pub const COOKED_EXTENSION: &str = "ctex";
 pub const MAGIC: Magic = *b"FETEX\0\0\0";
 /// Cooked format version. Bump on any change to [`TextureAsset`]'s layout.
 /// 2: optional virtual texture tiles in a tile section (M5.1).
-pub const COOKED_VERSION: u32 = 2;
+pub const COOKED_VERSION: u32 = 3;
 
 /// Texels across a virtual texture tile, without its border.
 pub const TILE_SIZE: u32 = 128;
@@ -122,6 +122,51 @@ pub struct TextureAsset {
     pub mips: Vec<Vec<u8>>,
     /// Tiles of a virtual texture (`None`: a regular texture).
     pub virtual_texture: Option<VirtualTexture>,
+    /// A normal map's roughness companion (M6.2; `None` for other textures, virtual ones and
+    /// those without mips).
+    pub roughness: Option<RoughnessCompanion>,
+}
+
+/// The roughness a normal map's mips add (cook-time specular antialiasing, M6.2;
+/// lighting-and-shadows.md): averaging normals into a mip loses how spread out they were, so
+/// each companion texel stores the GGX roughness that spread is worth. It starts at the normal
+/// map's level 1 (level 0 has no spread: one normal per texel), so it is half the normal map's
+/// size and sampling it with the normal map's coordinates and gradients picks the matching
+/// level.
+///
+/// A texel holds `(Δα²)^¼` (8 bits keep small values): `Δα² = ROUGHNESS_FROM_SPREAD / κ`, with
+/// κ the von Mises–Fisher concentration of the normals under the texel, estimated from their
+/// mean's length `r` as `(3r − r³) / (1 − r²)` (Banerjee et al. 2005).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoughnessCompanion {
+    /// [`PixelFormat::Bc4`], or [`PixelFormat::Rgba8`] (value in R) when the size is not a
+    /// multiple of 4.
+    pub format: PixelFormat,
+    /// Size of its first level (the normal map's level 1).
+    pub width: u32,
+    pub height: u32,
+    pub mips: Vec<Vec<u8>>,
+}
+
+/// `Δα² = ROUGHNESS_FROM_SPREAD / κ`. Matching the lobe shape alone (the average GGX
+/// distribution over vMF-spread normals against one GGX lobe) gives 2 to 2.9, but that ignores
+/// masking, which grows with α and dims a widened lobe at grazing views. Against a
+/// supersampled reference of a glossy bumpy plane at a grazing view
+/// (`tools/gpu_tests/tests/lighting.rs`) the per-pixel error is lowest and flat from 0.4 to 1.0
+/// (and 25% higher at 2.5); 1.0 sits on that plateau.
+pub const ROUGHNESS_FROM_SPREAD: f32 = 1.0;
+
+/// The GGX `α²` the spread of unit normals whose mean has length `r` adds (0 for `r` = 1).
+pub fn spread_alpha2(r: f32) -> f32 {
+    let r = r.clamp(0.0, 1.0);
+    if r >= 1.0 - 1e-6 {
+        return 0.0;
+    }
+    let kappa = (3.0 * r - r * r * r) / (1.0 - r * r);
+    if kappa <= 0.0 {
+        return 1.0;
+    }
+    (ROUGHNESS_FROM_SPREAD / kappa).min(1.0)
 }
 
 /// The tiled levels of a virtual texture (see the module docs). Virtual textures are square,
@@ -207,6 +252,26 @@ impl TextureAsset {
                     "mip {level} ({w}x{h}) has {} bytes, expected {expected}",
                     mip.len()
                 ));
+            }
+        }
+        if let Some(c) = &self.roughness {
+            let (w, h) = mip_extent(self.width, self.height, 1);
+            if (c.width, c.height) != (w, h) || c.mips.len() + 1 != self.mips.len() {
+                return Err("the roughness companion does not match mips 1 and up".into());
+            }
+            if !matches!(c.format, PixelFormat::Bc4 | PixelFormat::Rgba8)
+                || (c.format.is_block_compressed()
+                    && (!w.is_multiple_of(4) || !h.is_multiple_of(4)))
+            {
+                return Err(format!("roughness companion in {:?}", c.format));
+            }
+            for (level, mip) in c.mips.iter().enumerate() {
+                let (cw, ch) = mip_extent(w, h, level as u32);
+                if mip.len() != c.format.image_size(cw, ch) {
+                    return Err(format!(
+                        "roughness companion mip {level} has the wrong size"
+                    ));
+                }
             }
         }
         Ok(())
@@ -323,6 +388,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn normal_spread_becomes_roughness() {
+        assert_eq!(spread_alpha2(1.0), 0.0, "aligned normals add nothing");
+        assert_eq!(spread_alpha2(0.0), 1.0, "opposed normals: fully rough");
+        // ±45° normals average to cos 45°: κ = (3r − r³) / (1 − r²) ≈ 3.54.
+        let r = std::f32::consts::FRAC_1_SQRT_2;
+        let kappa = (3.0 * r - r * r * r) / (1.0 - r * r);
+        assert!((spread_alpha2(r) - ROUGHNESS_FROM_SPREAD / kappa).abs() < 1e-6);
+        // More spread, more roughness.
+        let values: Vec<f32> = [0.999, 0.99, 0.9, 0.7].map(spread_alpha2).to_vec();
+        assert!(values.windows(2).all(|w| w[0] < w[1]), "{values:?}");
+    }
+
+    #[test]
     fn sizes_and_mip_chains() {
         assert_eq!(PixelFormat::Bc7.image_size(4096, 4096), 4096 * 4096);
         assert_eq!(PixelFormat::Bc4.image_size(8, 8), 4 * 8);
@@ -346,6 +424,7 @@ mod tests {
             height: 4,
             mips: vec![vec![1; 32], vec![2; 16], vec![3; 16], vec![4; 16]],
             virtual_texture: None,
+            roughness: None,
         };
         assert_eq!(decode(&encode(&texture)), Ok(texture.clone()));
         assert_eq!(texture.data_size(), 80);
@@ -386,6 +465,7 @@ mod tests {
                 })
                 .collect(),
             virtual_texture: None,
+            roughness: None,
         };
         let tile = texture.tile_bytes();
         assert_eq!(tile, 34 * 34 * 8);

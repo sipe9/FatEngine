@@ -408,6 +408,7 @@ Reproducible by construction: every input that affects timing is fixed and recor
 
 ## Lighting & shadows
 - ✅ Unit and GPU (M6.1, `fe_render::lighting`, `tools/gpu_tests/tests/lighting.rs`): light units (a point light's `lm / 4π` cd over distance, its range, spot cones), the BRDF lookup table against quadrature of the reference formulas, the defaults that keep the M3 look, and energy conservation (a white rough metal sphere vanishes in a white furnace with multiple-scattering compensation). [M6]
+- ✅ Unit and GPU (M6.2): normal maps' roughness companion (flat → 0, a known spread → its exact value, only normal maps with mips get one); a glossy plane with minified bumps matches a 12 × 12 supersampled reference much better with the companion (mean error 0.82 against 2.34 without). [M6]
 - ✅ GPU (M6.1): direct lighting (sun, point light, uniform sky) of four standard materials matches the GPU reference path tracer: per-pixel χ² ≈ 1 against its variance, image means within 1%. Note for such tests: EXR keeps channels in name order (A, B, G, R), so look channels up by name; and use one renderer per `Scene` (a renderer follows one scene's material table). [M6]
 - GPU functional: clustered light lists match a brute-force CPU assignment for random light sets. [M6]
 - GPU functional: VSM page marking requests the expected pages for fixed views. Cached pages are invalidated exactly when overlapping instances move. [M6]

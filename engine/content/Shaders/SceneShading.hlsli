@@ -192,7 +192,21 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
     s.f0 = lerp(0.04 * m.specular, base.rgb, metallic);
     s.f90 = lerp(m.specular, 1.0, metallic);
     float alpha = pow(clamp(roughness, SHADE_MIN_ROUGHNESS, 1.0), 2.0);
-    s.a2 = saturate(alpha * alpha + min(2.0 * SPECULAR_AA_VARIANCE * normal_variance, SPECULAR_AA_THRESHOLD));
+    // Cook-time specular antialiasing (M6.2): the roughness the normal map's minified normals
+    // are worth, from its companion. The companion starts at the normal map's level 1, so its
+    // level follows from the same coordinates; below level 1 it fades in (level 0 adds none).
+    float spread = 0.0;
+    if (m.normal_roughness_texture != NO_TEXTURE)
+    {
+        float2 dx = uv.dx * m.normal_size;
+        float2 dy = uv.dy * m.normal_size;
+        float level = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-12));
+        float v = sample_material<GRAD>(m.normal_roughness_texture, uv).r;
+        float v2 = v * v;
+        spread = v2 * v2 * saturate(level);
+    }
+    s.a2 = saturate(alpha * alpha + spread
+        + min(2.0 * SPECULAR_AA_VARIANCE * normal_variance, SPECULAR_AA_THRESHOLD));
     // The roughness the widened lobe corresponds to (the table's axis).
     float lobe_roughness = sqrt(sqrt(s.a2));
     float3 dfg = dfg_lookup(s.n_dot_v, lobe_roughness);

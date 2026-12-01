@@ -602,6 +602,10 @@ struct GpuTexture {
     shader_index: u32,
     #[allow(dead_code, reason = "kept alive while the view is used")]
     resource: Option<UploadedTexture>,
+    /// A normal map's roughness companion (M6.2).
+    roughness: Option<UploadedTexture>,
+    /// Size of mip 0 in texels.
+    size: (u32, u32),
 }
 
 /// A table the shaders read (draws, materials): a GPU buffer re-uploaded when its bytes change.
@@ -670,23 +674,53 @@ const fn rhi_format(format: PixelFormat) -> Format {
 /// Creates a texture with every mip of `asset` and uploads them (waits for the copy). A
 /// virtual texture uploads its mip tail (the levels it keeps resident).
 fn upload_texture(device: &Device, asset: &TextureAsset) -> Result<UploadedTexture> {
-    fe_core::profile_scope!("upload texture", asset.name);
-    let format = rhi_format(asset.format);
-    let (width, height) = asset.tail_extent();
+    upload_mips(
+        device,
+        &asset.name,
+        asset.format,
+        asset.tail_extent(),
+        &asset.mips,
+    )
+}
+
+/// A normal map's roughness companion as a texture of its own.
+fn upload_roughness(device: &Device, asset: &TextureAsset) -> Result<Option<UploadedTexture>> {
+    match &asset.roughness {
+        Some(c) if asset.virtual_texture.is_none() => Ok(Some(upload_mips(
+            device,
+            &format!("{}.roughness", asset.name),
+            c.format,
+            (c.width, c.height),
+            &c.mips,
+        )?)),
+        _ => Ok(None),
+    }
+}
+
+/// A sampled texture with `mips` (mip 0 first, `size` texels) in `format`; waits for the copy.
+fn upload_mips(
+    device: &Device,
+    name: &str,
+    format: PixelFormat,
+    (width, height): (u32, u32),
+    mips: &[Vec<u8>],
+) -> Result<UploadedTexture> {
+    fe_core::profile_scope!("upload texture", name);
+    let format = rhi_format(format);
     let texture = device.create_texture_mips(
         width,
         height,
-        asset.mips.len() as u32,
+        mips.len() as u32,
         format,
         TextureUsage {
             sampled: true,
             ..TextureUsage::default()
         },
-        &format!("fe.texture.{}", asset.name),
+        &format!("fe.texture.{name}"),
     )?;
-    let mut footprints = Vec::with_capacity(asset.mips.len());
+    let mut footprints = Vec::with_capacity(mips.len());
     let mut offset = 0u64;
-    for mip in 0..asset.mips.len() as u32 {
+    for mip in 0..mips.len() as u32 {
         let fp = device.footprint_mip(&texture, mip).at(offset);
         offset = (offset + fp.total_bytes).next_multiple_of(FOOTPRINT_ALIGNMENT);
         footprints.push(fp);
@@ -694,16 +728,15 @@ fn upload_texture(device: &Device, asset: &TextureAsset) -> Result<UploadedTextu
     let mut upload = device.create_buffer(
         offset,
         MemoryKind::Upload,
-        &format!("fe.texture.{}.upload", asset.name),
+        &format!("fe.texture.{name}.upload"),
     )?;
     {
         let bytes = upload.upload_mut();
-        for (fp, data) in footprints.iter().zip(&asset.mips) {
+        for (fp, data) in footprints.iter().zip(mips) {
             let row = fp.row_bytes as usize;
             if data.len() != row * fp.rows as usize {
                 return Err(invalid(format!(
-                    "texture '{}' mip {} has {} bytes, the GPU layout needs {}",
-                    asset.name,
+                    "texture '{name}' mip {} has {} bytes, the GPU layout needs {}",
                     fp.mip,
                     data.len(),
                     row * fp.rows as usize
@@ -733,6 +766,11 @@ fn upload_texture(device: &Device, asset: &TextureAsset) -> Result<UploadedTextu
 
 /// The GPU form of `material` (texture ids resolved to bindless views).
 fn gpu_material(material: &MaterialData, textures: &[GpuTexture]) -> GpuMaterial {
+    let normal = material
+        .textures
+        .iter()
+        .find(|(s, _)| *s == TextureSlot::Normal)
+        .and_then(|(_, id)| textures.get(id.0 as usize));
     let texture = |slot: TextureSlot| {
         material
             .textures
@@ -760,7 +798,11 @@ fn gpu_material(material: &MaterialData, textures: &[GpuTexture]) -> GpuMaterial
         metallic_texture: texture(TextureSlot::Metallic),
         occlusion_texture: texture(TextureSlot::Occlusion),
         emissive_texture: texture(TextureSlot::Emissive),
-        reserved: 0,
+        normal_roughness_texture: normal
+            .and_then(|t| t.roughness.as_ref())
+            .map_or(NO_TEXTURE, |r| r.srv.index()),
+        normal_size: normal.map_or([0.0; 2], |t| [t.size.0 as f32, t.size.1 as f32]),
+        reserved: [0; 2],
     }
 }
 
@@ -1240,11 +1282,15 @@ impl SceneRenderer {
                 GpuTexture {
                     shader_index: VT_TEXTURE_FLAG | index,
                     resource: None,
+                    roughness: None,
+                    size: (data.asset.width, data.asset.height),
                 }
             } else {
                 GpuTexture {
                     shader_index: uploaded.srv.index(),
                     resource: Some(uploaded),
+                    roughness: upload_roughness(device, &data.asset)?,
+                    size: (data.asset.width, data.asset.height),
                 }
             };
             self.textures.push(texture);
