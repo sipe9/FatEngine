@@ -1192,6 +1192,7 @@ impl SceneRenderer {
                     device,
                     &data.asset,
                     data.tiles.as_ref(),
+                    data.stack,
                     uploaded.texture,
                     uploaded.srv,
                 )?;

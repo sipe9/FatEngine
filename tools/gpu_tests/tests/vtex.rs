@@ -618,3 +618,175 @@ fn a_small_cache_streams_on_camera_cuts_without_holes() {
     drop(p);
     assert_clean(&device);
 }
+
+/// A gray pattern (an occlusion map): rings, so a misplaced tile would show.
+fn gray_image(size: u32) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let (fx, fy) = (x as f32 - size as f32 * 0.3, y as f32 - size as f32 * 0.6);
+            let v = 0.55 + 0.45 * ((fx * fx + fy * fy).sqrt() * 0.05).sin();
+            let g = (v.clamp(0.0, 1.0) * 255.0) as u8;
+            rgba.extend([g, g, g, 255]);
+        }
+    }
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, size, size);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("header");
+        writer.write_image_data(&rgba).expect("png");
+    }
+    bytes
+}
+
+fn cook_linear(png: &[u8], virtual_texture: bool) -> TextureAsset {
+    let settings = TextureSettings {
+        virtual_texture,
+        ..TextureSettings::for_usage(TextureUsage::Linear)
+    };
+    let bytes = fe_cook::texture_cook::cook_png(png, settings).expect("cook");
+    fe_asset::texture::decode(&bytes).expect("decode")
+}
+
+/// The floor with a base color and an occlusion map: regular textures, or virtual ones added
+/// as a stack (`stack`) or each alone, tiles from memory (or none: tails only).
+fn layered_rig(
+    device: &Arc<fe_rhi_d3d12::Device>,
+    color: TextureAsset,
+    occlusion: TextureAsset,
+    cache: Option<u64>,
+    stack: bool,
+) -> (GpuPresenter, Scene) {
+    let mut p: GpuPresenter = presenter(device, PresentTarget::Offscreen, SIZE);
+    p.enable_scene(&scene_library()).expect("scene");
+    p.enable_visibility(&visibility_library())
+        .expect("visibility");
+    p.set_scene_path(ScenePath::Visibility).expect("path");
+    if let Some(bytes) = cache {
+        p.set_vt_cache(bytes);
+    }
+    let mut scene = Scene::new();
+    scene.background = [0.0; 3];
+    scene.light = Vec3::Y;
+    let source = |t: &TextureAsset| {
+        fe_io::vgeo_pages::SectionPages::for_texture(t).map(|s| PageSourceRef(Arc::new(s)))
+    };
+    let ids: Vec<TextureId> = match (source(&color), source(&occlusion)) {
+        (Some(a), Some(b)) if stack => scene.add_virtual_stack(vec![(color, a), (occlusion, b)]),
+        (a, b) => vec![
+            match a {
+                Some(a) => scene.add_virtual_texture(color, a),
+                None => scene.add_texture(color),
+            },
+            match b {
+                Some(b) => scene.add_virtual_texture(occlusion, b),
+                None => scene.add_texture(occlusion),
+            },
+        ],
+    };
+    let material = scene.add_material(MaterialData {
+        specular: 0.0,
+        textures: vec![
+            (TextureSlot::BaseColor, ids[0]),
+            (TextureSlot::Occlusion, ids[1]),
+        ],
+        ..MaterialData::default_material()
+    });
+    let mesh = scene.add_mesh(floor(material, 4.0, 3.0));
+    scene.set(
+        1,
+        &InstanceDesc {
+            mesh,
+            transform: Affine3A::IDENTITY,
+            color: [1.0; 3],
+        },
+    );
+    (p, scene)
+}
+
+#[test]
+fn stacks_stream_their_layers_together() {
+    let device = Arc::new(device());
+    let (color_png, gray_png) = (image(1024), gray_image(1024));
+    let views = [
+        close_view(1.33, 1.33),
+        close_view(-2.0, -1.5),
+        close_view(0.5, -2.6),
+        close_view(1.33, 1.33),
+    ];
+    let tails_only = |t: TextureAsset| {
+        let mut t = t;
+        if let Some(vt) = t.virtual_texture.as_mut() {
+            vt.section = None;
+        }
+        t
+    };
+    let mut references = Vec::new();
+    let mut tails = Vec::new();
+    for (color, occlusion, out) in [
+        (
+            cook(&color_png, false),
+            cook_linear(&gray_png, false),
+            &mut references,
+        ),
+        (
+            tails_only(cook(&color_png, true)),
+            tails_only(cook_linear(&gray_png, true)),
+            &mut tails,
+        ),
+    ] {
+        let (mut p, mut scene) = layered_rig(&device, color, occlusion, None, false);
+        for camera in &views {
+            scene.camera = *camera;
+            out.push(settled_frame(&mut p, &mut scene));
+        }
+    }
+    let occlusion = cook_linear(&gray_png, true);
+    assert_eq!(occlusion.format, fe_asset::texture::PixelFormat::Bc4);
+    let (mut p, mut scene) = layered_rig(
+        &device,
+        cook(&color_png, true),
+        occlusion,
+        Some(16 * 18_496 + 1000),
+        true,
+    );
+    for (view, camera) in views.iter().enumerate() {
+        scene.camera = *camera;
+        let (tail_mean, _) = difference(&references[view], &tails[view]);
+        let mut converged = None;
+        for frame in 0..64 {
+            p.present_scene(&DrawList::default(), Some(&mut scene), SIZE)
+                .expect("present");
+            let image = p.capture().expect("capture").expect("frame");
+            let renderer = p.scene_renderer().expect("scene");
+            let feedback = renderer.virtual_textures().feedback();
+            // One tile id space for both layers.
+            assert!(
+                feedback.tiles.iter().all(|&t| t < 84),
+                "{:?}",
+                feedback.tiles
+            );
+            let (mean, _) = difference(&references[view], &image);
+            assert!(
+                mean <= tail_mean + 0.5,
+                "view {view} frame {frame}: mean difference {mean:.3}, the tails' {tail_mean:.3}"
+            );
+            if converged.is_none() && mean < 0.2 && vt_stats(&p).settled() {
+                converged = Some(frame);
+            }
+            if converged.is_some_and(|c| frame >= c + 3) {
+                break;
+            }
+        }
+        assert!(converged.is_some(), "view {view} did not converge");
+    }
+    let stats = vt_stats(&p);
+    eprintln!("stacked: {stats:?}");
+    assert_eq!(stats.tiles, 84, "the stack's tiles count once");
+    assert_eq!(stats.slots, 16);
+    assert!(stats.evictions > 0);
+    drop(p);
+    assert_clean(&device);
+}

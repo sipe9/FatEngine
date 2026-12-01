@@ -155,6 +155,8 @@ impl MeshData {
 pub struct TextureData {
     pub asset: fe_asset::texture::TextureAsset,
     pub tiles: Option<PageSourceRef>,
+    /// Virtual textures with the same key (and size) stream as one stack (M5.5).
+    pub stack: Option<u64>,
 }
 
 /// A material: metallic-roughness factors and the textures that modulate them.

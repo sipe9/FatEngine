@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M5): cooked virtual textures, tiles in a streamed tile section (M5.1); the runtime with every tile resident: atlases, page tables, `vt_sample` in material shading (M5.2); feedback of the tiles each frame samples (M5.3); streaming under a cache budget with LRU eviction and parent fallback (M5.4) |
+| **Status** | In progress (M5): cooked virtual textures, tiles in a streamed tile section (M5.1); the runtime with every tile resident: atlases, page tables, `vt_sample` in material shading (M5.2); feedback of the tiles each frame samples (M5.3); streaming under a cache budget with LRU eviction and parent fallback (M5.4); stacks: a material's virtual textures stream as one (M5.5) |
 | **Milestone** | M5 (streaming VT) · M8 (runtime VT for terrain/decals) |
 | **Crates** | `fe_vtex` (runtime), texture processor in `fe_cook` |
 | **Depends on** | [Renderer](renderer.md) (visibility buffer, material shading), [Runtime I/O](runtime-io-and-packaging.md) |
@@ -80,6 +80,14 @@
 - **Feedback on both paths:** the forward path reports from its pixel shader too, and the feedback frame number is the virtual texture's own (`SceneFrame::vt.z`), so streaming does not depend on the scene path. A `vt-clear` pass zeroes the request list and `vt-feedback` copies it to the readback on either path.
 - **Budget:** `--vt-cache <MiB>` (or `SceneRenderer::set_vt_cache`) sets each format's atlas (64 MiB by default); settle-before-capture (`--gpu-capture-on-exit`, `--screenshot-on-exit`) waits for virtual textures too.
 - **Verified** (`vtex.rs`, WARP): with a 16-slot cache against a 1024² texture's 84 tiles and four close views with hard cuts, no frame is further from the regular-texture reference than the tail-only stand-in (no holes, no wrong tiles), each view converges to the reference (mean below 0.2) within 3 frames of its cut, resident tiles never exceed the slots, and the views evict each other (40 loads, 24 evictions). The M5.2 parity test now streams and reaches the same frames. Unit: ancestors load coarse first, LRU never evicts a touched tile, a full atlas drops reads, failed reads leave tiles absent, and page table entries stay valid through 200 frames of random requests. In SampleGame, the helmet's 4096² color map as a virtual texture with a 1 MiB cache (49 slots) streams and settles in 4 frames, matching the full-cache frame.
+
+### Implemented (M5.5: stacks)
+- **What a stack is:** the virtual textures of one material that have the same size, placed together (`fe_game` adds a material's not-yet-added virtual textures as `Scene::add_virtual_stack`). A texture already in the scene through another material keeps its own stack; a texture alone is a stack of one.
+- **One slot space:** every format's atlas has the same slots (their number comes from the budget in BC7 tiles; smaller formats' atlases use less memory), and a stack's tile takes the same slot in each of its layers' atlases. The doc's design called this "every layer is loaded at the same tile".
+- **One page table, one request:** the layers share the stack's tile ids and page table entries, so the per-tile stamps fold their feedback into one request per tile, and lookups are the same for every layer. Each layer keeps its own record (its atlas and its tail), so the shader is unchanged.
+- **Loading:** a tile reads every layer (through each layer's source) and installs once all have arrived; if any fails the tile stays absent. A stack streams only if every layer has a source; otherwise it draws its tails.
+- **Verified** (`vtex.rs`, WARP): a material with a BC7 sRGB base color and a BC4 occlusion map, 1024² each, stacked, in two atlases sharing 16 slots: the stack counts its 84 tiles once, feedback stays in its one id range, and through four views with hard cuts no frame is worse than the tail stand-ins and each converges to the regular-texture reference (40 loads, 24 evictions). Unit: stacks of layers in different atlases keep valid entries through random request sequences.
+- **Hot reload** adds a reloaded texture on its own (its old stack keeps streaming the other layers).
 
 ### Runtime VT (RVT)
 - Tiles are rendered on demand by compute or raster passes (terrain layer blend, decals, splines) into an RVT cache, using the same page table and feedback machinery.

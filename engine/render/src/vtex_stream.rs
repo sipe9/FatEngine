@@ -49,32 +49,34 @@ pub fn page_entries(size: u32, tail: u32, slots: &[Option<u32>]) -> Vec<u32> {
     out
 }
 
-/// What [`TileStreamer::update`] installed: copy `bytes` into slot `slot` of atlas `atlas`.
+/// What [`TileStreamer::update`] installed: copy each layer's bytes into slot `slot` of that
+/// layer's atlas.
 #[derive(Debug)]
 pub struct Install {
-    pub atlas: usize,
     pub slot: u32,
-    pub bytes: Vec<u8>,
+    /// (atlas, bytes) per layer of the stack.
+    pub layers: Vec<(usize, Vec<u8>)>,
 }
 
 /// Streaming counters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VtStats {
-    /// Tiles in all, resident ones, and slots in all atlases.
+    /// Tiles in all (a stack's tile counts once), resident ones, and slots.
     pub tiles: u32,
     pub resident: u32,
     pub slots: u32,
     pub queued: u32,
+    /// Layer reads in flight.
     pub in_flight: u32,
-    /// Read but not installed yet.
+    /// Layer reads done but not installed yet.
     pub completed: u32,
     /// Tiles the latest requests asked for that were not resident.
     pub missing: u32,
     pub loads: u64,
     pub evictions: u64,
-    /// Reads that failed (damaged data, I/O errors).
+    /// Tile reads that failed (damaged data, I/O errors).
     pub failures: u64,
-    /// Reads dropped because every slot held a tile the latest requests touched.
+    /// Tiles dropped because every slot held a tile the latest requests touched.
     pub dropped: u64,
 }
 
@@ -90,8 +92,9 @@ impl VtStats {
 enum State {
     Absent,
     Queued,
+    /// Reads in flight for its layers.
     Loading,
-    /// In this slot of its texture's atlas.
+    /// In this slot (of every layer's atlas).
     Resident(u32),
 }
 
@@ -102,26 +105,39 @@ struct Tile {
     last_used: u32,
 }
 
+/// A layer of a stack: its atlas and where its tiles come from.
 #[derive(Debug)]
-struct Texture {
+struct Layer {
+    atlas: usize,
+    source: Option<Arc<dyn PageSource>>,
+}
+
+/// Virtual textures of one size streamed together (M5.5): one tile id space, one page table,
+/// one slot index per tile in every layer's atlas. A texture alone is a stack of one.
+#[derive(Debug)]
+struct Stack {
     size: u32,
     tail: u32,
-    atlas: usize,
     first: u32,
-    source: Option<Arc<dyn PageSource>>,
+    layers: Vec<Layer>,
     tiles: Vec<Tile>,
     /// The page table entries changed since [`TileStreamer::take_dirty`].
     dirty: bool,
 }
 
-#[derive(Debug)]
-struct Atlas {
-    /// Slot → (texture, tile).
-    owners: Vec<Option<(u32, u32)>>,
-    free: Vec<u32>,
+impl Stack {
+    /// A stack streams only if every layer has a source (otherwise its layers would disagree
+    /// on what a slot holds); it draws its tails.
+    fn streams(&self) -> bool {
+        self.layers.iter().all(|l| l.source.is_some())
+    }
 }
 
-type Completed = Arc<Mutex<VecDeque<(u32, u32, Result<Vec<u8>, String>)>>>;
+/// One layer of a tile: its bytes or why the read failed.
+type LayerRead = Result<Vec<u8>, String>;
+
+/// Layer reads done: (stack, tile, layer, read).
+type Completed = Arc<Mutex<VecDeque<(u32, u32, usize, LayerRead)>>>;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -130,12 +146,17 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Which tiles are resident and what to load next.
 #[derive(Debug, Default)]
 pub struct TileStreamer {
-    textures: Vec<Texture>,
-    atlases: Vec<Atlas>,
-    /// (texture, tile) to read, in order.
+    stacks: Vec<Stack>,
+    /// Slot → (stack, tile). One slot space for every atlas: a slot holds the same stack tile
+    /// in each of its layers' atlases.
+    owners: Vec<Option<(u32, u32)>>,
+    free: Vec<u32>,
+    /// (stack, tile) to read, in order.
     queue: VecDeque<(u32, u32)>,
     in_flight: usize,
     completed: Completed,
+    /// Layers read so far of tiles whose other layers are still in flight.
+    partial: std::collections::HashMap<(u32, u32), Vec<Option<LayerRead>>>,
     request_frame: u32,
     tiles: u32,
     stats: VtStats,
@@ -144,31 +165,24 @@ pub struct TileStreamer {
 }
 
 impl TileStreamer {
-    /// Adds an atlas of `slots` slots; returns its index.
-    pub fn add_atlas(&mut self, slots: u32) -> usize {
-        self.atlases.push(Atlas {
-            owners: vec![None; slots as usize],
-            free: (0..slots).rev().collect(),
-        });
-        self.atlases.len() - 1
+    /// Sets the slot count (once, with the first atlas: every atlas has as many slots).
+    pub fn set_slots(&mut self, slots: u32) {
+        if self.owners.is_empty() {
+            self.owners = vec![None; slots as usize];
+            self.free = (0..slots).rev().collect();
+        }
     }
 
-    /// Adds a virtual texture `size` texels across whose tiles go to atlas `atlas` and come
-    /// from `source` (`None`: none ever load, the tail draws); returns its first tile id.
-    pub fn add_texture(
-        &mut self,
-        size: u32,
-        atlas: usize,
-        source: Option<Arc<dyn PageSource>>,
-    ) -> u32 {
+    /// Adds a stack `size` texels across (its layers follow with [`TileStreamer::add_layer`]);
+    /// returns its index and first tile id.
+    pub fn add_stack(&mut self, size: u32) -> (usize, u32) {
         let first = self.tiles;
         let count = tile_count(size);
-        self.textures.push(Texture {
+        self.stacks.push(Stack {
             size,
             tail: tail_level(size),
-            atlas,
             first,
-            source,
+            layers: Vec::new(),
             tiles: vec![
                 Tile {
                     state: State::Absent,
@@ -179,27 +193,51 @@ impl TileStreamer {
             dirty: true,
         });
         self.tiles += count as u32;
+        (self.stacks.len() - 1, first)
+    }
+
+    /// Adds a layer to `stack`, its tiles going to atlas `atlas` and coming from `source`
+    /// (`None`: the stack never streams and draws its tails). Layers are added before any
+    /// request reaches the stack.
+    pub fn add_layer(&mut self, stack: usize, atlas: usize, source: Option<Arc<dyn PageSource>>) {
+        self.stacks[stack].layers.push(Layer { atlas, source });
+    }
+
+    /// A stack of one layer; its first tile id.
+    pub fn add_texture(
+        &mut self,
+        size: u32,
+        atlas: usize,
+        source: Option<Arc<dyn PageSource>>,
+    ) -> u32 {
+        let (stack, first) = self.add_stack(size);
+        self.add_layer(stack, atlas, source);
         first
     }
 
-    /// Tiles of every texture.
+    /// The first tile id of stack `stack`.
+    pub fn stack_first(&self, stack: usize) -> u32 {
+        self.stacks[stack].first
+    }
+
+    /// Tiles of every stack.
     pub fn tile_total(&self) -> u32 {
         self.tiles
     }
 
-    /// The texture and tile a global tile id names.
+    /// The stack and tile a global tile id names.
     fn locate(&self, id: u32) -> Option<(u32, u32)> {
         let index = self
-            .textures
+            .stacks
             .partition_point(|t| t.first <= id)
             .checked_sub(1)?;
-        let t = &self.textures[index];
+        let t = &self.stacks[index];
         let local = id - t.first;
         (local < t.tiles.len() as u32).then_some((index as u32, local))
     }
 
-    /// Level and coordinates of tile `local` of texture `t`.
-    fn level_of(t: &Texture, local: u32) -> (u32, u32, u32) {
+    /// Level and coordinates of tile `local` of stack `t`.
+    fn level_of(t: &Stack, local: u32) -> (u32, u32, u32) {
         let mut rest = local;
         for level in 0..t.tail {
             let n = tiles_across(t.size, level);
@@ -219,10 +257,11 @@ impl TileStreamer {
             let Some((ti, local)) = self.locate(id) else {
                 continue;
             };
-            let t = &mut self.textures[ti as usize];
+            let t = &mut self.stacks[ti as usize];
             if !matches!(t.tiles[local as usize].state, State::Resident(_)) {
                 missing += 1;
             }
+            let streams = t.streams();
             let (level, x, y) = Self::level_of(t, local);
             // The chain up to the tail, coarsest first.
             for e in (level..t.tail).rev() {
@@ -230,7 +269,7 @@ impl TileStreamer {
                 let tile = tile_index(t.size, e, x >> shift, y >> shift);
                 let entry = &mut t.tiles[tile];
                 entry.last_used = frame;
-                if entry.state == State::Absent && t.source.is_some() {
+                if entry.state == State::Absent && streams {
                     entry.state = State::Queued;
                     self.queue.push_back((ti, tile as u32));
                 }
@@ -246,89 +285,107 @@ impl TileStreamer {
             let Some((ti, tile)) = self.queue.pop_front() else {
                 break;
             };
-            let t = &mut self.textures[ti as usize];
+            let t = &mut self.stacks[ti as usize];
             if t.tiles[tile as usize].state != State::Queued {
                 continue;
             }
-            let Some(source) = t.source.clone() else {
+            let sources: Option<Vec<Arc<dyn PageSource>>> =
+                t.layers.iter().map(|l| l.source.clone()).collect();
+            let Some(sources) = sources else {
                 t.tiles[tile as usize].state = State::Absent;
                 continue;
             };
             t.tiles[tile as usize].state = State::Loading;
-            self.in_flight += 1;
-            let completed = Arc::clone(&self.completed);
-            source.read(
-                tile,
-                Box::new(move |result| lock(&completed).push_back((ti, tile, result))),
-            );
+            for (layer, source) in sources.into_iter().enumerate() {
+                self.in_flight += 1;
+                let completed = Arc::clone(&self.completed);
+                source.read(
+                    tile,
+                    Box::new(move |result| {
+                        lock(&completed).push_back((ti, tile, layer, result));
+                    }),
+                );
+            }
         }
         let mut installs = Vec::new();
         while installs.len() < max_installs {
-            let Some((ti, tile, result)) = lock(&self.completed).pop_front() else {
+            let Some((ti, tile, layer, result)) = lock(&self.completed).pop_front() else {
                 break;
             };
             self.in_flight -= 1;
-            let t = &self.textures[ti as usize];
-            if t.tiles[tile as usize].state != State::Loading {
+            let layer_count = self.stacks[ti as usize].layers.len();
+            let parts = self
+                .partial
+                .entry((ti, tile))
+                .or_insert_with(|| (0..layer_count).map(|_| None).collect());
+            parts[layer] = Some(result);
+            if parts.iter().any(Option::is_none) {
                 continue;
             }
-            let atlas = t.atlas;
-            let bytes = match result {
-                Ok(bytes) => bytes,
-                Err(reason) => {
-                    self.stats.failures += 1;
-                    if self.logged < 8 {
-                        self.logged += 1;
-                        tracing::warn!(
-                            texture = ti,
-                            tile,
-                            "virtual texture tile read failed: {reason}"
-                        );
-                    }
-                    self.textures[ti as usize].tiles[tile as usize].state = State::Absent;
-                    continue;
+            let parts = self.partial.remove(&(ti, tile)).expect("just completed");
+            if self.stacks[ti as usize].tiles[tile as usize].state != State::Loading {
+                continue;
+            }
+            let mut layers = Vec::with_capacity(layer_count);
+            let mut failure = None;
+            for (l, part) in parts.into_iter().enumerate() {
+                match part.expect("every layer") {
+                    Ok(bytes) => layers.push((self.stacks[ti as usize].layers[l].atlas, bytes)),
+                    Err(reason) => failure = Some(reason),
                 }
-            };
-            let Some(slot) = self.atlases[atlas].free.pop().or_else(|| self.evict(atlas)) else {
+            }
+            if let Some(reason) = failure {
+                self.stats.failures += 1;
+                if self.logged < 8 {
+                    self.logged += 1;
+                    tracing::warn!(
+                        stack = ti,
+                        tile,
+                        "virtual texture tile read failed: {reason}"
+                    );
+                }
+                self.stacks[ti as usize].tiles[tile as usize].state = State::Absent;
+                continue;
+            }
+            let Some(slot) = self.free.pop().or_else(|| self.evict()) else {
                 self.stats.dropped += 1;
-                self.textures[ti as usize].tiles[tile as usize].state = State::Absent;
+                self.stacks[ti as usize].tiles[tile as usize].state = State::Absent;
                 continue;
             };
-            let t = &mut self.textures[ti as usize];
+            let t = &mut self.stacks[ti as usize];
             t.tiles[tile as usize].state = State::Resident(slot);
             t.dirty = true;
-            self.atlases[atlas].owners[slot as usize] = Some((ti, tile));
+            self.owners[slot as usize] = Some((ti, tile));
             self.stats.loads += 1;
-            installs.push(Install { atlas, slot, bytes });
+            installs.push(Install { slot, layers });
         }
         installs
     }
 
-    /// Frees the slot of `atlas` holding the least recently used tile the latest requests did
-    /// not touch.
-    fn evict(&mut self, atlas: usize) -> Option<u32> {
-        let textures = &self.textures;
-        let (slot, (ti, tile)) = self.atlases[atlas]
+    /// Frees the slot holding the least recently used tile the latest requests did not touch.
+    fn evict(&mut self) -> Option<u32> {
+        let stacks = &self.stacks;
+        let (slot, (ti, tile)) = self
             .owners
             .iter()
             .enumerate()
             .filter_map(|(s, o)| o.map(|o| (s as u32, o)))
             .filter(|(_, (ti, tile))| {
-                textures[*ti as usize].tiles[*tile as usize].last_used < self.request_frame
+                stacks[*ti as usize].tiles[*tile as usize].last_used < self.request_frame
             })
-            .min_by_key(|(_, (ti, tile))| textures[*ti as usize].tiles[*tile as usize].last_used)?;
-        let t = &mut self.textures[ti as usize];
+            .min_by_key(|(_, (ti, tile))| stacks[*ti as usize].tiles[*tile as usize].last_used)?;
+        let t = &mut self.stacks[ti as usize];
         t.tiles[tile as usize].state = State::Absent;
         t.dirty = true;
-        self.atlases[atlas].owners[slot as usize] = None;
+        self.owners[slot as usize] = None;
         self.stats.evictions += 1;
         Some(slot)
     }
 
-    /// Textures whose page table entries changed since the last call, with their entries.
+    /// Stacks whose page table entries changed since the last call, with their entries.
     pub fn take_dirty(&mut self) -> Vec<(usize, Vec<u32>)> {
         let mut out = Vec::new();
-        for (i, t) in self.textures.iter_mut().enumerate() {
+        for (i, t) in self.stacks.iter_mut().enumerate() {
             if t.dirty {
                 t.dirty = false;
                 let slots: Vec<Option<u32>> = t
@@ -348,7 +405,7 @@ impl TileStreamer {
     pub fn stats(&self) -> VtStats {
         let mut resident = 0;
         let mut queued = 0;
-        for t in &self.textures {
+        for t in &self.stacks {
             for tile in &t.tiles {
                 match tile.state {
                     State::Resident(_) => resident += 1,
@@ -360,7 +417,7 @@ impl TileStreamer {
         VtStats {
             tiles: self.tiles,
             resident,
-            slots: self.atlases.iter().map(|a| a.owners.len() as u32).sum(),
+            slots: self.owners.len() as u32,
             queued,
             in_flight: self.in_flight as u32,
             completed: lock(&self.completed).len() as u32,
@@ -385,7 +442,7 @@ mod tests {
 
     /// Every entry points at a resident tile of its chain (or the tail if none is).
     fn check_entries(s: &TileStreamer) {
-        for t in &s.textures {
+        for t in &s.stacks {
             let slots: Vec<Option<u32>> = t
                 .tiles
                 .iter()
@@ -400,7 +457,7 @@ mod tests {
                     continue;
                 }
                 let slot = e & ((1 << VT_ENTRY_SLOT_BITS) - 1);
-                let owner = s.atlases[t.atlas].owners[slot as usize].expect("an owned slot");
+                let owner = s.owners[slot as usize].expect("an owned slot");
                 let (level, x, y) = TileStreamer::level_of(t, i as u32);
                 let (ol, ox, oy) = TileStreamer::level_of(t, owner.1);
                 assert!(ol >= level && ox == x >> (ol - level) && oy == y >> (ol - level));
@@ -411,7 +468,8 @@ mod tests {
 
     fn streamer(slots: u32) -> TileStreamer {
         let mut s = TileStreamer::default();
-        let atlas = s.add_atlas(slots);
+        s.set_slots(slots);
+        let atlas = 0;
         // 512²: level 0 is 4 x 4 tiles (0..16), level 1 2 x 2 (16..20).
         assert_eq!(s.add_texture(512, atlas, Some(Arc::new(Indexed))), 0);
         s
@@ -429,7 +487,10 @@ mod tests {
         assert_eq!(s.stats().missing, 1);
         let installs = s.update(16);
         assert_eq!(installs.len(), 2);
-        assert_eq!(installs[0].bytes, [16; 4], "the coarser tile lands first");
+        assert_eq!(
+            installs[0].layers[0].1, [16; 4],
+            "the coarser tile lands first"
+        );
         let dirty = s.take_dirty();
         assert_eq!(dirty.len(), 1);
         check_entries(&s);
@@ -462,11 +523,13 @@ mod tests {
     #[test]
     fn entries_stay_valid_through_random_request_sequences() {
         let mut s = TileStreamer::default();
-        let a = s.add_atlas(6);
-        let b = s.add_atlas(3);
-        s.add_texture(512, a, Some(Arc::new(Indexed)));
-        s.add_texture(1024, a, Some(Arc::new(Indexed)));
-        s.add_texture(256, b, Some(Arc::new(Indexed)));
+        s.set_slots(9);
+        s.add_texture(512, 0, Some(Arc::new(Indexed)));
+        s.add_texture(1024, 0, Some(Arc::new(Indexed)));
+        // A stack of two layers in different atlases.
+        let (stack, _) = s.add_stack(256);
+        s.add_layer(stack, 0, Some(Arc::new(Indexed)));
+        s.add_layer(stack, 1, Some(Arc::new(Indexed)));
         let total = s.tile_total();
         let mut rng = fe_math::SplitMix64(7);
         for frame in 1..200 {
@@ -493,16 +556,16 @@ mod tests {
             }
         }
         let mut s = TileStreamer::default();
-        let atlas = s.add_atlas(4);
-        s.add_texture(256, atlas, Some(Arc::new(Failing)));
+        s.set_slots(4);
+        s.add_texture(256, 0, Some(Arc::new(Failing)));
         s.requests(1, &[2]);
         assert!(s.update(16).is_empty());
         let stats = s.stats();
         assert_eq!((stats.failures, stats.resident), (1, 0));
         // Without a source nothing is queued.
         let mut s = TileStreamer::default();
-        let atlas = s.add_atlas(4);
-        s.add_texture(256, atlas, None);
+        s.set_slots(4);
+        s.add_texture(256, 0, None);
         s.requests(1, &[2]);
         assert_eq!(s.stats().queued, 0);
     }

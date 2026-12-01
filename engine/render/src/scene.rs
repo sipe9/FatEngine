@@ -46,6 +46,8 @@ pub struct Scene {
     new_meshes: Vec<MeshData>,
     new_textures: Vec<TextureData>,
     texture_count: u32,
+    /// Virtual texture stacks made so far (their keys).
+    stack_count: u64,
     materials: Vec<MaterialData>,
     /// Bumped on every material change (the GPU scene re-uploads the table).
     materials_version: u64,
@@ -89,6 +91,7 @@ impl Scene {
             new_meshes: Vec::new(),
             new_textures: Vec::new(),
             texture_count: 0,
+            stack_count: 0,
             materials: vec![MaterialData::default_material()],
             materials_version: 1,
             camera: Camera::default(),
@@ -137,6 +140,7 @@ impl Scene {
         self.add_texture_data(TextureData {
             asset: texture,
             tiles: None,
+            stack: None,
         })
     }
 
@@ -150,7 +154,29 @@ impl Scene {
         self.add_texture_data(TextureData {
             asset: texture,
             tiles: Some(tiles),
+            stack: None,
         })
+    }
+
+    /// Adds virtual textures that stream as one stack (M5.5): those of the same size share one
+    /// page table, and feedback asks once per tile for all of them (a material's base color,
+    /// normal and roughness, say). Their ids, in order.
+    pub fn add_virtual_stack(
+        &mut self,
+        textures: Vec<(TextureAsset, PageSourceRef)>,
+    ) -> Vec<TextureId> {
+        self.stack_count += 1;
+        let key = self.stack_count;
+        textures
+            .into_iter()
+            .map(|(asset, tiles)| {
+                self.add_texture_data(TextureData {
+                    asset,
+                    tiles: Some(tiles),
+                    stack: Some(key),
+                })
+            })
+            .collect()
     }
 
     fn add_texture_data(&mut self, data: TextureData) -> TextureId {

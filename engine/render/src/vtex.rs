@@ -1,8 +1,13 @@
 //! Virtual textures on the GPU (virtual-texturing.md, M5.2–M5.4).
 //!
 //! - **Physical caches:** one 2D atlas per pixel format, of 136 × 136-texel slots (a tile with
-//!   its borders), at most 120 × 120 slots (16,320 texels across). Its size comes from the
-//!   cache budget ([`DEFAULT_CACHE_PER_FORMAT`] per format, `--vt-cache`).
+//!   its borders), at most 120 × 120 slots (16,320 texels across). Every atlas has the same
+//!   slots (M5.5: a stack's tile takes the same slot in each of its layers' atlases); their
+//!   number comes from the cache budget ([`DEFAULT_CACHE_PER_FORMAT`] of BC7 tiles, per format,
+//!   `--vt-cache`).
+//! - **Stacks** (M5.5): a material's virtual textures of one size, placed together, stream as
+//!   one: one tile id space and page table, so feedback asks once per tile for all of them, and
+//!   a tile installs once every layer has arrived. A texture alone is a stack of one.
 //! - **Page tables:** one `uint` per tile of every tiled level, all virtual textures in one
 //!   buffer. An entry names the atlas slot of the tile itself or of its nearest resident
 //!   ancestor, and that tile's level ([`crate::types::VT_ENTRY_SLOT_BITS`]); with no resident
@@ -87,6 +92,10 @@ pub struct VirtualTextures {
     page_table: Vec<u32>,
     streamer: TileStreamer,
     cache_per_format: u64,
+    /// Slots across every atlas (fixed by the first atlas).
+    across: Option<u32>,
+    /// Stack key → (stack, first tile id, page table offset, size).
+    stacks: std::collections::HashMap<u64, (usize, u32, u32, u32)>,
     feedback: Feedback,
 }
 
@@ -98,6 +107,8 @@ impl Default for VirtualTextures {
             page_table: Vec::new(),
             streamer: TileStreamer::default(),
             cache_per_format: DEFAULT_CACHE_PER_FORMAT,
+            across: None,
+            stacks: std::collections::HashMap::new(),
             feedback: Feedback::default(),
         }
     }
@@ -188,24 +199,41 @@ impl VirtualTextures {
     }
 
     /// Adds virtual texture `asset` (its mip tail already uploaded as `tail`, viewed by
-    /// `tail_srv`); its tiles stream from `tiles` as feedback asks for them. Returns its index
-    /// in the virtual texture table.
+    /// `tail_srv`); its tiles stream from `tiles` as feedback asks for them, with the other
+    /// textures of stack `stack` if it has one (same size). Returns its index in the virtual
+    /// texture table.
     pub(crate) fn add(
         &mut self,
         device: &Device,
         asset: &TextureAsset,
         tiles: Option<&PageSourceRef>,
+        stack: Option<u64>,
         tail: Texture,
         tail_srv: Descriptor,
     ) -> Result<u32> {
         let size = asset.width;
         let atlas = self.atlas(device, asset.format)?;
-        let tile_base = self
-            .streamer
-            .add_texture(size, atlas, tiles.map(|t| Arc::clone(&t.0)));
-        let page_table = self.page_table.len() as u32;
-        self.page_table
-            .extend(std::iter::repeat_n(VT_ENTRY_TAIL, tile_count(size)));
+        let source = tiles.map(|t| Arc::clone(&t.0));
+        let joined = stack
+            .and_then(|key| self.stacks.get(&key).copied())
+            .filter(|&(_, _, _, stack_size)| stack_size == size);
+        let (tile_base, page_table) = match joined {
+            Some((index, first, page_table, _)) => {
+                self.streamer.add_layer(index, atlas, source);
+                (first, page_table)
+            }
+            None => {
+                let (index, first) = self.streamer.add_stack(size);
+                self.streamer.add_layer(index, atlas, source);
+                let page_table = self.page_table.len() as u32;
+                self.page_table
+                    .extend(std::iter::repeat_n(VT_ENTRY_TAIL, tile_count(size)));
+                if let Some(key) = stack {
+                    self.stacks.insert(key, (index, first, page_table, size));
+                }
+                (first, page_table)
+            }
+        };
         let index = self.textures.len() as u32;
         self.textures.push(Vt {
             atlas,
@@ -223,7 +251,9 @@ impl VirtualTextures {
         if let Some(i) = self.atlases.iter().position(|a| a.format == format) {
             return Ok(i);
         }
-        let across = atlas_across(format, self.cache_per_format);
+        let across = *self
+            .across
+            .get_or_insert_with(|| atlas_across(PixelFormat::Bc7, self.cache_per_format));
         let texels = across * TILE_STRIDE;
         let texture = device.create_texture_mips(
             texels,
@@ -253,9 +283,8 @@ impl VirtualTextures {
         // Into `ShaderResource`, so it can be sampled before any tile lands.
         submit_tiles(device, &mut atlas, Vec::new())?;
         self.atlases.push(atlas);
-        let index = self.streamer.add_atlas(across * across);
-        debug_assert_eq!(index, self.atlases.len() - 1);
-        Ok(index)
+        self.streamer.set_slots(across * across);
+        Ok(self.atlases.len() - 1)
     }
 
     /// Streams: starts reads, installs what completed (copied into the atlases by a command
@@ -263,24 +292,26 @@ impl VirtualTextures {
     pub(crate) fn update(&mut self, device: &Device) -> Result<()> {
         let installs = self.streamer.update(MAX_TILE_INSTALLS);
         if !installs.is_empty() {
-            let mut by_atlas: Vec<Vec<Install>> =
+            let mut by_atlas: Vec<Vec<(u32, Vec<u8>)>> =
                 (0..self.atlases.len()).map(|_| Vec::new()).collect();
-            for install in installs {
-                by_atlas[install.atlas].push(install);
+            for Install { slot, layers } in installs {
+                for (atlas, bytes) in layers {
+                    by_atlas[atlas].push((slot, bytes));
+                }
             }
             for (atlas, tiles) in self.atlases.iter_mut().zip(by_atlas) {
                 if !tiles.is_empty() {
-                    submit_tiles(
-                        device,
-                        atlas,
-                        tiles.into_iter().map(|i| (i.slot, i.bytes)).collect(),
-                    )?;
+                    submit_tiles(device, atlas, tiles)?;
                 }
             }
         }
-        for (index, entries) in self.streamer.take_dirty() {
-            let start = self.textures[index].page_table as usize;
-            self.page_table[start..start + entries.len()].copy_from_slice(&entries);
+        for (stack, entries) in self.streamer.take_dirty() {
+            // Every layer of the stack shares its page table; any one names where it is.
+            let first = self.streamer.stack_first(stack);
+            if let Some(t) = self.textures.iter().find(|t| t.tile_base == first) {
+                let start = t.page_table as usize;
+                self.page_table[start..start + entries.len()].copy_from_slice(&entries);
+            }
         }
         let stats = self.streamer.stats();
         fe_core::stat_set!("render.vt_tiles_resident", i64::from(stats.resident));
@@ -410,7 +441,8 @@ mod tests {
     fn request_lists_are_deduplicated_bounded_and_located() {
         let mut vt = VirtualTextures::default();
         // Two textures' tile ids without GPU resources: 512² (20 tiles) then 256² (4 tiles).
-        let atlas = vt.streamer.add_atlas(4);
+        vt.streamer.set_slots(4);
+        let atlas = 0;
         for size in [512u32, 256] {
             let tile_base = vt.streamer.add_texture(size, atlas, None);
             vt.textures.push(Vt {

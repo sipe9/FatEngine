@@ -111,6 +111,46 @@ impl Added {
         Ok(id)
     }
 
+    /// Adds `material`'s virtual textures not in the scene yet as stacks (M5.5): those of one
+    /// size stream together, one page table and one feedback request per tile for all of them.
+    /// A texture already added (shared with another material) keeps its own stack.
+    fn add_virtual_stacks(
+        &mut self,
+        loader: &AssetLoader,
+        scene: &mut Scene,
+        material: &MaterialAsset,
+    ) -> Result<(), IoError> {
+        let mut by_size: std::collections::BTreeMap<u32, Vec<(Guid, Arc<TextureAsset>, _)>> =
+            std::collections::BTreeMap::new();
+        for t in &material.textures {
+            if self.textures.contains_key(&t.texture)
+                || by_size.values().flatten().any(|(g, _, _)| *g == t.texture)
+            {
+                continue;
+            }
+            let asset = loaded::<TextureAsset>(loader, t.texture)?;
+            if let Some(tiles) = tile_source(loader, t.texture, &asset) {
+                by_size
+                    .entry(asset.width)
+                    .or_default()
+                    .push((t.texture, asset, tiles));
+            }
+        }
+        for group in by_size.into_values().filter(|g| g.len() > 1) {
+            let guids: Vec<Guid> = group.iter().map(|(g, _, _)| *g).collect();
+            let ids = scene.add_virtual_stack(
+                group
+                    .into_iter()
+                    .map(|(_, asset, tiles)| ((*asset).clone(), tiles))
+                    .collect(),
+            );
+            for (guid, id) in guids.into_iter().zip(ids) {
+                self.textures.insert(guid, id);
+            }
+        }
+        Ok(())
+    }
+
     /// The scene material of asset `guid`, adding its textures as needed.
     fn material_data(
         &mut self,
@@ -119,6 +159,7 @@ impl Added {
         guid: Guid,
     ) -> Result<MaterialData, IoError> {
         let asset = loaded::<MaterialAsset>(loader, guid)?;
+        self.add_virtual_stacks(loader, scene, &asset)?;
         let mut textures = HashMap::new();
         for t in &asset.textures {
             textures.insert(t.texture, self.texture(loader, scene, t.texture)?);
