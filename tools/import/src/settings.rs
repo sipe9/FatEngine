@@ -120,6 +120,10 @@ pub struct ImportSettings {
     /// Mark the imported meshes for virtual geometry (M4).
     #[serde(default, skip_serializing_if = "is_false")]
     pub virtual_geometry: bool,
+    /// Make the imported textures that can be virtual (square powers of two of 256 texels or
+    /// more) virtual textures (M5). Off leaves each texture's own setting as it is.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub virtual_textures: bool,
 }
 
 #[allow(
@@ -152,6 +156,7 @@ pub struct SettingsOverrides {
     /// `(material or "*", slot, file)`.
     pub textures: Vec<(String, TextureSlot, String)>,
     pub virtual_geometry: Option<bool>,
+    pub virtual_textures: Option<bool>,
 }
 
 impl SettingsOverrides {
@@ -170,6 +175,9 @@ impl SettingsOverrides {
         }
         if let Some(v) = self.virtual_geometry {
             settings.virtual_geometry = v;
+        }
+        if let Some(v) = self.virtual_textures {
+            settings.virtual_textures = v;
         }
         if let Some(v) = self.discover_textures {
             settings.discover_textures = v;

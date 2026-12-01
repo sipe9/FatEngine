@@ -58,3 +58,15 @@ outputs = [
     { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
     { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
 ]
+
+# M5.7 exit demo: the hall with four 8192² virtual textures and a stacked occlusion map, at
+# tick 60 (the first, still shot). Exit captures wait for streaming to settle; the parity check
+# compares editor-standalone (tiles from memory) with packaged (tiles read in place from .fpak).
+[[test]]
+name = "vtgallery"
+map = "Maps/VTGallery"
+frames = 60
+outputs = [
+    { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
+    { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
+]

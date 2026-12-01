@@ -1,0 +1,28 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "1101d217-2601-4a96-97d2-a396200a50ac",
+  "name": "Panel2",
+  "base_color": [
+    1.0,
+    1.0,
+    1.0,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.8,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {
+    "base_color": {
+      "texture": "2e02470e-1a20-4d06-8aed-5819cec2736d",
+      "uv": 0
+    }
+  }
+}

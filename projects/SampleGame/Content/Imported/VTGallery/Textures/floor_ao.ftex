@@ -1,0 +1,25 @@
+{
+  "format": "fe.texture",
+  "schema_version": 1,
+  "guid": "a1f282d6-7374-4eb7-acdf-205c345353c7",
+  "name": "floor_ao",
+  "image": {
+    "container": "png",
+    "width": 8192,
+    "height": 8192,
+    "channels": 1,
+    "bits": 8
+  },
+  "settings": {
+    "usage": "linear",
+    "srgb": false,
+    "mips": true,
+    "virtual_texture": true
+  },
+  "bulk": [
+    {
+      "file": "floor_ao.ftex.png",
+      "hash": "34ad78a89b16633a205a34ab2ae13c3140640b0006abc289bb17c014ab5caa0e"
+    }
+  ]
+}

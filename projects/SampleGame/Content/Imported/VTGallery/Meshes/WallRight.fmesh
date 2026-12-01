@@ -1,0 +1,49 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "4a716ff4-9d11-4305-a570-1b1da3dbf9f7",
+  "name": "WallRight",
+  "vertex_count": 4,
+  "index_count": 6,
+  "bounds": {
+    "min": [
+      -6.0,
+      0.0,
+      -24.0
+    ],
+    "max": [
+      -6.0,
+      8.0,
+      24.0
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 48
+    },
+    {
+      "attribute": "uv0",
+      "offset": 96
+    }
+  ],
+  "index_offset": 128,
+  "submeshes": [
+    {
+      "slot": "Panel2",
+      "material": "1101d217-2601-4a96-97d2-a396200a50ac",
+      "first_index": 0,
+      "index_count": 6
+    }
+  ],
+  "bulk": [
+    {
+      "file": "WallRight.fmesh.bulk",
+      "hash": "da40165745a130816965176357a28278741c451411cc93a8e1a9d84b9e2bc708"
+    }
+  ]
+}

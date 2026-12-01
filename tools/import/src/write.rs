@@ -133,7 +133,12 @@ pub(crate) fn write(
             .and_then(|f| std::fs::read_to_string(target.content_dir.join(f)).ok())
             .and_then(|text| serde_json::from_str::<TextureSource>(&text).ok())
             .map(|s| s.settings);
-        let settings = kept_settings.unwrap_or_else(|| TextureSettings::for_usage(t.usage));
+        let mut settings = kept_settings.unwrap_or_else(|| TextureSettings::for_usage(t.usage));
+        if record.settings.virtual_textures
+            && fe_asset::texture::can_be_virtual(t.info.width, t.info.height)
+        {
+            settings.virtual_texture = true;
+        }
         let source = TextureSource {
             format: TEXTURE_FORMAT.into(),
             schema_version: imported::SCHEMA_VERSION,

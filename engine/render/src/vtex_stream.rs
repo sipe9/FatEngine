@@ -25,6 +25,9 @@ use crate::types::{VT_ENTRY_SLOT_BITS, VT_ENTRY_TAIL};
 
 /// Most tile reads in flight at once.
 pub const MAX_IN_FLIGHT: usize = 64;
+/// Frames a requested tile is protected from eviction: feedback reports each pixel once in 16
+/// frames (a rotating pattern), so a tile still in view may go unreported for up to 15 frames.
+pub const PROTECT_FRAMES: u32 = 16;
 
 /// The page table entries of a texture (`size` texels across, tail at `tail`) whose tile `i`
 /// sits in `slots[i]`: each tile's own slot, else its nearest resident ancestor's, else
@@ -362,17 +365,18 @@ impl TileStreamer {
         installs
     }
 
-    /// Frees the slot holding the least recently used tile the latest requests did not touch.
+    /// Frees the slot holding the least recently used tile that no request of the last
+    /// [`PROTECT_FRAMES`] frames touched (feedback samples a pixel once in that many frames, so
+    /// a more recent tile may still be in view).
     fn evict(&mut self) -> Option<u32> {
         let stacks = &self.stacks;
+        let recent = self.request_frame.saturating_sub(PROTECT_FRAMES - 1);
         let (slot, (ti, tile)) = self
             .owners
             .iter()
             .enumerate()
             .filter_map(|(s, o)| o.map(|o| (s as u32, o)))
-            .filter(|(_, (ti, tile))| {
-                stacks[*ti as usize].tiles[*tile as usize].last_used < self.request_frame
-            })
+            .filter(|(_, (ti, tile))| stacks[*ti as usize].tiles[*tile as usize].last_used < recent)
             .min_by_key(|(_, (ti, tile))| stacks[*ti as usize].tiles[*tile as usize].last_used)?;
         let t = &mut self.stacks[ti as usize];
         t.tiles[tile as usize].state = State::Absent;
@@ -506,14 +510,20 @@ mod tests {
         s.requests(1, &[0]);
         s.update(16);
         // Tiles 16 (parent) and 0 fill the atlas. Tile 15 (level 0 (3, 3), parent 19) needs
-        // both slots; the old ones were not touched by frame 5's requests.
-        s.requests(5, &[15]);
+        // both slots. Within the feedback period the old tiles may still be in view: the reads
+        // are dropped, nothing is evicted.
+        s.requests(10, &[15]);
+        assert!(s.update(16).is_empty());
+        assert_eq!(s.stats().evictions, 0);
+        assert!(s.stats().dropped >= 1);
+        // Past it (no request touched them for PROTECT_FRAMES frames) they give way.
+        s.requests(1 + PROTECT_FRAMES, &[15]);
         let installs = s.update(16);
         assert_eq!(installs.len(), 2);
         assert_eq!(s.stats().evictions, 2);
         check_entries(&s);
         // Everything touched at once does not fit: reads are dropped, nothing touched evicted.
-        s.requests(6, &[0, 15]);
+        s.requests(2 + PROTECT_FRAMES, &[0, 15]);
         s.update(16);
         let stats = s.stats();
         assert!(stats.dropped >= 1 && stats.resident == 2, "{stats:?}");

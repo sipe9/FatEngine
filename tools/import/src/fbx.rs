@@ -69,6 +69,7 @@ impl Importer for FbxImporter {
             discover_textures: true,
             textures: BTreeMap::new(),
             virtual_geometry: false,
+            virtual_textures: false,
         }
     }
 

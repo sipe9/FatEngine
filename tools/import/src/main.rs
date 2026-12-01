@@ -11,6 +11,7 @@ Usage:
   fe-import import [<SOURCE>] --project <DIR> --as <NAME> [--up <AXIS>] [--forward <AXIS>]
                    [--scale <M>] [--normals import|generate] [--discover-textures on|off]
                    [--texture [<MATERIAL>:]<SLOT>=<FILE>]... [--virtual-geometry on|off]
+                   [--virtual-texture on|off]
                    [--reset-materials] [--dry-run]
   fe-import reimport --project <DIR> [<NAME>...] [--force]
   fe-import list --project <DIR>
@@ -26,7 +27,8 @@ import    Import SOURCE (.obj, .gltf, .glb, .fbx, .usd, .usda, .usdc, .usdz, .pn
           the source) to a slot (base_color normal metallic_roughness roughness metallic
           occlusion emissive specular height) of one material or all, and
           --virtual-geometry marks the meshes for virtual geometry (cooked into a cluster-LOD
-          DAG; their regular streams hold a proxy mesh).
+          DAG; their regular streams hold a proxy mesh), and --virtual-texture makes the
+          textures that can be (square powers of two, 256 or more) virtual textures.
 reimport  Reimport every record (or the named ones) whose source files or importer changed;
           --force reimports them all.
 list      List the import records.";
@@ -76,6 +78,15 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
                     "off" => false,
                     other => {
                         return Err(format!("--discover-textures is on or off, not '{other}'"));
+                    }
+                });
+            }
+            "--virtual-texture" => {
+                opts.overrides.virtual_textures = Some(match value()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => {
+                        return Err(format!("--virtual-texture is on or off, not '{other}'"));
                     }
                 });
             }

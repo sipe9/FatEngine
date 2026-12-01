@@ -1,0 +1,25 @@
+{
+  "format": "fe.texture",
+  "schema_version": 1,
+  "guid": "2e02470e-1a20-4d06-8aed-5819cec2736d",
+  "name": "panel_2",
+  "image": {
+    "container": "png",
+    "width": 8192,
+    "height": 8192,
+    "channels": 3,
+    "bits": 8
+  },
+  "settings": {
+    "usage": "color",
+    "srgb": true,
+    "mips": true,
+    "virtual_texture": true
+  },
+  "bulk": [
+    {
+      "file": "panel_2.ftex.png",
+      "hash": "ea98f3808ed2369e661c038ed43efb539b6a4e8489d631b241343ca08b91aff4"
+    }
+  ]
+}

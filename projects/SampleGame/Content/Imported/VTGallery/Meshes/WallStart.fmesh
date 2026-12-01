@@ -1,0 +1,49 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "f4cd896c-4de0-4d9d-bf86-24a8f1519e3d",
+  "name": "WallStart",
+  "vertex_count": 4,
+  "index_count": 6,
+  "bounds": {
+    "min": [
+      -6.0,
+      0.0,
+      -24.0
+    ],
+    "max": [
+      6.0,
+      8.0,
+      -24.0
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 48
+    },
+    {
+      "attribute": "uv0",
+      "offset": 96
+    }
+  ],
+  "index_offset": 128,
+  "submeshes": [
+    {
+      "slot": "Panel3",
+      "material": "8eef6f2b-16a9-44bd-9bc6-c587c7ad3afa",
+      "first_index": 0,
+      "index_count": 6
+    }
+  ],
+  "bulk": [
+    {
+      "file": "WallStart.fmesh.bulk",
+      "hash": "a299e651fc82c0ac49165189663c72a0585cb830df947361f6952bada25ff874"
+    }
+  ]
+}

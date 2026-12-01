@@ -12,7 +12,11 @@ copy with fixed settings and `--perf-report`, and writes the median of the runs 
   window, a 6 MiB page pool), with the virtual geometry culling + raster time
   (`VGeoField.vgeo_cull_raster_ms`, the sum of those passes' medians) and streaming catch-up
   after its camera cuts (`VGeoField.streaming.catchup_frames.max`), checked against the
-  virtual-geometry.md targets (reported, not gated: they are set for an RTX 3070-class GPU).
+  virtual-geometry.md targets (reported, not gated: they are set for an RTX 3070-class GPU);
+- the M5 exit demo `Maps/VTGallery` at 2560x1440 with a 32 MiB virtual texture cache per
+  format: the feedback and update passes' cost (`VTGallery.vt_feedback_update_ms`, the `vt-*`
+  passes' medians summed) against the virtual-texturing.md target of 0.3 ms, and the streaming
+  catch-up after its camera cuts (`VTGallery.vt_streaming.catchup_frames.max`; reported).
 
 Runs are interleaved (every map once, then again), so slow drift of the machine's state affects
 all maps alike. The **gate** (TESTING.md): median CPU frame time at 100k instances <= 1.10x the
@@ -42,7 +46,7 @@ DEFAULT_RUNS = 3
 DEFAULT_FRAMES = 720
 GATE_MAPS = ("Maps/Instances1k", "Maps/Instances10k", "Maps/Instances100k")
 # Recorded and compared, not gated.
-DATA_MAPS = ("Maps/ImportedScene", "Maps/VGeoField")
+DATA_MAPS = ("Maps/ImportedScene", "Maps/VGeoField", "Maps/VTGallery")
 STRETCH_MAP = "Maps/Instances1M"
 GATE_RATIO = 1.10
 GATE_ABSOLUTE_MS = 2.0
@@ -50,6 +54,9 @@ GATE_ABSOLUTE_MS = 2.0
 VGEO_MAP = "Maps/VGeoField"
 VGEO_CULL_RASTER_MS = 3.0
 VGEO_CATCHUP_FRAMES = 4
+# Virtual texturing target (virtual-texturing.md, v1): feedback + update GPU time per frame.
+VT_MAP = "Maps/VTGallery"
+VT_FEEDBACK_UPDATE_MS = 0.3
 # GPU passes that make up visibility culling and raster (both occlusion passes, the HZB and
 # the page requests; not material shading or the resolve): name prefixes.
 VGEO_CULL_RASTER_PASSES = (
@@ -80,6 +87,8 @@ class MapRun:
 # a page pool smaller than its streamed pages (79), so camera cuts evict and stream.
 MAP_RUNS: dict[str, MapRun] = {
     VGEO_MAP: MapRun(2560, 1440, window="hidden", extra=("--page-pool", "6")),
+    # The M5 demo: a cache of about a tenth of its tile data, so cuts evict and stream.
+    VT_MAP: MapRun(2560, 1440, window="hidden", extra=("--vt-cache", "32")),
 }
 
 
@@ -150,6 +159,17 @@ def metrics(report: dict[str, Any]) -> dict[str, float]:
         median = stats.get("median")
         if name.startswith(VGEO_CULL_RASTER_PASSES) and isinstance(median, (int, float)):
             cull_raster.append(float(median))
+    vt = _dict(report.get("vt_streaming"))
+    if vt:
+        vt_passes: list[float] = []
+        for name, stats in _dict(report.get("gpu_pass_ms")).items():
+            median = _dict(stats).get("median")
+            if name.startswith("vt-") and isinstance(median, (int, float)):
+                vt_passes.append(float(median))
+        out["vt_feedback_update_ms"] = sum(vt_passes)
+        frames = _dict(vt.get("catchup_frames"))
+        if isinstance(frames.get("max"), (int, float)):
+            out["vt_streaming.catchup_frames.max"] = float(frames["max"])
     streaming = _dict(report.get("streaming"))
     if streaming:
         if cull_raster:
@@ -161,6 +181,21 @@ def metrics(report: dict[str, Any]) -> dict[str, float]:
             elif streaming.get("catchups") == 0:
                 out[f"streaming.{section}.max"] = 0.0
     return out
+
+
+def vt_targets(metrics_by_name: dict[str, float]) -> dict[str, Any] | None:
+    """The virtual texturing target from aggregated metrics (`None` without the demo map)."""
+    cost = metrics_by_name.get(map_prefix(VT_MAP) + "vt_feedback_update_ms")
+    if cost is None:
+        return None
+    return {
+        "feedback_update_ms": cost,
+        "max_feedback_update_ms": VT_FEEDBACK_UPDATE_MS,
+        "catchup_frames": metrics_by_name.get(
+            map_prefix(VT_MAP) + "vt_streaming.catchup_frames.max"
+        ),
+        "pass": cost <= VT_FEEDBACK_UPDATE_MS,
+    }
 
 
 def vgeo_targets(metrics_by_name: dict[str, float]) -> dict[str, Any] | None:
@@ -272,6 +307,7 @@ def build_result(
         "metrics": merged,
         "gate": gate(merged),
         "vgeo_targets": vgeo_targets(merged),
+        "vt_targets": vt_targets(merged),
         "runs": runs,
     }
 
@@ -313,6 +349,13 @@ def run(root: Path, exe: Path, staged: Path, settings: RunSettings) -> tuple[Pat
             f"(not gated): culling + raster {targets['cull_raster_ms']:.3f} ms "
             f"(<= {VGEO_CULL_RASTER_MS:.1f}), streaming catch-up {targets['catchup_frames']:.0f} "
             f"frames (<= {VGEO_CATCHUP_FRAMES}) on this GPU at 2560x1440"
+        )
+    vt = cast("dict[str, Any] | None", result["vt_targets"])
+    if vt is not None:
+        print(
+            f"fe perf: virtual texturing target {'met' if vt['pass'] else 'MISSED'} (not gated): "
+            f"feedback + update {vt['feedback_update_ms']:.4f} ms (<= {VT_FEEDBACK_UPDATE_MS}), "
+            f"streaming catch-up after cuts {vt['catchup_frames']} frames"
         )
     verdict = cast("dict[str, Any] | None", result["gate"])
     if verdict is None:

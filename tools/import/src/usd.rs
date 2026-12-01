@@ -136,6 +136,7 @@ impl Importer for UsdImporter {
             discover_textures: true,
             textures: BTreeMap::new(),
             virtual_geometry: false,
+            virtual_textures: false,
         }
     }
 

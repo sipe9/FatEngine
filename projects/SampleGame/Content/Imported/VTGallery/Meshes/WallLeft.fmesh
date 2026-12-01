@@ -1,0 +1,49 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "c58d1943-88a6-462e-860f-18e5dcfe1b9c",
+  "name": "WallLeft",
+  "vertex_count": 4,
+  "index_count": 6,
+  "bounds": {
+    "min": [
+      6.0,
+      0.0,
+      -24.0
+    ],
+    "max": [
+      6.0,
+      8.0,
+      24.0
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 48
+    },
+    {
+      "attribute": "uv0",
+      "offset": 96
+    }
+  ],
+  "index_offset": 128,
+  "submeshes": [
+    {
+      "slot": "Panel1",
+      "material": "43e9a3fb-16c6-4426-aac6-31518e627662",
+      "first_index": 0,
+      "index_count": 6
+    }
+  ],
+  "bulk": [
+    {
+      "file": "WallLeft.fmesh.bulk",
+      "hash": "14cbd27f95148d98ddb29ece63838be13c5d44cb4132fb858d8e77c766089e2c"
+    }
+  ]
+}

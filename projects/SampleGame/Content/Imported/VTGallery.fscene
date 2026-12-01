@@ -1,0 +1,108 @@
+{
+  "format": "fe.scene",
+  "schema_version": 1,
+  "guid": "5f31fc43-86fd-42b9-99f6-875f92f9f1d4",
+  "name": "VTGallery",
+  "nodes": [
+    {
+      "name": "Floor",
+      "translation": [
+        0.0,
+        0.0,
+        -0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "93be9279-a4b5-4c86-8ece-d96a0888b3e0"
+    },
+    {
+      "name": "WallLeft",
+      "translation": [
+        0.0,
+        0.0,
+        -0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "c58d1943-88a6-462e-860f-18e5dcfe1b9c"
+    },
+    {
+      "name": "WallRight",
+      "translation": [
+        0.0,
+        0.0,
+        -0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "4a716ff4-9d11-4305-a570-1b1da3dbf9f7"
+    },
+    {
+      "name": "WallEnd",
+      "translation": [
+        0.0,
+        0.0,
+        -0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "b2bf687b-91cf-4ec5-890f-841855d6bbba"
+    },
+    {
+      "name": "WallStart",
+      "translation": [
+        0.0,
+        0.0,
+        -0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "f4cd896c-4de0-4d9d-bf86-24a8f1519e3d"
+    }
+  ]
+}

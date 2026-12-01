@@ -1,0 +1,32 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "8c829808-8dbf-4f50-8e7e-a8ef5864251a",
+  "name": "Panel0",
+  "base_color": [
+    1.0,
+    1.0,
+    1.0,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.8,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {
+    "base_color": {
+      "texture": "69b1ce81-45d6-4ef4-88d3-ae525ebc622c",
+      "uv": 0
+    },
+    "occlusion": {
+      "texture": "a1f282d6-7374-4eb7-acdf-205c345353c7",
+      "uv": 0
+    }
+  }
+}

@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-01_
 
-**Current phase:** M5, virtual texturing v1: M5.1–M5.6 done (cooked virtual textures, runtime, feedback, streaming, stacks, debug views), M5.7 (the `VTGallery` exit demo) next ([plan](#m5-plan-virtual-texturing-v1)). M4 done and tagged (`milestone-m4`)
+**Current phase:** M5, virtual texturing v1: M5.1–M5.7 done (the `VTGallery` exit demo runs without holes and meets the GPU cost target); the `milestone-m5` tag waits for a push ([plan](#m5-plan-virtual-texturing-v1)). M4 done and tagged (`milestone-m4`)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0–M3 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
@@ -23,7 +23,7 @@ Milestones are mostly sequential, but some can overlap: tooling and asset pipeli
 | M2 | Rendering bring-up | [RHI](features/rhi.md) (D3D12), [Shader pipeline](features/shader-pipeline.md), [Renderer](features/renderer.md) (render graph, GPU scene) | `Instances100k`: GPU-culled, bindless rendering of 100k instanced meshes. Also the D-018 UI host spike starts | ✅ |
 | M3 | Asset pipeline v1 | [Asset pipeline](features/asset-pipeline.md), [Runtime I/O](features/runtime-io-and-packaging.md) | `ImportedScene`: glTF → intermediate → cooked on demand (editor-standalone) and packaged in `.fpak` (packaged), with parity between the two | ✅ |
 | M4 | Virtual geometry v1 | [Virtual geometry](features/virtual-geometry.md) | `VGeoField`: cluster-LOD DAG, GPU culling, HW + SW raster, page streaming | ✅ |
-| M5 | Virtual texturing v1 | [Virtual texturing](features/virtual-texturing.md) | `VTGallery`: feedback-driven streamed VT, no visible holes | 🟨 |
+| M5 | Virtual texturing v1 | [Virtual texturing](features/virtual-texturing.md) | `VTGallery`: feedback-driven streamed VT, no visible holes | ✅ |
 | M6 | Lighting | [Lighting & shadows](features/lighting-and-shadows.md), materials | `LightingLab`: material shading, VSM, clustered lights, sky, TAA/upscaler | ⬜ |
 | M7 | Global illumination v1 | [Global illumination](features/global-illumination.md) | `GICornell` / `GIInterior` / `GIOutdoor`: RT probe clipmap GI + RT reflections | ⬜ |
 | M8 | Large worlds | [World streaming](features/world-streaming.md), [Terrain](features/terrain.md) | `OpenWorld16k`: flythrough with no hitches above budget, HLOD, f64 coordinates | ⬜ |
@@ -54,7 +54,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 (v1 done) · virtual geometry cook M4 | 🟨 |
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 (v1 done) · page streaming M4.6 | 🟨 |
 | Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 (v1 done, M4.1–M4.7) | 🟩 |
-| Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 (M5.1–M5.6 done) | 🟨 |
+| Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 (v1 done, M5.1–M5.7) · RVT M8 | 🟩 |
 | Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 | ⬜ |
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
 | World streaming & large worlds | [world-streaming.md](features/world-streaming.md) | M8 | ⬜ |
@@ -180,7 +180,7 @@ Exit demo: `VTGallery`, a gallery of surfaces carrying very large textures (seve
 | M5.4 | Streaming: tile requests through the I/O scheduler (in place, GDeflate) or from the tile section in memory, LRU eviction under a cache budget (`--vt-cache <MiB>`), per-frame upload budgets, page table updates with parent fallback; GPU test: a small cache never shows holes and converges | ✅ |
 | M5.5 | Stacks: a material's virtual textures of the same size share one page table and one feedback request (one slot per stack across the format atlases) | ✅ |
 | M5.6 | Debug views (`--vt-debug residency|mip`), streaming counters in `engine_stats` and perf reports | ✅ |
-| M5.7 | `VTGallery` exit demo: generated very large textures through the asset pipeline, editor-standalone and packaged parity, golden images (also against non-virtual textures), performance against the targets | ⬜ |
+| M5.7 | `VTGallery` exit demo: generated very large textures through the asset pipeline, editor-standalone and packaged parity, golden images (also against non-virtual textures), performance against the targets | ✅ |
 
 Later: runtime virtual texturing for terrain and decals (M8, with [terrain.md](features/terrain.md)), non-square and non-power-of-two virtual textures, trilinear across tiles by quality tier.
 
@@ -201,6 +201,9 @@ _As of 2026-12-01, after M4.7._
   - **CI for `milestone-m3`** was triggered but not checked from here (`gh` is not authenticated on this machine).
   - **DirectStorage DLL redistribution:** the licence decision is still open (see [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md)); it must be made before shipping a game.
   - **Streaming limits (M4.6):** the asset loader still reads a virtual mesh's whole cooked file once (page section included) before keeping only the resident part; requests are served in arrival order, without priorities (catch-up met the target without them); occluded objects request no pages, so they draw coarser stand-ins for a few frames once revealed. A pool smaller than a view's working set drops reads and catches up slowly (`VGeoField` with 4 MiB: up to 5 frames).
+  - **Virtual textures of 16K and up** cannot be cooked yet: the texture processor holds the image as linear float RGBA (4.3 GB at 16K, plus mips), and the image decoder's default memory limit refuses it first. Process levels in stripes (or tiles) at 8 or 16 bits per channel to lift it. `VTGallery` uses 8K panels meanwhile.
+  - **Virtual texture catch-up** after a cut is about 16 frames at best (feedback covers each pixel once in 16 frames) and up to 36 in the packaged demo with a 32 MiB cache. Faster options: full-rate feedback for a frame or two after a cut, request priorities by screen area, more installs per frame.
+  - **Virtual texture loading** reads the whole cooked texture at load (tile section included), as virtual meshes do; the decoder keeps the section for editor builds.
   - **WARP quirk:** WARP hangs on the selection shader when a buffer load sits in a short-circuited `||`/`&&` there, so the residency test loads first and combines with `and()`/`or()` (see `test_cluster` in `Visibility.hlsl`). Keep that shape.
   - **The local CI commit `144df39`** (`fe ci --quick`, timings) is not pushed yet.
 
@@ -224,6 +227,11 @@ _As of 2026-12-01, after M4.7._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-01**: M5.7 done: the `VTGallery` exit demo; M5 (virtual texturing v1) complete.
+  - **Content:** `make_gallery.py` generates four 8192² panels and an 8192² occlusion map (indexed PNGs, about 2 MB in all) and a glTF hall; `fe import --virtual-texture on` (new) makes them virtual, the floor's two a stack. About 455 MB of tiles, 13 MB cooked.
+  - **Measured** (packaged, RTX 5080, 1440p, 32 MiB cache per format): feedback and update 0.0045 ms (target 0.3 ms); catch-up after a cut up to 36 frames, no holes. The `vtgallery` golden passes on WARP with editor/packaged parity.
+  - **Fix:** tiles requested in the last 16 frames are not evicted (feedback reports each pixel once in 16 frames; a 64 MiB cache thrashed without it).
+  - **Not done:** 16K textures (the texture processor's float image needs 4.3 GB at 16K; see open items).
 - **2026-12-01**: M5.6 done: virtual texture debug views and counters. `--vt-debug mip` (the level samples want) and `--vt-debug residency` (green when resident, warmer the coarser the stand-in, dark red for the tail); `engine_stats.vt_streaming` and `vt_streaming` in perf reports. A requests view was dropped: residency shows the same thing more usefully.
 - **2026-12-01**: M5.5 done: virtual texture stacks.
   - A material's virtual textures of one size, placed together, stream as a stack: one tile id space and page table (one feedback request per tile), one slot per tile in every layer's atlas (all atlases now share their slots), a tile installs once all its layers have arrived.

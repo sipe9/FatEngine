@@ -135,3 +135,23 @@ def test_vgeo_map_runs_at_its_settings_and_reports_the_targets() -> None:
     report["streaming"]["catchup_frames"]["max"] = 6.0
     slow = perf.build_result({perf.VGEO_MAP: [report]}, perf.RunSettings(runs=1), "a")
     assert not slow["vgeo_targets"]["pass"]
+
+
+def test_vt_map_runs_with_a_small_cache_and_reports_the_target() -> None:
+    from pathlib import Path  # noqa: PLC0415
+
+    args = perf.RunSettings().game_args(Path("r.json"), perf.VT_MAP)
+    assert args[args.index("--vt-cache") + 1] == "32"
+    assert args[args.index("--width") + 1] == "2560"
+    report = _report(1.0, 0.2)
+    report["gpu_pass_ms"] = {
+        "vt-clear": {"median": 0.002, "p95": 0.003},
+        "vt-feedback": {"median": 0.004, "p95": 0.005},
+        "vis-shade": {"median": 0.2, "p95": 0.2},
+    }
+    report["vt_streaming"] = {"catchups": 3, "catchup_frames": {"max": 18.0}}
+    m = perf.metrics(report)
+    assert abs(m["vt_feedback_update_ms"] - 0.006) < 1e-9
+    assert m["vt_streaming.catchup_frames.max"] == 18.0
+    result = perf.build_result({perf.VT_MAP: [report]}, perf.RunSettings(runs=1), "a")
+    assert result["vt_targets"]["pass"]

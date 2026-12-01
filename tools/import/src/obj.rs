@@ -44,6 +44,7 @@ impl Importer for ObjImporter {
             discover_textures: true,
             textures: BTreeMap::new(),
             virtual_geometry: false,
+            virtual_textures: false,
         }
     }
 

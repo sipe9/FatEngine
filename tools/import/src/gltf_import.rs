@@ -47,6 +47,7 @@ impl Importer for GltfImporter {
             discover_textures: false,
             textures: BTreeMap::new(),
             virtual_geometry: false,
+            virtual_textures: false,
         }
     }
 

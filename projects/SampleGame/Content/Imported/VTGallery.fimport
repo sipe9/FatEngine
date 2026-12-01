@@ -1,0 +1,126 @@
+{
+  "format": "fe.import",
+  "schema_version": 1,
+  "source": "../../SourceArt/VTGallery/gallery.gltf",
+  "importer": "fe.gltf",
+  "importer_version": 1,
+  "settings": {
+    "scale": 1.0,
+    "up": "+y",
+    "forward": "+z",
+    "normals": "import",
+    "discover_textures": false,
+    "virtual_textures": true
+  },
+  "inputs": {
+    "floor_ao.png": "34ad78a89b16633a205a34ab2ae13c3140640b0006abc289bb17c014ab5caa0e",
+    "gallery.bin": "352a0f326bc4dea832c86065820b99d2ae0dfa35a1c0d714a05cfa4911a90ecc",
+    "gallery.gltf": "180c237d127d7f5457c1ed1e2668c5524507b0c227cf9bbc54499765fa2c372f",
+    "panel_0.png": "fb5982107fbf92df705f459a4389f9d7cdb8c2a1923ba7a38c7b5a28f4f5e894",
+    "panel_1.png": "808ece8b3ad25b20e48582bd26dc4d0291b5d718afa49de630204add6be492a1",
+    "panel_2.png": "ea98f3808ed2369e661c038ed43efb539b6a4e8489d631b241343ca08b91aff4",
+    "panel_3.png": "f6561d9961a19f4b044c79b54f584ce208f24f469afc9d6fa80ebb271ce28dbb"
+  },
+  "assets": {
+    "material/Panel0": {
+      "guid": "8c829808-8dbf-4f50-8e7e-a8ef5864251a",
+      "files": [
+        "Imported/VTGallery/Materials/Panel0.fmat"
+      ]
+    },
+    "material/Panel1": {
+      "guid": "43e9a3fb-16c6-4426-aac6-31518e627662",
+      "files": [
+        "Imported/VTGallery/Materials/Panel1.fmat"
+      ]
+    },
+    "material/Panel2": {
+      "guid": "1101d217-2601-4a96-97d2-a396200a50ac",
+      "files": [
+        "Imported/VTGallery/Materials/Panel2.fmat"
+      ]
+    },
+    "material/Panel3": {
+      "guid": "8eef6f2b-16a9-44bd-9bc6-c587c7ad3afa",
+      "files": [
+        "Imported/VTGallery/Materials/Panel3.fmat"
+      ]
+    },
+    "mesh/Floor": {
+      "guid": "93be9279-a4b5-4c86-8ece-d96a0888b3e0",
+      "files": [
+        "Imported/VTGallery/Meshes/Floor.fmesh",
+        "Imported/VTGallery/Meshes/Floor.fmesh.bulk"
+      ]
+    },
+    "mesh/WallEnd": {
+      "guid": "b2bf687b-91cf-4ec5-890f-841855d6bbba",
+      "files": [
+        "Imported/VTGallery/Meshes/WallEnd.fmesh",
+        "Imported/VTGallery/Meshes/WallEnd.fmesh.bulk"
+      ]
+    },
+    "mesh/WallLeft": {
+      "guid": "c58d1943-88a6-462e-860f-18e5dcfe1b9c",
+      "files": [
+        "Imported/VTGallery/Meshes/WallLeft.fmesh",
+        "Imported/VTGallery/Meshes/WallLeft.fmesh.bulk"
+      ]
+    },
+    "mesh/WallRight": {
+      "guid": "4a716ff4-9d11-4305-a570-1b1da3dbf9f7",
+      "files": [
+        "Imported/VTGallery/Meshes/WallRight.fmesh",
+        "Imported/VTGallery/Meshes/WallRight.fmesh.bulk"
+      ]
+    },
+    "mesh/WallStart": {
+      "guid": "f4cd896c-4de0-4d9d-bf86-24a8f1519e3d",
+      "files": [
+        "Imported/VTGallery/Meshes/WallStart.fmesh",
+        "Imported/VTGallery/Meshes/WallStart.fmesh.bulk"
+      ]
+    },
+    "scene": {
+      "guid": "5f31fc43-86fd-42b9-99f6-875f92f9f1d4",
+      "files": [
+        "Imported/VTGallery.fscene"
+      ]
+    },
+    "texture/floor_ao": {
+      "guid": "a1f282d6-7374-4eb7-acdf-205c345353c7",
+      "files": [
+        "Imported/VTGallery/Textures/floor_ao.ftex",
+        "Imported/VTGallery/Textures/floor_ao.ftex.png"
+      ]
+    },
+    "texture/panel_0": {
+      "guid": "69b1ce81-45d6-4ef4-88d3-ae525ebc622c",
+      "files": [
+        "Imported/VTGallery/Textures/panel_0.ftex",
+        "Imported/VTGallery/Textures/panel_0.ftex.png"
+      ]
+    },
+    "texture/panel_1": {
+      "guid": "91fe0263-8960-4f2b-8e94-7c2a1ebe1469",
+      "files": [
+        "Imported/VTGallery/Textures/panel_1.ftex",
+        "Imported/VTGallery/Textures/panel_1.ftex.png"
+      ]
+    },
+    "texture/panel_2": {
+      "guid": "2e02470e-1a20-4d06-8aed-5819cec2736d",
+      "files": [
+        "Imported/VTGallery/Textures/panel_2.ftex",
+        "Imported/VTGallery/Textures/panel_2.ftex.png"
+      ]
+    },
+    "texture/panel_3": {
+      "guid": "5da728db-01db-4b32-adf4-ce9d13f91d51",
+      "files": [
+        "Imported/VTGallery/Textures/panel_3.ftex",
+        "Imported/VTGallery/Textures/panel_3.ftex.png"
+      ]
+    }
+  }
+}

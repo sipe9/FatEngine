@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M5): cooked virtual textures, tiles in a streamed tile section (M5.1); the runtime with every tile resident: atlases, page tables, `vt_sample` in material shading (M5.2); feedback of the tiles each frame samples (M5.3); streaming under a cache budget with LRU eviction and parent fallback (M5.4); stacks: a material's virtual textures stream as one (M5.5); debug views and counters (M5.6) |
+| **Status** | In progress (M5): cooked virtual textures, tiles in a streamed tile section (M5.1); the runtime with every tile resident: atlases, page tables, `vt_sample` in material shading (M5.2); feedback of the tiles each frame samples (M5.3); streaming under a cache budget with LRU eviction and parent fallback (M5.4); stacks: a material's virtual textures stream as one (M5.5); debug views and counters (M5.6); the `VTGallery` exit demo (M5.7). v1 done; RVT for terrain is M8 |
 | **Milestone** | M5 (streaming VT) · M8 (runtime VT for terrain/decals) |
 | **Crates** | `fe_vtex` (runtime), texture processor in `fe_cook` |
 | **Depends on** | [Renderer](renderer.md) (visibility buffer, material shading), [Runtime I/O](runtime-io-and-packaging.md) |
@@ -95,6 +95,14 @@
   - `residency`: green when the wanted level is resident; yellow, orange, red when the stand-in is 1, 2, 3+ levels coarser; dark red when only the tail stands in.
 - **Counters:** `engine_stats.vt_streaming` (tiles, resident, slots, queued, in flight, missing, settled, loads, evictions, failures, drops) and `render.vt_*` stats; perf reports gain `vt_streaming` (catch-ups as runs of frames whose read-back feedback found tiles missing, and the counters over the run).
 - **Verified** (`vtex.rs`): after a cut the residency view is the tail's dark red on over 90% of the floor; once streaming settles over 95% is green.
+
+### Implemented (M5.7: the `VTGallery` exit demo)
+- **Content:** `projects/SampleGame/SourceArt/VTGallery/make_gallery.py` generates four 8192² panels (a colour per 128-texel tile, a cell grid, a frame every 1024 texels, so a wrong tile shows) and an 8192² occlusion map, as indexed and gray PNGs of about 0.4 MB each, plus a glTF hall (12 × 48 × 8 m) whose surfaces repeat them. `fe import --virtual-texture on` (new) marks every texture that can be virtual; the floor's base colour and occlusion become a stack. About 455 MB of tiles, 13 MB cooked on disk (GDeflate); the first cook of the five textures takes 18 s.
+- **16K textures** are not in the demo: the texture processor holds an image as linear float RGBA (16 bytes a texel, 4.3 GB for 16K), and the image decoder's default limit stops it first. Cooking them needs stripe-wise processing (STATUS open items).
+- **Camera:** SampleGame's `vt_camera`: four still shots (down the hall, close to a wall, down at the floor, a high corner), a hard cut every 2 seconds.
+- **Eviction fix:** feedback reports a pixel once in 16 frames, so a tile the latest frame did not report may still be in view; tiles requested in the last 16 frames are no longer evicted (the read is dropped instead). Without it a 64 MiB cache thrashed (11,420 evictions in 18 s against a working set that fits).
+- **Measured** (`fe perf run`, packaged, RTX 5080, 2560 × 1440, 32 MiB per format: 1,764 slots in each of two atlases, about 50 MB against 455 MB of tiles): feedback and update passes 0.0045 ms (target ≤ 0.3 ms; the feedback writes inside the material pass are not timed apart, the whole pass is 0.22 ms); streaming catch-up after a cut up to 36 frames (editor build: 21; with a 64 MiB cache, where nothing is evicted, 16). About 16 frames is the floor while feedback covers each pixel once in 16 frames. No frame shows a hole: coarser levels and the tail stand in.
+- **Golden:** `vtgallery` (WARP, the first still shot) passes packaged, and editor-standalone (tiles from memory) gives the same image as packaged (tiles read in place from `.fpak`).
 
 ### Runtime VT (RVT)
 - Tiles are rendered on demand by compute or raster passes (terrain layer blend, decals, splines) into an RVT cache, using the same page table and feedback machinery.

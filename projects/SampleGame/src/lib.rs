@@ -152,6 +152,36 @@ pub fn vgeo_camera(tick: u64) -> Camera {
     }
 }
 
+/// The map whose camera is [`vt_camera`] (M5.7, the virtual texturing exit demo).
+pub const VT_GALLERY_MAP: &str = "VTGallery";
+/// Ticks per [`vt_camera`] shot; every shot ends in a camera cut.
+pub const VT_SHOT_TICKS: u64 = 120;
+
+/// The `VTGallery` camera at `tick`: four still shots of [`VT_SHOT_TICKS`], cut hard from one
+/// to the next and repeated. Each holds still, so how long streaming takes to catch up after
+/// the cut is measurable (perf reports). The hall is 12 m wide (x), 48 m long (z) and 8 m high
+/// (`make_gallery.py`). A function of the tick only.
+pub fn vt_camera(tick: u64) -> Camera {
+    let (position, target) = match (tick / VT_SHOT_TICKS) % 4 {
+        // Standing in the hall looking down it: the floor from under the feet to the far end.
+        0 => (Vec3::new(0.0, 1.7, 18.0), Vec3::new(0.0, 1.4, -24.0)),
+        // Close to the left wall: its finest level.
+        1 => (Vec3::new(-5.2, 2.2, -1.0), Vec3::new(-6.0, 2.0, -2.2)),
+        // Looking down at the floor: the floor and its occlusion map (a stack).
+        2 => (Vec3::new(2.0, 1.2, -8.0), Vec3::new(2.3, 0.0, -9.0)),
+        // High in a corner: every surface at once, at coarse levels.
+        _ => (Vec3::new(5.0, 7.0, 20.0), Vec3::new(-3.0, 1.0, -20.0)),
+    };
+    Camera {
+        position,
+        target,
+        up: Vec3::Y,
+        fov_y: 60f32.to_radians(),
+        near: 0.05,
+        far: 200.0,
+    }
+}
+
 /// Summary of recent input, for the Boot map's on-screen echo.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct InputEcho {
@@ -298,6 +328,8 @@ impl Game for SampleGame {
         if let Some(bounds) = &self.placed {
             ctx.scene.camera = if self.map_name == VGEO_FIELD_MAP {
                 vgeo_camera(ctx.tick.0)
+            } else if self.map_name == VT_GALLERY_MAP {
+                vt_camera(ctx.tick.0)
             } else {
                 orbit_camera(bounds, ctx.tick.0)
             };
