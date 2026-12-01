@@ -24,6 +24,13 @@
 // `cluster_capacity()`, and a compute rasterizer draws it into the same visibility buffer with
 // the same rules as the hardware (8-bit subpixel snapping, top-left fill rule, back faces
 // culled). Payloads index the whole list, so shading does not tell the two apart.
+//
+// Streaming (M4.6): a virtual cluster's page may not be resident. The page table maps global
+// pages to byte offsets in the page buffer; selection refines a group (draws its members
+// instead of its outputs) only if the group is resident, so the nearest resident ancestors
+// stand in for what is still streaming, crack free. Selection touches the page of every
+// cluster it would draw with every page resident, and of every cluster it draws, into a
+// request list the CPU reads back (fe_render::vgeo_stream).
 #include <Engine/Shaders/Generated/GpuTypes.hlsl>
 
 ConstantBuffer<VisParams> params : register(b0);
@@ -59,6 +66,19 @@ uint cluster_capacity() { return frame.vis.z; }
 uint vinstance_capacity() { return frame.vis.w; }
 // The software region of the visible cluster list starts here.
 uint software_base() { return cluster_capacity(); }
+uint stream_frame() { return frame.debug.y; }
+uint request_capacity() { return frame.debug.z; }
+
+// A virtual cluster with its data offset resolved through the page table (drawn clusters'
+// pages are always resident).
+GpuVCluster load_vcluster(uint index)
+{
+    StructuredBuffer<GpuVCluster> vclusters = ResourceDescriptorHeap[params.vclusters];
+    StructuredBuffer<uint> table = ResourceDescriptorHeap[params.page_table];
+    GpuVCluster c = vclusters[index];
+    c.data_offset += table[c.page];
+    return c;
+}
 
 // Clears the visibility buffer (one thread per pixel) and the list counts.
 [numthreads(8, 8, 1)]
@@ -92,6 +112,8 @@ void vis_clear(uint3 id : SV_DispatchThreadID)
         total[1] = 0;
         total[2] = 0;
         total[3] = 0;
+        RWStructuredBuffer<uint> requests = ResourceDescriptorHeap[params.page_requests];
+        requests[0] = 0;
     }
     if (id.x >= (uint)frame.viewport.x || id.y >= (uint)frame.viewport.y)
     {
@@ -415,21 +437,62 @@ float projected_error(float4 sphere, float error, float3x4 transform, float scal
     return error * scale / max(distance, 1e-6) * frame.lod.x;
 }
 
-// One cluster of a selected instance: the LOD rule, the frustum, then occlusion (pass 1: listed
-// for pass 2 when hidden; pass 2: dropped).
+// No group (NO_NODE) reads out of bounds: 0.
+bool group_resident(uint group)
+{
+    StructuredBuffer<uint> resident = ResourceDescriptorHeap[params.group_resident];
+    return resident[group] != 0;
+}
+
+// Marks a page used this frame; the first touch appends it to the request list.
+void touch_page(uint page)
+{
+    RWStructuredBuffer<uint> stamps = ResourceDescriptorHeap[params.page_stamps];
+    uint previous;
+    InterlockedExchange(stamps[page], stream_frame(), previous);
+    if (previous != stream_frame())
+    {
+        RWStructuredBuffer<uint> requests = ResourceDescriptorHeap[params.page_requests];
+        uint at;
+        InterlockedAdd(requests[0], 1, at);
+        if (at < request_capacity())
+        {
+            requests[at + 1] = page;
+        }
+    }
+}
+
+// One cluster of a selected instance: the LOD rule (refining only resident groups), the
+// frustum, page requests, then occlusion (pass 1: listed for pass 2 when hidden; pass 2:
+// dropped).
 void test_cluster(uint slot, uint c, float3x4 t, float scale, float tau)
 {
     StructuredBuffer<GpuVCluster> vclusters = ResourceDescriptorHeap[params.vclusters];
     GpuVCluster v = vclusters[c];
-    float own = projected_error(v.lod, v.lod_error, t, scale);
+    bool own_fine = projected_error(v.lod, v.lod_error, t, scale) <= tau;
     bool parent_coarse = isinf(v.parent_error) || projected_error(v.parent_lod, v.parent_error, t, scale) > tau;
-    if (own > tau || !parent_coarse)
+    // What every page resident would draw, and what the resident pages allow: refine the group
+    // that produced this cluster only if it is resident, draw this cluster only if its own
+    // group is refined (or it is a root).
+    // Both loads happen unconditionally and combine without short-circuits (WARP hangs on this
+    // loop when a load sits in a short-circuited branch).
+    bool producer_resident = group_resident(v.producer);
+    bool group_in = group_resident(v.group);
+    bool ideal = and(own_fine, parent_coarse);
+    bool draw = and(or(own_fine, !producer_resident),
+        or(isinf(v.parent_error), and(parent_coarse, group_in)));
+    if (!ideal && !draw)
     {
         return;
     }
     float3 center = mul(t, float4(v.bounds.xyz, 1.0));
     float radius = v.bounds.w * scale;
     if (!sphere_visible(float4(center, radius)))
+    {
+        return;
+    }
+    touch_page(v.page);
+    if (!draw)
     {
         return;
     }
@@ -741,9 +804,8 @@ void vis_ms(
     VisCluster v = clusters[valid ? cluster : 0];
     GpuInstance inst = instances[v.instance];
     bool virtual_cluster = (v.chunk & VGEO_CLUSTER) != 0;
-    StructuredBuffer<GpuVCluster> vclusters = ResourceDescriptorHeap[params.vclusters];
     StructuredBuffer<GpuChunk> chunks = ResourceDescriptorHeap[params.chunks];
-    GpuVCluster c = vclusters[virtual_cluster ? (v.chunk & ~VGEO_CLUSTER) : 0];
+    GpuVCluster c = load_vcluster(virtual_cluster ? (v.chunk & ~VGEO_CLUSTER) : 0);
     GpuChunk chunk = chunks[virtual_cluster ? 0 : v.chunk];
     // Decode everything first, then declare the output counts once, then write: DXC requires
     // SetMeshOutputCounts to dominate every output write, which it fails to see through the
@@ -967,9 +1029,8 @@ void vis_sw(uint thread : SV_GroupThreadID, uint3 group : SV_GroupID)
     uint3 tri = uint3(0, 0, 0);
     if ((v.chunk & VGEO_CLUSTER) != 0)
     {
-        StructuredBuffer<GpuVCluster> vclusters = ResourceDescriptorHeap[params.vclusters];
         ByteAddressBuffer pages = ResourceDescriptorHeap[params.pages];
-        GpuVCluster c = vclusters[v.chunk & ~VGEO_CLUSTER];
+        GpuVCluster c = load_vcluster(v.chunk & ~VGEO_CLUSTER);
         triangle_count = min(c.triangle_count, 128u);
         if (thread < min(c.vertex_count, 128u))
         {
@@ -1084,9 +1145,8 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     uint level = 0;
     if ((v.chunk & VGEO_CLUSTER) != 0)
     {
-        StructuredBuffer<GpuVCluster> vclusters = ResourceDescriptorHeap[params.vclusters];
         ByteAddressBuffer pages = ResourceDescriptorHeap[params.pages];
-        GpuVCluster c = vclusters[v.chunk & ~VGEO_CLUSTER];
+        GpuVCluster c = load_vcluster(v.chunk & ~VGEO_CLUSTER);
         uint3 corners = vgeo_triangle(pages, c, tri);
         [unroll]
         for (uint k = 0; k < 3; k++)

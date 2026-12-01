@@ -92,8 +92,26 @@ fn gpu_bound(kind: u8) -> bool {
         || kind == pak::kind_code(fe_asset::manifest::AssetKind::Mesh)
 }
 
+/// Whether a chunk must stay uncompressed in the container: a virtual mesh with a page section
+/// (its pages are compressed one by one and read on demand at an offset into the chunk).
+fn read_in_place(item: &Item) -> bool {
+    item.kind == pak::kind_code(fe_asset::manifest::AssetKind::Mesh)
+        && fe_asset::mesh::decode(&item.bytes)
+            .is_ok_and(|m| m.virtual_geometry.is_some_and(|v| v.page_section > 0))
+}
+
 fn pack(item: &Item, level: i32, gpu_compression: bool) -> Result<Packed, String> {
     let hash = *blake3::hash(&item.bytes).as_bytes();
+    if read_in_place(item) {
+        return Ok(Packed {
+            guid: item.guid,
+            kind: item.kind,
+            compression: Compression::Stored,
+            stored: item.bytes.clone(),
+            size: item.bytes.len() as u64,
+            hash,
+        });
+    }
     let gdeflate = gpu_compression
         && gpu_bound(item.kind)
         && !item.bytes.is_empty()

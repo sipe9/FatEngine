@@ -67,6 +67,13 @@ impl fmt::Display for ContentError {
 impl std::error::Error for ContentError {}
 
 /// Read access to the game's content.
+/// The game's I/O scheduler (container reads, streamed virtual geometry pages): one queue, so
+/// priorities order every read. Created on first use.
+pub(crate) fn io_scheduler() -> Arc<fe_io::IoScheduler> {
+    static SCHEDULER: std::sync::OnceLock<Arc<fe_io::IoScheduler>> = std::sync::OnceLock::new();
+    Arc::clone(SCHEDULER.get_or_init(|| Arc::new(fe_io::IoScheduler::best_available())))
+}
+
 #[derive(Debug)]
 pub enum Content {
     Packaged(PackagedContent),
@@ -82,11 +89,8 @@ impl Content {
     pub fn open(mode: RunMode, roots: &DataRoots) -> Result<Content, ContentError> {
         match mode {
             RunMode::Packaged => Ok(Content::Packaged(
-                PackagedContent::open_with(
-                    &roots.content_dir,
-                    Some(Arc::new(fe_io::IoScheduler::best_available())),
-                )
-                .map_err(ContentError::Io)?,
+                PackagedContent::open_with(&roots.content_dir, Some(io_scheduler()))
+                    .map_err(ContentError::Io)?,
             )),
             RunMode::EditorStandalone => Self::open_on_the_fly(roots),
         }
@@ -331,6 +335,15 @@ impl AssetSource for Content {
                     origin: format!("cook-on-the-fly {guid}"),
                 })
             }
+        }
+    }
+
+    fn in_place(&self, guid: Guid) -> Option<fe_io::InPlace> {
+        match self {
+            Content::Packaged(p) => p.in_place(guid),
+            // Cooked in memory: pages stream from the decoded page section.
+            #[cfg(feature = "editor")]
+            Content::OnTheFly { .. } => None,
         }
     }
 

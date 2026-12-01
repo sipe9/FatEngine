@@ -551,6 +551,16 @@ impl PakSource {
 }
 
 impl AssetSource for PakSource {
+    fn in_place(&self, guid: Guid) -> Option<crate::source::InPlace> {
+        let kind = self.manifest.find_guid(guid)?.kind;
+        let (pak, entry) = self.locate(guid, kind).ok()?;
+        (entry.compression == Compression::Stored).then(|| crate::source::InPlace {
+            path: pak.path().to_path_buf(),
+            offset: entry.offset,
+            len: entry.stored_size,
+        })
+    }
+
     fn load(&self, guid: Guid) -> Result<Cooked, IoError> {
         let entry = self
             .manifest

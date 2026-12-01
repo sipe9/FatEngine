@@ -279,6 +279,9 @@ fn encode(
         bvh_clusters,
         pages,
         root_pages,
+        streamed: Vec::new(),
+        page_section: 0,
+        section: None,
         levels: dag.levels.len() as u32,
         source_triangles: (mesh.indices.len() / 3) as u64,
     })

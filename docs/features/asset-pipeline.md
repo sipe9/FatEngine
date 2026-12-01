@@ -104,6 +104,7 @@ Imported content now cooks into runtime formats (`fe_asset::{mesh, material, tex
   - Checks that streams are finite, renormalizes normals and rejects zero normals with the vertex index.
   - **Tangents:** meshes with `uv0` and no tangents (every OBJ, many glTF files) get MikkTSpace tangents (`bevy_mikktspace`). Its `acos` is supplied by `detmath` so results do not depend on the platform's math library. Vertices whose corners get different tangents (UV seams, mirrored UVs) are split.
   - 16-bit indices whenever every index fits; bounds per mesh and per submesh; every material reference must resolve.
+  - **Virtual meshes** (M4, [virtual-geometry.md](virtual-geometry.md)): the cluster DAG goes into the cooked mesh, and from M4.6 (`.cmesh` v3) every page but the root pages is compressed on its own (GDeflate) into a page section after the payload, which the runtime streams page by page.
 - **Material** (`.fmat` → `.cmat`): parameters and texture references by GUID, sorted by slot. Each bound texture must exist, be a texture, and have the usage its slot needs (a normal map bound as base color is an error naming the slot and texture).
 - **Scene** (`.fscene` → `.cscene`): nodes keep their local TRS and get a world matrix and world bounds (from the mesh's bounds) at cook time, plus scene bounds, so loading needs no hierarchy math.
 - **Dependencies:** materials and scenes read the intermediate files of the textures and meshes they reference (tracked), so editing a referenced file recooks them; the expensive texture and mesh cooks happen once.

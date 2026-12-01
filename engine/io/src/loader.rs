@@ -353,6 +353,12 @@ impl AssetLoader {
         }
     }
 
+    /// Where `guid`'s cooked bytes are stored uncompressed in a file, if they are (see
+    /// [`AssetSource::in_place`]).
+    pub fn in_place(&self, guid: Guid) -> Option<crate::source::InPlace> {
+        self.inner.source.in_place(guid)
+    }
+
     /// Starts loading the asset with `guid` (and its dependencies) and returns its handle at
     /// once; a live handle to it is returned instead if there is one.
     pub fn load<T: LoadableAsset>(&self, guid: Guid) -> Handle<T> {

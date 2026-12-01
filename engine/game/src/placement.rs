@@ -169,10 +169,38 @@ impl Added {
                 slot.insert(self.material(loader, scene, s.material)?);
             }
         }
-        let id = scene.add_mesh(MeshData::from_asset(&asset, |g| materials[&g]));
+        let mut data = MeshData::from_asset(&asset, |g| materials[&g]);
+        data.page_source = asset
+            .virtual_geometry
+            .as_ref()
+            .and_then(|vgeo| page_source(loader, guid, vgeo));
+        let id = scene.add_mesh(data);
         self.meshes.insert(guid, id);
         Ok(id)
     }
+}
+
+/// Where a virtual mesh's streamed pages come from (M4.6): read in place from its cooked file
+/// through the I/O scheduler when the source stores it uncompressed (packaged builds), from
+/// the page section the decoder kept otherwise (meshes cooked on the fly). `None` when every
+/// page is inline.
+fn page_source(
+    loader: &AssetLoader,
+    guid: Guid,
+    vgeo: &fe_asset::vgeo::VirtualGeometry,
+) -> Option<fe_render::mesh::PageSourceRef> {
+    use fe_io::vgeo_pages::{FilePages, SectionPages};
+    if vgeo.streamed.is_empty() {
+        return None;
+    }
+    let file = loader
+        .in_place(guid)
+        .and_then(|place| FilePages::open(crate::content::io_scheduler(), &place, vgeo));
+    let source: Arc<dyn fe_asset::vgeo::PageSource> = match file {
+        Some(file) => Arc::new(file),
+        None => Arc::new(SectionPages::new(vgeo)?),
+    };
+    Some(fe_render::mesh::PageSourceRef(source))
 }
 
 /// A sphere around `spheres`: centred on their bounding box, just large enough to hold each

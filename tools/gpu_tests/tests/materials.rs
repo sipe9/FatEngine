@@ -47,6 +47,7 @@ fn quad(material: MaterialId) -> MeshData {
         }],
         bounds: Sphere::new(Vec3::ZERO, 2f32.sqrt()),
         virtual_geometry: None,
+        page_source: None,
     }
 }
 

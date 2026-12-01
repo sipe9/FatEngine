@@ -7,6 +7,9 @@
 //! - **Pages** (~128 KiB, [`PAGE_SIZE`]): the vertex and index data of clusters, coarsest
 //!   levels first. The first [`VirtualGeometry::root_pages`] pages hold every root cluster and
 //!   stay resident; the rest stream (M4.6).
+//! - **Streamed pages** (M4.6): a cooked mesh keeps only its root pages inline. The others are
+//!   GDeflate streams, one per page, in a *page section* at the end of the cooked file
+//!   ([`VirtualGeometry::streamed`] says where), read on demand through a [`PageSource`].
 //!
 //! **Cluster data in a page** (little endian, each section 4-byte aligned):
 //! 1. positions: per vertex `q - q_min` per axis, bit-packed with the cluster's widths. The
@@ -16,6 +19,8 @@
 //! 3. tangents (if present): octahedral 2 × 15 bits, the bitangent sign in bit 31;
 //! 4. UVs (if present): 2 × `u16` per vertex across the cluster's UV range;
 //! 5. triangles: 3 × `u8` local vertex indices each.
+
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -114,6 +119,52 @@ pub struct Page {
     pub bytes: Vec<u8>,
 }
 
+/// Where a streamed page is in the page section, and how to check it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamedPage {
+    /// Byte offset of its GDeflate stream in the page section.
+    pub offset: u64,
+    /// Stored (compressed) and page sizes in bytes.
+    pub stored: u32,
+    pub size: u32,
+    /// [`page_hash`] of the page's bytes.
+    pub hash: u64,
+}
+
+/// The hash streamed pages are checked with (FNV-1a, 64 bits): it catches damaged or stale
+/// reads, it is not a security measure.
+pub fn page_hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// The completion of [`PageSource::read`]: the page's bytes or what went wrong.
+pub type PageDone = Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>;
+
+/// Provides a virtual mesh's pages on demand (the runtime streams them into a GPU pool).
+pub trait PageSource: Send + Sync + std::fmt::Debug {
+    /// Starts reading page `page` (an index into the mesh's pages); `done` runs exactly once,
+    /// on any thread, possibly before `read` returns.
+    fn read(&self, page: u32, done: PageDone);
+}
+
+/// Pages held inline in the [`VirtualGeometry`] (meshes built in memory, tests).
+#[derive(Debug, Clone)]
+pub struct InlinePages(pub Arc<VirtualGeometry>);
+
+impl PageSource for InlinePages {
+    fn read(&self, page: u32, done: PageDone) {
+        done(
+            self.0
+                .pages
+                .get(page as usize)
+                .map(|p| p.bytes.clone())
+                .ok_or_else(|| format!("page {page} is not inline")),
+        );
+    }
+}
+
 /// The virtual geometry of a mesh.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VirtualGeometry {
@@ -125,9 +176,18 @@ pub struct VirtualGeometry {
     /// Node 0 is the root.
     pub bvh: Vec<BvhNode>,
     pub bvh_clusters: Vec<u32>,
+    /// Every page, or (when pages stream) only the first `root_pages`.
     pub pages: Vec<Page>,
     /// The leading pages that hold every root cluster (always resident).
     pub root_pages: u32,
+    /// Pages `pages.len()..` in the page section (empty when every page is inline).
+    pub streamed: Vec<StreamedPage>,
+    /// Length of the page section at the end of the cooked file (0: none).
+    pub page_section: u64,
+    /// The page section's bytes, when the cooked file was decoded from memory (not
+    /// serialized; see [`crate::mesh::decode`]).
+    #[serde(skip)]
+    pub section: Option<Arc<[u8]>>,
     pub levels: u32,
     /// Triangles of the source mesh (level 0).
     pub source_triangles: u64,
@@ -392,6 +452,47 @@ pub fn projected_error(lod: &LodSphere, view: &LodView) -> f32 {
 }
 
 impl VirtualGeometry {
+    /// Pages in all, inline and streamed.
+    pub fn page_count(&self) -> usize {
+        self.pages.len() + self.streamed.len()
+    }
+
+    /// Size in bytes of page `page`.
+    pub fn page_size(&self, page: usize) -> Option<usize> {
+        match self.pages.get(page) {
+            Some(p) => Some(p.bytes.len()),
+            None => self
+                .streamed
+                .get(page - self.pages.len())
+                .map(|s| s.size as usize),
+        }
+    }
+
+    /// Moves every page after the root pages into a page section, each compressed on its own
+    /// by `compress`; returns the section (to append to the cooked file). No-op (an empty
+    /// section) when there is nothing to stream.
+    pub fn split_streamed(
+        &mut self,
+        compress: impl Fn(&[u8]) -> Result<Vec<u8>, String>,
+    ) -> Result<Vec<u8>, String> {
+        if !self.streamed.is_empty() {
+            return Err("pages already split".into());
+        }
+        let mut section = Vec::new();
+        for page in self.pages.drain(self.root_pages as usize..) {
+            let stored = compress(&page.bytes)?;
+            self.streamed.push(StreamedPage {
+                offset: section.len() as u64,
+                stored: stored.len() as u32,
+                size: page.bytes.len() as u32,
+                hash: page_hash(&page.bytes),
+            });
+            section.extend_from_slice(&stored);
+        }
+        self.page_section = section.len() as u64;
+        Ok(section)
+    }
+
     /// Whether cluster `c` is drawn at threshold `tau` pixels: its own error is within it and
     /// its parent's is not (the runtime's per-cluster test).
     pub fn selected(&self, c: &VCluster, view: &LodView, tau: f32) -> bool {
@@ -443,7 +544,7 @@ impl VirtualGeometry {
         let page = self
             .pages
             .get(c.page as usize)
-            .ok_or_else(|| format!("cluster {index}: no page {}", c.page))?;
+            .ok_or_else(|| format!("cluster {index}: page {} is not inline", c.page))?;
         let size = encoded_size(c.vertex_count, c.triangle_count, c.q_bits, c.attributes);
         let start = c.offset as usize;
         let bytes = page
@@ -521,13 +622,25 @@ impl VirtualGeometry {
         if self.root_pages as usize > self.pages.len() {
             return Err("more root pages than pages".into());
         }
+        if !self.streamed.is_empty() && self.pages.len() != self.root_pages as usize {
+            return Err("streamed pages, but inline pages beyond the root pages".into());
+        }
+        let mut end = 0u64;
+        for (i, s) in self.streamed.iter().enumerate() {
+            if s.offset != end || s.size as usize > PAGE_SIZE || s.stored == 0 {
+                return Err(format!("streamed page {i}: bad location or size"));
+            }
+            end += u64::from(s.stored);
+        }
+        if end != self.page_section {
+            return Err("the page section does not match the streamed pages".into());
+        }
         for (i, c) in self.clusters.iter().enumerate() {
-            let page = self
-                .pages
-                .get(c.page as usize)
+            let page_size = self
+                .page_size(c.page as usize)
                 .ok_or_else(|| format!("cluster {i}: no page {}", c.page))?;
             let size = encoded_size(c.vertex_count, c.triangle_count, c.q_bits, c.attributes);
-            if !c.offset.is_multiple_of(4) || c.offset as usize + size > page.bytes.len() {
+            if !c.offset.is_multiple_of(4) || c.offset as usize + size > page_size {
                 return Err(format!("cluster {i}: data outside its page"));
             }
             if c.vertex_count == 0
@@ -673,6 +786,9 @@ mod tests {
             bvh_clusters: vec![0],
             pages: vec![Page { bytes: page }],
             root_pages: 1,
+            streamed: Vec::new(),
+            page_section: 0,
+            section: None,
             levels: 1,
             source_triangles: 2,
         };
@@ -698,5 +814,37 @@ mod tests {
         bad.clusters[0].offset = 8;
         assert!(bad.validate(1).is_err() && bad.decode_cluster(0).is_err());
         assert!(vg.validate(0).is_err(), "material out of range");
+    }
+
+    #[test]
+    fn pages_split_into_a_section() {
+        let page = |n: u8| Page { bytes: vec![n; 64] };
+        let mut vg = VirtualGeometry {
+            origin: [0.0; 3],
+            step: 1.0,
+            clusters: Vec::new(),
+            groups: Vec::new(),
+            bvh: Vec::new(),
+            bvh_clusters: Vec::new(),
+            pages: vec![page(1), page(2), page(3)],
+            root_pages: 1,
+            streamed: Vec::new(),
+            page_section: 0,
+            section: None,
+            levels: 1,
+            source_triangles: 0,
+        };
+        // A stand-in compressor: the first and last byte.
+        let section = vg
+            .split_streamed(|b| Ok(vec![b[0], b[b.len() - 1]]))
+            .expect("split");
+        assert_eq!(section, [2, 2, 3, 3]);
+        assert_eq!((vg.pages.len(), vg.page_count()), (1, 3));
+        assert_eq!(vg.streamed[1].offset, 2);
+        assert_eq!(vg.streamed[1].hash, page_hash(&[3; 64]));
+        assert_eq!(vg.page_size(2), Some(64));
+        assert_eq!(vg.page_section, 4);
+        assert!(vg.split_streamed(|b| Ok(b.to_vec())).is_err(), "only once");
+        assert_ne!(page_hash(b"a"), page_hash(b"b"));
     }
 }

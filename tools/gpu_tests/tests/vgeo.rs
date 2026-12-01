@@ -5,6 +5,10 @@
 //!   and thresholds.
 //! - The rendered cut looks like the full-resolution mesh drawn by the forward path.
 //! - The LOD-level debug view shows finer levels near the camera than far from it.
+//! - Streaming (M4.6): pages stream in from a cold start with the root clusters standing in and
+//!   no holes in any frame; a small pool evicts and streams pages again.
+//!
+//! Every page streams (from memory here); the rig waits for streaming to settle.
 //!
 //! WARP, validation on.
 
@@ -96,6 +100,7 @@ fn sphere_mesh(rings: u32, segments: u32) -> MeshData {
         }],
         bounds: Sphere::new(Vec3::ZERO, 1.0),
         virtual_geometry: Some(Arc::new(cooked.vgeo)),
+        page_source: None,
     }
 }
 
@@ -161,17 +166,69 @@ fn rig(device: &Arc<Device>, path: ScenePath) -> Rig {
     }
 }
 
-/// Presents a few frames (the last frame's readbacks are complete afterwards); the image.
+/// Presents frames until streaming has settled for a few frames (at most 64), so the last
+/// frames' readbacks show the settled cut; the image.
 fn frames(rig: &mut Rig) -> fe_platform::Image {
     let list = DrawList::default();
     let mut image = None;
-    for _ in 0..4 {
+    let mut settled = 0;
+    for _ in 0..64 {
         rig.presenter
             .present_scene(&list, Some(&mut rig.scene), SIZE)
             .expect("present");
         image = rig.presenter.capture().expect("capture");
+        settled = if streaming(rig).settled() {
+            settled + 1
+        } else {
+            0
+        };
+        if settled >= 4 {
+            break;
+        }
     }
     image.expect("frame")
+}
+
+fn streaming(rig: &Rig) -> fe_render::vgeo_stream::StreamStats {
+    rig.presenter.scene_renderer().expect("scene").streaming()
+}
+
+/// Background pixels surrounded by drawn ones (the background is the corner pixel's colour).
+fn pinholes(image: &fe_platform::Image) -> Vec<(i32, i32)> {
+    let bg = image.pixel(5, 5);
+    let is_bg = |x: i32, y: i32| {
+        x < 0
+            || y < 0
+            || x >= SIZE.0 as i32
+            || y >= SIZE.1 as i32
+            || image.pixel(x as u32, y as u32) == bg
+    };
+    let mut holes = Vec::new();
+    for y in 0..SIZE.1 as i32 {
+        for x in 0..SIZE.0 as i32 {
+            if is_bg(x, y)
+                && !is_bg(x - 1, y)
+                && !is_bg(x + 1, y)
+                && !is_bg(x, y - 1)
+                && !is_bg(x, y + 1)
+            {
+                holes.push((x, y));
+            }
+        }
+    }
+    holes
+}
+
+/// Pixels that are not the background (the corner pixel's colour).
+fn covered(image: &fe_platform::Image) -> usize {
+    let bg = image.pixel(5, 5);
+    image
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[..3] != bg[..3])
+        .count()
 }
 
 /// The clusters the CPU reference selects, as `(instance key, cluster)`, and the ones too close
@@ -444,28 +501,7 @@ fn lod_cuts_have_no_pinholes() {
     rig.presenter.set_debug_view(DebugView::Triangles);
     for tau in [0.0f32, 0.25, 0.5, 1.0, 2.0, 8.0] {
         rig.presenter.set_lod_threshold(tau);
-        let image = frames(&mut rig);
-        let bg = image.pixel(5, 5);
-        let is_bg = |x: i32, y: i32| {
-            x < 0
-                || y < 0
-                || x >= SIZE.0 as i32
-                || y >= SIZE.1 as i32
-                || image.pixel(x as u32, y as u32) == bg
-        };
-        let mut holes = Vec::new();
-        for y in 0..SIZE.1 as i32 {
-            for x in 0..SIZE.0 as i32 {
-                if is_bg(x, y)
-                    && !is_bg(x - 1, y)
-                    && !is_bg(x + 1, y)
-                    && !is_bg(x, y - 1)
-                    && !is_bg(x, y + 1)
-                {
-                    holes.push((x, y));
-                }
-            }
-        }
+        let holes = pinholes(&frames(&mut rig));
         assert!(holes.is_empty(), "τ {tau}: pinholes at {holes:?}");
     }
     drop(rig);
@@ -537,6 +573,7 @@ fn software_raster_matches_the_hardware() {
     let software = frames(&mut rig);
     let (hw_split, sw_split) = raster_split(&rig);
     rig.presenter.set_software_raster(0.0);
+    rig.presenter.set_occlusion(false);
     let hardware = frames(&mut rig);
     let (_, sw_off) = raster_split(&rig);
     if let Ok(dir) = std::env::var("FE_TEST_DUMP_DIR") {
@@ -573,6 +610,111 @@ fn software_raster_matches_the_hardware() {
     assert!(
         differing * 200 <= covered,
         "{differing} of {covered} covered pixels differ between the rasterizers"
+    );
+    drop(rig);
+    assert_clean(&device);
+}
+
+/// Streaming from a cold start: the first frame draws the root clusters (no page is resident
+/// yet) and covers what the settled frame does; pages stream in over the next frames; no frame
+/// has a hole.
+#[test]
+fn streaming_converges_without_holes() {
+    let device = Arc::new(device());
+    let mut rig = rig(&device, ScenePath::Visibility);
+    rig.presenter.set_debug_view(DebugView::Triangles);
+    let list = DrawList::default();
+    let mut coverage = Vec::new();
+    let mut first_resident = None;
+    let mut settled = None;
+    for frame in 0..40 {
+        rig.presenter
+            .present_scene(&list, Some(&mut rig.scene), SIZE)
+            .expect("present");
+        let image = rig.presenter.capture().expect("capture").expect("frame");
+        let holes = pinholes(&image);
+        assert!(holes.is_empty(), "frame {frame}: pinholes at {holes:?}");
+        coverage.push(covered(&image));
+        let stats = streaming(&rig);
+        first_resident.get_or_insert(stats.resident);
+        if settled.is_none() && stats.settled() && stats.loads > 0 {
+            settled = Some(frame);
+        }
+    }
+    let stats = streaming(&rig);
+    assert_eq!(
+        first_resident,
+        Some(0),
+        "the first frame has no streamed page"
+    );
+    assert!(stats.loads > 0 && stats.failures == 0, "{stats:?}");
+    assert!(
+        settled.is_some_and(|f| f < 20),
+        "settled at frame {settled:?}: {stats:?}"
+    );
+    let last = *coverage.last().expect("frames");
+    for (frame, c) in coverage.iter().enumerate() {
+        assert!(
+            c.abs_diff(last) * 25 <= last,
+            "frame {frame} covers {c} pixels, the settled frame {last}"
+        );
+    }
+    drop(rig);
+    assert_clean(&device);
+}
+
+/// A pool that holds only one sphere's pages: looking from one sphere to the other evicts the
+/// first one's pages and streams the second's, and looking back streams the first's again.
+/// The budget is never exceeded and no view has holes.
+#[test]
+fn a_small_page_pool_evicts_and_streams_again() {
+    let device = Arc::new(device());
+    let mut rig = rig(&device, ScenePath::Visibility);
+    rig.presenter.set_debug_view(DebugView::Triangles);
+    for (key, _) in rig.instances.clone() {
+        rig.scene.remove(key);
+    }
+    let first = rig.instances[0].1.mesh;
+    let second = rig.scene.add_mesh(sphere_mesh(64, 128));
+    let at = |mesh, x: f32| InstanceDesc {
+        mesh,
+        transform: Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)),
+        color: [0.8, 0.8, 0.8],
+    };
+    rig.scene.set(1, &at(first, -50.0));
+    rig.scene.set(2, &at(second, 50.0));
+    let look = |rig: &mut Rig, x: f32| {
+        rig.scene.camera = Camera {
+            position: Vec3::new(x, 0.4, 2.6),
+            target: Vec3::new(x, 0.0, -10.0),
+            far: 400.0,
+            ..Camera::default()
+        };
+        let image = frames(rig);
+        let holes = pinholes(&image);
+        assert!(holes.is_empty(), "looking at x {x}: pinholes at {holes:?}");
+        streaming(rig)
+    };
+    // With room for everything: what each view needs.
+    let a = look(&mut rig, -50.0).resident;
+    let both = look(&mut rig, 50.0).resident;
+    let b = both - a;
+    assert!(a > 0 && b > 0, "each view streams pages: {a}, {b}");
+    // Room for the larger of the two only.
+    let slots = a.max(b);
+    rig.presenter
+        .set_page_pool(u64::from(slots) * fe_asset::vgeo::PAGE_SIZE as u64);
+    let s1 = look(&mut rig, -50.0);
+    let s2 = look(&mut rig, 50.0);
+    let s3 = look(&mut rig, -50.0);
+    for s in [s1, s2, s3] {
+        assert!(s.resident <= slots && s.slots == slots, "{s:?}");
+        assert!(s.settled() && s.failures == 0, "{s:?}");
+    }
+    assert!(s2.evictions > s1.evictions, "{s1:?} → {s2:?}");
+    assert!(
+        s3.loads > s2.loads,
+        "streams the first sphere again: {s2:?} → {s3:?}"
     );
     drop(rig);
     assert_clean(&device);
@@ -632,15 +774,27 @@ fn occlusion_culling_never_hides_what_is_visible() {
     let mut culled = make(true);
     let mut reference = make(false);
     let list = DrawList::default();
+    let camera = |step: i32| Camera {
+        position: Vec3::new(-6.0 + step as f32 * 1.4, 0.5, 2.0),
+        target: Vec3::new(-6.0 + step as f32 * 1.4, 0.0, -20.0),
+        far: 400.0,
+        ..Camera::default()
+    };
+    // Occluded instances request no pages: they stream in once revealed, drawing coarser
+    // stand-ins for a few frames. Stream everything along the path first, so both rigs hold
+    // the same pages and the images can be compared exactly.
+    culled.presenter.set_occlusion(false);
+    for step in 0..10 {
+        culled.scene.camera = camera(step);
+        reference.scene.camera = camera(step);
+        frames(&mut culled);
+        frames(&mut reference);
+    }
+    culled.presenter.set_occlusion(true);
     let mut fewer = false;
     for step in 0..10 {
         // Slide sideways past the wall's edge: newly revealed spheres must appear at once.
-        let camera = Camera {
-            position: Vec3::new(-6.0 + step as f32 * 1.4, 0.5, 2.0),
-            target: Vec3::new(-6.0 + step as f32 * 1.4, 0.0, -20.0),
-            far: 400.0,
-            ..Camera::default()
-        };
+        let camera = camera(step);
         culled.scene.camera = camera;
         reference.scene.camera = camera;
         culled

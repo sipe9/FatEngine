@@ -108,7 +108,7 @@ struct VisCluster
     uint chunk; // offset 4
 };
 
-// 96 bytes
+// 112 bytes
 struct VisParams
 {
     uint instances; // offset 0
@@ -135,9 +135,13 @@ struct VisParams
     uint occlusion_args; // offset 84
     uint pass; // offset 88
     uint hzb_level; // offset 92
+    uint page_table; // offset 96
+    uint group_resident; // offset 100
+    uint page_stamps; // offset 104
+    uint page_requests; // offset 108
 };
 
-// 128 bytes
+// 144 bytes
 struct GpuVCluster
 {
     uint data_offset; // offset 0
@@ -157,6 +161,10 @@ struct GpuVCluster
     float parent_error; // offset 116
     uint material; // offset 120
     uint level; // offset 124
+    uint page; // offset 128
+    uint group; // offset 132
+    uint producer; // offset 136
+    uint reserved; // offset 140
 };
 
 // 64 bytes

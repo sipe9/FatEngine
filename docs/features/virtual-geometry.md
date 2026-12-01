@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M4): offline builder (item 1, ahead of M4); cooked virtual geometry: materials, encoding, pages, BVH and proxy mesh (M4.1); the visibility buffer the runtime draws into (M4.2, [renderer.md](renderer.md#implemented-m42-visibility-buffer)); the non-streaming runtime: GPU LOD selection, mesh-shader raster, debug views (M4.3); BVH traversal and two-pass HZB occlusion (M4.4); software raster with hardware/software binning (M4.5) |
+| **Status** | In progress (M4): offline builder (item 1, ahead of M4); cooked virtual geometry: materials, encoding, pages, BVH and proxy mesh (M4.1); the visibility buffer the runtime draws into (M4.2, [renderer.md](renderer.md#implemented-m42-visibility-buffer)); the non-streaming runtime: GPU LOD selection, mesh-shader raster, debug views (M4.3); BVH traversal and two-pass HZB occlusion (M4.4); software raster with hardware/software binning (M4.5); page streaming with residency-aware selection (M4.6) |
 | **Milestone** | M4 (v1) · later: masked, deformation, foliage, RT clusters |
 | **Crates** | `fe_vgeo` (runtime), `fe_vgeo_build` (offline build, used by the mesh processor), `fe_vgeo_tool` (`fe-vgeo`), `fe_asset::vgeo` (cooked format) |
 | **Depends on** | [Renderer](renderer.md) (GPU scene, visibility buffer, HZB), [Runtime I/O](runtime-io-and-packaging.md), [Asset pipeline](asset-pipeline.md) |
@@ -130,6 +130,27 @@
 - **Verified:** a field of virtual spheres and built-in meshes drawn in the per-triangle debug view with every eligible cluster in software (τ_sw 64) and with software raster off gives the same image on WARP (no pixel differs). On an RTX 5060 Ti, 6 of 921,600 pixels of the 100k-instance map differ. Pinhole, occlusion and path-parity tests pass with software raster on (the default).
 - **Measured** (RTX 5060 Ti, 1080p, `Maps/Instances100k`, mostly small instances): raster 0.73 ms with software raster against 2.27 ms with mesh shaders only; culling costs about 0.03 ms more for the binning.
 
+### Implemented (M4.6: streaming)
+- **Cooked format** (`.cmesh` v3, `fe_asset::vgeo`): the first `root_pages` pages stay inline; every other page is compressed on its own with GDeflate (so DirectStorage can decompress it) into a **page section** at the end of the cooked file. `VirtualGeometry::streamed` gives each page's offset, stored and page sizes, and a 64-bit FNV-1a hash. `fe_cook::pak` stores such meshes uncompressed in the container, since their pages are already compressed and are read at an offset into the chunk.
+- **Page sources** (`fe_asset::vgeo::PageSource`, set per mesh in `MeshData::page_source`):
+  - `fe_io::vgeo_pages::FilePages` reads a page in place (a loose file or a stored container chunk, `AssetSource::in_place`) through the game's I/O scheduler at high priority. DirectStorage returns it decompressed, the thread backend decompresses on the I/O thread.
+  - `SectionPages` decompresses from the page section the decoder keeps (meshes cooked on the fly in editor builds).
+  - `InlinePages` serves meshes built in memory with every page inline (tests).
+  - Every page is checked against its size and hash; a damaged page is never installed (it is counted as a failure and stays absent).
+- **GPU:** one page buffer holds the root pages, then a **pool** of 128 KiB slots (256 MiB by default, `SceneRenderer::set_page_pool`). A **page table** (`uint` per global page) gives each resident page's byte offset; `GpuVCluster` (now 144 bytes) holds its page, its group and the group that produced it, and its data offset within the page.
+- **Residency-aware selection** (`test_cluster` in `Visibility.hlsl`):
+  - A group is **resident** when its members' pages are resident and, recursively, so are the groups its outputs are members of (`fe_render::vgeo_stream`, recomputed on the CPU after every change and uploaded as one flag per group).
+  - The GPU refines a group (draws its members instead of its outputs) only if its error is too coarse *and* it is resident. Every drawn cluster's page is therefore resident, the nearest resident ancestors stand in for what is streaming, and the cut stays crack free (errors and residency both grow monotonically up the DAG).
+  - **Requests:** selection touches the page of every cluster it would draw with every page resident, and of every cluster it draws (frustum culled, occlusion not), at most once per page and frame (a frame stamp per page). Touched pages go to a request list (16,384 entries) that is read back when its frame slot comes around.
+- **CPU streamer** (`fe_render::vgeo_stream::Streamer`):
+  - A requested page brings its **dependencies**: every page its groups need to become resident, queued coarse first, so a page is useful as soon as it lands.
+  - At most 32 reads in flight and 16 installs per frame (2 MiB of uploads through their own ring); completed pages are copied into pool slots before the visibility passes.
+  - **LRU eviction:** a page the latest requests did not touch is evicted, least recently used first. If every slot holds a touched page, the read is dropped (counted) and requested again later. Root pages are never evicted.
+  - Counters (`SceneRenderer::streaming`, `render.vgeo_*` stats): resident pages, queued, in flight, missing in the latest requests, loads, evictions, failures, drops.
+- **Verified** (`tools/gpu_tests/tests/vgeo.rs`, WARP and RTX 5060 Ti): from a cold start the first frame has no streamed page yet but covers what the settled frame does, and no frame has a pinhole; streaming settles within a few frames; a pool that holds only one sphere's pages evicts and streams them again when the view moves, never above the budget; GPU selection equals the CPU reference once settled; occlusion stays exact (with the pages streamed first). `fe_io` and `fe_cook` tests read pages in place from a loose file and from a container chunk, and catch a damaged page.
+- **Known limits:** the loader still reads a virtual mesh's whole cooked file once at load; requests have no priority yet; occluded objects request nothing, so they show coarser stand-ins for a few frames when revealed.
+- **WARP:** WARP hangs on the selection shader when a buffer load sits inside a short-circuited `||`/`&&` in this loop; the residency loads are unconditional and combine with `and()`/`or()`.
+
 ### Runtime
 - **Culling** (compute, each frame):
   - Instances: frustum + two-pass HZB (shared with [renderer.md](renderer.md)).
@@ -162,7 +183,7 @@
 2. ✅ Non-streaming runtime: all pages resident, HW raster only, LOD selection debug views (M4.3)
 3. ✅ BVH traversal culling + two-pass HZB (M4.4)
 4. ✅ Software raster path + HW/SW binning (M4.5)
-5. 🟨 Encoding/compression + paging + streaming + eviction (encoding and pages: M4.1; GDeflate, streaming and eviction: M4.6)
+5. ✅ Encoding/compression + paging + streaming + eviction (encoding and pages: M4.1; GDeflate, streaming and eviction: M4.6)
 6. Masked material support
 7. VSM integration
 8. 🟨 Proxy mesh generation + BLAS (proxy mesh: M4.1; BLAS with GI)

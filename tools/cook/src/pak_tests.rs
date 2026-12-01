@@ -362,3 +362,56 @@ fn scheduled_async_reads_match_synchronous_reads() {
         }
     }
 }
+
+/// A virtual mesh with a page section is stored uncompressed (its pages are compressed one by
+/// one), so the runtime finds it in place and reads single pages through the I/O scheduler.
+#[test]
+fn streamed_meshes_are_stored_and_read_in_place() {
+    let mut content = Content::new(3);
+    let (bytes, pages) = crate::mesh_cook::tests::streamed_mesh();
+    let file = "Meshes/Big.cmesh";
+    let path = content.dir.path().join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    content.manifest.assets.push(ManifestEntry {
+        guid: Guid::from_u128(77),
+        kind: AssetKind::Mesh,
+        name: "Meshes/Big".into(),
+        file: file.into(),
+    });
+    std::fs::write(
+        content.dir.path().join(fe_asset::manifest::FILE_NAME),
+        content.manifest.to_toml(),
+    )
+    .unwrap();
+    let pak_path = content.pak("Game.fpak", &PakOptions::default());
+    let pak = PakFile::open(&pak_path).expect("open");
+    let entry = pak.find(Guid::from_u128(77)).copied().expect("entry");
+    assert_eq!(entry.compression, Compression::Stored);
+    let source = PakSource::mount(vec![pak]).expect("mount");
+    assert_eq!(load(&source, 77), bytes);
+    // Compressed chunks have no place to read from; the stored mesh does.
+    assert!(source.in_place(Guid::from_u128(2)).is_none());
+    let place = source.in_place(Guid::from_u128(77)).expect("in place");
+    assert_eq!(
+        (place.offset, place.len),
+        (entry.offset, bytes.len() as u64)
+    );
+    let mesh = fe_asset::mesh::decode(&bytes).expect("decode");
+    let vgeo = mesh.virtual_geometry.as_ref().expect("vgeo");
+    let scheduler = std::sync::Arc::new(fe_io::IoScheduler::with_threads(2, false));
+    let reader = fe_io::vgeo_pages::FilePages::open(scheduler, &place, vgeo).expect("pages");
+    for (page, original) in pages.iter().enumerate().skip(vgeo.root_pages as usize) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        fe_asset::vgeo::PageSource::read(
+            &reader,
+            page as u32,
+            Box::new(move |r| sender.send(r).expect("send")),
+        );
+        assert_eq!(
+            receiver.recv().expect("done").expect("page"),
+            original.bytes,
+            "page {page}"
+        );
+    }
+}

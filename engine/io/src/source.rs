@@ -31,6 +31,16 @@ pub type Finish = Box<dyn FnOnce() -> Result<Cooked, IoError> + Send>;
 /// The completion of [`AssetSource::load_async`]: receives the [`Finish`] step.
 pub type LoadDone = Box<dyn FnOnce(Finish) + Send>;
 
+/// Where an asset's cooked bytes lie, unmodified, in a file: parts of it can be read in place
+/// (streamed virtual geometry pages, [`crate::vgeo_pages`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InPlace {
+    pub path: PathBuf,
+    /// Byte offset of the cooked bytes in the file, and their length.
+    pub offset: u64,
+    pub len: u64,
+}
+
 /// A provider of cooked assets by GUID. Called from job threads, concurrently.
 pub trait AssetSource: Send + Sync {
     /// The cooked bytes of the asset with `guid`.
@@ -43,6 +53,13 @@ pub trait AssetSource: Send + Sync {
         let _ = priority;
         let result = self.load(guid);
         done(Box::new(move || result));
+    }
+
+    /// Where `guid`'s cooked bytes are stored uncompressed in a file, if they are (not for
+    /// compressed container chunks or assets cooked in memory).
+    fn in_place(&self, guid: Guid) -> Option<InPlace> {
+        let _ = guid;
+        None
     }
 }
 
@@ -101,6 +118,16 @@ impl AssetSource for LooseSource {
             .find_guid(guid)
             .ok_or_else(|| IoError::NotFound(guid.to_string()))?;
         self.read_file(entry.kind, &entry.file)
+    }
+
+    fn in_place(&self, guid: Guid) -> Option<InPlace> {
+        let path = self.dir.join(&self.manifest.find_guid(guid)?.file);
+        let len = std::fs::metadata(&path).ok()?.len();
+        Some(InPlace {
+            path,
+            offset: 0,
+            len,
+        })
     }
 }
 
@@ -235,6 +262,13 @@ impl AssetSource for PackagedContent {
         match self {
             PackagedContent::Paks(p) => p.load_async(guid, priority, done),
             PackagedContent::Loose(l) => l.load_async(guid, priority, done),
+        }
+    }
+
+    fn in_place(&self, guid: Guid) -> Option<InPlace> {
+        match self {
+            PackagedContent::Paks(p) => p.in_place(guid),
+            PackagedContent::Loose(l) => l.in_place(guid),
         }
     }
 }

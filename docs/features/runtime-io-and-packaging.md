@@ -130,6 +130,7 @@
 
   - Loading is decode-bound, not I/O-bound: zstd decompression and asset decoding dominate. GDeflate's parallel tile decoding takes the large texture chunk off the critical path (sequential decoding took 144 ms).
   - GPU destinations (decompressing straight into textures) pay off once cooked layouts are zero-copy.
+- **Streamed virtual geometry pages (M4.6):** `AssetSource::in_place` says where an asset's cooked bytes lie uncompressed in a file (a loose file, or a stored container chunk). `fe_io::vgeo_pages::FilePages` reads single pages there through the scheduler (GDeflate, checked against a hash); `SectionPages` decompresses them from memory for meshes cooked on the fly. The container writer stores meshes with a page section uncompressed. The game shares one scheduler between container reads and pages.
 - **Not yet:**
   - GPU-destination reads through the scheduler: a test does it directly, but the renderer's texture uploads still go through the CPU;
   - request batching across priorities;

@@ -32,6 +32,7 @@ pub mod reference;
 pub mod scene_gpu;
 #[cfg(windows)]
 pub mod selftest;
+pub mod vgeo_stream;
 
 #[cfg(windows)]
 pub use pipelines::{PipelineCache, PipelineError};

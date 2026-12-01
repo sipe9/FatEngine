@@ -4,6 +4,8 @@
 //! cluster hierarchy cooked from the same intermediate mesh. Conventions follow D-016: metres,
 //! Y up, counter-clockwise front faces, texture coordinates from the top left.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::Guid;
@@ -14,8 +16,9 @@ pub const COOKED_EXTENSION: &str = "cmesh";
 /// Cooked mesh magic.
 pub const MAGIC: Magic = *b"FEMESH\0\0";
 /// Cooked format version. Bump on any change to [`MeshAsset`]'s layout.
-/// 2: optional virtual geometry (M4).
-pub const COOKED_VERSION: u32 = 2;
+/// 2: optional virtual geometry (M4). 3: streamed virtual geometry pages in a page section
+/// after the payload (M4.6).
+pub const COOKED_VERSION: u32 = 3;
 
 /// Axis-aligned bounds in mesh space, metres.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -183,14 +186,40 @@ impl MeshAsset {
     }
 }
 
+/// Encodes a cooked mesh with every page inline.
 pub fn encode(mesh: &MeshAsset) -> Vec<u8> {
-    cooked::encode(&MAGIC, COOKED_VERSION, mesh)
+    encode_with_pages(mesh, &[])
 }
 
-/// Decodes and validates a cooked mesh.
+/// Encodes a cooked mesh whose pages were split
+/// ([`crate::vgeo::VirtualGeometry::split_streamed`]): the page section follows the payload.
+pub fn encode_with_pages(mesh: &MeshAsset, page_section: &[u8]) -> Vec<u8> {
+    let mut out = cooked::encode(&MAGIC, COOKED_VERSION, mesh);
+    out.extend_from_slice(page_section);
+    out
+}
+
+/// Where the page section is in a cooked mesh file of `file_len` bytes (an empty range when
+/// it has none).
+pub fn page_section(mesh: &MeshAsset, file_len: u64) -> std::ops::Range<u64> {
+    let len = mesh.virtual_geometry.as_ref().map_or(0, |v| v.page_section);
+    file_len.saturating_sub(len)..file_len
+}
+
+/// Decodes and validates a cooked mesh; a virtual mesh keeps its page section's bytes
+/// ([`crate::vgeo::VirtualGeometry::section`]) for in-memory streaming.
 pub fn decode(bytes: &[u8]) -> Result<MeshAsset, CookedError> {
-    let mesh: MeshAsset = cooked::decode(&MAGIC, COOKED_VERSION, bytes)?;
+    let mut mesh: MeshAsset = cooked::decode(&MAGIC, COOKED_VERSION, bytes)?;
     mesh.validate().map_err(CookedError::Payload)?;
+    if let Some(vgeo) = &mut mesh.virtual_geometry
+        && vgeo.page_section > 0
+    {
+        let start = bytes
+            .len()
+            .checked_sub(vgeo.page_section as usize)
+            .ok_or(CookedError::Truncated)?;
+        vgeo.section = Some(Arc::from(&bytes[start..]));
+    }
     Ok(mesh)
 }
 

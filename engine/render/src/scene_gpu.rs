@@ -34,6 +34,7 @@
 use fe_asset::material::TextureSlot;
 use fe_asset::shader::{ShaderLibrary, ShaderStage};
 use fe_asset::texture::{PixelFormat, TextureAsset};
+use fe_asset::vgeo::PAGE_SIZE;
 use fe_gpu_types::{GpuType, bytes_of};
 use fe_math::Frustum;
 use fe_rhi::{
@@ -44,6 +45,7 @@ use fe_rhi_d3d12::{
     Buffer, CommandSignature, ComputePipeline, Descriptor, Device, FOOTPRINT_ALIGNMENT,
     GraphicsPipeline, GraphicsPipelineDesc, GraphicsShaders, Texture, UploadRing,
 };
+use std::sync::Arc;
 
 use crate::graph::{BufferUse, RenderGraph, ResourceId, TextureUse};
 use crate::mesh::{MaterialData, MeshData};
@@ -115,6 +117,15 @@ impl std::str::FromStr for DebugView {
 
 /// The default LOD threshold: a cluster's error projected to the screen, in pixels.
 pub const DEFAULT_LOD_THRESHOLD: f32 = 1.0;
+/// The default GPU page pool budget for streamed virtual geometry pages (bytes).
+pub const DEFAULT_PAGE_POOL: u64 = 256 << 20;
+/// Streamed pages installed per frame at most (2 MiB of uploads).
+pub const MAX_PAGE_INSTALLS: usize = 16;
+/// Pages a frame's request list holds (the rest are requested again next frame).
+pub const PAGE_REQUESTS: u32 = 16 * 1024;
+/// Upload memory for streamed pages (every frame in flight).
+const PAGE_RING_BYTES: u64 = 8 * 1024 * 1024;
+
 /// The default software raster threshold: clusters at most this many pixels wide and high on
 /// screen are rasterized in compute.
 pub const DEFAULT_SOFTWARE_RASTER: f32 = 32.0;
@@ -306,9 +317,15 @@ struct Geometry {
     draws: Vec<GpuDraw>,
     /// Every submesh in runs of at most [`CHUNK_TRIANGLES`] triangles (visibility path).
     chunks: Vec<GpuChunk>,
-    /// Every virtual geometry cluster, and every page (all resident until streaming, M4.6).
+    /// Every virtual geometry cluster, and every root page (the page buffer's root area; the
+    /// pool of streamed pages follows it from `pool_base`).
     vclusters: Vec<GpuVCluster>,
     pages: Vec<u8>,
+    pool_base: u32,
+    /// Page residency and streaming (M4.6).
+    stream: crate::vgeo_stream::Streamer,
+    /// Per global page, the frame that last touched it (selection writes it).
+    page_stamps: Option<Buffer>,
     /// Every virtual mesh's BVH (global indices) and its leaves' cluster lists.
     bvh_nodes: Vec<GpuBvhNode>,
     bvh_clusters: Vec<u32>,
@@ -323,8 +340,9 @@ struct Geometry {
 }
 
 impl Geometry {
-    /// Appends `meshes` and rebuilds the GPU buffers (waits for the upload).
-    fn add(&mut self, device: &Device, meshes: Vec<MeshData>) -> Result<()> {
+    /// Appends `meshes` and rebuilds the GPU buffers (waits for the upload); the page pool gets
+    /// at most `pool_slots` slots.
+    fn add(&mut self, device: &Device, meshes: Vec<MeshData>, pool_slots: u32) -> Result<()> {
         if meshes.is_empty() {
             return Ok(());
         }
@@ -380,22 +398,44 @@ impl Geometry {
                     });
                 }
                 bvh_frontier = widest_level(&vgeo.bvh);
-                // Pages land 4-byte aligned in one buffer; clusters point into it.
-                let mut page_offsets = Vec::with_capacity(vgeo.pages.len());
-                for page in &vgeo.pages {
-                    page_offsets.push(self.pages.len() as u32);
+                // Root pages land 4-byte aligned in the root area; the page table points at
+                // them, and at pool slots for streamed pages.
+                let mut root_offsets = Vec::with_capacity(vgeo.root_pages as usize);
+                for page in vgeo.pages.iter().take(vgeo.root_pages as usize) {
+                    root_offsets.push(self.pages.len() as u32);
                     self.pages.extend_from_slice(&page.bytes);
                     while !self.pages.len().is_multiple_of(4) {
                         self.pages.push(0);
                     }
                 }
-                for c in &vgeo.clusters {
+                let source: Option<Arc<dyn fe_asset::vgeo::PageSource>> = match &mesh.page_source {
+                    Some(source) => Some(Arc::clone(&source.0)),
+                    None if vgeo.streamed.is_empty() => {
+                        Some(Arc::new(fe_asset::vgeo::InlinePages(Arc::clone(vgeo))))
+                    }
+                    None => {
+                        tracing::warn!(
+                            mesh = mesh.name,
+                            "virtual mesh without a page source: only its root pages draw"
+                        );
+                        None
+                    }
+                };
+                let (first_page, first_group) = self.stream.add_mesh(vgeo, source, &root_offsets);
+                // The group that produced each cluster.
+                let mut producer = vec![u32::MAX; vgeo.clusters.len()];
+                for (g, group) in vgeo.groups.iter().enumerate() {
+                    for c in &group.children {
+                        producer[*c as usize] = first_group + g as u32;
+                    }
+                }
+                for (index, c) in vgeo.clusters.iter().enumerate() {
                     let material = mesh
                         .submeshes
                         .get(c.material as usize)
                         .map_or(crate::mesh::MaterialId::DEFAULT, |s| s.material);
                     self.vclusters.push(GpuVCluster {
-                        data_offset: page_offsets[c.page as usize] + c.offset,
+                        data_offset: c.offset,
                         vertex_count: c.vertex_count,
                         triangle_count: c.triangle_count,
                         attributes: c.attributes,
@@ -424,6 +464,14 @@ impl Geometry {
                         parent_error: c.parent_lod.error,
                         material: material.0,
                         level: c.level,
+                        page: first_page + c.page,
+                        group: if c.group == fe_asset::vgeo::NONE {
+                            u32::MAX
+                        } else {
+                            first_group + c.group
+                        },
+                        producer: producer[index],
+                        reserved: 0,
                     });
                 }
             }
@@ -478,7 +526,12 @@ impl Geometry {
             &vcluster_bytes,
             "fe.scene.vclusters",
         )?);
-        self.page_buffer = Some(upload_static(device, &self.pages, "fe.scene.vgeo_pages")?);
+        self.resize_pool(device, pool_slots)?;
+        self.page_stamps = Some(upload_static(
+            device,
+            &vec![0u8; self.stream.page_count().max(1) as usize * 4],
+            "fe.scene.vgeo_page_stamps",
+        )?);
         let mut node_bytes = bytes_of(&self.bvh_nodes).to_vec();
         node_bytes.resize(node_bytes.len().max(GpuBvhNode::SIZE), 0);
         self.bvh_node_buffer = Some(upload_static(device, &node_bytes, "fe.scene.bvh_nodes")?);
@@ -497,7 +550,29 @@ impl Geometry {
             draws = self.draws.len(),
             vertices = self.vertices.len(),
             indices = self.indices.len(),
+            streamed_pages = self.stream.streamed_pages(),
             "scene geometry"
+        );
+        Ok(())
+    }
+
+    /// Rebuilds the page buffer: the root pages, then a pool of at most `slots` streamed pages
+    /// (no more than there are streamed pages). Every streamed page starts over.
+    fn resize_pool(&mut self, device: &Device, slots: u32) -> Result<()> {
+        let slots = slots.min(self.stream.streamed_pages());
+        self.pool_base = self.pages.len().next_multiple_of(16) as u32;
+        let size = u64::from(self.pool_base) + u64::from(slots) * PAGE_SIZE as u64;
+        self.page_buffer = Some(upload_static_sized(
+            device,
+            &self.pages,
+            size,
+            "fe.scene.vgeo_pages",
+        )?);
+        self.stream.reset_pool(slots);
+        tracing::debug!(
+            slots,
+            root_bytes = self.pages.len(),
+            "virtual geometry page pool"
         );
         Ok(())
     }
@@ -679,6 +754,9 @@ pub struct SceneFrameData {
     /// Ring ranges of table updates this frame (draws, materials).
     draws_copy: Option<(u64, u64)>,
     materials_copy: Option<(u64, u64)>,
+    /// Ring ranges of the streaming tables' updates (page table, group residency).
+    page_table_copy: Option<(u64, u64)>,
+    group_resident_copy: Option<(u64, u64)>,
 }
 
 /// Draws a [`Scene`] through the render graph.
@@ -721,6 +799,17 @@ pub struct SceneRenderer {
     /// Per frame-in-flight slot: visible counts per draw, read when the slot comes around.
     stats: Vec<(Buffer, bool)>,
     visible: u64,
+    /// Streaming (M4.6): the pool budget, the page uploads (ring) and this frame's copies into
+    /// the pool (ring offset, page buffer offset, bytes), the streaming tables, the frame
+    /// number, and per frame slot the page request readback and the frame that wrote it.
+    page_pool: u64,
+    page_ring: UploadRing,
+    page_copies: Vec<(u64, u64, u64)>,
+    page_table_gpu: GpuTable,
+    group_resident_gpu: GpuTable,
+    page_stamps_state: BufferAccess,
+    stream_frame: u32,
+    request_readback: Vec<(Buffer, Option<u32>)>,
 }
 
 impl SceneRenderer {
@@ -776,6 +865,26 @@ impl SceneRenderer {
                 .map(|_| Ok((stats_buffer(device, 1)?, false)))
                 .collect::<Result<Vec<_>>>()?,
             visible: 0,
+            page_pool: DEFAULT_PAGE_POOL,
+            page_ring: UploadRing::new(device, PAGE_RING_BYTES, "fe.scene.vgeo_page_upload")?,
+            page_copies: Vec::new(),
+            page_table_gpu: GpuTable::default(),
+            group_resident_gpu: GpuTable::default(),
+            page_stamps_state: BufferAccess::None,
+            stream_frame: 0,
+            request_readback: (0..frames_in_flight.max(1))
+                .map(|_| {
+                    let size = u64::from(PAGE_REQUESTS + 1) * 4;
+                    Ok((
+                        device.create_buffer(
+                            size,
+                            MemoryKind::Readback,
+                            "fe.scene.page_requests",
+                        )?,
+                        None,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?,
         })
     }
 
@@ -833,6 +942,17 @@ impl SceneRenderer {
 
     pub fn set_debug_view(&mut self, view: DebugView) {
         self.debug_view = view;
+    }
+
+    /// The GPU page pool budget for streamed virtual geometry pages, in bytes
+    /// ([`DEFAULT_PAGE_POOL`] by default). Changing it starts streaming over.
+    pub fn set_page_pool(&mut self, bytes: u64) {
+        self.page_pool = bytes;
+    }
+
+    /// Virtual geometry streaming counters (as of the last prepared frame).
+    pub fn streaming(&self) -> crate::vgeo_stream::StreamStats {
+        self.geometry.stream.stats()
     }
 
     /// Two-pass HZB occlusion culling in the visibility path (on by default).
@@ -980,7 +1100,20 @@ impl SceneRenderer {
     ) -> Result<SceneFrameData> {
         fe_core::profile_scope!("scene prepare");
         let draws_before = self.geometry.draws.len();
-        self.geometry.add(device, scene.take_new_meshes())?;
+        let pool_slots = (self.page_pool / PAGE_SIZE as u64).min(u64::from(u32::MAX)) as u32;
+        self.geometry
+            .add(device, scene.take_new_meshes(), pool_slots)?;
+        if self.geometry.page_buffer.is_some()
+            && self.geometry.stream.slots() != pool_slots.min(self.geometry.stream.streamed_pages())
+        {
+            self.geometry.resize_pool(device, pool_slots)?;
+        }
+        // Streaming runs with the visibility path only (the forward path draws proxies): its
+        // uploads and tables are consumed by that path's passes.
+        let streaming = self.path == ScenePath::Visibility;
+        if streaming {
+            self.stream_pages(device, slot)?;
+        }
         for asset in scene.take_new_textures() {
             let texture = upload_texture(device, &asset)?;
             self.textures.push(texture);
@@ -1086,6 +1219,28 @@ impl SceneRenderer {
             "fe.scene.materials",
         )?;
         self.table_uploads += u64::from(draws_copy.is_some()) + u64::from(materials_copy.is_some());
+        let (page_table_copy, group_resident_copy) = if streaming {
+            let mut page_table = self.geometry.stream.page_table(self.geometry.pool_base);
+            page_table.resize(page_table.len().max(1), crate::vgeo_stream::NOT_RESIDENT);
+            let mut group_resident = self.geometry.stream.group_resident().to_vec();
+            group_resident.resize(group_resident.len().max(1), 0);
+            (
+                self.page_table_gpu.stage(
+                    device,
+                    &mut self.ring,
+                    &u32_bytes(&page_table),
+                    "fe.scene.vgeo_page_table",
+                )?,
+                self.group_resident_gpu.stage(
+                    device,
+                    &mut self.ring,
+                    &u32_bytes(&group_resident),
+                    "fe.scene.vgeo_group_resident",
+                )?,
+            )
+        } else {
+            (None, None)
+        };
 
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let view_projection = scene.camera.view_projection(aspect);
@@ -1154,7 +1309,7 @@ impl SceneRenderer {
                 self.software_raster,
                 0.0,
             ],
-            debug: [self.debug_view as u32, 0, 0, 0],
+            debug: [self.debug_view as u32, self.stream_frame, PAGE_REQUESTS, 0],
             prev_view_projection: self
                 .prev_view_projection
                 .unwrap_or(view_projection)
@@ -1188,7 +1343,40 @@ impl SceneRenderer {
             size,
             draws_copy,
             materials_copy,
+            page_table_copy,
+            group_resident_copy,
         })
+    }
+
+    /// Streaming for frame slot `slot`: that slot's page requests (written a few frames ago),
+    /// then reads, installs and their uploads.
+    fn stream_pages(&mut self, device: &Device, slot: usize) -> Result<()> {
+        let readback = slot % self.request_readback.len();
+        if let Some(frame) = self.request_readback[readback].1.take() {
+            let bytes = self.request_readback[readback].0.readback();
+            let word =
+                |k: usize| u32::from_le_bytes(bytes[k * 4..k * 4 + 4].try_into().expect("4"));
+            let count = word(0).min(PAGE_REQUESTS) as usize;
+            let pages: Vec<u32> = (1..=count).map(word).collect();
+            self.geometry.stream.requests(frame, &pages);
+        }
+        self.stream_frame = self.stream_frame.wrapping_add(1).max(1);
+        self.page_copies.clear();
+        for install in self.geometry.stream.update(MAX_PAGE_INSTALLS) {
+            let size = install.bytes.len() as u64;
+            let slice = self.page_ring.alloc(device, size.max(4), 16)?;
+            slice.bytes[..install.bytes.len()].copy_from_slice(&install.bytes);
+            let dest =
+                u64::from(self.geometry.pool_base) + u64::from(install.slot) * PAGE_SIZE as u64;
+            self.page_copies
+                .push((slice.offset, dest, size.next_multiple_of(4)));
+        }
+        let stats = self.geometry.stream.stats();
+        fe_core::stat_set!("render.vgeo_pages_resident", i64::from(stats.resident));
+        fe_core::stat_set!("render.vgeo_pages_missing", i64::from(stats.missing));
+        fe_core::stat_set!("render.vgeo_page_loads", stats.loads as i64);
+        fe_core::stat_set!("render.vgeo_page_evictions", stats.evictions as i64);
+        Ok(())
     }
 
     /// Adds the scene's passes to `graph`, drawing into `target` (a render target of this
@@ -1439,6 +1627,78 @@ impl SceneRenderer {
                 BufferAccess::ShaderRead,
                 BufferAccess::ShaderRead,
             );
+            let page_table_from = import_table(&mut self.page_table_gpu);
+            let group_resident_from = import_table(&mut self.group_resident_gpu);
+            let page_table = graph.import_buffer(
+                "vgeo page table",
+                self.page_table_gpu.buffer(),
+                page_table_from,
+                BufferAccess::ShaderRead,
+            );
+            let group_resident = graph.import_buffer(
+                "vgeo group residency",
+                self.group_resident_gpu.buffer(),
+                group_resident_from,
+                BufferAccess::ShaderRead,
+            );
+            let page_stamps = graph.import_buffer(
+                "vgeo page stamps",
+                geometry
+                    .page_stamps
+                    .as_ref()
+                    .expect("uploaded with the meshes"),
+                std::mem::replace(&mut self.page_stamps_state, BufferAccess::UnorderedAccess),
+                BufferAccess::UnorderedAccess,
+            );
+            let page_requests =
+                graph.create_buffer("vgeo page requests", u64::from(PAGE_REQUESTS + 1) * 4);
+            let request_slot = slot % self.request_readback.len();
+            self.request_readback[request_slot].1 = Some(self.stream_frame);
+            let request_readback = graph.import_buffer(
+                "vgeo page request readback",
+                &self.request_readback[request_slot].0,
+                BufferAccess::CopyDest,
+                BufferAccess::CopyDest,
+            );
+            let page_copies = std::mem::take(&mut self.page_copies);
+            if !page_copies.is_empty()
+                || frame.page_table_copy.is_some()
+                || frame.group_resident_copy.is_some()
+            {
+                let ring = self.ring.buffer();
+                let page_ring = self.page_ring.buffer();
+                graph
+                    .add_pass("vgeo-stream")
+                    .buffer(pages, BufferUse::CopyDest)
+                    .buffer(page_table, BufferUse::CopyDest)
+                    .buffer(group_resident, BufferUse::CopyDest)
+                    .execute(move |ctx| {
+                        for &(from, to, size) in &page_copies {
+                            ctx.cmd.copy_buffer_region(
+                                ctx.res.buffer(pages),
+                                to,
+                                page_ring,
+                                from,
+                                size,
+                            );
+                        }
+                        for (table, copy) in [
+                            (page_table, frame.page_table_copy),
+                            (group_resident, frame.group_resident_copy),
+                        ] {
+                            if let Some((offset, size)) = copy {
+                                ctx.cmd.copy_buffer_region(
+                                    ctx.res.buffer(table),
+                                    0,
+                                    ring,
+                                    offset,
+                                    size,
+                                );
+                            }
+                        }
+                        Ok(())
+                    });
+            }
             let bvh_nodes = graph.import_buffer(
                 "bvh nodes",
                 geometry
@@ -1492,6 +1752,11 @@ impl SceneRenderer {
                     bvh_nodes,
                     bvh_clusters,
                     hzb,
+                    page_table,
+                    group_resident,
+                    page_stamps,
+                    page_requests,
+                    request_readback,
                 },
                 size,
                 frame,
@@ -1602,6 +1867,7 @@ impl SceneRenderer {
     /// The command list that used this frame's uploads ends with `fence` (graphics queue).
     pub fn submitted(&mut self, fence: u64) {
         self.ring.submitted(QueueKind::Graphics, fence);
+        self.page_ring.submitted(QueueKind::Graphics, fence);
     }
 }
 
@@ -1623,6 +1889,13 @@ struct VisInputs {
     bvh_clusters: ResourceId,
     /// The HZB when occlusion is on this frame.
     hzb: Option<ResourceId>,
+    /// Streaming: the page table, group residency, page stamps, this frame's request list and
+    /// its readback.
+    page_table: ResourceId,
+    group_resident: ResourceId,
+    page_stamps: ResourceId,
+    page_requests: ResourceId,
+    request_readback: ResourceId,
 }
 
 /// The hierarchical depth buffer and what it holds.
@@ -1771,6 +2044,7 @@ fn add_visibility_passes<'a>(
         .buffer(l.total, BufferUse::Storage(U32))
         .buffer(l.occluded_instances, BufferUse::Storage(U32))
         .buffer(l.occluded_clusters, BufferUse::Storage(CLUSTER))
+        .buffer(r.page_requests, BufferUse::Storage(U32))
         .execute(move |ctx| {
             ctx.cmd.set_compute_pipeline(&vis.clear);
             ctx.cmd.set_frame_constants(frame.frame_constants);
@@ -1783,6 +2057,7 @@ fn add_visibility_passes<'a>(
                     cluster_total: ctx.res.buffer_uav(l.total, U32),
                     occluded_instances: ctx.res.buffer_uav(l.occluded_instances, U32),
                     occluded_clusters: ctx.res.buffer_uav(l.occluded_clusters, CLUSTER),
+                    page_requests: ctx.res.buffer_uav(r.page_requests, U32),
                     ..VisParams::default()
                 },
             )?;
@@ -1836,6 +2111,7 @@ fn add_visibility_passes<'a>(
         .buffer(r.materials, BufferUse::ShaderRead(MATERIAL))
         .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
         .buffer(r.pages, BufferUse::ShaderRead(RAW))
+        .buffer(r.page_table, BufferUse::ShaderRead(U32))
         .execute(move |ctx| {
             ctx.cmd.set_compute_pipeline(&vis.shade);
             ctx.cmd.set_frame_constants(frame.frame_constants);
@@ -1852,10 +2128,21 @@ fn add_visibility_passes<'a>(
                     materials: ctx.res.buffer_srv(r.materials, MATERIAL),
                     vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
                     pages: ctx.res.buffer_srv(r.pages, RAW),
+                    page_table: ctx.res.buffer_srv(r.page_table, U32),
                     ..VisParams::default()
                 },
             )?;
             ctx.cmd.dispatch(tiles.0, tiles.1, 1);
+            Ok(())
+        });
+    graph
+        .add_pass("vgeo-requests")
+        .buffer(r.page_requests, BufferUse::CopySource)
+        .buffer(r.request_readback, BufferUse::CopyDest)
+        .execute(move |ctx| {
+            let dest = ctx.res.buffer(r.request_readback);
+            ctx.cmd
+                .copy_buffer_region(dest, 0, ctx.res.buffer(r.page_requests), 0, dest.size());
             Ok(())
         });
     if let Some(readback) = r.readback {
@@ -1987,7 +2274,10 @@ fn add_select_passes<'a>(
         .buffer(r.bvh_clusters, BufferUse::ShaderRead(U32))
         .buffer(l.count, BufferUse::Storage(U32))
         .buffer(l.clusters, BufferUse::Storage(CLUSTER))
-        .buffer(l.occluded_clusters, BufferUse::Storage(CLUSTER));
+        .buffer(l.occluded_clusters, BufferUse::Storage(CLUSTER))
+        .buffer(r.group_resident, BufferUse::ShaderRead(U32))
+        .buffer(r.page_stamps, BufferUse::Storage(U32))
+        .buffer(r.page_requests, BufferUse::Storage(U32));
     if let Some(hzb) = r.hzb {
         select = select.buffer(hzb, BufferUse::ShaderRead(F32));
     }
@@ -2008,6 +2298,9 @@ fn add_select_passes<'a>(
                 clusters: ctx.res.buffer_uav(l.clusters, CLUSTER),
                 occluded_clusters: ctx.res.buffer_uav(l.occluded_clusters, CLUSTER),
                 hzb: r.hzb.map_or(0, |h| ctx.res.buffer_srv(h, F32)),
+                group_resident: ctx.res.buffer_srv(r.group_resident, U32),
+                page_stamps: ctx.res.buffer_uav(r.page_stamps, U32),
+                page_requests: ctx.res.buffer_uav(r.page_requests, U32),
                 pass,
                 ..VisParams::default()
             },
@@ -2095,6 +2388,7 @@ fn add_raster_passes<'a>(
         .buffer(r.materials, BufferUse::ShaderRead(MATERIAL))
         .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
         .buffer(r.pages, BufferUse::ShaderRead(RAW))
+        .buffer(r.page_table, BufferUse::ShaderRead(U32))
         .execute(move |ctx| {
             ctx.cmd.begin_render_size(size);
             ctx.cmd.set_graphics_pipeline(&vis.raster);
@@ -2112,6 +2406,7 @@ fn add_raster_passes<'a>(
                     materials: ctx.res.buffer_srv(r.materials, MATERIAL),
                     vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
                     pages: ctx.res.buffer_srv(r.pages, RAW),
+                    page_table: ctx.res.buffer_srv(r.page_table, U32),
                     ..VisParams::default()
                 },
             )?;
@@ -2131,6 +2426,7 @@ fn add_raster_passes<'a>(
         .buffer(r.indices, BufferUse::ShaderRead(U32))
         .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
         .buffer(r.pages, BufferUse::ShaderRead(RAW))
+        .buffer(r.page_table, BufferUse::ShaderRead(U32))
         .execute(move |ctx| {
             ctx.cmd.set_compute_pipeline(&vis.software);
             ctx.cmd.set_frame_constants(frame.frame_constants);
@@ -2146,6 +2442,7 @@ fn add_raster_passes<'a>(
                     indices: ctx.res.buffer_srv(r.indices, U32),
                     vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
                     pages: ctx.res.buffer_srv(r.pages, RAW),
+                    page_table: ctx.res.buffer_srv(r.page_table, U32),
                     ..VisParams::default()
                 },
             )?;
@@ -2196,6 +2493,11 @@ fn add_hzb_pass<'a>(
         });
 }
 
+/// Little-endian bytes of `values` (a `StructuredBuffer<uint>`).
+fn u32_bytes(values: &[u32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
 /// A readback of `draws` draws' arguments.
 fn stats_buffer(device: &Device, draws: usize) -> Result<Buffer> {
     device.create_buffer(
@@ -2207,12 +2509,18 @@ fn stats_buffer(device: &Device, draws: usize) -> Result<Buffer> {
 
 /// A GPU buffer initialized with `bytes` (waits for the copy).
 fn upload_static(device: &Device, bytes: &[u8], name: &str) -> Result<Buffer> {
-    let size = (bytes.len() as u64).max(16);
+    upload_static_sized(device, bytes, bytes.len() as u64, name)
+}
+
+/// A GPU buffer of `size` bytes (at least `bytes`) starting with `bytes` (waits for the copy).
+fn upload_static_sized(device: &Device, bytes: &[u8], size: u64, name: &str) -> Result<Buffer> {
+    let size = size.max(bytes.len() as u64).max(16);
     let buffer = device.create_buffer(size, MemoryKind::Gpu, name)?;
-    let mut upload = device.create_buffer(size, MemoryKind::Upload, &format!("{name}.upload"))?;
+    let copy = (bytes.len() as u64).max(16);
+    let mut upload = device.create_buffer(copy, MemoryKind::Upload, &format!("{name}.upload"))?;
     upload.upload_mut()[..bytes.len()].copy_from_slice(bytes);
     let mut cmd = device.command_list(QueueKind::Graphics)?;
-    cmd.copy_buffer(&buffer, &upload, size);
+    cmd.copy_buffer_region(&buffer, 0, &upload, 0, copy);
     let done = device.submit(cmd)?;
     device.wait(QueueKind::Graphics, done, UPLOAD_TIMEOUT_MS)?;
     Ok(buffer)

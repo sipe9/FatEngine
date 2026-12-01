@@ -10,6 +10,8 @@
 //! - [`IoScheduler`] ([`sched`]): every container read in priority and deadline order, with
 //!   cancellation, on I/O threads or DirectStorage; GDeflate chunks ([`gdeflate`]) decompress
 //!   there or on the CPU.
+//! - [`vgeo_pages`]: streamed virtual geometry pages, read in place through the scheduler or
+//!   from a page section in memory.
 
 mod asset;
 #[cfg(windows)]
@@ -19,12 +21,13 @@ mod loader;
 pub mod pak;
 pub mod sched;
 mod source;
+pub mod vgeo_pages;
 
 pub use asset::{Dependency, LoadableAsset};
 pub use loader::{AssetLoader, Handle, IoError, LoadState, LoaderStats};
 pub use pak::{PakFile, PakSource};
 pub use sched::{IoPriority, IoScheduler, ReadRequest, Ticket};
-pub use source::{AssetSource, Cooked, Finish, LoadDone, LooseSource, PackagedContent};
+pub use source::{AssetSource, Cooked, Finish, InPlace, LoadDone, LooseSource, PackagedContent};
 
 #[cfg(test)]
 mod tests;

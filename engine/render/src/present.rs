@@ -273,6 +273,14 @@ impl GpuPresenter {
         }
     }
 
+    /// The GPU page pool budget for streamed virtual geometry pages, in bytes (see
+    /// [`crate::scene_gpu::SceneRenderer::set_page_pool`]).
+    pub fn set_page_pool(&mut self, bytes: u64) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_page_pool(bytes);
+        }
+    }
+
     /// The visibility path's software raster threshold in pixels (0: off; see
     /// [`crate::scene_gpu::SceneRenderer::set_software_raster`]).
     pub fn set_software_raster(&mut self, pixels: f32) {

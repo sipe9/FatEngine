@@ -77,9 +77,28 @@ pub struct MeshData {
     /// Object-space bounds.
     pub bounds: Sphere,
     /// The cluster-LOD DAG (M4) of a virtual mesh: the visibility buffer path draws its
-    /// clusters (every page resident until streaming, M4.6), and `vertices`/`indices` hold the
-    /// proxy the forward path draws. A cluster's material is `submeshes[cluster.material]`.
+    /// clusters, and `vertices`/`indices` hold the proxy the forward path draws. A cluster's
+    /// material is `submeshes[cluster.material]`.
     pub virtual_geometry: Option<std::sync::Arc<fe_asset::vgeo::VirtualGeometry>>,
+    /// Where the virtual mesh's pages stream from (M4.6). `None`: the pages that are inline in
+    /// `virtual_geometry` (every page, for meshes built in memory).
+    pub page_source: Option<PageSourceRef>,
+}
+
+/// A virtual mesh's [`fe_asset::vgeo::PageSource`] (meshes compare it by identity).
+#[derive(Clone)]
+pub struct PageSourceRef(pub std::sync::Arc<dyn fe_asset::vgeo::PageSource>);
+
+impl PartialEq for PageSourceRef {
+    fn eq(&self, other: &PageSourceRef) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for PageSourceRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
 /// No tangent basis: any unit tangent will do for meshes without normal maps.
@@ -125,6 +144,7 @@ impl MeshData {
                 .collect(),
             bounds: Sphere::new(center, radius),
             virtual_geometry: asset.virtual_geometry.clone().map(std::sync::Arc::new),
+            page_source: None,
         }
     }
 }
@@ -308,6 +328,7 @@ pub fn builtin_meshes() -> Vec<MeshData> {
                 }],
                 bounds: Sphere::new(Vec3::ZERO, radius),
                 virtual_geometry: None,
+                page_source: None,
             }
         })
         .collect()

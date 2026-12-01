@@ -242,16 +242,25 @@ pub struct VisParams {
     pub pass: u32,
     /// The HZB level an `hzb_build` dispatch writes.
     pub hzb_level: u32,
+    /// Streaming (M4.6): `uint` per global page, its byte offset in the page buffer
+    /// (`0xFFFFFFFF`: not resident).
+    pub page_table: u32,
+    /// `uint` per global group: 1 if resident (selection may refine it).
+    pub group_resident: u32,
+    /// `RWStructuredBuffer<uint>` per global page: the frame that last touched it.
+    pub page_stamps: u32,
+    /// The page request list: count at element 0, then global pages.
+    pub page_requests: u32,
 }
 
 /// Most HZB levels ([`SceneFrame::hzb_offsets0`] … `hzb_offsets3`).
 pub const MAX_HZB_LEVELS: usize = 16;
 
-/// A virtual geometry cluster on the GPU (from [`fe_asset::vgeo::VCluster`]; 128 bytes).
+/// A virtual geometry cluster on the GPU (from [`fe_asset::vgeo::VCluster`]; 144 bytes).
 #[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
 #[repr(C)]
 pub struct GpuVCluster {
-    /// Byte offset of the cluster's data in the page buffer.
+    /// Byte offset of the cluster's data in its page (the page table gives the page's).
     pub data_offset: u32,
     pub vertex_count: u32,
     pub triangle_count: u32,
@@ -276,6 +285,13 @@ pub struct GpuVCluster {
     /// Scene material.
     pub material: u32,
     pub level: u32,
+    /// Global page (an index into the page table).
+    pub page: u32,
+    /// Global index of the group it is a member of, and of the group that produced it
+    /// (`0xFFFFFFFF`: none, a root or a source cluster).
+    pub group: u32,
+    pub producer: u32,
+    pub reserved: u32,
 }
 
 /// `VisCluster::chunk` with this bit set names a [`GpuVCluster`] instead of a chunk.
@@ -422,7 +438,8 @@ pub struct SceneFrame {
     /// the error threshold in pixels, the software raster threshold in pixels (clusters at most
     /// this wide and high on screen; 0: off); w unused.
     pub lod: [f32; 4],
-    /// Debug view (`DebugView`), then unused.
+    /// Debug view (`DebugView`), the streaming frame number (page stamps), the page request
+    /// list's capacity, unused.
     pub debug: [u32; 4],
     /// The previous frame's `view_projection` (the first occlusion pass tests against the
     /// previous frame's depth, so it projects with the previous camera).

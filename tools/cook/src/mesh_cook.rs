@@ -10,6 +10,9 @@
 //! - **Virtual geometry** (M4, `virtual_geometry` in the `.fmesh`): `fe_vgeo_build` cooks the
 //!   cluster-LOD DAG (clusters, pages, BVH) into the cooked mesh, and the regular streams
 //!   become its proxy mesh (the coarsest cut within ~1/32 of the triangles), compacted.
+//! - **Streamed pages** (M4.6): a virtual mesh keeps its root pages inline; every other page is
+//!   compressed on its own (GDeflate, so DirectStorage can decompress it) into the page section
+//!   after the payload, which the runtime reads page by page.
 
 use std::collections::HashMap;
 
@@ -30,9 +33,9 @@ impl Processor for MeshProcessor {
         "fe.mesh"
     }
 
-    /// 2: virtual geometry.
+    /// 2: virtual geometry. 3: streamed pages in a page section.
     fn version(&self) -> u32 {
-        2
+        3
     }
 
     fn format_version(&self) -> u32 {
@@ -77,11 +80,23 @@ impl Processor for MeshProcessor {
                 )
             })?;
         }
-        let asset = build(&source, data).map_err(|e| CookError::invalid(&display, e))?;
+        let mut asset = build(&source, data).map_err(|e| CookError::invalid(&display, e))?;
+        let section = split_pages(&mut asset).map_err(|e| CookError::invalid(&display, e))?;
         Ok(CookedAsset {
             guid: asset.guid,
-            bytes: mesh::encode(&asset),
+            bytes: mesh::encode_with_pages(&asset, &section),
         })
+    }
+}
+
+/// GDeflate level of streamed pages (the container writer's default range).
+const PAGE_LEVEL: i32 = 9;
+
+/// Moves a virtual mesh's streamed pages into its page section (empty for other meshes).
+pub(crate) fn split_pages(asset: &mut MeshAsset) -> Result<Vec<u8>, String> {
+    match &mut asset.virtual_geometry {
+        Some(vgeo) => vgeo.split_streamed(|page| fe_io::gdeflate::compress(page, PAGE_LEVEL)),
+        None => Ok(Vec::new()),
     }
 }
 
@@ -370,7 +385,7 @@ fn perpendicular(n: [f32; 3]) -> [f32; 4] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use fe_asset::{AssetRef, Guid};
 
     use super::*;
@@ -465,7 +480,11 @@ mod tests {
 
     /// A 64 × 64 grid (8,192 triangles) in the XZ plane facing up, with UVs.
     fn grid() -> MeshData {
-        let n = 64u32;
+        grid_of(64)
+    }
+
+    /// An `n` × `n` quad grid in the XZ plane, with UVs.
+    fn grid_of(n: u32) -> MeshData {
         let mut data = MeshData {
             positions: Vec::new(),
             normals: Vec::new(),
@@ -531,6 +550,55 @@ mod tests {
         // It survives the cooked encoding.
         let decoded = mesh::decode(&mesh::encode(&mesh)).expect("decode");
         assert_eq!(decoded, mesh);
+    }
+
+    /// A cooked virtual mesh with a page section, and its pages before the split (the root
+    /// pages first).
+    pub(crate) fn streamed_mesh() -> (Vec<u8>, Vec<fe_asset::vgeo::Page>) {
+        let data = grid_of(192);
+        let mut source = source_for(&data, 2);
+        source.virtual_geometry = true;
+        let mut mesh = build(&source, data).expect("build");
+        let pages = mesh.virtual_geometry.as_ref().expect("vgeo").pages.clone();
+        let section = split_pages(&mut mesh).expect("split");
+        (mesh::encode_with_pages(&mesh, &section), pages)
+    }
+
+    #[test]
+    fn virtual_meshes_stream_their_pages() {
+        let data = grid_of(192);
+        let mut source = source_for(&data, 2);
+        source.virtual_geometry = true;
+        let mesh = build(&source, data).expect("build");
+        let vgeo = mesh.virtual_geometry.as_ref().expect("virtual geometry");
+        // Streamed pages: the root pages stay inline, the rest go to the page section, and
+        // decoding keeps that section so each page reads back intact.
+        let pages = vgeo.pages.clone();
+        let mut split = mesh.clone();
+        let section = split_pages(&mut split).expect("split");
+        let bytes = mesh::encode_with_pages(&split, &section);
+        let decoded = mesh::decode(&bytes).expect("decode");
+        let v = decoded.virtual_geometry.as_ref().expect("virtual geometry");
+        assert!(pages.len() > v.root_pages as usize, "{} pages", pages.len());
+        assert_eq!(v.pages.len(), v.root_pages as usize);
+        assert_eq!(v.page_count(), pages.len());
+        assert_eq!(
+            mesh::page_section(&decoded, bytes.len() as u64),
+            (bytes.len() - section.len()) as u64..bytes.len() as u64
+        );
+        let source = fe_io::vgeo_pages::SectionPages::new(v).expect("section kept");
+        for (page, original) in pages.iter().enumerate().skip(v.root_pages as usize) {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            fe_asset::vgeo::PageSource::read(
+                &source,
+                page as u32,
+                Box::new(move |r| sender.send(r).expect("send")),
+            );
+            assert_eq!(
+                receiver.recv().expect("done").expect("page"),
+                original.bytes
+            );
+        }
     }
 
     #[test]
