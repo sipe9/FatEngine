@@ -2,9 +2,9 @@
 
 _Last updated: 2026-12-01_
 
-**Current phase:** M5, virtual texturing v1: M5.1–M5.7 done (the `VTGallery` exit demo runs without holes and meets the GPU cost target); the `milestone-m5` tag waits for a push ([plan](#m5-plan-virtual-texturing-v1)). M4 done and tagged (`milestone-m4`)
+**Current phase:** M6, lighting: planned, M6.1 (physical lights and the BRDF) next ([plan](#m6-plan-lighting)). M5 done and tagged (`milestone-m5`)
 **Primary platform:** Win64 (D3D12)
-**Overall health:** 🟢 On track. M0–M3 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
+**Overall health:** 🟢 On track. M0–M5 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
 Legend: ⬜ Not started · 🟨 In progress · ✅ Done · ⏸ Blocked/deferred
 
@@ -24,7 +24,7 @@ Milestones are mostly sequential, but some can overlap: tooling and asset pipeli
 | M3 | Asset pipeline v1 | [Asset pipeline](features/asset-pipeline.md), [Runtime I/O](features/runtime-io-and-packaging.md) | `ImportedScene`: glTF → intermediate → cooked on demand (editor-standalone) and packaged in `.fpak` (packaged), with parity between the two | ✅ |
 | M4 | Virtual geometry v1 | [Virtual geometry](features/virtual-geometry.md) | `VGeoField`: cluster-LOD DAG, GPU culling, HW + SW raster, page streaming | ✅ |
 | M5 | Virtual texturing v1 | [Virtual texturing](features/virtual-texturing.md) | `VTGallery`: feedback-driven streamed VT, no visible holes | ✅ |
-| M6 | Lighting | [Lighting & shadows](features/lighting-and-shadows.md), materials | `LightingLab`: material shading, VSM, clustered lights, sky, TAA/upscaler | ⬜ |
+| M6 | Lighting | [Lighting & shadows](features/lighting-and-shadows.md), materials | `LightingLab`: material shading, VSM, clustered lights, sky, TAA/upscaler | 🟨 |
 | M7 | Global illumination v1 | [Global illumination](features/global-illumination.md) | `GICornell` / `GIInterior` / `GIOutdoor`: RT probe clipmap GI + RT reflections | ⬜ |
 | M8 | Large worlds | [World streaming](features/world-streaming.md), [Terrain](features/terrain.md) | `OpenWorld16k`: flythrough with no hitches above budget, HLOD, f64 coordinates | ⬜ |
 | M9 | Editor v1 | [Editor](features/editor.md) | Open, edit, save and cook SampleGame. Undo/redo, PIE, **Play → Standalone**, Python scripting, full MCP editor control | ⬜ |
@@ -55,7 +55,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 (v1 done) · page streaming M4.6 | 🟨 |
 | Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 (v1 done, M4.1–M4.7) | 🟩 |
 | Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 (v1 done, M5.1–M5.7) · RVT M8 | 🟩 |
-| Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 | ⬜ |
+| Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 (planned, M6.1 next) | 🟨 |
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
 | World streaming & large worlds | [world-streaming.md](features/world-streaming.md) | M8 | ⬜ |
 | Terrain | [terrain.md](features/terrain.md) | M8 | ⬜ |
@@ -184,28 +184,44 @@ Exit demo: `VTGallery`, a gallery of surfaces carrying very large textures (seve
 
 Later: runtime virtual texturing for terrain and decals (M8, with [terrain.md](features/terrain.md)), non-square and non-power-of-two virtual textures, trilinear across tiles by quality tier.
 
+## M6 plan (Lighting)
+
+Exit demo: `LightingLab`, a room and a courtyard of material samples (dielectrics and metals across roughness, normal-mapped surfaces, virtual geometry and virtual textures) lit by a sun with virtual shadow maps, a physically based sky, and a field of a thousand small local lights, through auto exposure, a tonemapper and temporal antialiasing. It runs in editor-standalone and packaged builds with image parity. Targets ([lighting-and-shadows.md](features/lighting-and-shadows.md#performance-targets-v1-rtx-3070-class-at-1440p)): a fully cached directional VSM ≤ 0.5 ms (≤ 2.5 ms under fast camera rotation), and clustered lighting with 1,000 visible unshadowed local lights ≤ 1.5 ms at 1440p. Golden tests keep comparing the linear scene color before the tonemapper (D-024); WARP runs every path in CI.
+
+| Step | Work | Status |
+|---|---|---|
+| M6.1 | Physical lights and the BRDF: scene lights in physical units (a directional light in lux, point and spot lights in lumens with inverse-square falloff and a range window), a physical camera with manual exposure (EV100), GGX with height-correlated Smith visibility and multiple-scattering energy compensation (a DFG lookup table), Lambert diffuse, geometric specular antialiasing; one shading function for the forward and visibility paths; direct lighting checked against the GPU reference path tracer | ⬜ |
+| M6.2 | Cook-time specular antialiasing: each roughness mip gains the variance of the normals beneath it (a roughness texture names its normal map; constant-roughness materials with a normal map get a generated roughness texture), filtered as α² | ⬜ |
+| M6.3 | Many lights: clustered (froxel) light lists built on the GPU each frame, shared by both paths; map and scene light APIs; a light-count debug view; the 1,000-light target | ⬜ |
+| M6.4 | Virtual shadow maps for the directional light: a clipmap of 16K virtual maps in 128 × 128 pages, page marking from the visibility buffer's depth, allocation into a physical page pool, depth-only rendering of the marked pages through the virtual geometry culling and raster (and chunks for regular meshes), filtered sampling, debug views | ⬜ |
+| M6.5 | VSM caching and invalidation (static pages survive frames; moved instances invalidate theirs), spot and point light VSMs | ⬜ |
+| M6.6 | Soft shadows: contact-hardening penumbrae by shadow map ray marching (SMRT), screen-space contact shadows | ⬜ |
+| M6.7 | Sky and atmosphere: precomputed atmosphere lookup tables with time of day, sky lighting replacing the constant ambient, height fog | ⬜ |
+| M6.8 | Image: histogram auto exposure, AgX and ACES tonemapping, HDR10/scRGB output, temporal antialiasing with motion vectors from the visibility buffer (and a temporal upscaler mode) | ⬜ |
+| M6.9 | `LightingLab` exit demo: content through the asset pipeline, editor-standalone and packaged parity, golden images, performance against the targets | ⬜ |
+
+Later milestones take the rest of the work breakdown: volumetric fog (with the froxel lights, after M6), rect area lights (LTC), IES profiles, RT shadows (with GI, M7), and reflection captures and sky lighting from GI (M7).
+
 ### Where we are and what's next
-_As of 2026-12-01, after M4.7._
-- **Working now:** meshes marked `--virtual-geometry on` cook into a cluster-LOD DAG (pages, BVH, proxy). The default scene path is the visibility buffer:
-  - regular meshes enter as 64-triangle chunks;
-  - virtual meshes are selected per instance on the GPU through their BVH;
-  - two-pass HZB occlusion culls instances and virtual clusters;
-  - clusters at most 32 pixels wide and high on screen are rasterized in compute (software), the rest by mesh shaders, both with 64-bit atomics into one visibility buffer; a compute pass shades.
-  - Pages stream: root pages are always resident, the others load on demand into a GPU pool (256 MiB by default) with LRU eviction, and the nearest resident ancestors stand in meanwhile. Packaged builds read pages in place from the container through the I/O scheduler (GDeflate per page); editor builds decompress them from the page section in memory.
-  - `--scene-path forward`, `--occlusion off`, `--software-raster off`, `--lod-threshold <px>`, `--page-pool <MiB>` and `--vgeo-debug clusters|levels|triangles|raster` are there for comparisons.
-  - **The exit demo** (`Maps/VGeoField`, M4.7): 4,096 instances of a 327,680-triangle rock and a 263,168-triangle column (about 1.26 billion source triangles) on a regular ground plane, under a scripted camera with a hard cut every 2 seconds. Packaged on the RTX 5080 at 2560×1440 with a 6 MiB page pool (48 of its 79 streamed pages): culling + raster 0.45 ms (target ≤ 3 ms), streaming catch-up at most 3 frames after a cut (target ≤ 4). The `vgeofield` golden passes on WARP in both run modes.
-- **Next:** tag `milestone-m4` after a full `fe ci`, then M5 (virtual texturing).
+_As of 2026-12-01, after M5.7 (M5 done, `milestone-m5` tagged)._
+- **Working now:**
+  - **Virtual geometry (M4):** meshes imported with `--virtual-geometry on` cook into a cluster-LOD DAG. The visibility buffer path (the default) selects clusters per instance on the GPU through each mesh's BVH, culls instances and clusters with two-pass HZB occlusion, rasterizes small clusters in compute and the rest with mesh shaders, and streams pages into a GPU pool with LRU eviction (`--page-pool <MiB>`). `Maps/VGeoField` (about 1.26 billion source triangles) meets its targets.
+  - **Virtual texturing (M5):** textures imported with `--virtual-texture on` cook into 128 × 128 tiles plus a resident mip tail. The material pass writes feedback for 1 pixel in 16, tiles stream into per-format atlases (`--vt-cache <MiB>`), stacks share a page table, and `--vt-debug mip|residency` shows what streams. `Maps/VTGallery` (8K panels) runs without holes and meets its GPU cost target.
+  - **Shading is still the M3 placeholder:** one directional light plus a constant ambient, Lambert diffuse and a simple GGX specular, written straight to the sRGB frame (no exposure, no tonemapper). M6 replaces all of it.
+- **Next: M6, lighting** ([plan](#m6-plan-lighting)), starting with **M6.1, physical lights and the BRDF.**
+  - Where it plugs in: `shade()` in `SceneShading.hlsli` serves both paths; `SceneFrame` carries the light (`light`: direction and ambient). Lights move into a structured buffer with physical units; the resolve pass (`resolve_ps` in `Scene.hlsl`) applies exposure until M6.8's tonemapper.
+  - Every golden reference changes with the new shading (re-record them with `fe golden update`, which needs review approval); the GPU reference path tracer (`fe_ref`, D-024) is the check that the new direct lighting is right.
 - **Open items:**
-  - **The targets were measured on an RTX 5080**, not the RTX 3070-class reference GPU (none here). Culling + raster has a wide margin (0.45 of 3 ms); catch-up has one frame (2 frames is the floor: page requests are read back two frames later). Re-measure on reference hardware when there is one.
-  - **Local CI on the new workstation:** the first `fe ci` after the pull stopped because the endpoint protection (Elisa) blocked the freshly linked `fe-shader.exe` (the link fails with access denied and the old binary vanished). Excluding `target\` from scanning and allowing the file in Elisa fixed it.
-  - **CI for `milestone-m3`** was triggered but not checked from here (`gh` is not authenticated on this machine).
-  - **DirectStorage DLL redistribution:** the licence decision is still open (see [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md)); it must be made before shipping a game.
-  - **Streaming limits (M4.6):** the asset loader still reads a virtual mesh's whole cooked file once (page section included) before keeping only the resident part; requests are served in arrival order, without priorities (catch-up met the target without them); occluded objects request no pages, so they draw coarser stand-ins for a few frames once revealed. A pool smaller than a view's working set drops reads and catches up slowly (`VGeoField` with 4 MiB: up to 5 frames).
+  - **Performance targets were measured on an RTX 5080**, not the RTX 3070-class reference GPU (none here): `VGeoField` culling and raster 0.45 of 3 ms, catch-up 3 of 4 frames; `VTGallery` feedback and update 0.0045 of 0.3 ms. Re-measure on reference hardware when there is one.
+  - **Perf baselines are stale:** `fe perf run` has not been re-baselined since M3.10.
   - **Virtual textures of 16K and up** cannot be cooked yet: the texture processor holds the image as linear float RGBA (4.3 GB at 16K, plus mips), and the image decoder's default memory limit refuses it first. Process levels in stripes (or tiles) at 8 or 16 bits per channel to lift it. `VTGallery` uses 8K panels meanwhile.
-  - **Virtual texture catch-up** after a cut is about 16 frames at best (feedback covers each pixel once in 16 frames) and up to 36 in the packaged demo with a 32 MiB cache. Faster options: full-rate feedback for a frame or two after a cut, request priorities by screen area, more installs per frame.
-  - **Virtual texture loading** reads the whole cooked texture at load (tile section included), as virtual meshes do; the decoder keeps the section for editor builds.
+  - **Streaming catch-up:** virtual textures take about 16 frames at best after a cut (feedback covers each pixel once in 16 frames) and up to 36 in the packaged demo with a 32 MiB cache. Options: full-rate feedback for a frame or two after a cut, request priorities by screen area, more installs per frame. Virtual geometry requests have no priorities either (its target was met without them).
+  - **Loading reads whole files:** the loader reads a virtual mesh's or texture's whole cooked file once (page or tile section included) before keeping only the resident part.
+  - **Occluded objects request no pages**, so they draw coarser stand-ins for a few frames once revealed.
   - **WARP quirk:** WARP hangs on the selection shader when a buffer load sits in a short-circuited `||`/`&&` there, so the residency test loads first and combines with `and()`/`or()` (see `test_cluster` in `Visibility.hlsl`). Keep that shape.
-  - **The local CI commit `144df39`** (`fe ci --quick`, timings) is not pushed yet.
+  - **Local CI on the RTX 5080 workstation:** endpoint protection (Elisa) once blocked a freshly linked `fe-shader.exe`; excluding `target\` from scanning fixed it.
+  - **GitHub CI results for the milestone tags** were not checked from here (`gh` is not authenticated on this machine).
+  - **DirectStorage DLL redistribution:** the licence decision is still open (see [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md)); it must be made before shipping a game.
 
 ## Top risks
 
@@ -227,6 +243,7 @@ _As of 2026-12-01, after M4.7._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-01**: M6 plan added (M6.1–M6.9, lighting; exit demo `LightingLab`). Status brought up to date after M5 (the handoff section had stopped at M4.7).
 - **2026-12-01**: M5.7 done: the `VTGallery` exit demo; M5 (virtual texturing v1) complete.
   - **Content:** `make_gallery.py` generates four 8192² panels and an 8192² occlusion map (indexed PNGs, about 2 MB in all) and a glTF hall; `fe import --virtual-texture on` (new) makes them virtual, the floor's two a stack. About 455 MB of tiles, 13 MB cooked.
   - **Measured** (packaged, RTX 5080, 1440p, 32 MiB cache per format): feedback and update 0.0045 ms (target 0.3 ms); catch-up after a cut up to 36 frames, no holes. The `vtgallery` golden passes on WARP with editor/packaged parity.
