@@ -64,6 +64,20 @@ SCENARIOS: tuple[Scenario, ...] = (
         group=LIGHTING,
     ),
     Scenario(
+        "localshadows",
+        "LocalShadows: shadowed spot and point lights (M6.5)",
+        "Maps/LocalShadows",
+        group=LIGHTING,
+        frames=120,
+    ),
+    Scenario(
+        "vgeofield-shadow-cache-off",
+        "VGeoField: shadow page cache off (every page renders every frame)",
+        "Maps/VGeoField",
+        ("--shadow-cache", "off"),
+        group=LIGHTING,
+    ),
+    Scenario(
         "vtgallery-shadows",
         "VTGallery: walls shadowing the floor (M6.4)",
         "Maps/VTGallery",

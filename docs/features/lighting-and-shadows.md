@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching (M6.5) |
+| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching and local light shadows (M6.5) |
 | **Milestone** | M6 |
 | **Crates** | `fe_render` (lighting module) |
 | **Depends on** | [Renderer](renderer.md), [Virtual geometry](virtual-geometry.md) |
@@ -32,6 +32,17 @@
   - **Against the GPU reference path tracer:** spheres of four materials (rough and glossy dielectric, rough and glossy metal) lit by a sun, a point light and the sky, the same tessellation with flat normals, direct lighting only, energy compensation off. Per-pixel χ² against the reference's variance is 0.97–1.07 and the image means agree within 0.3%.
   - **White furnace:** a white rough metal sphere under a white sky reflects 0.9999 with energy compensation (0.41 single scattering).
   - **Local lights:** a white Lambertian surface under a point light shows `lm / 4π / d² / π` at two distances (within 2%), nothing past the range; a spot light is full on its axis and dark outside its cone.
+
+## Implemented (M6.5: local light shadows)
+- **Views:** a local light with `shadows` (`LocalLight::shadows`, `"shadows": true` on a map light) gets perspective views (`GpuShadowView`, `LocalLight::shadow_views`): a spot light one, covering its cone up to a 75° half-angle; a point light six, its cube faces (+X, −X, +Y, −Y, +Z, −Z, picked by the major axis). The frame holds up to 64 views (`MAX_SHADOW_VIEWS`); further shadowed lights stay unshadowed. Views are reversed and infinite: depth is `near / w`, `w` the distance along the view's axis, the near plane 1% of the range (5 to 50 cm).
+- **Pages:** each view is a 4096² virtual map of 128² pages with six mips (32 × 32 pages down to one). Its page table entries follow the sun's, so local pages share the physical pool, the atlas, allocation, the render list and caching with the sun.
+- **Marking:** each pixel walks its froxel's lights (the clustered lists of M6.3). For each shadowed light that reaches it, it marks the pages of that light's view at the mip whose texels match the pixel's footprint at that distance, with the sun's filter margin.
+- **Rendering:** culling tests instances against each local page's frustum (four side planes from the view's clip rows, the near plane, the light's range). Expansion picks virtual geometry clusters with the error measured in that page's texels at the cluster's distance from the light. The mesh shader maps vertices into the atlas tile linearly in clip space, so perspective and depth carry over, and the hardware clips at the near plane.
+- **Sampling:** in the light loop of shading, a shadowed light's falloff is multiplied by `local_visibility`: the same 3 × 3 filter, normal offset and depth bias as the sun, in the marked mip, with coarser mips as fallback. Taps stay on their face (a cube face's edge reads its own border).
+- **Caching:** a view whose light moved, turned or changed shape (or that is new at its index) forgets its pages (`SHADOW_VIEW_RESET`), and views past the frame's count are dropped. Moved instances invalidate the local pages their bounds project onto, per view and mip.
+- **Measured** (RTX 5060 Ti, 2560 × 1440): `Maps/LocalShadows`, two spot lights and a point light (eight views): 0.09 ms of shadow passes cached (marking 0.05 of it), 0.29 ms with `--shadow-cache off`; all shading 0.16 ms.
+- **`Maps/LocalShadows`:** the glTF stage at night, a shadowed spot light on each pedestal and a low shadowed point light between them, with a golden image.
+- **Not yet:** soft shadows (M6.6), a priority for the 64 views (they go to the first shadowed lights), and filtering across cube face edges.
 
 ## Implemented (M6.5: shadow page caching)
 - **Pages persist:** the page table, a record per physical page and the depth atlas live across frames (`ShadowCache` in `scene_gpu.rs`). A page's contents depend only on its absolute position: page coordinates in light space, and depth measured from an origin that follows the camera in 250 m steps along the light. The page table is therefore indexed by absolute page coordinates wrapped into each level's 128 × 128 (`vsm_table_index`). As the camera moves, pages that stay in the clipmap keep their entries; a wrapped entry that now stands for a different absolute page is freed (`vsm_update`).
@@ -95,7 +106,7 @@
 - Optional later: ReSTIR DI for extreme many-light scenes using RT shadow rays.
 
 ### Virtual Shadow Maps
-_The directional light's clipmap, marking, allocation, rendering and filtering are implemented (M6.4, above); caching, local lights and soft shadows follow (M6.5–M6.6)._
+_The directional light's clipmap, marking, allocation, rendering and filtering (M6.4), page caching and local light shadows (M6.5) are implemented (above); soft shadows follow (M6.6)._
 - **Directional lights:** a clipmap of 16K × 16K virtual shadow maps (one per clipmap level), split into 128 × 128 pages.
 - **Local lights:** a virtual cube map (6 × 16K virtual faces) or a single page-table view for spot lights.
 - **Page marking:** a pass over the visibility buffer/depth marks the shadow pages each screen pixel needs, at the right resolution.

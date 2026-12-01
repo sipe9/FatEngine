@@ -543,7 +543,36 @@ pub struct SceneFrame {
     pub vsm_z: [f32; 4],
     /// The camera's absolute light-space position (the clipmap snaps to it).
     pub vsm_camera: [f32; 4],
+    /// Local light shadows (M6.5): the shadow views' SRV (over the upload ring), their count,
+    /// the first view's element in it; w unused.
+    pub vsm_local: [u32; 4],
 }
+
+/// One perspective view of a shadowed local light (M6.5, `Vsm.hlsli`): a spot light's cone, or
+/// one face of a point light's cube. Its virtual map is 4096² texels in 128² pages, with mips.
+#[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
+#[repr(C)]
+pub struct GpuShadowView {
+    /// World to clip, reversed and infinite: `z = near`, `w` the depth along the view's axis
+    /// (so depth is `near / w`, 1 at the near plane). Stored like `SceneFrame::view_projection`.
+    pub view_projection: [[f32; 4]; 4],
+    /// The light's position; w the near plane.
+    pub position: [f32; 4],
+    /// The view's axis; w `tan` of half its field of view (square).
+    pub forward: [f32; 4],
+    /// The light's range (0: unlimited).
+    pub range: f32,
+    /// `SHADOW_VIEW_RESET`: the view changed, its cached pages are stale.
+    pub flags: u32,
+    pub reserved: [u32; 2],
+}
+
+/// `GpuShadowView::flags`: forget the view's cached pages.
+pub const SHADOW_VIEW_RESET: u32 = 1;
+/// `GpuLight::shadow` of an unshadowed light.
+pub const NO_SHADOW: u32 = u32::MAX;
+/// Shadow views a frame can hold (a spot light takes one, a point light six).
+pub const MAX_SHADOW_VIEWS: u32 = 64;
 
 /// Root constants of `Engine/Shaders/Shadows` (virtual shadow maps, M6.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
@@ -637,7 +666,9 @@ pub struct GpuLight {
     /// Cone falloff: `saturate(cos · scale + offset)²` (a point light: scale 0, offset 1).
     pub spot_scale: f32,
     pub spot_offset: f32,
-    pub reserved: [u32; 3],
+    /// Its first shadow view (a point light's six follow), or [`NO_SHADOW`].
+    pub shadow: u32,
+    pub reserved: [u32; 2],
 }
 
 /// Root constants of `Engine/Shaders/Reference` (GPU reference path tracer, D-024): samples
@@ -797,6 +828,7 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<SceneParams>(),
         info::<SceneFrame>(),
         info::<GpuLight>(),
+        info::<GpuShadowView>(),
         info::<ShadowParams>(),
         info::<LayoutProbe>(),
         info::<RefPass>(),

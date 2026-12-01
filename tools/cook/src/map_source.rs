@@ -86,6 +86,9 @@ pub struct LightSource {
     pub range: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spot: Option<SpotSource>,
+    /// Casts shadows (M6.5; a spot light takes one shadow view, a point light six).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shadows: bool,
 }
 
 /// A spot light's cone: half-angles in degrees, `0 <= inner <= outer <= 90`.
@@ -174,6 +177,7 @@ impl LightingSource {
                     inner_degrees: s.inner_degrees,
                     outer_degrees: s.outer_degrees,
                 }),
+                shadows: l.shadows,
             });
         }
         let light_field = match self.light_field {
@@ -511,7 +515,8 @@ mod tests {
           "position": [0.0, 4.0, 0.0],
           "lumens": 1200.0,
           "color": [1.0, 0.5, 0.2],
-          "spot": { "direction": [0.0, -1.0, 0.0], "inner_degrees": 20.0, "outer_degrees": 35.0 }
+          "spot": { "direction": [0.0, -1.0, 0.0], "inner_degrees": 20.0, "outer_degrees": 35.0 },
+          "shadows": true
         }
       ],
       "light_field": { "count": 1000, "seed": 3, "extent": 40.0, "height": 1.0, "lumens": 600.0, "range": 5.0 }
@@ -530,6 +535,10 @@ mod tests {
         assert_eq!(l.lights[0].color, [1.0; 3], "white by default");
         assert_eq!(l.lights[1].range, 0.0, "unlimited by default");
         assert_eq!(l.lights[1].spot.expect("spot").outer_degrees, 35.0);
+        assert!(
+            !l.lights[0].shadows && l.lights[1].shadows,
+            "unshadowed by default"
+        );
         assert_eq!(l.light_field.expect("field").count, 1000);
         // The canonical form round-trips; maps without lighting stay as they were.
         let canonical = source.to_canonical_json();

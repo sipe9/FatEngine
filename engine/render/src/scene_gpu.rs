@@ -52,10 +52,10 @@ use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
     CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE, DrawArgs, GpuBvhNode, GpuChunk, GpuDraw,
-    GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuVCluster, GpuVirtualTexture, InstanceUpdate,
-    LIGHTING_ENERGY_COMPENSATION, MAX_HZB_LEVELS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, SceneFrame,
-    SceneParams, SceneVertex, ShadowParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG,
-    VisCluster, VisParams,
+    GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuShadowView, GpuVCluster, GpuVirtualTexture,
+    InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, MAX_HZB_LEVELS, MAX_SHADOW_VIEWS,
+    MAX_VISIBLE_CLUSTERS, NO_TEXTURE, SHADOW_VIEW_RESET, SceneFrame, SceneParams, SceneVertex,
+    ShadowParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster, VisParams,
 };
 
 /// Shader library of the GPU scene.
@@ -79,6 +79,9 @@ const VSM_DEPTH_RANGE: f32 = 1000.0;
 /// The depth origin follows the camera in steps of this many metres along the light (cached
 /// pages hold depth relative to it, so a step renders every page again).
 const VSM_DEPTH_STEP: f32 = VSM_DEPTH_RANGE / 4.0;
+/// Page table entries: the sun's clipmap, then every local shadow view's pages (6 mips of a
+/// 32 × 32-page map: 1,365 pages).
+const VSM_TABLE_ENTRIES: u32 = VSM_LEVELS * VSM_PAGES * VSM_PAGES + MAX_SHADOW_VIEWS * 1365;
 /// `ShadowParams::flags`: forget every cached page.
 pub const SHADOW_RESET: u32 = 1;
 /// Geometry streaming has not settled: pages rendered now may draw coarser stand-ins.
@@ -321,11 +324,13 @@ struct ShadowCache {
     /// the last refresh.
     provisional: bool,
     installs: bool,
+    /// Each local shadow view's record when its pages were rendered (M6.5).
+    view_keys: Vec<Option<Vec<u8>>>,
 }
 
 impl ShadowCache {
     fn new(device: &Device, pool: u32) -> Result<ShadowCache> {
-        let virtual_pages = VSM_LEVELS * VSM_PAGES * VSM_PAGES;
+        let virtual_pages = VSM_TABLE_ENTRIES;
         let atlas = device.create_texture(
             VSM_ATLAS_ACROSS * VSM_PAGE,
             pool.div_ceil(VSM_ATLAS_ACROSS) * VSM_PAGE,
@@ -363,6 +368,7 @@ impl ShadowCache {
             last_frame: None,
             provisional: false,
             installs: false,
+            view_keys: Vec::new(),
         })
     }
 }
@@ -1113,6 +1119,8 @@ pub struct SceneRenderer {
     updates_srv: Descriptor,
     /// The ring viewed as structured buffers of local lights (M6.1).
     lights_srv: Descriptor,
+    /// Local shadow views (M6.5) over the upload ring.
+    views_srv: Descriptor,
     /// The BRDF lookup table and its view.
     #[allow(dead_code, reason = "kept alive while the view is used")]
     dfg: Buffer,
@@ -1192,6 +1200,12 @@ impl SceneRenderer {
                 stride: GpuLight::SIZE as u32,
             },
         )?;
+        let views_srv = device.create_buffer_srv(
+            ring.buffer(),
+            BufferView::Structured {
+                stride: GpuShadowView::SIZE as u32,
+            },
+        )?;
         let dfg_bytes: Vec<u8> = crate::lighting::dfg_table()
             .iter()
             .flatten()
@@ -1229,6 +1243,7 @@ impl SceneRenderer {
             ring,
             updates_srv,
             lights_srv,
+            views_srv,
             dfg,
             dfg_srv,
             energy_compensation: true,
@@ -1808,11 +1823,25 @@ impl SceneRenderer {
         let far = scene.camera.far.max(near * 1.01);
         let sun = scene.sun.direction.normalize_or_zero();
         // The sun's light space: z the direction light travels.
-        let shadows = self.shadows
-            && self.shadow_pipelines.is_some()
-            && self.path == ScenePath::Visibility
-            && scene.sun.illuminance > 0.0
-            && sun != fe_math::Vec3::ZERO;
+        let shadow_path =
+            self.shadows && self.shadow_pipelines.is_some() && self.path == ScenePath::Visibility;
+        let sun_shadows = shadow_path && scene.sun.illuminance > 0.0 && sun != fe_math::Vec3::ZERO;
+        // Local lights, and the shadow views of those that cast shadows (M6.5) while the frame's
+        // views last.
+        let mut lights: Vec<GpuLight> = scene.lights.iter().map(|l| l.gpu()).collect();
+        let mut views: Vec<GpuShadowView> = Vec::new();
+        if shadow_path {
+            for (gpu, light) in lights.iter_mut().zip(&scene.lights) {
+                if light.shadows {
+                    let light_views = light.shadow_views();
+                    if views.len() + light_views.len() <= MAX_SHADOW_VIEWS as usize {
+                        gpu.shadow = views.len() as u32;
+                        views.extend(light_views);
+                    }
+                }
+            }
+        }
+        let shadows = sun_shadows || !views.is_empty();
         let light_z = -sun;
         let reference = if light_z.y.abs() > 0.99 {
             fe_math::Vec3::X
@@ -1831,12 +1860,16 @@ impl SceneRenderer {
         let depth_step = (eye_light[2] / VSM_DEPTH_STEP).round();
         let depth_origin = depth_step * VSM_DEPTH_STEP;
         let shadow_flags = if shadows {
-            self.shadow_flags(device, light_z, depth_step as i32, clear)?
+            self.shadow_flags(device, light_z, depth_step as i32, clear, &mut views)?
         } else {
             0
         };
+        let first_view = if views.is_empty() {
+            0
+        } else {
+            self.ring_elements(device, bytes_of(&views), GpuShadowView::SIZE)?
+        };
         let sun_lux = scene.sun.color.map(|c| c * scene.sun.illuminance.max(0.0));
-        let lights: Vec<GpuLight> = scene.lights.iter().map(|l| l.gpu()).collect();
         let first_light = if lights.is_empty() {
             0
         } else {
@@ -1915,7 +1948,7 @@ impl SceneRenderer {
             clusters: cluster_views,
             cluster_depth: [near, CLUSTER_SLICES as f32 / (far / near).ln(), far, 0.0],
             vsm: [
-                u32::from(shadows),
+                u32::from(sun_shadows),
                 atlas_rows * VSM_PAGE,
                 self.shadow_pool,
                 VSM_ATLAS_ACROSS,
@@ -1924,6 +1957,7 @@ impl SceneRenderer {
             vsm_y: [light_y.x, light_y.y, light_y.z, VSM_DEPTH_RANGE],
             vsm_z: [light_z.x, light_z.y, light_z.z, eye_light[2] - depth_origin],
             vsm_camera: [eye_light[0], eye_light[1], eye_light[2], 0.0],
+            vsm_local: [self.views_srv.index(), views.len() as u32, first_view, 0],
         };
         self.prev_view_projection = Some(view_projection);
         let bytes = bytes_of(std::slice::from_ref(&frame));
@@ -1963,6 +1997,7 @@ impl SceneRenderer {
         light_z: fe_math::Vec3,
         depth_step: i32,
         clear: bool,
+        views: &mut [GpuShadowView],
     ) -> Result<u32> {
         if self
             .shadow_cache
@@ -1990,6 +2025,16 @@ impl SceneRenderer {
             flags |= SHADOW_RESET;
             cache.provisional = false;
             cache.installs = false;
+        }
+        // A local view whose light moved or turned (or that is new at its index) forgets its
+        // pages; views past this frame's count are forgotten by `vsm_update`.
+        cache.view_keys.resize(views.len(), None);
+        for (view, key) in views.iter_mut().zip(cache.view_keys.iter_mut()) {
+            let new = Some(bytes_of(std::slice::from_ref(view)).to_vec());
+            if *key != new {
+                view.flags |= SHADOW_VIEW_RESET;
+                *key = new;
+            }
         }
         cache.installs |= installed;
         if cache.provisional
@@ -3149,7 +3194,7 @@ fn add_shadow_passes<'a>(
 ) -> (ResourceId, ResourceId) {
     let sp = s.pipelines;
     let (table, slots, atlas) = (s.table, s.slots, s.atlas);
-    let virtual_pages = VSM_LEVELS * VSM_PAGES * VSM_PAGES;
+    let virtual_pages = VSM_TABLE_ENTRIES;
     let pool = frame.shadow_pool;
     let marks = graph.create_buffer("vsm marks", u64::from(virtual_pages) * 4);
     let render_list = graph.create_buffer("vsm render list", u64::from(pool + 1) * 4);
@@ -3229,6 +3274,8 @@ fn add_shadow_passes<'a>(
     graph
         .add_pass("vsm-mark")
         .texture(l.vis, TextureUse::Sampled)
+        .buffer(r.light_records, BufferUse::ShaderRead(U32))
+        .buffer(r.light_indices, BufferUse::ShaderRead(U32))
         .buffer(marks, BufferUse::Storage(U32))
         .execute(move |ctx| {
             ctx.cmd.set_compute_pipeline(&sp.mark);

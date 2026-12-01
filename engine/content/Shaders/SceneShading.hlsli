@@ -147,8 +147,8 @@ uint2 cluster_lights(uint cluster)
 }
 
 // ---------------------------------------------------------------------------------------------
-// Sun shadows (M6.4): the virtual shadow map's atlas (`Texture2D<float>` depth) and page table
-// (`uint` per virtual page) of this frame; `atlas` NO_TEXTURE: none (the forward path).
+// Shadows (M6.4, local lights M6.5): the virtual shadow maps' atlas (`Texture2D<float>` depth)
+// and page table of this frame; `atlas` NO_TEXTURE: none (the forward path).
 
 struct SunShadow
 {
@@ -221,6 +221,63 @@ float3 direct_light(ShadingSurface s, float3 l)
     float3 f = schlick_f(s.f0, s.f90, saturate(dot(s.v, h)));
     float specular = ggx_distribution(saturate(dot(s.n, h)), s.a2) * smith_visibility(s.n_dot_v, n_dot_l, s.a2);
     return (f * specular * s.compensation + (1.0 - f) * s.diffuse * INV_PI) * n_dot_l;
+}
+
+// A shadowed local light's visibility at `world` (M6.5): a 3 × 3 percentage-closer filter in the
+// view and mip the pixel marked, or the first coarser mip whose pages it finds; lit without.
+float local_visibility(SunShadow shadow, GpuLight light, float3 world, float3 normal)
+{
+    uint view = vsm_light_view(light, world);
+    if (shadow.atlas == NO_TEXTURE || view >= vsm_view_count())
+    {
+        return 1.0;
+    }
+    GpuShadowView v = vsm_view(view);
+    float d = vsm_view_distance(v, world);
+    if (d <= v.position.w)
+    {
+        return 1.0;
+    }
+    Texture2D<float> atlas = ResourceDescriptorHeap[shadow.atlas];
+    StructuredBuffer<uint> table = ResourceDescriptorHeap[shadow.pages];
+    for (uint mip = vsm_view_mip(v, d, vsm_footprint(world)); mip < VSM_LOCAL_MIPS; mip++)
+    {
+        float texel = vsm_view_texel0(v, d) * float(1u << mip);
+        float4 clip = vsm_view_clip(v, world + normal * (texel * VSM_NORMAL_OFFSET));
+        if (clip.w <= v.position.w)
+        {
+            return 1.0;
+        }
+        float2 t = vsm_view_texel(clip, mip);
+        // Reversed depth, biased towards the light.
+        float depth = v.position.w / max(clip.w - texel * VSM_DEPTH_BIAS, v.position.w);
+        float res = vsm_mip_res(mip);
+        float lit = 0.0;
+        bool complete = true;
+        for (int dy = -1; dy <= 1 && complete; dy++)
+        {
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                // Taps stay on the face (a cube face's edge reads its own border).
+                float2 tap = clamp(t + float2(dx, dy), 0.5, res - 0.5);
+                uint2 page = uint2(tap / VSM_PAGE);
+                uint entry = table[vsm_local_index(view, mip, page)];
+                if ((entry & VSM_VALID) == 0)
+                {
+                    complete = false;
+                    break;
+                }
+                uint2 inside = min(uint2(tap - float2(page) * VSM_PAGE), uint2(VSM_PAGE - 1, VSM_PAGE - 1));
+                float stored = atlas.Load(int3(vsm_slot_origin(entry & VSM_SLOT_MASK) + inside, 0));
+                lit += depth >= stored ? 1.0 : 0.0;
+            }
+        }
+        if (complete)
+        {
+            return lit / 9.0;
+        }
+    }
+    return 1.0;
 }
 
 // Distance and cone falloff of a local light at squared distance `d2`, direction `l` towards it.
@@ -343,7 +400,12 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
             float3 to = light.position - world;
             float d2 = dot(to, to);
             float3 l = to * rsqrt(max(d2, 1e-8));
-            lit += direct_light(s, l) * light.intensity * local_falloff(light, d2, l);
+            float falloff = local_falloff(light, d2, l);
+            if (falloff > 0.0 && light.shadow != NO_SHADOW && dot(geometric, l) > -0.1)
+            {
+                falloff *= local_visibility(sun_shadow, light, world, geometric);
+            }
+            lit += direct_light(s, l) * light.intensity * falloff;
         }
     }
     // Emissive stays display-referred (not exposed) until materials carry luminance.

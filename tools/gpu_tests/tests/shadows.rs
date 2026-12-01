@@ -8,6 +8,10 @@
 //! - Caching (M6.5): a static view renders no pages; moving the cube renders only pages its old
 //!   and new bounds cover; moving the camera renders only pages new to the clipmap; turning the
 //!   sun renders every page again. The shadow stays exact through all of it.
+//! - Local lights (M6.5): a spot light and a point light (its shadow across cube faces) darken
+//!   exactly the plane pixels whose segment to the light the cube blocks (against the same
+//!   frame without shadows); the point light's pages are cached, a moved cube renders some of
+//!   them again, a moved light all of its own.
 //!
 //! WARP, validation on.
 
@@ -25,6 +29,7 @@ use common::{
 use fe_math::glam::DVec3;
 use fe_math::{Affine3A, Camera, Sphere, Vec3};
 use fe_platform::DrawList;
+use fe_render::lighting::{LightShape, LocalLight};
 use fe_render::mesh::{BuiltinMesh, MaterialId, MeshData, Submesh};
 use fe_render::scene::{InstanceDesc, Scene};
 use fe_render::scene_gpu::ScenePath;
@@ -147,7 +152,7 @@ fn rendered_pages(dir: &tempfile::TempDir) -> BTreeSet<u32> {
     let list = words(dir, "vsm_render_list.bin");
     list[1..=list[0] as usize]
         .iter()
-        .map(|e| e & ((1 << 18) - 1))
+        .map(|e| e & ((1 << 19) - 1))
         .collect()
 }
 
@@ -615,6 +620,247 @@ fn cached_pages_survive_and_only_what_changed_renders() {
     );
     assert_eq!(rendered, marked, "a new light direction renders every page");
     assert_shadows(&scene, &image, sun, hit(b), "after the sun turned");
+    drop(p);
+    assert_clean(&device);
+}
+
+/// The sun's pages end at this page id; local views' pages follow.
+const SUN_PAGES: u32 = VSM_LEVELS * VSM_PAGES * VSM_PAGES;
+
+/// A plane lit only by `light`, the cube at `centre`.
+fn local_scene(light: LocalLight, centre: DVec3, half: f64) -> Scene {
+    let mut scene = plane_scene(Vec3::Y);
+    scene.sun.illuminance = 0.0;
+    scene.lights = vec![light];
+    cube(&mut scene, centre, half);
+    scene
+}
+
+/// Every lit plane pixel (bright enough in `unshadowed`, the same frame without shadows) is dark
+/// in `image` exactly when the cube (`lo`..`hi`) blocks the segment from it to the light, up to
+/// the pixels at the shadow's edge; lit pixels keep their light (no acne).
+fn assert_local_shadows(
+    scene: &Scene,
+    image: &[f32],
+    unshadowed: &[f32],
+    light: DVec3,
+    (lo, hi): (DVec3, DVec3),
+    name: &str,
+) {
+    let floor = unshadowed.iter().copied().fold(0.0f32, f32::max) * 0.05;
+    let expected: Vec<Option<bool>> = (0..SIZE.0 * SIZE.1)
+        .map(|i| {
+            let (origin, dir) = pixel_ray(&scene.camera, i % SIZE.0, i / SIZE.0);
+            if dir.y >= 0.0 || unshadowed[i as usize] < floor {
+                return None;
+            }
+            let t = -origin.y / dir.y;
+            if ray_box(origin, dir, lo, hi).is_some_and(|b| b < t) {
+                return None; // the cube hides the plane here
+            }
+            let point = origin + dir * t;
+            if point.x.abs() > 20.0 || point.z.abs() > 20.0 {
+                return None;
+            }
+            let to = light - point;
+            let blocked = ray_box(point + to.normalize() * 1e-4, to.normalize(), lo, hi)
+                .is_some_and(|b| b < to.length());
+            Some(blocked)
+        })
+        .collect();
+    let w = SIZE.0 as usize;
+    let (mut checked, mut shadowed, mut wrong, mut dim, mut lit) = (0, 0, Vec::new(), 0, 0);
+    for y in 1..SIZE.1 as usize - 1 {
+        for x in 1..w - 1 {
+            let i = y * w + x;
+            let Some(shadow) = expected[i] else { continue };
+            if [i - 1, i + 1, i - w, i + w]
+                .iter()
+                .any(|&n| expected[n] != Some(shadow))
+            {
+                continue;
+            }
+            checked += 1;
+            shadowed += usize::from(shadow);
+            let ratio = image[i] / unshadowed[i].max(1e-9);
+            if (ratio < 0.5) != shadow {
+                wrong.push((x, y, ratio, shadow));
+            }
+            // Acne: lit pixels darkened away from the shadow (the 3 × 3 filter softens the shadow's
+            // edge over a few pixels at this texel density).
+            let near_shadow = (-3i32..=3).any(|dy| {
+                (-3i32..=3).any(|dx| {
+                    let (xx, yy) = (x as i32 + dx, y as i32 + dy);
+                    xx >= 0
+                        && yy >= 0
+                        && (xx as usize) < w
+                        && (yy as u32) < SIZE.1
+                        && expected[yy as usize * w + xx as usize] == Some(true)
+                })
+            });
+            if !shadow && !near_shadow {
+                lit += 1;
+                dim += usize::from(ratio < 0.97);
+            }
+        }
+    }
+    eprintln!(
+        "shadow test ({name}): {checked} lit plane pixels, {shadowed} shadowed, {} wrong, {dim} dimmed",
+        wrong.len()
+    );
+    assert!(shadowed > 200, "the {name} shadow is on screen: {shadowed}");
+    assert!(
+        wrong.len() * 200 <= checked,
+        "{} of {checked} pixels wrong, e.g. {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
+    );
+    assert!(
+        dim * 200 <= lit,
+        "{dim} of {lit} lit pixels darkened (acne)"
+    );
+}
+
+/// The frame with shadows, then the same frame without (shadows back on after).
+fn capture_pair(
+    p: &mut GpuPresenter,
+    scene: &mut Scene,
+) -> (Vec<f32>, Vec<f32>, tempfile::TempDir) {
+    let (image, dir) = capture_now(p, scene);
+    p.set_shadows(false);
+    let (unshadowed, _) = capture_now(p, scene);
+    p.set_shadows(true);
+    (image, unshadowed, dir)
+}
+
+#[test]
+fn a_spot_light_shadows_exactly_where_its_rays_are_blocked() {
+    let device = Arc::new(device());
+    let mut p = shadow_presenter(&device);
+    let position = DVec3::new(0.0, 6.0, 0.5);
+    let light = LocalLight {
+        shape: LightShape::Spot {
+            direction: Vec3::new(0.1, -1.0, -0.15),
+            inner: 0.55,
+            outer: 0.7,
+        },
+        shadows: true,
+        ..LocalLight::point(position.as_vec3(), 1500.0, 20.0)
+    };
+    let (centre, half) = (DVec3::new(0.4, 1.5, 0.0), 0.75);
+    let mut scene = local_scene(light, centre, half);
+    let (image, _) = capture(&mut p, &mut scene);
+    p.set_shadows(false);
+    let (unshadowed, _) = capture(&mut p, &mut scene);
+    let bounds = (centre - half, centre + half);
+    assert_local_shadows(&scene, &image, &unshadowed, position, bounds, "spot light");
+    drop(p);
+    assert_clean(&device);
+}
+
+#[test]
+fn a_point_light_shadows_across_cube_faces_and_caches_its_pages() {
+    let device = Arc::new(device());
+    let mut p = shadow_presenter(&device);
+    // Low and to the side: the cube's shadow on the plane runs from the light's -Y face into its
+    // side faces.
+    let mut position = DVec3::new(-2.0, 2.4, 1.0);
+    let light = |position: DVec3| LocalLight {
+        shadows: true,
+        ..LocalLight::point(position.as_vec3(), 2500.0, 25.0)
+    };
+    let half = 0.6;
+    let mut centre = DVec3::new(0.0, 0.8, 0.0);
+    let mut scene = local_scene(light(position), centre, half);
+    let list = DrawList::default();
+    for _ in 0..4 {
+        p.present_scene(&list, Some(&mut scene), SIZE)
+            .expect("present");
+    }
+    // A static view: the point light's pages are cached.
+    let (image, unshadowed, dir) = capture_pair(&mut p, &mut scene);
+    let marked = marked_pages(&dir);
+    let local = marked.iter().filter(|&&v| v >= SUN_PAGES).count();
+    let faces: BTreeSet<u32> = marked
+        .iter()
+        .filter(|&&v| v >= SUN_PAGES)
+        .map(|v| (v - SUN_PAGES) / 1365)
+        .collect();
+    eprintln!(
+        "point light: {local} pages needed in faces {faces:?}, {} rendered",
+        rendered_pages(&dir).len()
+    );
+    assert!(
+        faces.len() >= 3,
+        "the plane spans several cube faces: {faces:?}"
+    );
+    assert!(
+        rendered_pages(&dir).is_empty(),
+        "a static view renders nothing"
+    );
+    let bounds = |c: DVec3| (c - half, c + half);
+    assert_local_shadows(
+        &scene,
+        &image,
+        &unshadowed,
+        position,
+        bounds(centre),
+        "point light",
+    );
+
+    // The cube moves: some of the light's pages render again, the shadow follows. (A frame
+    // without shadows resets the cache: warm it up again first.)
+    for _ in 0..2 {
+        p.present_scene(&list, Some(&mut scene), SIZE)
+            .expect("present");
+    }
+    centre = DVec3::new(1.0, 0.8, -1.0);
+    cube(&mut scene, centre, half);
+    let (_, dir) = capture_now(&mut p, &mut scene);
+    let (marked, rendered) = (marked_pages(&dir), rendered_pages(&dir));
+    let local_rendered = rendered.iter().filter(|&&v| v >= SUN_PAGES).count();
+    let local_marked = marked.iter().filter(|&&v| v >= SUN_PAGES).count();
+    eprintln!("moved cube: {local_rendered} of {local_marked} local pages rendered");
+    assert!(local_rendered > 0 && local_rendered < local_marked);
+    let (image, unshadowed, _) = capture_pair(&mut p, &mut scene);
+    assert_local_shadows(
+        &scene,
+        &image,
+        &unshadowed,
+        position,
+        bounds(centre),
+        "point light, moved cube",
+    );
+    for _ in 0..2 {
+        p.present_scene(&list, Some(&mut scene), SIZE)
+            .expect("present");
+    }
+
+    // The light moves: all of its pages render again.
+    position = DVec3::new(-1.5, 2.6, 1.5);
+    scene.lights = vec![light(position)];
+    let (_, dir) = capture_now(&mut p, &mut scene);
+    let (marked, rendered) = (marked_pages(&dir), rendered_pages(&dir));
+    let local_marked: BTreeSet<u32> = marked.into_iter().filter(|&v| v >= SUN_PAGES).collect();
+    let local_rendered: BTreeSet<u32> = rendered.into_iter().filter(|&v| v >= SUN_PAGES).collect();
+    eprintln!(
+        "moved light: {} of {} local pages rendered",
+        local_rendered.len(),
+        local_marked.len()
+    );
+    assert_eq!(
+        local_rendered, local_marked,
+        "a moved light renders all of its pages"
+    );
+    let (image, unshadowed, _) = capture_pair(&mut p, &mut scene);
+    assert_local_shadows(
+        &scene,
+        &image,
+        &unshadowed,
+        position,
+        bounds(centre),
+        "point light, moved light",
+    );
     drop(p);
     assert_clean(&device);
 }

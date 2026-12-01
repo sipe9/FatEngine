@@ -1,0 +1,131 @@
+{
+  "format": "fe.map",
+  "schema_version": 1,
+  "guid": "8c5251c8-d3a7-4c2d-858c-baaf1111827a",
+  "name": "LocalShadows",
+  "notes": "M6.5 local light shadows: the ImportedScene stage at night, a shadowed spot light on each pedestal and a low shadowed point light between them (six cube faces), through virtual shadow maps with page caching.",
+  "settings": {
+    "clear_color": [
+      0.01,
+      0.012,
+      0.02
+    ],
+    "scenes": [
+      {
+        "scene": "c9927df0-d737-4b3e-8682-217e9368e021",
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": 1.0
+      },
+      {
+        "scene": "084da671-a653-4c51-83c4-0bc9ee3befb7",
+        "translation": [
+          -1.6,
+          1.51,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": 0.1
+      },
+      {
+        "scene": "dcc53c6e-743c-4a2b-87ec-c55fb46ee6f2",
+        "translation": [
+          1.6,
+          1.5,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": 0.1
+      }
+    ],
+    "lighting": {
+      "sun_lux": 0.0,
+      "sky_nits": 0.02,
+      "ev100": 2.0,
+      "lights": [
+        {
+          "position": [
+            -1.6,
+            4.2,
+            1.6
+          ],
+          "lumens": 3000.0,
+          "color": [
+            1.0,
+            0.85,
+            0.7
+          ],
+          "range": 12.0,
+          "spot": {
+            "direction": [
+              0.0,
+              -0.8603,
+              -0.5098
+            ],
+            "inner_degrees": 24.0,
+            "outer_degrees": 36.0
+          },
+          "shadows": true
+        },
+        {
+          "position": [
+            1.6,
+            4.2,
+            1.6
+          ],
+          "lumens": 3000.0,
+          "color": [
+            0.7,
+            0.85,
+            1.0
+          ],
+          "range": 12.0,
+          "spot": {
+            "direction": [
+              0.0,
+              -0.8603,
+              -0.5098
+            ],
+            "inner_degrees": 24.0,
+            "outer_degrees": 36.0
+          },
+          "shadows": true
+        },
+        {
+          "position": [
+            0.0,
+            0.8,
+            1.2
+          ],
+          "lumens": 250.0,
+          "color": [
+            1.0,
+            0.6,
+            0.3
+          ],
+          "range": 8.0,
+          "shadows": true
+        }
+      ]
+    }
+  }
+}

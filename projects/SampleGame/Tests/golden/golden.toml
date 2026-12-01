@@ -80,3 +80,13 @@ outputs = [
     { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
     { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
 ]
+
+# M6.5: shadowed spot and point lights (virtual shadow maps for local lights) on the glTF stage.
+[[test]]
+name = "localshadows"
+map = "Maps/LocalShadows"
+frames = 60
+outputs = [
+    { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
+    { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
+]

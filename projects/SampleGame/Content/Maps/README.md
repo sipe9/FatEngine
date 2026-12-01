@@ -12,6 +12,10 @@ Intermediate map assets (`*.fmap`, canonical JSON per D-008). The cooker turns t
   dim sky, EV100 4) lit by a `light_field` of 1,000 coloured point lights with 8 m ranges, drawn
   through clustered light culling. `--light-debug count` shows the lights per froxel. Start it
   with `--map Maps/Lights1k`.
+- `LocalShadows.fmap` (M6.5): the `ImportedScene` stage at night, lit by a shadowed spot light on
+  each pedestal and a low shadowed point light between them (its six cube faces), through
+  virtual shadow maps for local lights (`"shadows": true` on a map light). Start it with
+  `--map Maps/LocalShadows`.
 - `Meshes.fmap` (M3.4): the imported helmet and suit (`Content/Imported/`) placed side by side as
   scene assets (`settings.scenes`): indexed meshes, bindless material textures and simple
   shading, with an orbiting camera. Start it with `--map Maps/Meshes`.

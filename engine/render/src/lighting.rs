@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 
 use fe_math::Vec3;
 
-use crate::types::GpuLight;
+use crate::types::{GpuLight, GpuShadowView};
 
 /// EV100 of the default exposure (a sunny day).
 pub const DEFAULT_EV100: f32 = 15.0;
@@ -97,6 +97,9 @@ pub struct LocalLight {
     /// Distance where the light fades to nothing (a smooth window on the inverse-square law);
     /// 0: unlimited.
     pub range: f32,
+    /// Casts shadows (M6.5): virtual shadow maps, one view for a spot light and six for a point
+    /// light, while the frame's [`crate::types::MAX_SHADOW_VIEWS`] last.
+    pub shadows: bool,
 }
 
 impl LocalLight {
@@ -108,6 +111,7 @@ impl LocalLight {
             lumens,
             color: [1.0; 3],
             range,
+            shadows: false,
         }
     }
 
@@ -145,8 +149,91 @@ impl LocalLight {
             direction,
             spot_scale: scale,
             spot_offset: offset,
-            reserved: [0; 3],
+            shadow: crate::types::NO_SHADOW,
+            reserved: [0; 2],
         }
+    }
+
+    /// The shadow views of this light: a spot light's cone (its outer angle, at most
+    /// [`MAX_SPOT_SHADOW_HALF_ANGLE`]), or a point light's six cube faces in the order +X, −X,
+    /// +Y, −Y, +Z, −Z (`vsm_light_view` picks the face by the major axis).
+    pub fn shadow_views(&self) -> Vec<GpuShadowView> {
+        let near = shadow_near(self.range);
+        match self.shape {
+            LightShape::Spot {
+                direction, outer, ..
+            } => {
+                let half = outer.clamp(0.01, MAX_SPOT_SHADOW_HALF_ANGLE);
+                vec![shadow_view(
+                    self.position,
+                    direction,
+                    half.tan(),
+                    near,
+                    self.range,
+                )]
+            }
+            LightShape::Point => CUBE_FACES
+                .iter()
+                .map(|&axis| shadow_view(self.position, axis, 1.0, near, self.range))
+                .collect(),
+        }
+    }
+}
+
+/// A spot light's shadow view covers its cone up to this half-angle (radians; about 75°).
+pub const MAX_SPOT_SHADOW_HALF_ANGLE: f32 = 1.3;
+
+/// The axes of a point light's cube faces, in `vsm_light_view`'s order.
+const CUBE_FACES: [Vec3; 6] = [
+    Vec3::X,
+    Vec3::NEG_X,
+    Vec3::Y,
+    Vec3::NEG_Y,
+    Vec3::Z,
+    Vec3::NEG_Z,
+];
+
+/// A shadow view's near plane: close enough for casters near the light, far enough to keep
+/// depth precise (1% of the range, 5 cm to 50 cm).
+fn shadow_near(range: f32) -> f32 {
+    if range > 0.0 {
+        (range * 0.01).clamp(0.05, 0.5)
+    } else {
+        0.1
+    }
+}
+
+/// A square perspective view from `position` along `axis` (`tan_half`: tan of half its field
+/// of view): reversed and infinite, `z = near`, `w` the depth along the axis.
+fn shadow_view(position: Vec3, axis: Vec3, tan_half: f32, near: f32, range: f32) -> GpuShadowView {
+    let forward = axis.normalize_or(Vec3::NEG_Y);
+    // Faces along ±Y take Z as their up; the rest take Y.
+    let reference = if forward.y.abs() > 0.99 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
+    let right = reference.cross(forward).normalize();
+    let up = forward.cross(right);
+    let row = |v: Vec3, scale: f32| {
+        let v = v * scale;
+        fe_math::Vec4::new(v.x, v.y, v.z, -v.dot(position))
+    };
+    let m = fe_math::Mat4::from_cols(
+        row(right, 1.0 / tan_half),
+        row(up, 1.0 / tan_half),
+        fe_math::Vec4::new(0.0, 0.0, 0.0, near),
+        row(forward, 1.0),
+    )
+    // Built as rows: the matrix is the transpose of these columns.
+    .transpose();
+    GpuShadowView {
+        view_projection: m.transpose().to_cols_array_2d(),
+        position: [position.x, position.y, position.z, near],
+        forward: [forward.x, forward.y, forward.z, tan_half],
+        range: range.max(0.0),
+        flags: 0,
+        reserved: [0; 2],
     }
 }
 
@@ -416,6 +503,70 @@ mod tests {
             && l.color.iter().any(|c| *c > 0.99)));
         let other = LightField { seed: 8, ..field }.lights();
         assert_ne!(lights, other);
+    }
+
+    /// Where a world point lands in a shadow view: NDC x, y and the depth along the axis.
+    fn project(view: &GpuShadowView, p: Vec3) -> (f32, f32, f32) {
+        let m = fe_math::Mat4::from_cols_array_2d(&view.view_projection).transpose();
+        let c = m * p.extend(1.0);
+        (c.x / c.w, c.y / c.w, c.w)
+    }
+
+    #[test]
+    fn point_light_faces_cover_every_direction_once() {
+        let light = LocalLight {
+            shadows: true,
+            ..LocalLight::point(Vec3::new(1.0, 2.0, 3.0), 1000.0, 10.0)
+        };
+        let views = light.shadow_views();
+        assert_eq!(views.len(), 6);
+        // Every direction lands inside the face its major axis picks, in front of the light.
+        for &d in &[
+            Vec3::new(0.9, 0.3, -0.2),
+            Vec3::new(-0.4, 0.95, 0.1),
+            Vec3::new(0.2, -0.3, -0.99),
+            Vec3::new(-0.7, -0.69, 0.1),
+        ] {
+            let a = d.abs();
+            let face = if a.x >= a.y && a.x >= a.z {
+                usize::from(d.x < 0.0)
+            } else if a.y >= a.z {
+                2 + usize::from(d.y < 0.0)
+            } else {
+                4 + usize::from(d.z < 0.0)
+            };
+            let (x, y, w) = project(&views[face], light.position + d * 5.0);
+            assert!(
+                w > 0.0 && x.abs() <= 1.0 && y.abs() <= 1.0,
+                "{d:?}: face {face} ({x}, {y}, {w})"
+            );
+        }
+        // Depth is reversed: `near / w` is 1 at the near plane.
+        let (_, _, w) = project(&views[0], light.position + Vec3::X * 0.1);
+        assert!((views[0].position[3] / w - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn spot_light_view_covers_its_cone() {
+        let light = LocalLight {
+            shape: LightShape::Spot {
+                direction: Vec3::new(0.0, -1.0, 0.2),
+                inner: 0.3,
+                outer: 0.5,
+            },
+            shadows: true,
+            ..LocalLight::point(Vec3::ZERO, 1000.0, 20.0)
+        };
+        let views = light.shadow_views();
+        assert_eq!(views.len(), 1);
+        let axis = Vec3::new(0.0, -1.0, 0.2).normalize();
+        // A direction on the cone's edge maps to the view's edge.
+        let side = axis.cross(Vec3::X).normalize();
+        let edge = (axis * 0.5f32.cos() + side * 0.5f32.sin()) * 4.0;
+        let (x, y, _) = project(&views[0], edge);
+        assert!((x.hypot(y) - 1.0).abs() < 1e-4, "{x} {y}");
+        let (x, y, _) = project(&views[0], axis * 3.0);
+        assert!(x.abs() < 1e-5 && y.abs() < 1e-5);
     }
 
     #[test]

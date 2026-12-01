@@ -1448,6 +1448,7 @@ fn apply_lighting(scene: &mut Scene, lighting: &fe_asset::map::MapLighting) {
             lumens: l.lumens,
             color: l.color,
             range: l.range,
+            shadows: l.shadows,
         })
         .collect();
     if let Some(f) = lighting.light_field {

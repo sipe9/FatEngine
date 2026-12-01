@@ -26,7 +26,8 @@
 ConstantBuffer<ShadowParams> params : register(b0);
 ConstantBuffer<SceneFrame> frame : register(b1);
 
-#include <Engine/Shaders/Vsm.hlsli>
+// Shading's helpers: the froxel light lists that local light marking reads, and Vsm.hlsli.
+#include <Engine/Shaders/SceneShading.hlsli>
 #include <Engine/Shaders/VGeo.hlsli>
 
 static const uint INSTANCE_ALIVE = 1;
@@ -38,8 +39,8 @@ static const uint NO_NODE = 0xFFFFFFFF;
 static const uint QUEUE = 1024;
 // A virtual cluster is fine enough when its error is within this many texels of its page.
 static const float LOD_TEXELS = 1.0;
-// Pairs pack the physical page above the virtual page's 18 bits.
-static const uint PAIR_SLOT_SHIFT = 18;
+// Pairs pack the physical page above the page's 19 bits (the sun's and the local views' pages).
+static const uint PAIR_SLOT_SHIFT = 19;
 static const uint PAIR_PAGE_MASK = (1u << PAIR_SLOT_SHIFT) - 1;
 // Slot records (`uint4` per physical page): x = its page table index | SLOT_DIRTY |
 // SLOT_PROVISIONAL (SLOT_FREE: holds nothing), y and z = the page's absolute coordinates, w = the
@@ -57,13 +58,27 @@ static const uint FLAG_REFRESH = 4;
 // Physical pages not needed for this many frames are evicted before more recent ones.
 static const uint OLD_FRAMES = 8;
 
-uint virtual_pages() { return VSM_LEVELS * VSM_PAGES * VSM_PAGES; }
+uint virtual_pages() { return VSM_TABLE_ENTRIES; }
 uint pool() { return frame.vsm.z; }
 
+// A sun page's level and clipmap coordinates.
 void page_of(uint vpage, out uint level, out uint2 page)
 {
     level = vpage / (VSM_PAGES * VSM_PAGES);
     page = uint2(vpage % VSM_PAGES, (vpage / VSM_PAGES) % VSM_PAGES);
+}
+
+// The page table index of a page: a sun page's wrapped absolute coordinates, a local page's own.
+uint table_index_of(uint vpage)
+{
+    if (vpage >= VSM_SUN_PAGES)
+    {
+        return vpage;
+    }
+    uint level;
+    uint2 page;
+    page_of(vpage, level, page);
+    return vsm_table_index(level, page);
 }
 
 // The page rectangle a light-space sphere covers in `level`, clamped to the map (lo > hi when it
@@ -118,14 +133,25 @@ void vsm_update(uint3 id : SV_DispatchThreadID)
         else if ((e & VSM_VALID) != 0)
         {
             uint slot = e & VSM_SLOT_MASK;
-            uint level;
-            uint2 wrapped;
-            page_of(i, level, wrapped);
-            // The absolute page this entry stands for in this frame's clipmap.
-            int2 origin = vsm_origin(level);
-            int2 a = origin + ((int2(wrapped) - origin) & int(VSM_PAGES - 1));
             uint4 info = slots[slot];
-            if (int(info.y) != a.x || int(info.z) != a.y)
+            bool stale;
+            if (i < VSM_SUN_PAGES)
+            {
+                uint level;
+                uint2 wrapped;
+                page_of(i, level, wrapped);
+                // The absolute page this entry stands for in this frame's clipmap.
+                int2 origin = vsm_origin(level);
+                int2 a = origin + ((int2(wrapped) - origin) & int(VSM_PAGES - 1));
+                stale = int(info.y) != a.x || int(info.z) != a.y;
+            }
+            else
+            {
+                // A local view: gone this frame, or its light moved.
+                uint view = (i - VSM_SUN_PAGES) / VSM_VIEW_PAGES;
+                stale = view >= vsm_view_count() || (vsm_view(view).flags & VIEW_RESET) != 0;
+            }
+            if (stale)
             {
                 e = 0;
                 slots[slot].x = SLOT_FREE;
@@ -171,22 +197,10 @@ void dirty_page(uint level, uint2 page)
     }
 }
 
-// One thread per bounding sphere of a moved instance (old and new; radius < 0: none): every
-// cached page it covers is rendered again when next needed. Large spheres near the camera
-// cover thousands of fine pages: they walk the physical pages instead.
-[numthreads(64, 1, 1)]
-void vsm_invalidate(uint3 id : SV_DispatchThreadID)
+// The sun's cached pages a sphere covers go dirty. Large spheres near the camera cover thousands
+// of fine pages: they walk the physical pages instead.
+void invalidate_sun(float4 sphere)
 {
-    if (id.x >= params.moved_count)
-    {
-        return;
-    }
-    StructuredBuffer<float4> moved = ResourceDescriptorHeap[params.moved];
-    float4 sphere = moved[id.x];
-    if (sphere.w < 0.0)
-    {
-        return;
-    }
     float3 light = vsm_light_space(sphere.xyz);
     if (!vsm_in_depth(light, sphere.w))
     {
@@ -208,11 +222,12 @@ void vsm_invalidate(uint3 id : SV_DispatchThreadID)
         for (uint s = 0; s < pool(); s++)
         {
             uint4 info = slots[s];
-            if ((info.x & SLOT_INDEX) == SLOT_FREE)
+            uint index = info.x & SLOT_INDEX;
+            if (index == SLOT_FREE || index >= VSM_SUN_PAGES)
             {
                 continue;
             }
-            uint level2 = (info.x & SLOT_INDEX) / (VSM_PAGES * VSM_PAGES);
+            uint level2 = index / (VSM_PAGES * VSM_PAGES);
             int2 page = int2(info.y, info.z) - vsm_origin(level2);
             uint2 lo, hi;
             sphere_pages(light, sphere.w, level2, lo, hi);
@@ -237,6 +252,86 @@ void vsm_invalidate(uint3 id : SV_DispatchThreadID)
     }
 }
 
+// The page rectangle of `mip` that a sphere covers in a local view (lo > hi: none); the whole mip
+// when the sphere reaches the near plane.
+void local_sphere_pages(GpuShadowView v, float3 centre, float radius, uint mip, out uint2 lo, out uint2 hi)
+{
+    lo = uint2(1, 1);
+    hi = uint2(0, 0);
+    float d = vsm_view_distance(v, centre);
+    if (d + radius <= v.position.w || (v.range > 0.0 && length(centre - v.position.xyz) - radius > v.range))
+    {
+        return;
+    }
+    int n = int(vsm_mip_pages(mip));
+    if (d - radius <= v.position.w)
+    {
+        lo = uint2(0, 0);
+        hi = uint2(n - 1, n - 1);
+        return;
+    }
+    float2 t = vsm_view_texel(vsm_view_clip(v, centre), mip);
+    // The sphere's angular radius as seen from the light, in texels (conservative).
+    float extent = radius / ((d - radius) * v.forward.w) * 0.5 * vsm_mip_res(mip);
+    int2 a = int2(floor((t - extent) / VSM_PAGE));
+    int2 b = int2(floor((t + extent) / VSM_PAGE));
+    if (any(b < 0) || any(a >= n))
+    {
+        return;
+    }
+    lo = uint2(clamp(a, 0, n - 1));
+    hi = uint2(clamp(b, 0, n - 1));
+}
+
+// The local views' cached pages a sphere covers go dirty.
+void invalidate_local(float4 sphere)
+{
+    StructuredBuffer<uint> table = ResourceDescriptorHeap[params.page_table];
+    RWStructuredBuffer<uint4> slots = ResourceDescriptorHeap[params.slot_info];
+    for (uint view = 0; view < vsm_view_count(); view++)
+    {
+        GpuShadowView v = vsm_view(view);
+        for (uint mip = 0; mip < VSM_LOCAL_MIPS; mip++)
+        {
+            uint2 lo, hi;
+            local_sphere_pages(v, sphere.xyz, sphere.w, mip, lo, hi);
+            for (uint y = lo.y; y <= hi.y; y++)
+            {
+                for (uint x = lo.x; x <= hi.x; x++)
+                {
+                    uint e = table[vsm_local_index(view, mip, uint2(x, y))];
+                    if ((e & VSM_VALID) != 0)
+                    {
+                        InterlockedOr(slots[e & VSM_SLOT_MASK].x, SLOT_DIRTY);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// One thread per bounding sphere of a moved instance (old and new; radius < 0: none): every
+// cached page it covers is rendered again when next needed.
+[numthreads(64, 1, 1)]
+void vsm_invalidate(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= params.moved_count)
+    {
+        return;
+    }
+    StructuredBuffer<float4> moved = ResourceDescriptorHeap[params.moved];
+    float4 sphere = moved[id.x];
+    if (sphere.w < 0.0)
+    {
+        return;
+    }
+    if (vsm_enabled())
+    {
+        invalidate_sun(sphere);
+    }
+    invalidate_local(sphere);
+}
+
 // One thread per pixel: the pages its sample needs.
 [numthreads(8, 8, 1)]
 void vsm_mark(uint3 id : SV_DispatchThreadID)
@@ -255,18 +350,62 @@ void vsm_mark(uint3 id : SV_DispatchThreadID)
     float2 ndc = float2(pixel.x * frame.viewport.z * 2.0 - 1.0, 1.0 - pixel.y * frame.viewport.w * 2.0);
     float4 h = mul(frame.inverse_view_projection, float4(ndc, asfloat(value.y), 1.0));
     float3 world = h.xyz / h.w;
-    uint level = vsm_level(world);
-    float2 t = vsm_texel_coords(vsm_light_space(world), level);
     RWStructuredBuffer<uint> marks = ResourceDescriptorHeap[params.marks];
-    // The corners of the sample's footprint (at most four pages).
-    [unroll]
-    for (uint k = 0; k < 4; k++)
+    if (vsm_enabled())
     {
-        float2 corner = t + float2((k & 1) ? VSM_MARGIN : -VSM_MARGIN, (k & 2) ? VSM_MARGIN : -VSM_MARGIN);
-        int2 page = int2(floor(corner / VSM_PAGE));
-        if (all(page >= 0) && all(page < int(VSM_PAGES)))
+        uint level = vsm_level(world);
+        float2 t = vsm_texel_coords(vsm_light_space(world), level);
+        // The corners of the sample's footprint (at most four pages).
+        [unroll]
+        for (uint k = 0; k < 4; k++)
         {
-            marks[vsm_page_index(level, uint2(page))] = 1;
+            float2 corner = t + float2((k & 1) ? VSM_MARGIN : -VSM_MARGIN, (k & 2) ? VSM_MARGIN : -VSM_MARGIN);
+            int2 page = int2(floor(corner / VSM_PAGE));
+            if (all(page >= 0) && all(page < int(VSM_PAGES)))
+            {
+                marks[vsm_page_index(level, uint2(page))] = 1;
+            }
+        }
+    }
+    if (vsm_view_count() == 0 || frame.lights.x == 0)
+    {
+        return;
+    }
+    // The shadowed local lights that reach this pixel: their view's pages at the mip whose texels
+    // match its footprint.
+    uint2 range = cluster_lights(cluster_index(pixel, world));
+    StructuredBuffer<GpuLight> lights = ResourceDescriptorHeap[frame.lights.y];
+    StructuredBuffer<uint> list = ResourceDescriptorHeap[frame.clusters.y];
+    float footprint = vsm_footprint(world);
+    for (uint i = 0; i < range.y; i++)
+    {
+        GpuLight light = lights[frame.lights.z + list[range.x + i]];
+        uint view = vsm_light_view(light, world);
+        if (view >= vsm_view_count())
+        {
+            continue;
+        }
+        float3 to = light.position - world;
+        float d2 = dot(to, to);
+        if (local_falloff(light, d2, to * rsqrt(max(d2, 1e-8))) <= 0.0)
+        {
+            continue;
+        }
+        GpuShadowView v = vsm_view(view);
+        float d = vsm_view_distance(v, world);
+        if (d <= v.position.w)
+        {
+            continue;
+        }
+        uint mip = vsm_view_mip(v, d, footprint);
+        float2 t = vsm_view_texel(vsm_view_clip(v, world), mip);
+        int n = int(vsm_mip_pages(mip));
+        [unroll]
+        for (uint k = 0; k < 4; k++)
+        {
+            float2 corner = t + float2((k & 1) ? VSM_MARGIN : -VSM_MARGIN, (k & 2) ? VSM_MARGIN : -VSM_MARGIN);
+            int2 page = clamp(int2(floor(corner / VSM_PAGE)), 0, n - 1);
+            marks[vsm_local_index(view, mip, uint2(page))] = 1;
         }
     }
 }
@@ -285,10 +424,7 @@ void vsm_allocate_a(uint3 id : SV_DispatchThreadID)
     {
         return;
     }
-    uint level;
-    uint2 page;
-    page_of(id.x, level, page);
-    uint t = vsm_table_index(level, page);
+    uint t = table_index_of(id.x);
     RWStructuredBuffer<uint> table = ResourceDescriptorHeap[params.page_table];
     uint e = table[t];
     if ((e & VSM_VALID) != 0)
@@ -377,11 +513,16 @@ void vsm_allocate_c(uint3 id : SV_DispatchThreadID)
         }
     }
     uint vpage = need[j + 1];
-    uint level;
-    uint2 page;
-    page_of(vpage, level, page);
-    uint t = vsm_table_index(level, page);
-    int2 a = vsm_origin(level) + int2(page);
+    uint t = table_index_of(vpage);
+    // A sun page's absolute coordinates (vsm_update checks them); local pages have none.
+    int2 a = int2(0, 0);
+    if (vpage < VSM_SUN_PAGES)
+    {
+        uint level;
+        uint2 page;
+        page_of(vpage, level, page);
+        a = vsm_origin(level) + int2(page);
+    }
     table[t] = VSM_VALID | VSM_RENDER | slot;
     slots[slot] = uint4(t | ((params.flags & FLAG_PROVISIONAL) != 0 ? SLOT_PROVISIONAL : 0), asuint(a.x), asuint(a.y), params.frame_index);
     append_render(vpage, slot);
@@ -413,72 +554,146 @@ bool sphere_meets_page(float3 world, float radius, uint level, uint2 page)
     return all(t + r >= lo) && all(t - r <= lo + VSM_PAGE);
 }
 
+// Whether a world-space sphere meets a local view's page: the page's frustum (its four side
+// planes from the view's clip rows), the near plane and the light's range.
+bool local_page_meets(uint vpage, float3 centre, float radius)
+{
+    uint view, mip;
+    uint2 page;
+    vsm_local_page(vpage, view, mip, page);
+    GpuShadowView v = vsm_view(view);
+    if (vsm_view_distance(v, centre) + radius <= v.position.w)
+    {
+        return false;
+    }
+    if (v.range > 0.0 && length(centre - v.position.xyz) - radius > v.range)
+    {
+        return false;
+    }
+    float scale = 2.0 * VSM_PAGE / vsm_mip_res(mip);
+    float x0 = page.x * scale - 1.0;
+    float x1 = x0 + scale;
+    float y1 = 1.0 - page.y * scale;
+    float y0 = y1 - scale;
+    float4 rx = v.view_projection[0];
+    float4 ry = v.view_projection[1];
+    float4 rw = v.view_projection[3];
+    float4 planes[4] = { rx - x0 * rw, x1 * rw - rx, ry - y0 * rw, y1 * rw - ry };
+    [unroll]
+    for (uint k = 0; k < 4; k++)
+    {
+        if (dot(planes[k].xyz, centre) + planes[k].w < -radius * length(planes[k].xyz))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Whether a world-space sphere meets a page to render (the sun's or a local view's).
+bool page_meets(uint vpage, float3 centre, float radius)
+{
+    if (vpage >= VSM_SUN_PAGES)
+    {
+        return local_page_meets(vpage, centre, radius);
+    }
+    uint level;
+    uint2 page;
+    page_of(vpage, level, page);
+    return sphere_meets_page(centre, radius, level, page);
+}
+
+void add_pair(uint instance, uint entry, bool write, uint at, inout uint found)
+{
+    if (write && at + found < params.pair_capacity)
+    {
+        RWStructuredBuffer<uint2> pairs = ResourceDescriptorHeap[params.pairs];
+        pairs[at + found + 1] = uint2(instance, entry);
+    }
+    found++;
+}
+
 // The pages to render this frame that an instance's bounds meet: counted (`write` false) or
-// appended as pairs from `at`. Walks the bounds' page rectangle in every level, or the render
-// list when that is shorter (large casters near the camera cover thousands of fine pages).
-uint instance_pages(uint instance, float3 light, float radius, bool write, uint at)
+// appended as pairs from `at`. Sun pages: the bounds' page rectangle in every level, or the
+// render list when that is shorter (large casters near the camera cover thousands of fine
+// pages). Local pages: the render list.
+uint instance_pages(uint instance, float3 centre, float radius, bool write, uint at)
 {
     StructuredBuffer<uint> table = ResourceDescriptorHeap[params.page_table];
     StructuredBuffer<uint> render = ResourceDescriptorHeap[params.render_list];
-    RWStructuredBuffer<uint2> pairs = ResourceDescriptorHeap[params.pairs];
     uint used = min(render[0], pool());
-    uint area = 0;
-    for (uint level = 0; level < VSM_LEVELS; level++)
-    {
-        uint2 lo, hi;
-        sphere_pages(light, radius, level, lo, hi);
-        if (all(lo <= hi))
-        {
-            area += (hi.x - lo.x + 1) * (hi.y - lo.y + 1);
-        }
-    }
     uint found = 0;
-    if (area > used)
+    bool walk_list = vsm_view_count() > 0;
+    float3 light = vsm_light_space(centre);
+    if (vsm_enabled() && vsm_in_depth(light, radius))
     {
-        for (uint s = 0; s < used; s++)
+        uint area = 0;
+        for (uint level = 0; level < VSM_LEVELS; level++)
         {
-            uint entry = render[s + 1];
-            uint level;
-            uint2 page;
-            page_of(entry & PAIR_PAGE_MASK, level, page);
             uint2 lo, hi;
             sphere_pages(light, radius, level, lo, hi);
-            if (all(page >= lo) && all(page <= hi))
+            if (all(lo <= hi))
             {
-                if (write && at + found < params.pair_capacity)
-                {
-                    pairs[at + found + 1] = uint2(instance, entry);
-                }
-                found++;
+                area += (hi.x - lo.x + 1) * (hi.y - lo.y + 1);
             }
         }
-        return found;
-    }
-    for (uint level2 = 0; level2 < VSM_LEVELS; level2++)
-    {
-        uint2 lo, hi;
-        sphere_pages(light, radius, level2, lo, hi);
-        for (uint y = lo.y; y <= hi.y; y++)
+        if (area > used)
         {
-            for (uint x = lo.x; x <= hi.x; x++)
+            walk_list = true;
+        }
+        else
+        {
+            for (uint level2 = 0; level2 < VSM_LEVELS; level2++)
             {
-                uint entry = table[vsm_table_index(level2, uint2(x, y))];
-                if ((entry & (VSM_VALID | VSM_RENDER)) == (VSM_VALID | VSM_RENDER))
+                uint2 lo, hi;
+                sphere_pages(light, radius, level2, lo, hi);
+                for (uint y = lo.y; y <= hi.y; y++)
                 {
-                    if (write && at + found < params.pair_capacity)
+                    for (uint x = lo.x; x <= hi.x; x++)
                     {
-                        uint vpage = vsm_page_index(level2, uint2(x, y));
-                        pairs[at + found + 1] = uint2(instance, vpage | ((entry & VSM_SLOT_MASK) << PAIR_SLOT_SHIFT));
+                        uint entry = table[vsm_table_index(level2, uint2(x, y))];
+                        if ((entry & (VSM_VALID | VSM_RENDER)) == (VSM_VALID | VSM_RENDER))
+                        {
+                            uint vpage = vsm_page_index(level2, uint2(x, y));
+                            add_pair(instance, vpage | ((entry & VSM_SLOT_MASK) << PAIR_SLOT_SHIFT), write, at, found);
+                        }
                     }
-                    found++;
                 }
             }
+            if (vsm_view_count() == 0)
+            {
+                return found;
+            }
+            // The list walk below takes the local pages only.
+            used = min(render[0], pool());
+            for (uint s = 0; s < used; s++)
+            {
+                uint entry = render[s + 1];
+                uint vpage = entry & PAIR_PAGE_MASK;
+                if (vpage >= VSM_SUN_PAGES && local_page_meets(vpage, centre, radius))
+                {
+                    add_pair(instance, entry, write, at, found);
+                }
+            }
+            return found;
+        }
+    }
+    if (!walk_list)
+    {
+        return found;
+    }
+    for (uint s2 = 0; s2 < used; s2++)
+    {
+        uint entry = render[s2 + 1];
+        if (page_meets(entry & PAIR_PAGE_MASK, centre, radius))
+        {
+            add_pair(instance, entry, write, at, found);
         }
     }
     return found;
 }
 
-// One thread per instance slot: a pair per allocated page its bounds meet (a count, one
+// One thread per instance slot: a pair per page to render its bounds meet (a count, one
 // allocation, then the writes).
 [numthreads(64, 1, 1)]
 void vsm_cull(uint3 id : SV_DispatchThreadID)
@@ -504,13 +719,7 @@ void vsm_cull(uint3 id : SV_DispatchThreadID)
     {
         return; // every page needed is cached
     }
-    float3 light = vsm_light_space(inst.bounds.xyz);
-    float radius = inst.bounds.w;
-    if (!vsm_in_depth(light, radius))
-    {
-        return; // outside the depth range
-    }
-    uint n = instance_pages(id.x, light, radius, false, 0);
+    uint n = instance_pages(id.x, inst.bounds.xyz, inst.bounds.w, false, 0);
     if (n == 0)
     {
         return;
@@ -518,7 +727,7 @@ void vsm_cull(uint3 id : SV_DispatchThreadID)
     RWStructuredBuffer<uint2> pairs = ResourceDescriptorHeap[params.pairs];
     uint first;
     InterlockedAdd(pairs[0].x, n, first);
-    instance_pages(id.x, light, radius, true, first);
+    instance_pages(id.x, inst.bounds.xyz, inst.bounds.w, true, first);
 }
 
 // One thread: the expand dispatch over the pairs (2D past 65,535 groups) at `pair_args[1..3]`,
@@ -555,14 +764,32 @@ bool group_resident(uint group)
     return resident[group] != 0;
 }
 
+// The world size of a page's texel for geometry in a sphere (object space, transformed): the
+// sun's is its level's; a local view's grows with the distance from the light (the nearest
+// point of the sphere).
+float page_texel(uint vpage, float4 sphere, float3x4 t, float scale)
+{
+    if (vpage < VSM_SUN_PAGES)
+    {
+        return vsm_texel(vpage / (VSM_PAGES * VSM_PAGES));
+    }
+    uint view, mip;
+    uint2 page;
+    vsm_local_page(vpage, view, mip, page);
+    GpuShadowView v = vsm_view(view);
+    float3 centre = mul(t, float4(sphere.xyz, 1.0));
+    float d = max(vsm_view_distance(v, centre) - sphere.w * scale, v.position.w);
+    return vsm_view_texel0(v, d) * float(1u << mip);
+}
+
 // One virtual cluster for a page: the visibility path's LOD rule with errors measured in the
 // page's texels (refining only resident groups), then the page's bounds.
-void test_cluster(uint instance, uint c, float3x4 t, float scale, float texel, uint level, uint2 page, uint slot, uint vpage)
+void test_cluster(uint instance, uint c, float3x4 t, float scale, uint slot, uint vpage)
 {
     StructuredBuffer<GpuVCluster> vclusters = ResourceDescriptorHeap[params.vclusters];
     GpuVCluster v = vclusters[c];
-    bool own_fine = v.lod_error * scale <= LOD_TEXELS * texel;
-    bool parent_coarse = isinf(v.parent_error) || v.parent_error * scale > LOD_TEXELS * texel;
+    bool own_fine = v.lod_error * scale <= LOD_TEXELS * page_texel(vpage, v.lod, t, scale);
+    bool parent_coarse = isinf(v.parent_error) || v.parent_error * scale > LOD_TEXELS * page_texel(vpage, v.parent_lod, t, scale);
     // Both loads happen unconditionally and combine without short-circuits (WARP hangs on such
     // loops when a load sits in a short-circuited branch; see test_cluster in Visibility.hlsl).
     bool producer_resident = group_resident(v.producer);
@@ -574,7 +801,7 @@ void test_cluster(uint instance, uint c, float3x4 t, float scale, float texel, u
         return;
     }
     float3 center = mul(t, float4(v.bounds.xyz, 1.0));
-    if (sphere_meets_page(center, v.bounds.w * scale, level, page))
+    if (page_meets(vpage, center, v.bounds.w * scale))
     {
         append_item(uint4(instance, VGEO_CLUSTER | c, slot, vpage));
     }
@@ -600,8 +827,6 @@ void vsm_expand(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     uint instance = pair.x;
     uint vpage = pair.y & PAIR_PAGE_MASK;
     uint slot = pair.y >> PAIR_SLOT_SHIFT;
-    uint level = vpage / (VSM_PAGES * VSM_PAGES);
-    uint2 page = uint2(vpage % VSM_PAGES, (vpage / VSM_PAGES) % VSM_PAGES);
     StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
     StructuredBuffer<GpuMesh> meshes = ResourceDescriptorHeap[params.meshes];
     GpuInstance inst = instances[instance];
@@ -617,12 +842,11 @@ void vsm_expand(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     float3x4 t = inst.transform;
     // Uniform scale: the length of the first axis.
     float scale = length(float3(t[0][0], t[1][0], t[2][0]));
-    float texel = vsm_texel(level);
     if (m.bvh_frontier == 0 || m.bvh_frontier > QUEUE)
     {
         for (uint c = thread; c < m.vcluster_count; c += 64)
         {
-            test_cluster(instance, m.first_vcluster + c, t, scale, texel, level, page, slot, vpage);
+            test_cluster(instance, m.first_vcluster + c, t, scale, slot, vpage);
         }
         return;
     }
@@ -647,11 +871,11 @@ void vsm_expand(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
         {
             GpuBvhNode node = nodes[g_queue[cur][i]];
             float3 center = mul(t, float4(node.bounds.xyz, 1.0));
-            if (!sphere_meets_page(center, node.bounds.w * scale, level, page))
+            if (!page_meets(vpage, center, node.bounds.w * scale))
             {
                 continue;
             }
-            if (!isinf(node.lod_error) && node.lod_error * scale <= LOD_TEXELS * texel)
+            if (!isinf(node.lod_error) && node.lod_error * scale <= LOD_TEXELS * page_texel(vpage, node.lod, t, scale))
             {
                 continue;
             }
@@ -659,7 +883,7 @@ void vsm_expand(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
             {
                 for (uint k = 0; k < node.cluster_count; k++)
                 {
-                    test_cluster(instance, leaf_clusters[node.first_cluster + k], t, scale, texel, level, page, slot, vpage);
+                    test_cluster(instance, leaf_clusters[node.first_cluster + k], t, scale, slot, vpage);
                 }
             }
             else
@@ -711,6 +935,39 @@ struct ShadowVertex
     float4 clip : SV_ClipDistance;
 };
 
+// A world position drawn into page `vpage`'s atlas tile (physical page `slot`): its clip
+// position, and clip distances to the page's edges. A local view's mapping stays linear in clip
+// space, so perspective and its depth (`near / w`) carry over.
+ShadowVertex page_vertex(uint vpage, uint slot, float3 world)
+{
+    float2 tile = float2(vsm_slot_origin(slot));
+    float2 atlas = float2(vsm_atlas_pages_across() * VSM_PAGE, frame.vsm.y);
+    ShadowVertex o;
+    if (vpage < VSM_SUN_PAGES)
+    {
+        uint level;
+        uint2 page;
+        page_of(vpage, level, page);
+        float3 light = vsm_light_space(world);
+        float2 local = vsm_texel_coords(light, level) - float2(page * VSM_PAGE);
+        float2 p = tile + local;
+        o.position = float4(p.x / atlas.x * 2.0 - 1.0, 1.0 - p.y / atlas.y * 2.0, saturate(vsm_depth(light)), 1.0);
+        o.clip = float4(local.x, VSM_PAGE - local.x, local.y, VSM_PAGE - local.y);
+        return o;
+    }
+    uint view, mip;
+    uint2 page;
+    vsm_local_page(vpage, view, mip, page);
+    float4 c = vsm_view_clip(vsm_view(view), world);
+    float res = vsm_mip_res(mip);
+    // Page-local and atlas texel coordinates, times w.
+    float2 local = float2(0.5 * res * (c.x + c.w), 0.5 * res * (c.w - c.y)) - float2(page * VSM_PAGE) * c.w;
+    float2 p = tile * c.w + local;
+    o.position = float4(p.x / atlas.x * 2.0 - c.w, c.w - p.y / atlas.y * 2.0, c.z, c.w);
+    o.clip = float4(local.x, VSM_PAGE * c.w - local.x, local.y, VSM_PAGE * c.w - local.y);
+    return o;
+}
+
 // One group per item, its triangles projected into the page's atlas tile, clip distances keeping
 // them inside the page. A chunk: one thread per triangle, three vertices each. A virtual cluster:
 // one thread per vertex and per triangle (≤ 128 each).
@@ -737,12 +994,6 @@ void vsm_ms(
     GpuVCluster c = vclusters[virtual_cluster ? (item.y & ~VGEO_CLUSTER) : 0];
     // Drawn clusters' pages are resident.
     c.data_offset += vgeo_table[c.page];
-    // The page: level, coordinates, and its atlas tile.
-    uint level = item.w / (VSM_PAGES * VSM_PAGES);
-    uint2 page = uint2(item.w % VSM_PAGES, (item.w / VSM_PAGES) % VSM_PAGES);
-    float2 page_origin = float2(page * VSM_PAGE);
-    float2 tile = float2(vsm_slot_origin(item.z));
-    float2 atlas = float2(vsm_atlas_pages_across() * VSM_PAGE, frame.vsm.y);
     // Decode everything first, then declare the output counts once, then write (DXC requires
     // SetMeshOutputCounts to dominate every output write; see vis_ms).
     uint vertex_count = 0;
@@ -790,11 +1041,7 @@ void vsm_ms(
     [unroll]
     for (uint k = 0; k < 3; k++)
     {
-        float3 light = vsm_light_space(world[k]);
-        float2 local = vsm_texel_coords(light, level) - page_origin;
-        float2 p = tile + local;
-        out_v[k].position = float4(p.x / atlas.x * 2.0 - 1.0, 1.0 - p.y / atlas.y * 2.0, saturate(vsm_depth(light)), 1.0);
-        out_v[k].clip = float4(local.x, VSM_PAGE - local.x, local.y, VSM_PAGE - local.y);
+        out_v[k] = page_vertex(item.w, item.z, world[k]);
     }
     SetMeshOutputCounts(vertex_count, triangle_count);
     [unroll]
