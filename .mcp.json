@@ -2,7 +2,7 @@
   "mcpServers": {
     "fatengine": {
       "command": "uv",
-      "args": ["run", "--quiet", "--project", "tools/py", "fe", "mcp"]
+      "args": ["run", "--quiet", "--project", "tools/py", "python", "-m", "fetools", "mcp"]
     }
   }
 }

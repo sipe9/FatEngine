@@ -1,3 +1,6 @@
 #!/usr/bin/env sh
 # FatEngine developer CLI. Usage: ./fe <command> [options]   (./fe --help)
-exec uv run --quiet --project "$(dirname "$0")/tools/py" fe "$@"
+# Sync the tools environment first; if that fails, keep going with the environment as it is.
+root="$(dirname "$0")/tools/py"
+uv sync --quiet --project "$root" 2>/dev/null || echo "fe: could not sync tools/py; using the current environment" >&2
+exec uv run --no-sync --quiet --project "$root" fe "$@"
