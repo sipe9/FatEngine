@@ -61,8 +61,10 @@
 
 # Golden image references for tests
 tests/golden/**   filter=lfs diff=lfs merge=lfs -text
-# Generated glTF buffers too large for plain git (M4.7 VGeoField)
+# Generated content too large for plain git (M4.7 VGeoField): the glTF buffers, and the imported
+# scene with its 4,096 nodes (canonical JSON over 1 MiB).
 projects/*/SourceArt/VGeoField/*.bin  filter=lfs diff=lfs merge=lfs -text
+projects/*/Content/Imported/VGeoField.fscene  filter=lfs diff=lfs merge=lfs -text
 
 # Small hand-written importer fixtures stay in plain Git (tests include them as text).
 tools/import/testdata/**  !filter !diff !merge !lockable text eol=lf
