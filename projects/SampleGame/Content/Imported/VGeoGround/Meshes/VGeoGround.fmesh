@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "8f42e4c7-48f6-441e-88e5-6fbf4ff3eea6",
+  "name": "VGeoGround",
+  "vertex_count": 4,
+  "index_count": 6,
+  "bounds": {
+    "min": [
+      -244.0,
+      0.0,
+      -244.0
+    ],
+    "max": [
+      244.0,
+      0.0,
+      244.0
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 48
+    }
+  ],
+  "index_offset": 96,
+  "submeshes": [
+    {
+      "slot": "Ground",
+      "material": "ad39f503-e91c-45bd-8a8c-c328fe7b48a5",
+      "first_index": 0,
+      "index_count": 6
+    }
+  ],
+  "bulk": [
+    {
+      "file": "VGeoGround.fmesh.bulk",
+      "hash": "0b9ded47fe538b1ab609d551306b5728ae317679d037b5335e1555d11438ce17"
+    }
+  ]
+}

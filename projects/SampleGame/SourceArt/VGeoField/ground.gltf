@@ -1,0 +1,94 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "FatEngine make_field.py"
+ },
+ "scene": 0,
+ "scenes": [
+  {
+   "name": "Ground",
+   "nodes": [
+    0
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "name": "Ground",
+   "mesh": 0
+  }
+ ],
+ "meshes": [
+  {
+   "name": "Ground",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0
+     },
+     "indices": 1,
+     "material": 0
+    }
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "name": "Ground",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.24,
+     0.26,
+     0.21,
+     1.0
+    ],
+    "metallicFactor": 0.0,
+    "roughnessFactor": 0.95
+   }
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 4,
+   "type": "VEC3",
+   "min": [
+    -244.0,
+    0.0,
+    -244.0
+   ],
+   "max": [
+    244.0,
+    0.0,
+    244.0
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5125,
+   "count": 6,
+   "type": "SCALAR"
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 48,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 48,
+   "byteLength": 24,
+   "target": 34963
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "ground.bin",
+   "byteLength": 72
+  }
+ ]
+}

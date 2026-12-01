@@ -59,8 +59,6 @@ pub struct SampleGame {
 /// field size (the M2.7 perf gate checks CPU cost stays flat).
 pub const SPINNERS: u64 = 64;
 
-/// The scripted camera of 3D maps at `tick`: an orbit around the field's centre, a function of
-/// the simulation tick only (reproducible perf runs).
 /// The camera of maps that place scene assets: a slow orbit around their bounds, framing them
 /// whole (60° vertical field of view).
 pub fn orbit_camera(bounds: &Sphere, tick: u64) -> Camera {
@@ -82,6 +80,8 @@ pub fn orbit_camera(bounds: &Sphere, tick: u64) -> Camera {
     }
 }
 
+/// The scripted camera of 3D maps at `tick`: an orbit around the field's centre, a function of
+/// the simulation tick only (reproducible perf runs).
 pub fn flight_camera(field: &InstanceField, tick: u64) -> Camera {
     let extent = field.extent();
     let angle = tick as f32 * 0.004;
@@ -97,6 +97,58 @@ pub fn flight_camera(field: &InstanceField, tick: u64) -> Camera {
         fov_y: 60f32.to_radians(),
         near: 0.5,
         far: extent * 1.5 + 200.0,
+    }
+}
+
+/// The map whose camera is [`vgeo_camera`] (M4.7, the virtual geometry exit demo).
+pub const VGEO_FIELD_MAP: &str = "VGeoField";
+/// Ticks per [`vgeo_camera`] shot; every shot ends in a camera cut.
+pub const VGEO_SHOT_TICKS: u64 = 120;
+
+/// The `VGeoField` camera at `tick`: four shots of [`VGEO_SHOT_TICKS`] each, cut hard from one
+/// to the next and repeated, so streaming has to catch up after every cut
+/// (virtual-geometry.md: performance targets). A function of the tick only.
+///
+/// The field is a 64 × 64 grid, 7 m apart and centred on the origin (`make_field.py`); low
+/// shots fly along the aisles between grid cells, where no column stands, above the rocks.
+pub fn vgeo_camera(tick: u64) -> Camera {
+    /// The aisle between grid cells `i - 1` and `i`.
+    fn aisle(i: f32) -> f32 {
+        i * 7.0 - 224.0
+    }
+    let shot = (tick / VGEO_SHOT_TICKS) % 4;
+    let t = (tick % VGEO_SHOT_TICKS) as f32 / VGEO_SHOT_TICKS as f32;
+    let (position, target) = match shot {
+        // Low along an aisle: full detail at the near rocks down to single pixels at the far
+        // edge of the field.
+        0 => {
+            let p = Vec3::new(-200.0 + 30.0 * t, 4.0, aisle(20.0));
+            (p, p + Vec3::new(40.0, -3.5, 9.0))
+        }
+        // Close to one instance, turning across it: the finest clusters.
+        1 => {
+            let p = Vec3::new(aisle(41.0), 3.4, aisle(41.0));
+            let a = 0.2 + 1.2 * t;
+            (p, p + Vec3::new(a.cos() * 4.0, -2.6, a.sin() * 4.0))
+        }
+        // High above, looking across the whole field: every instance coarse.
+        2 => (
+            Vec3::new(-180.0 + 60.0 * t, 120.0, 260.0),
+            Vec3::new(0.0, 0.0, 0.0),
+        ),
+        // Low on a diagonal heading through another corner.
+        _ => {
+            let p = Vec3::new(aisle(52.0), 6.0, 170.0 - 25.0 * t);
+            (p, p + Vec3::new(-25.0, -4.0, -30.0))
+        }
+    };
+    Camera {
+        position,
+        target,
+        up: Vec3::Y,
+        fov_y: 60f32.to_radians(),
+        near: 0.1,
+        far: 1000.0,
     }
 }
 
@@ -244,7 +296,11 @@ impl Game for SampleGame {
             return;
         }
         if let Some(bounds) = &self.placed {
-            ctx.scene.camera = orbit_camera(bounds, ctx.tick.0);
+            ctx.scene.camera = if self.map_name == VGEO_FIELD_MAP {
+                vgeo_camera(ctx.tick.0)
+            } else {
+                orbit_camera(bounds, ctx.tick.0)
+            };
             self.present_header(ctx);
             return;
         }

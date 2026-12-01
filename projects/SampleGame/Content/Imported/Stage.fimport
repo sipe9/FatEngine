@@ -13,7 +13,7 @@
   },
   "inputs": {
     "stage.bin": "90f6aabcdcc96c340e5daebc23f27172b64e96cb2b0284a74d1a8b31a8a7097f",
-    "stage.gltf": "0181b63117c1badb192748984d8e5a1779ebf8089b8655651dfecfd985e83e5d",
+    "stage.gltf": "dac761801717aca1d414a9cc32feb728f0bd16f37bb76f4831aaa6f7643a615c",
     "stage_floor.png": "2e4d519be032086e713f9f0409328cb4748a0e3847bc749fb71bf84ebaa8e109"
   },
   "assets": {

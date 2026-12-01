@@ -1,0 +1,53 @@
+{
+  "format": "fe.import",
+  "schema_version": 1,
+  "source": "../../SourceArt/VGeoField/field.gltf",
+  "importer": "fe.gltf",
+  "importer_version": 1,
+  "settings": {
+    "scale": 1.0,
+    "up": "+y",
+    "forward": "+z",
+    "normals": "import",
+    "discover_textures": false,
+    "virtual_geometry": true
+  },
+  "inputs": {
+    "field.bin": "36a8dc5cdb9c2b9f6fb3fca4c8cb878fdf45790cce73c6e3f49b4c9f285e05ba",
+    "field.gltf": "aa0beac5f832a3ddebc10a056422bc6ac3a0cc9947a93fe3feba72ff249e2593"
+  },
+  "assets": {
+    "material/Column": {
+      "guid": "b176c2da-ffeb-47bf-8b36-651803a22598",
+      "files": [
+        "Imported/VGeoField/Materials/Column.fmat"
+      ]
+    },
+    "material/Rock": {
+      "guid": "97c979ef-bae6-4e26-bd7a-9a60e88e7d39",
+      "files": [
+        "Imported/VGeoField/Materials/Rock.fmat"
+      ]
+    },
+    "mesh/Column": {
+      "guid": "46faea38-6267-41c7-8054-8a18ee96354b",
+      "files": [
+        "Imported/VGeoField/Meshes/Column.fmesh",
+        "Imported/VGeoField/Meshes/Column.fmesh.bulk"
+      ]
+    },
+    "mesh/Rock": {
+      "guid": "47ad8195-7f61-4109-b550-9a313fabd778",
+      "files": [
+        "Imported/VGeoField/Meshes/Rock.fmesh",
+        "Imported/VGeoField/Meshes/Rock.fmesh.bulk"
+      ]
+    },
+    "scene": {
+      "guid": "ba814c4c-50b1-4e46-9361-1488d046aa18",
+      "files": [
+        "Imported/VGeoField.fscene"
+      ]
+    }
+  }
+}

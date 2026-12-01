@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "97c979ef-bae6-4e26-bd7a-9a60e88e7d39",
+  "name": "Rock",
+  "base_color": [
+    0.42,
+    0.38,
+    0.33,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.85,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

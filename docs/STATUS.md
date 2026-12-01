@@ -1,8 +1,8 @@
 # Project Status
 
-_Last updated: 2026-11-30_
+_Last updated: 2026-12-01_
 
-**Current phase:** M4, virtual geometry v1: M4.1–M4.6 done, M4.7 (the `VGeoField` exit demo) next ([where we are](#where-we-are-and-whats-next)). M3 done and tagged (`milestone-m3`)
+**Current phase:** M4, virtual geometry v1: M4.1–M4.7 done (the `VGeoField` exit demo meets the targets); the `milestone-m4` tag waits for a full `fe ci` ([where we are](#where-we-are-and-whats-next)). M3 done and tagged (`milestone-m3`)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0–M3 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
@@ -53,7 +53,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Ground-truth validation (reference path tracer, CPU reference, brute-force modes) | [reference-validation.md](features/reference-validation.md) | M2 (harness) · M3–M5 track (path tracers) · M6+ | 🟨 |
 | Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 (v1 done) · virtual geometry cook M4 | 🟨 |
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 (v1 done) · page streaming M4.6 | 🟨 |
-| Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 (M4.1–M4.6 done) | 🟨 |
+| Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 (v1 done, M4.1–M4.7) | 🟩 |
 | Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 | ⬜ |
 | Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 | ⬜ |
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
@@ -164,30 +164,27 @@ Exit demo: `VGeoField`, an instanced field of high-polygon meshes (about a billi
 | M4.4 | BVH traversal culling (frustum, LOD error) and two-pass HZB occlusion for instances and clusters | ✅ |
 | M4.5 | Software raster in compute (64-bit atomics) for small triangles, per-cluster hardware/software binning, raster parity tests | ✅ |
 | M4.6 | Streaming: page requests from culling, readback, I/O through the scheduler (GDeflate), the GPU page pool and page table, LRU eviction under a budget, fallback to resident ancestors | ✅ |
-| M4.7 | `VGeoField` exit demo: generated high-polygon content, editor-standalone and packaged parity, golden images, performance against the targets | ⬜ |
+| M4.7 | `VGeoField` exit demo: generated high-polygon content, editor-standalone and packaged parity, golden images, performance against the targets | ✅ |
 
 Later milestones take the rest of the work breakdown: masked materials (with the M6 material domains), virtual shadow map integration (lighting and shadows), the proxy mesh BLAS (GI), and the optimization pass.
 
 ### Where we are and what's next
-_As of 2026-12-01, after M4.6._
+_As of 2026-12-01, after M4.7._
 - **Working now:** meshes marked `--virtual-geometry on` cook into a cluster-LOD DAG (pages, BVH, proxy). The default scene path is the visibility buffer:
   - regular meshes enter as 64-triangle chunks;
   - virtual meshes are selected per instance on the GPU through their BVH;
   - two-pass HZB occlusion culls instances and virtual clusters;
   - clusters at most 32 pixels wide and high on screen are rasterized in compute (software), the rest by mesh shaders, both with 64-bit atomics into one visibility buffer; a compute pass shades.
   - Pages stream: root pages are always resident, the others load on demand into a GPU pool (256 MiB by default) with LRU eviction, and the nearest resident ancestors stand in meanwhile. Packaged builds read pages in place from the container through the I/O scheduler (GDeflate per page); editor builds decompress them from the page section in memory.
-  - `--scene-path forward`, `--occlusion off`, `--software-raster off`, `--lod-threshold <px>` and `--vgeo-debug clusters|levels|triangles|raster` are there for comparisons.
-- **Next: M4.7, the `VGeoField` exit demo.**
-  - Generated high-polygon content (instanced fields of meshes, about a billion source triangles) imported with virtual geometry and checked in through the asset pipeline, and a `Maps/VGeoField` map.
-  - Editor-standalone and packaged parity, golden images on WARP, and performance against the targets (culling and raster ≤ 3 ms at 1440p; streaming catches up within 4 frames of a camera cut).
-  - Likely needs: a page-pool option on the command line and in `engine_info`, streaming statistics in `fe perf`, and request priorities if catch-up is slow.
-- **Then:** tag `milestone-m4` after a full `fe ci`.
+  - `--scene-path forward`, `--occlusion off`, `--software-raster off`, `--lod-threshold <px>`, `--page-pool <MiB>` and `--vgeo-debug clusters|levels|triangles|raster` are there for comparisons.
+  - **The exit demo** (`Maps/VGeoField`, M4.7): 4,096 instances of a 327,680-triangle rock and a 263,168-triangle column (about 1.26 billion source triangles) on a regular ground plane, under a scripted camera with a hard cut every 2 seconds. Packaged on the RTX 5080 at 2560×1440 with a 6 MiB page pool (48 of its 79 streamed pages): culling + raster 0.45 ms (target ≤ 3 ms), streaming catch-up at most 3 frames after a cut (target ≤ 4). The `vgeofield` golden passes on WARP in both run modes.
+- **Next:** tag `milestone-m4` after a full `fe ci`, then M5 (virtual texturing).
 - **Open items:**
-  - **No virtual content is checked in yet.** The shipped maps draw regular meshes only. Virtual geometry is covered by GPU tests (`tools/gpu_tests/tests/vgeo.rs`) and was checked on a scratch import of the helmet. M4.7 brings content.
-  - **Perf baselines are stale:** the visibility path became the default in M4.2, occlusion arrived in M4.4 and software raster in M4.5, but `fe perf run` has not been run since M3.10. Re-run before comparing. (Spot check, RTX 5060 Ti at 1080p, `Maps/Instances100k`: raster 0.73 ms with software raster, 2.27 ms with mesh shaders only.)
+  - **The targets were measured on an RTX 5080**, not the RTX 3070-class reference GPU (none here). Culling + raster has a wide margin (0.45 of 3 ms); catch-up has one frame (2 frames is the floor: page requests are read back two frames later). Re-measure on reference hardware when there is one.
+  - **Local CI on the new workstation:** the first `fe ci` after the pull stopped because the endpoint protection (Elisa) blocked the freshly linked `fe-shader.exe` (the link fails with access denied and the old binary vanished). Excluding `target\` from scanning and allowing the file in Elisa fixed it.
   - **CI for `milestone-m3`** was triggered but not checked from here (`gh` is not authenticated on this machine).
   - **DirectStorage DLL redistribution:** the licence decision is still open (see [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md)); it must be made before shipping a game.
-  - **Streaming limits (M4.6):** the asset loader still reads a virtual mesh's whole cooked file once (page section included) before keeping only the resident part; requests are served in arrival order, without priorities; occluded objects request no pages, so they draw coarser stand-ins for a few frames once revealed.
+  - **Streaming limits (M4.6):** the asset loader still reads a virtual mesh's whole cooked file once (page section included) before keeping only the resident part; requests are served in arrival order, without priorities (catch-up met the target without them); occluded objects request no pages, so they draw coarser stand-ins for a few frames once revealed. A pool smaller than a view's working set drops reads and catches up slowly (`VGeoField` with 4 MiB: up to 5 frames).
   - **WARP quirk:** WARP hangs on the selection shader when a buffer load sits in a short-circuited `||`/`&&` there, so the residency test loads first and combines with `and()`/`or()` (see `test_cluster` in `Visibility.hlsl`). Keep that shape.
   - **The local CI commit `144df39`** (`fe ci --quick`, timings) is not pushed yet.
 
@@ -211,6 +208,14 @@ _As of 2026-12-01, after M4.6._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-01**: M4.7 done: the `VGeoField` exit demo; M4 (virtual geometry v1) complete, tag pending a full `fe ci`.
+  - **Content:** `SourceArt/VGeoField/make_field.py` generates a noise-displaced rock (327,680 triangles), a fluted column (263,168) and 4,096 instancing nodes on a jittered 64 × 64 grid (about 1.26 billion source triangles), plus a ground plane. Imported with `--virtual-geometry on` (the ground as a regular mesh); `Maps/VGeoField` places both. Cooking both DAGs takes about 2 s; the cooked meshes are 6.2 and 4.7 MB.
+  - **Camera:** SampleGame's `vgeo_camera` flies four 2-second shots (low along an aisle, close to one instance, high above the field, a low diagonal) with a hard cut after each.
+  - **Engine:** `--page-pool <MiB>`; exit captures (`--screenshot-on-exit`, `--gpu-capture-on-exit`) keep presenting until streaming has settled, so golden images do not depend on I/O timing; `StreamStats::stand_ins` counts the pages a read-back frame drew without (judged by when each page was installed or evicted, not by residency at readback); streaming counters in `engine_stats` and in perf reports (catch-ups: runs of frames that drew stand-ins).
+  - **`fe perf`:** runs `Maps/VGeoField` at 2560×1440 (hidden window) with a 6 MiB pool and reports `vgeo_cull_raster_ms` and the streaming catch-up against the targets (not gated). First result on the RTX 5080: 0.446 ms and 3 frames (50 ms); the CPU gate passes (×0.874).
+  - **Golden:** `vgeofield` (WARP, tick 60 of the low shot) passes packaged (pages read in place from `.fpak`), and editor-standalone (pages from memory) gives the same image.
+  - **Fix:** `Imported/Stage.fimport` recorded a hash of `stage.gltf` with CRLF line endings while git checks it out with LF, so every checkout saw the stage as changed; the record now holds the checked-out file's hash.
+  - **Fix:** the presenter's hang timeout is 120 s on WARP (10 s on hardware GPUs): on this workstation's CPU one WARP frame of the 80,000-instance path-parity GPU test took longer than 10 s and failed it.
 - **2026-12-01**: M4.6 done: virtual geometry streaming.
   - **Format:** a cooked virtual mesh (`.cmesh` v3) keeps its root pages inline and the rest in a page section after the payload, each page its own GDeflate stream with a hash. The container writer stores such meshes uncompressed so pages can be read in place.
   - **Runtime:** selection touches the pages it needs into a request list read back each frame; the CPU streamer (`fe_render::vgeo_stream`) queues them with their dependencies, reads them through each mesh's page source (in place through the I/O scheduler, or from the page section in memory) and installs up to 16 per frame into a GPU page pool, evicting the least recently used. A page table maps pages to pool slots.

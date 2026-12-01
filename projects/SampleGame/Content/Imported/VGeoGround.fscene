@@ -1,0 +1,28 @@
+{
+  "format": "fe.scene",
+  "schema_version": 1,
+  "guid": "1eaed23a-1b63-4e44-ae27-cc484ed6a833",
+  "name": "VGeoGround",
+  "nodes": [
+    {
+      "name": "Ground",
+      "translation": [
+        0.0,
+        0.0,
+        -0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "8f42e4c7-48f6-441e-88e5-6fbf4ff3eea6"
+    }
+  ]
+}

@@ -7,7 +7,12 @@ copy with fixed settings and `--perf-report`, and writes the median of the runs 
 - the M2.7 gate scenes `Maps/Instances1k|10k|100k` (`Instances1M` with `--stretch`): metrics
   prefixed with the map name, e.g. `Instances100k.cpu_frame_ms.median`;
 - the M3 exit demo `Maps/ImportedScene` (recorded, not gated), with the time its scenes took
-  to load and place (`ImportedScene.scenes_load_ms`).
+  to load and place (`ImportedScene.scenes_load_ms`);
+- the M4 exit demo `Maps/VGeoField` at its own settings ([`MAP_RUNS`]: 2560x1440 in a hidden
+  window, a 6 MiB page pool), with the virtual geometry culling + raster time
+  (`VGeoField.vgeo_cull_raster_ms`, the sum of those passes' medians) and streaming catch-up
+  after its camera cuts (`VGeoField.streaming.catchup_frames.max`), checked against the
+  virtual-geometry.md targets (reported, not gated: they are set for an RTX 3070-class GPU).
 
 Runs are interleaved (every map once, then again), so slow drift of the machine's state affects
 all maps alike. The **gate** (TESTING.md): median CPU frame time at 100k instances <= 1.10x the
@@ -37,10 +42,45 @@ DEFAULT_RUNS = 3
 DEFAULT_FRAMES = 720
 GATE_MAPS = ("Maps/Instances1k", "Maps/Instances10k", "Maps/Instances100k")
 # Recorded and compared, not gated.
-DATA_MAPS = ("Maps/ImportedScene",)
+DATA_MAPS = ("Maps/ImportedScene", "Maps/VGeoField")
 STRETCH_MAP = "Maps/Instances1M"
 GATE_RATIO = 1.10
 GATE_ABSOLUTE_MS = 2.0
+# Virtual geometry targets (virtual-geometry.md, v1, RTX 3070-class GPU at 1440p).
+VGEO_MAP = "Maps/VGeoField"
+VGEO_CULL_RASTER_MS = 3.0
+VGEO_CATCHUP_FRAMES = 4
+# GPU passes that make up visibility culling and raster (both occlusion passes, the HZB and
+# the page requests; not material shading or the resolve): name prefixes.
+VGEO_CULL_RASTER_PASSES = (
+    "cull-",
+    "vinstance-args",
+    "select-clusters",
+    "cluster-args",
+    "occlusion-args",
+    "retest-clusters",
+    "vis-clear",
+    "vis-raster",
+    "hzb-",
+    "vgeo-requests",
+)
+
+
+@dataclass(frozen=True)
+class MapRun:
+    """Settings of one map that differ from the run's."""
+
+    width: int
+    height: int
+    window: str = "windowed"
+    extra: tuple[str, ...] = ()
+
+
+# The M4 demo runs at the target's 1440p (hidden: the size must not depend on the monitor) with
+# a page pool smaller than its streamed pages (79), so camera cuts evict and stream.
+MAP_RUNS: dict[str, MapRun] = {
+    VGEO_MAP: MapRun(2560, 1440, window="hidden", extra=("--page-pool", "6")),
+}
 
 
 @dataclass(frozen=True)
@@ -52,7 +92,12 @@ class RunSettings:
     # `None` = the project's startup map.
     maps: tuple[str | None, ...] = (None, *GATE_MAPS, *DATA_MAPS)
 
+    def map_run(self, map_name: str | None) -> MapRun:
+        default = MapRun(self.width, self.height)
+        return MAP_RUNS.get(map_name, default) if map_name else default
+
     def game_args(self, report: Path, map_name: str | None = None) -> list[str]:
+        run = self.map_run(map_name)
         return [
             *(["--map", map_name] if map_name else []),
             "--frames",
@@ -60,11 +105,12 @@ class RunSettings:
             # Windowed with a fixed client size: borderless follows the monitor's resolution,
             # which would make results depend on the display.
             "--window",
-            "windowed",
+            run.window,
             "--width",
-            str(self.width),
+            str(run.width),
             "--height",
-            str(self.height),
+            str(run.height),
+            *run.extra,
             "--vsync",
             "off",
             "--gpu",
@@ -95,12 +141,42 @@ def metrics(report: dict[str, Any]) -> dict[str, float]:
     load = _dict(report.get("context")).get("scenes_load_ms")
     if isinstance(load, (int, float)):
         out["scenes_load_ms"] = float(load)
+    cull_raster: list[float] = []
     for name, stats_any in _dict(report.get("gpu_pass_ms")).items():
         stats = _dict(stats_any)
         for stat in ("median", "p95"):
             if isinstance(stats.get(stat), (int, float)):
                 out[f"gpu_pass_ms.{name}.{stat}"] = float(stats[stat])
+        median = stats.get("median")
+        if name.startswith(VGEO_CULL_RASTER_PASSES) and isinstance(median, (int, float)):
+            cull_raster.append(float(median))
+    streaming = _dict(report.get("streaming"))
+    if streaming:
+        if cull_raster:
+            out["vgeo_cull_raster_ms"] = sum(cull_raster)
+        for section in ("catchup_frames", "catchup_ms"):
+            stats = _dict(streaming.get(section))
+            if isinstance(stats.get("max"), (int, float)):
+                out[f"streaming.{section}.max"] = float(stats["max"])
+            elif streaming.get("catchups") == 0:
+                out[f"streaming.{section}.max"] = 0.0
     return out
+
+
+def vgeo_targets(metrics_by_name: dict[str, float]) -> dict[str, Any] | None:
+    """The virtual geometry targets from aggregated metrics (`None` without the demo map)."""
+    prefix = map_prefix(VGEO_MAP)
+    cull_raster = metrics_by_name.get(prefix + "vgeo_cull_raster_ms")
+    catchup = metrics_by_name.get(prefix + "streaming.catchup_frames.max")
+    if cull_raster is None or catchup is None:
+        return None
+    return {
+        "cull_raster_ms": cull_raster,
+        "max_cull_raster_ms": VGEO_CULL_RASTER_MS,
+        "catchup_frames": catchup,
+        "max_catchup_frames": VGEO_CATCHUP_FRAMES,
+        "pass": cull_raster <= VGEO_CULL_RASTER_MS and catchup <= VGEO_CATCHUP_FRAMES,
+    }
 
 
 def aggregate(reports: list[dict[str, Any]]) -> dict[str, float]:
@@ -186,10 +262,16 @@ def build_result(
             ],
             "warmup_frames": first.get("warmup_frames"),
             "maps": [m or "startup" for m in reports],
+            "map_runs": {
+                m: {"size": [r.width, r.height], "window": r.window, "extra": list(r.extra)}
+                for m, r in MAP_RUNS.items()
+                if m in reports
+            },
             "instances": instances,
         },
         "metrics": merged,
         "gate": gate(merged),
+        "vgeo_targets": vgeo_targets(merged),
         "runs": runs,
     }
 
@@ -224,6 +306,14 @@ def run(root: Path, exe: Path, staged: Path, settings: RunSettings) -> tuple[Pat
     for name, value in result["metrics"].items():
         print(f"  {name:52} {value:9.4f} ms")
     print(f"fe perf: wrote {out}")
+    targets = cast("dict[str, Any] | None", result["vgeo_targets"])
+    if targets is not None:
+        print(
+            f"fe perf: virtual geometry targets {'met' if targets['pass'] else 'MISSED'} "
+            f"(not gated): culling + raster {targets['cull_raster_ms']:.3f} ms "
+            f"(<= {VGEO_CULL_RASTER_MS:.1f}), streaming catch-up {targets['catchup_frames']:.0f} "
+            f"frames (<= {VGEO_CATCHUP_FRAMES}) on this GPU at 2560x1440"
+        )
     verdict = cast("dict[str, Any] | None", result["gate"])
     if verdict is None:
         return out, True

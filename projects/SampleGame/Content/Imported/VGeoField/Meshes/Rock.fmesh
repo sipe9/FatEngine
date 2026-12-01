@@ -1,0 +1,46 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "47ad8195-7f61-4109-b550-9a313fabd778",
+  "name": "Rock",
+  "vertex_count": 163842,
+  "index_count": 983040,
+  "bounds": {
+    "min": [
+      -1.5670774,
+      -0.25,
+      -1.5358472
+    ],
+    "max": [
+      1.4486457,
+      1.6874055,
+      1.394638
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 1966112
+    }
+  ],
+  "index_offset": 3932224,
+  "submeshes": [
+    {
+      "slot": "Rock",
+      "material": "97c979ef-bae6-4e26-bd7a-9a60e88e7d39",
+      "first_index": 0,
+      "index_count": 983040
+    }
+  ],
+  "virtual_geometry": true,
+  "bulk": [
+    {
+      "file": "Rock.fmesh.bulk",
+      "hash": "912bb06b37cb49b730659612b1bebbb947717531078ab8dc1b59e8e46bb39289"
+    }
+  ]
+}

@@ -36,7 +36,12 @@ pub(crate) struct SceneOptions<'a> {
     pub occlusion: Option<bool>,
     pub software_raster: Option<bool>,
     pub lod_threshold: Option<f32>,
+    pub page_pool_mib: Option<u32>,
 }
+
+/// Consecutive settled frames [`Presenter::settle_streaming`] waits for (the page requests
+/// read back lag the frame that made them).
+pub(crate) const SETTLED_FRAMES: u32 = 4;
 
 impl Presenter {
     /// The GPU presenter needs the overlay shader library and font (engine content); without
@@ -162,6 +167,7 @@ impl Presenter {
             occlusion,
             software_raster,
             lod_threshold,
+            page_pool_mib,
         } = options;
         #[cfg(windows)]
         if let Presenter::Gpu(p) = self {
@@ -202,6 +208,10 @@ impl Presenter {
                 p.set_lod_threshold(pixels);
                 tracing::info!(pixels, "virtual geometry LOD threshold");
             }
+            if let Some(mib) = page_pool_mib {
+                p.set_page_pool(u64::from(mib) << 20);
+                tracing::info!(mib, "virtual geometry page pool");
+            }
             if let Some(text) = debug_view {
                 let view = text
                     .parse::<fe_render::scene_gpu::DebugView>()
@@ -218,6 +228,7 @@ impl Presenter {
             occlusion,
             software_raster,
             lod_threshold,
+            page_pool_mib,
         );
         Ok(())
     }
@@ -283,6 +294,50 @@ impl Presenter {
         }
         #[cfg(not(windows))]
         let _ = library;
+    }
+
+    /// Virtual geometry streaming counters; `None` without a GPU scene renderer.
+    pub(crate) fn streaming(&self) -> Option<fe_render::vgeo_stream::StreamStats> {
+        match self {
+            Presenter::Software => None,
+            #[cfg(windows)]
+            Presenter::Gpu(p) => p.scene_renderer().map(|s| s.streaming()),
+        }
+    }
+
+    /// Presents `list` over `scene` again (same camera) until virtual geometry streaming has
+    /// been settled for [`SETTLED_FRAMES`] frames in a row, or `timeout` passes, so a capture
+    /// taken next shows the complete LOD cut whatever the I/O timing (golden images, editor /
+    /// packaged parity). Returns the frames presented and whether streaming settled. Scenes
+    /// without streamed pages settle at once.
+    pub(crate) fn settle_streaming(
+        &mut self,
+        surface: &mut dyn Surface,
+        list: &DrawList,
+        scene: &mut Scene,
+        timeout: std::time::Duration,
+    ) -> Result<(u32, bool), RunError> {
+        let started = std::time::Instant::now();
+        let mut frames = 0;
+        let mut settled = 0;
+        while settled < SETTLED_FRAMES {
+            let Some(stats) = self.streaming() else {
+                return Ok((frames, true));
+            };
+            if stats.pages == 0 {
+                return Ok((frames, true));
+            }
+            if started.elapsed() > timeout {
+                return Ok((frames, false));
+            }
+            self.present(surface, list, scene)?;
+            frames += 1;
+            settled = match self.streaming() {
+                Some(s) if s.settled() => settled + 1,
+                _ => 0,
+            };
+        }
+        Ok((frames, true))
     }
 
     /// Per-pass GPU timings for automation (`engine_stats.gpu_pass_ms`).

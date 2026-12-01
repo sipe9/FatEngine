@@ -56,6 +56,9 @@ pub struct StreamStats {
     pub completed: u32,
     /// Pages the latest requests touched that were not resident.
     pub missing: u32,
+    /// Pages the latest read-back frame touched that were not resident *when it rendered*:
+    /// nonzero if that frame drew coarser stand-ins (the measure of streaming catch-up).
+    pub stand_ins: u32,
     pub loads: u64,
     pub evictions: u64,
     /// Reads that failed (damaged data, I/O errors).
@@ -90,6 +93,19 @@ struct PageInfo {
     state: State,
     /// The latest request frame that touched it.
     last_used: u32,
+    /// Frames `since..until` drew with it resident (streamed pages; see [`Streamer::begin_frame`]).
+    since: u32,
+    until: u32,
+}
+
+impl PageInfo {
+    /// Whether frame `frame` rendered with this page resident.
+    fn resident_at(&self, frame: u32) -> bool {
+        match self.state {
+            State::Root(_) => true,
+            _ => self.since <= frame && frame < self.until,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -121,6 +137,8 @@ pub struct Streamer {
     in_flight: usize,
     completed: Completed,
     request_frame: u32,
+    /// The frame being prepared: pages installed now are drawn from it on.
+    frame: u32,
     group_resident: Vec<u32>,
     stats: StreamStats,
     /// Failures logged so far (only the first few are).
@@ -154,6 +172,8 @@ impl Streamer {
                     .filter(|_| local < roots)
                     .map_or(State::Absent, |o| State::Root(*o)),
                 last_used: 0,
+                since: u32::MAX,
+                until: 0,
             });
         }
         let groups = vgeo.groups.len();
@@ -230,9 +250,11 @@ impl Streamer {
     /// Resizes the pool to `slots`; every streamed page is evicted (the pool's contents are
     /// gone, e.g. a new page buffer). Reads in flight still install when they complete.
     pub fn reset_pool(&mut self, slots: u32) {
+        let frame = self.frame;
         for page in &mut self.pages {
             if let State::Resident(_) = page.state {
                 page.state = State::Absent;
+                page.until = frame;
             }
         }
         self.slots = vec![None; slots as usize];
@@ -245,10 +267,18 @@ impl Streamer {
         self.slots.len() as u32
     }
 
+    /// Numbers the frame being prepared (increasing): pages [`Streamer::update`] installs are
+    /// drawn from this frame on, and request lists name the frame that wrote them, so
+    /// [`StreamStats::stand_ins`] knows what each frame drew with.
+    pub fn begin_frame(&mut self, frame: u32) {
+        self.frame = frame;
+    }
+
     /// A request list read back from the GPU, written by the frame numbered `frame`.
     pub fn requests(&mut self, frame: u32, pages: &[u32]) {
         self.request_frame = frame;
         let mut missing = 0;
+        let mut stand_ins = 0;
         for &p in pages {
             let Some(info) = self.pages.get(p as usize) else {
                 continue;
@@ -259,6 +289,9 @@ impl Streamer {
             let (mesh, local) = (info.mesh as usize, info.local);
             if !matches!(info.state, State::Resident(_)) {
                 missing += 1;
+            }
+            if !info.resident_at(frame) {
+                stand_ins += 1;
             }
             let first = self.meshes[mesh].first_page;
             let deps = &self.meshes[mesh].deps[local as usize];
@@ -272,6 +305,7 @@ impl Streamer {
             }
         }
         self.stats.missing = missing;
+        self.stats.stand_ins = stand_ins;
     }
 
     /// Starts queued reads, installs up to `max_installs` completed pages (evicting as needed)
@@ -323,7 +357,10 @@ impl Streamer {
                 self.pages[p as usize].state = State::Absent;
                 continue;
             };
-            self.pages[p as usize].state = State::Resident(slot);
+            let info = &mut self.pages[p as usize];
+            info.state = State::Resident(slot);
+            info.since = self.frame;
+            info.until = u32::MAX;
             self.slots[slot as usize] = Some(p);
             self.stats.loads += 1;
             installs.push(Install { slot, bytes });
@@ -344,7 +381,9 @@ impl Streamer {
             .filter_map(|(s, p)| p.map(|p| (s as u32, p)))
             .filter(|(_, p)| self.pages[*p as usize].last_used < self.request_frame)
             .min_by_key(|(_, p)| self.pages[*p as usize].last_used)?;
-        self.pages[page as usize].state = State::Absent;
+        let info = &mut self.pages[page as usize];
+        info.state = State::Absent;
+        info.until = self.frame;
         self.slots[slot as usize] = None;
         self.stats.evictions += 1;
         Some(slot)
@@ -560,6 +599,39 @@ mod tests {
         s.update(16);
         let stats = s.stats();
         assert!(stats.dropped >= 1 && stats.resident == 2, "{stats:?}");
+    }
+
+    #[test]
+    fn stand_ins_judge_each_frame_by_what_it_rendered_with() {
+        let mut s = streamer(1);
+        // Frames 1 and 2 render without page 4; its request (from frame 1) is read back
+        // during frame 3, and the page drawn from frame 3 on.
+        s.begin_frame(3);
+        s.requests(1, &[4]);
+        assert_eq!(s.stats().stand_ins, 1);
+        assert_eq!(s.update(16).len(), 1);
+        s.begin_frame(4);
+        // Frame 2 drew a stand-in, although the page is resident by its readback.
+        s.requests(2, &[4]);
+        let stats = s.stats();
+        assert_eq!((stats.missing, stats.stand_ins), (0, 1));
+        s.begin_frame(5);
+        s.requests(3, &[4]);
+        assert_eq!(s.stats().stand_ins, 0, "frame 3 had the page");
+        // Page 1 evicts page 4 during frame 6: frame 5 still drew page 4, frame 6 not.
+        s.begin_frame(6);
+        s.requests(4, &[1]);
+        s.update(16);
+        assert_eq!(s.stats().evictions, 1);
+        s.begin_frame(7);
+        s.requests(5, &[4]);
+        assert_eq!(
+            s.stats().stand_ins,
+            0,
+            "frame 5 rendered before the eviction"
+        );
+        s.requests(6, &[4]);
+        assert_eq!(s.stats().stand_ins, 1);
     }
 
     #[test]

@@ -1,0 +1,46 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "46faea38-6267-41c7-8054-8a18ee96354b",
+  "name": "Column",
+  "vertex_count": 131586,
+  "index_count": 789504,
+  "bounds": {
+    "min": [
+      -0.68020874,
+      0.0,
+      -0.68280774
+    ],
+    "max": [
+      0.6819636,
+      6.0,
+      0.6778734
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 1579040
+    }
+  ],
+  "index_offset": 3158080,
+  "submeshes": [
+    {
+      "slot": "Column",
+      "material": "b176c2da-ffeb-47bf-8b36-651803a22598",
+      "first_index": 0,
+      "index_count": 789504
+    }
+  ],
+  "virtual_geometry": true,
+  "bulk": [
+    {
+      "file": "Column.fmesh.bulk",
+      "hash": "059a936925a4c3a74190274f8a5f2f8bfd9a01f2ec79665b0113cec895ed8e9d"
+    }
+  ]
+}

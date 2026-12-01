@@ -19,6 +19,21 @@ pub(crate) struct PerfRecorder {
     last_present: Option<Instant>,
     cpu_ms: Vec<f64>,
     interval_ms: Vec<f64>,
+    streaming: Option<StreamingSamples>,
+}
+
+/// Virtual geometry streaming over a run (after warm-up): how long it stays behind the camera.
+#[derive(Debug, Default)]
+struct StreamingSamples {
+    /// Stand-in stretches so far, closed ones only: (frames, milliseconds).
+    catchups: Vec<(u32, f64)>,
+    /// The open stretch: its frames and when it started.
+    open: Option<(u32, Instant)>,
+    stand_in_frames: u64,
+    /// The latest counters.
+    last: fe_render::vgeo_stream::StreamStats,
+    /// Counters at the end of warm-up (loads during the run are the difference).
+    start: Option<fe_render::vgeo_stream::StreamStats>,
 }
 
 /// Summary statistics of a sample set (milliseconds).
@@ -55,6 +70,37 @@ impl PerfRecorder {
         }
     }
 
+    /// Records the streaming counters after a presented frame. Each frame reads back the page
+    /// requests of an earlier one; a run of read-back frames that drew coarser stand-ins
+    /// (`StreamStats::stand_ins`: pages not resident when they rendered) is one *catch-up*.
+    /// The report gives their lengths in frames and milliseconds, the measure of how fast
+    /// streaming follows a camera cut (virtual-geometry.md: performance targets). Scenes
+    /// without streamed pages record nothing.
+    pub(crate) fn record_streaming(
+        &mut self,
+        stats: &fe_render::vgeo_stream::StreamStats,
+        presented: Instant,
+    ) {
+        if stats.pages == 0 || self.frames <= WARMUP_FRAMES {
+            return;
+        }
+        let s = self.streaming.get_or_insert_with(StreamingSamples::default);
+        s.start.get_or_insert(*stats);
+        s.last = *stats;
+        if stats.stand_ins == 0 {
+            if let Some((frames, since)) = s.open.take() {
+                s.catchups
+                    .push((frames, (presented - since).as_secs_f64() * 1000.0));
+            }
+        } else {
+            s.stand_in_frames += 1;
+            match &mut s.open {
+                Some((frames, _)) => *frames += 1,
+                None => s.open = Some((1, presented)),
+            }
+        }
+    }
+
     /// The report. GPU samples lag the CPU by the frames in flight; their warm-up share is
     /// dropped the same way.
     pub(crate) fn report(
@@ -80,6 +126,30 @@ impl PerfRecorder {
             "cpu_frame_ms": summarize(&self.cpu_ms),
             "frame_interval_ms": summarize(&self.interval_ms),
             "gpu_pass_ms": passes,
+            "streaming": self.streaming.as_ref().map(StreamingSamples::report),
+        })
+    }
+}
+
+impl StreamingSamples {
+    fn report(&self) -> serde_json::Value {
+        let frames: Vec<f64> = self.catchups.iter().map(|c| f64::from(c.0)).collect();
+        let ms: Vec<f64> = self.catchups.iter().map(|c| c.1).collect();
+        let start = self.start.unwrap_or_default();
+        serde_json::json!({
+            "catchups": self.catchups.len(),
+            "catchup_frames": summarize(&frames),
+            "catchup_ms": summarize(&ms),
+            "stand_in_frames": self.stand_in_frames,
+            // Still catching up when the run ended.
+            "open_catchup_frames": self.open.map(|o| o.0),
+            "pages": self.last.pages,
+            "slots": self.last.slots,
+            "resident": self.last.resident,
+            "loads": self.last.loads - start.loads,
+            "evictions": self.last.evictions - start.evictions,
+            "failures": self.last.failures,
+            "dropped": self.last.dropped - start.dropped,
         })
     }
 }
@@ -125,5 +195,47 @@ mod tests {
         assert_eq!(report["frame_interval_ms"]["samples"], 10);
         assert_eq!(report["gpu_pass_ms"]["upload"]["samples"], 4);
         assert!((report["cpu_frame_ms"]["median"].as_f64().unwrap() - 2.0).abs() < 1e-9);
+        assert!(
+            report["streaming"].is_null(),
+            "no streamed pages, no streaming report"
+        );
+    }
+
+    #[test]
+    fn streaming_catchups_are_runs_of_stand_in_frames() {
+        use fe_render::vgeo_stream::StreamStats;
+        let mut perf = PerfRecorder::default();
+        let start = Instant::now();
+        let settled = StreamStats {
+            pages: 100,
+            slots: 50,
+            ..StreamStats::default()
+        };
+        let behind = StreamStats {
+            stand_ins: 3,
+            ..settled
+        };
+        // Warm-up (ignored, even unsettled), then: 2 behind, settled, 3 behind, settled,
+        // 1 behind until the end.
+        let pattern = [false, false, true, false, false, false, true, false];
+        let total = WARMUP_FRAMES as usize + pattern.len();
+        for i in 0..total {
+            let t = start + Duration::from_millis(i as u64 * 10);
+            perf.record(t, t);
+            let ok = i < WARMUP_FRAMES as usize || pattern[i - WARMUP_FRAMES as usize];
+            perf.record_streaming(if ok { &settled } else { &behind }, t);
+        }
+        let report = perf.report(serde_json::json!({}), None, &BTreeMap::new());
+        let s = &report["streaming"];
+        assert_eq!(s["catchups"], 2);
+        assert_eq!(s["catchup_frames"]["max"], 3.0);
+        assert_eq!(s["catchup_frames"]["min"], 2.0);
+        assert_eq!(
+            s["catchup_ms"]["max"], 30.0,
+            "from the first behind frame to settled"
+        );
+        assert_eq!(s["stand_in_frames"], 6);
+        assert_eq!(s["open_catchup_frames"], 1);
+        assert_eq!(s["pages"], 100);
     }
 }

@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "b176c2da-ffeb-47bf-8b36-651803a22598",
+  "name": "Column",
+  "base_color": [
+    0.78,
+    0.75,
+    0.68,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.55,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

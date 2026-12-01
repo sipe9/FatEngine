@@ -45,3 +45,16 @@ outputs = [
     { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
     { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
 ]
+
+# M4.7 exit demo: 4,096 instances of two virtual geometry meshes (about 1.26 billion source
+# triangles) at tick 60 of the scripted flight (the low shot). Exit captures wait for streaming
+# to settle, so the image is the complete LOD cut whatever the I/O timing; the parity check
+# compares editor-standalone (pages from memory) with packaged (pages read in place from .fpak).
+[[test]]
+name = "vgeofield"
+map = "Maps/VGeoField"
+frames = 60
+outputs = [
+    { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
+    { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
+]

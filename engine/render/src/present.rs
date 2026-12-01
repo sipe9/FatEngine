@@ -31,8 +31,20 @@ use crate::profiler::{GpuProfiler, PassTiming};
 use crate::scene::Scene;
 use crate::scene_gpu::SceneRenderer;
 
-/// Longest wait for a frame slot or a readback before the GPU counts as hung.
+/// Longest wait for a frame slot or a readback before a hardware GPU counts as hung.
 const GPU_TIMEOUT_MS: u32 = 10_000;
+/// The same for WARP, which renders on the CPU: one frame of a large test scene (the 80,000
+/// instance path-parity field) can take longer than 10 s on a slower or busy CPU.
+const WARP_TIMEOUT_MS: u32 = 120_000;
+
+/// The hang timeout for `device`'s adapter.
+fn gpu_timeout(device: &Device) -> u32 {
+    if device.info().kind == fe_rhi::AdapterKind::Software {
+        WARP_TIMEOUT_MS
+    } else {
+        GPU_TIMEOUT_MS
+    }
+}
 /// Format of the frame texture and swapchain (values are sRGB-encoded).
 const FRAME_FORMAT: Format = Format::Bgra8Unorm;
 
@@ -318,7 +330,7 @@ impl GpuPresenter {
     }
 
     fn resize(&mut self, width: u32, height: u32) -> Result<()> {
-        self.device.wait_idle(GPU_TIMEOUT_MS)?;
+        self.device.wait_idle(gpu_timeout(&self.device))?;
         if let Some(swapchain) = &mut self.swapchain {
             swapchain.resize(&self.device, width, height)?;
         }
@@ -352,8 +364,11 @@ impl GpuPresenter {
             self.resize(size.0, size.1)?;
         }
         let slot = (self.frames % self.slots.len() as u64) as usize;
-        self.device
-            .wait(QueueKind::Graphics, self.slots[slot], GPU_TIMEOUT_MS)?;
+        self.device.wait(
+            QueueKind::Graphics,
+            self.slots[slot],
+            gpu_timeout(&self.device),
+        )?;
         self.profiler.begin_frame(slot);
 
         let mut cmd = self.device.command_list(QueueKind::Graphics)?;
@@ -467,7 +482,7 @@ impl GpuPresenter {
     ) -> Result<CaptureReport> {
         fe_core::profile_scope!("gpu frame capture");
         // Every frame slot is free (the scene reads its slot's statistics).
-        self.device.wait_idle(GPU_TIMEOUT_MS)?;
+        self.device.wait_idle(gpu_timeout(&self.device))?;
         let slot = (self.frames % self.slots.len() as u64) as usize;
         let mut cmd = self.device.command_list(QueueKind::Graphics)?;
         let executed = self.record_frame(&mut cmd, list, scene, slot, false, true)?;
@@ -477,7 +492,7 @@ impl GpuPresenter {
             scene.submitted(fence);
         }
         self.device
-            .wait(QueueKind::Graphics, fence, GPU_TIMEOUT_MS)?;
+            .wait(QueueKind::Graphics, fence, gpu_timeout(&self.device))?;
         let info = self.device.info();
         let frame = serde_json::json!({
             "presenter": self.name(),
@@ -517,7 +532,7 @@ impl GpuPresenter {
         cmd.copy_texture_to_buffer(&t.frame, readback, &t.footprint);
         let done = self.device.submit(cmd)?;
         self.device
-            .wait(QueueKind::Graphics, done, GPU_TIMEOUT_MS)?;
+            .wait(QueueKind::Graphics, done, gpu_timeout(&self.device))?;
 
         let (width, height) = self.size;
         let bytes = readback.readback();
@@ -540,7 +555,7 @@ impl GpuPresenter {
 impl Drop for GpuPresenter {
     fn drop(&mut self) {
         // Resources (and the swapchain) must outlive the GPU work that uses them.
-        if let Err(e) = self.device.wait_idle(GPU_TIMEOUT_MS) {
+        if let Err(e) = self.device.wait_idle(gpu_timeout(&self.device)) {
             tracing::warn!("GPU did not go idle before the presenter shut down: {e}");
         }
     }

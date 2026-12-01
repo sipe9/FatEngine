@@ -85,6 +85,29 @@ pub mod exit_code {
 /// then slows the simulation down instead of fast-forwarding it).
 const MAX_TICKS_PER_FRAME: u32 = 8;
 
+/// Longest wait for virtual geometry streaming to settle before an exit capture (WARP reads
+/// and renders slowly).
+const SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Virtual geometry streaming counters as JSON (`engine_stats.streaming`).
+#[cfg(feature = "automation")]
+fn streaming_report(s: &fe_render::vgeo_stream::StreamStats) -> serde_json::Value {
+    serde_json::json!({
+        "pages": s.pages,
+        "resident": s.resident,
+        "slots": s.slots,
+        "queued": s.queued,
+        "in_flight": s.in_flight,
+        "missing": s.missing,
+        "stand_ins": s.stand_ins,
+        "settled": s.settled(),
+        "loads": s.loads,
+        "evictions": s.evictions,
+        "failures": s.failures,
+        "dropped": s.dropped,
+    })
+}
+
 /// Static description of the game project, created with [`project!`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProjectInfo {
@@ -742,6 +765,7 @@ impl<G: Game> fe_automation::FrameAccess for LoopAccess<'_, G> {
             "frame_cpu_ms": FrameTimes::summarize(&times.cpu_us),
             "counters": counters,
             "gpu_pass_ms": self.presenter.gpu_timings(),
+            "streaming": self.presenter.streaming().map(|s| streaming_report(&s)),
             "profiling": fe_core::profile::ENABLED,
         })
     }
@@ -911,6 +935,7 @@ pub fn run_in_mode<G: Game>(
             occlusion: args.occlusion,
             software_raster: args.software_raster,
             lod_threshold: args.lod_threshold,
+            page_pool_mib: args.page_pool_mib,
         },
     )?;
     let mut services = Services {
@@ -991,6 +1016,20 @@ pub fn run_in_mode<G: Game>(
     };
     let replay_result = session.finish(summary.ticks, G::checkpoint(&game));
     game.shutdown();
+    if args.screenshot_on_exit.is_some() || args.gpu_capture_on_exit.is_some() {
+        // Captures show the complete LOD cut, not whatever streaming had reached.
+        let (frames, settled) = services.presenter.settle_streaming(
+            surface.as_mut(),
+            &draw,
+            &mut services.scene,
+            SETTLE_TIMEOUT,
+        )?;
+        if !settled {
+            tracing::warn!(frames, "streaming did not settle before the exit capture");
+        } else if frames > 0 {
+            tracing::info!(frames, "streaming settled for the exit capture");
+        }
+    }
     let screenshot = args
         .screenshot_on_exit
         .as_ref()
@@ -1289,6 +1328,9 @@ fn main_loop<G: Game>(
             frame_times.record(frame_start, now);
             if let Some(perf) = &mut services.perf {
                 perf.record(frame_start, now);
+                if let Some(stats) = services.presenter.streaming() {
+                    perf.record_streaming(&stats, now);
+                }
             }
             fe_core::stat_set!("frame.cpu_us", (now - frame_start).as_micros() as i64);
             fe_core::stat_set!("present.draw_cmds", draw.cmds.len() as i64);

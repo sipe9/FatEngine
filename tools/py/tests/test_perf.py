@@ -97,3 +97,41 @@ def test_gate_maps_are_prefixed_and_gated() -> None:
         "Maps/Instances100k": [_report(2.6, 0.1)],
     }
     assert not perf.build_result(heavy, perf.RunSettings(runs=1), "c")["gate"]["pass"]  # > 2 ms
+
+
+def test_vgeo_map_runs_at_its_settings_and_reports_the_targets() -> None:
+    from pathlib import Path  # noqa: PLC0415
+
+    args = perf.RunSettings().game_args(Path("r.json"), perf.VGEO_MAP)
+    assert args[args.index("--width") + 1] == "2560"
+    assert args[args.index("--height") + 1] == "1440"
+    assert args[args.index("--window") + 1] == "hidden"
+    assert args[args.index("--page-pool") + 1] == "6"
+    assert perf.VGEO_MAP in perf.RunSettings().maps
+
+    report = _report(1.0, 0.2)
+    report["gpu_pass_ms"] = {
+        "select-clusters": {"median": 0.5, "p95": 0.6},
+        "vis-raster": {"median": 0.25, "p95": 0.3},
+        "hzb-build": {"median": 0.25, "p95": 0.3},
+        "vis-shade": {"median": 9.0, "p95": 9.0},  # shading: not culling or raster
+    }
+    report["streaming"] = {
+        "catchups": 3,
+        "catchup_frames": {"max": 2.0, "median": 2.0},
+        "catchup_ms": {"max": 33.0},
+    }
+    m = perf.metrics(report)
+    assert m["vgeo_cull_raster_ms"] == 1.0
+    assert m["streaming.catchup_frames.max"] == 2.0
+    assert "vgeo_cull_raster_ms" not in perf.metrics(_report(1.0, 0.2)), "no streaming, no vgeo"
+
+    result = perf.build_result(
+        {None: [_report(1.0, 0.2)], perf.VGEO_MAP: [report]}, perf.RunSettings(runs=1), "a"
+    )
+    assert result["vgeo_targets"]["pass"]
+    assert result["settings"]["map_runs"][perf.VGEO_MAP]["size"] == [2560, 1440]
+    assert result["settings"]["actual_size"] == [1920, 1080], "the startup map's"
+    report["streaming"]["catchup_frames"]["max"] = 6.0
+    slow = perf.build_result({perf.VGEO_MAP: [report]}, perf.RunSettings(runs=1), "a")
+    assert not slow["vgeo_targets"]["pass"]

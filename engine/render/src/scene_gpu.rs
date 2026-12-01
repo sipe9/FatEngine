@@ -1361,6 +1361,7 @@ impl SceneRenderer {
             self.geometry.stream.requests(frame, &pages);
         }
         self.stream_frame = self.stream_frame.wrapping_add(1).max(1);
+        self.geometry.stream.begin_frame(self.stream_frame);
         self.page_copies.clear();
         for install in self.geometry.stream.update(MAX_PAGE_INSTALLS) {
             let size = install.bytes.len() as u64;

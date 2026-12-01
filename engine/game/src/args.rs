@@ -41,6 +41,8 @@ Options:
                         (default on).
   --lod-threshold <PX>  Virtual geometry LOD threshold: a cluster's error on screen, in pixels
                         (default 1).
+  --page-pool <MIB>     GPU page pool for streamed virtual geometry pages, in MiB (default
+                        256; root pages are resident outside it).
   --screenshot-on-exit <PNG>
                         Save the last presented frame (automation builds only).
   --gpu-capture-on-exit <DIR>
@@ -87,6 +89,8 @@ pub struct LaunchArgs {
     pub software_raster: Option<bool>,
     /// `--lod-threshold` in pixels; `None` = the renderer's default.
     pub lod_threshold: Option<f32>,
+    /// `--page-pool` in MiB; `None` = the renderer's default.
+    pub page_pool_mib: Option<u32>,
     /// `--vsync`; `None` = on for visible windows only.
     pub vsync: Option<bool>,
     pub screenshot_on_exit: Option<PathBuf>,
@@ -124,6 +128,7 @@ impl Default for LaunchArgs {
             occlusion: None,
             software_raster: None,
             lod_threshold: None,
+            page_pool_mib: None,
             vsync: None,
             screenshot_on_exit: None,
             gpu_capture_on_exit: None,
@@ -296,6 +301,17 @@ where
                 }
                 parsed.lod_threshold = Some(pixels);
             }
+            "--page-pool" => {
+                let value = value_for("--page-pool")?;
+                let mib: u32 = number("--page-pool", value.clone())?;
+                if mib == 0 {
+                    return Err(ArgError::InvalidValue {
+                        flag: "--page-pool".to_owned(),
+                        value,
+                    });
+                }
+                parsed.page_pool_mib = Some(mib);
+            }
             "--agent" => parsed.agent = true,
             "--agent-port" => {
                 parsed.agent_port = number("--agent-port", value_for("--agent-port")?)?
@@ -402,8 +418,11 @@ mod tests {
             "off",
             "--lod-threshold",
             "0.5",
+            "--page-pool",
+            "64",
         ])
         .expect("valid");
+        assert_eq!(args.page_pool_mib, Some(64));
         assert_eq!(args.scene_path.as_deref(), Some("visibility"));
         assert_eq!(args.vgeo_debug.as_deref(), Some("raster"));
         assert_eq!(args.occlusion, Some(false));
@@ -413,6 +432,7 @@ mod tests {
             ["--software-raster", "yes"],
             ["--lod-threshold", "-1"],
             ["--lod-threshold", "inf"],
+            ["--page-pool", "0"],
             ["--vgeo-debug", "pages"],
         ] {
             assert!(

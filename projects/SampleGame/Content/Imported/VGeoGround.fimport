@@ -1,0 +1,39 @@
+{
+  "format": "fe.import",
+  "schema_version": 1,
+  "source": "../../SourceArt/VGeoField/ground.gltf",
+  "importer": "fe.gltf",
+  "importer_version": 1,
+  "settings": {
+    "scale": 1.0,
+    "up": "+y",
+    "forward": "+z",
+    "normals": "import",
+    "discover_textures": false
+  },
+  "inputs": {
+    "ground.bin": "6eb16dd77be93a08b8cccbaa256b65822732682e60f27340848b4b397408cb2a",
+    "ground.gltf": "4486accbe16da52a4aa158883926f6d70c5253f4e8b8655a345dd06e2f1261b0"
+  },
+  "assets": {
+    "material/Ground": {
+      "guid": "ad39f503-e91c-45bd-8a8c-c328fe7b48a5",
+      "files": [
+        "Imported/VGeoGround/Materials/Ground.fmat"
+      ]
+    },
+    "mesh/Ground": {
+      "guid": "8f42e4c7-48f6-441e-88e5-6fbf4ff3eea6",
+      "files": [
+        "Imported/VGeoGround/Meshes/VGeoGround.fmesh",
+        "Imported/VGeoGround/Meshes/VGeoGround.fmesh.bulk"
+      ]
+    },
+    "scene": {
+      "guid": "1eaed23a-1b63-4e44-ae27-cc484ed6a833",
+      "files": [
+        "Imported/VGeoGround.fscene"
+      ]
+    }
+  }
+}
