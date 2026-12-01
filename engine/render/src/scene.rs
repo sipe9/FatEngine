@@ -12,7 +12,8 @@ use fe_math::{Affine3A, Camera, Quat, Sphere, SplitMix64, Vec3};
 use fe_asset::texture::TextureAsset;
 
 use crate::mesh::{
-    BuiltinMesh, MaterialData, MaterialId, MeshData, MeshId, TextureId, builtin_meshes,
+    BuiltinMesh, MaterialData, MaterialId, MeshData, MeshId, PageSourceRef, TextureData, TextureId,
+    builtin_meshes,
 };
 use crate::types::{GpuInstance, INSTANCE_ALIVE, InstanceUpdate};
 
@@ -43,7 +44,7 @@ pub struct Scene {
     mesh_draws: Vec<u32>,
     /// Meshes and textures added but not yet taken by the GPU scene.
     new_meshes: Vec<MeshData>,
-    new_textures: Vec<TextureAsset>,
+    new_textures: Vec<TextureData>,
     texture_count: u32,
     materials: Vec<MaterialData>,
     /// Bumped on every material change (the GPU scene re-uploads the table).
@@ -130,11 +131,32 @@ impl Scene {
         true
     }
 
-    /// Adds a cooked texture (uploaded with all its mips by the GPU scene).
+    /// Adds a cooked texture (uploaded with all its mips by the GPU scene). A virtual texture
+    /// added this way draws its mip tail only; see [`Scene::add_virtual_texture`].
     pub fn add_texture(&mut self, texture: TextureAsset) -> TextureId {
+        self.add_texture_data(TextureData {
+            asset: texture,
+            tiles: None,
+        })
+    }
+
+    /// Adds a virtual texture whose tiles come from `tiles` (M5.2; a regular texture ignores
+    /// it).
+    pub fn add_virtual_texture(
+        &mut self,
+        texture: TextureAsset,
+        tiles: PageSourceRef,
+    ) -> TextureId {
+        self.add_texture_data(TextureData {
+            asset: texture,
+            tiles: Some(tiles),
+        })
+    }
+
+    fn add_texture_data(&mut self, data: TextureData) -> TextureId {
         let id = TextureId(self.texture_count);
         self.texture_count += 1;
-        self.new_textures.push(texture);
+        self.new_textures.push(data);
         id
     }
 
@@ -144,7 +166,7 @@ impl Scene {
     }
 
     /// Textures added since the last call, in [`TextureId`] order.
-    pub fn take_new_textures(&mut self) -> Vec<TextureAsset> {
+    pub fn take_new_textures(&mut self) -> Vec<TextureData> {
         std::mem::take(&mut self.new_textures)
     }
 

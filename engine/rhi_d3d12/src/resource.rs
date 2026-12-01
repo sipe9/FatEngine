@@ -496,6 +496,40 @@ impl Footprint {
     pub fn offset(&self) -> u64 {
         self.raw.Offset
     }
+
+    /// The copy layout of a `width` × `height` region of mip 0 of a `format` texture (a
+    /// multiple of 4 for block-compressed formats), at offset 0: rows of texels or of 4×4
+    /// blocks, each starting on a 256-byte boundary. Used with
+    /// [`crate::CommandList::copy_buffer_to_texture_at`] (virtual texture tiles into an atlas).
+    pub fn region(format: Format, width: u32, height: u32) -> Footprint {
+        let (row_bytes, rows) = if format.is_block_compressed() {
+            assert!(
+                width.is_multiple_of(4) && height.is_multiple_of(4),
+                "a {width}x{height} region of a block-compressed format"
+            );
+            (width / 4 * format.bytes_per_element(), height / 4)
+        } else {
+            (width * format.bytes_per_element(), height)
+        };
+        let row_pitch = row_bytes.next_multiple_of(256);
+        Footprint {
+            raw: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: 0,
+                Footprint: windows::Win32::Graphics::Direct3D12::D3D12_SUBRESOURCE_FOOTPRINT {
+                    Format: dxgi_format(format),
+                    Width: width,
+                    Height: height,
+                    Depth: 1,
+                    RowPitch: row_pitch,
+                },
+            },
+            mip: 0,
+            row_pitch,
+            rows,
+            row_bytes,
+            total_bytes: u64::from(row_pitch) * u64::from(rows - 1) + u64::from(row_bytes),
+        }
+    }
 }
 
 pub(crate) fn footprint(device: &ID3D12Device10, texture: &Texture) -> Footprint {

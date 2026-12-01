@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-01_
 
-**Current phase:** M5, virtual texturing v1: M5.1 (cooked virtual textures) done, M5.2 (the all-resident runtime) next ([plan](#m5-plan-virtual-texturing-v1)). M4 done and tagged (`milestone-m4`)
+**Current phase:** M5, virtual texturing v1: M5.1–M5.2 done (cooked virtual textures, the all-resident runtime), M5.3 (feedback) next ([plan](#m5-plan-virtual-texturing-v1)). M4 done and tagged (`milestone-m4`)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0–M3 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
@@ -54,7 +54,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 (v1 done) · virtual geometry cook M4 | 🟨 |
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 (v1 done) · page streaming M4.6 | 🟨 |
 | Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 (v1 done, M4.1–M4.7) | 🟩 |
-| Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 (M5.1 done) | 🟨 |
+| Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 (M5.1–M5.2 done) | 🟨 |
 | Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 | ⬜ |
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
 | World streaming & large worlds | [world-streaming.md](features/world-streaming.md) | M8 | ⬜ |
@@ -175,7 +175,7 @@ Exit demo: `VTGallery`, a gallery of surfaces carrying very large textures (seve
 | Step | Work | Status |
 |---|---|---|
 | M5.1 | Cooked virtual textures: a `virtual_texture` texture setting; tiles of 128 × 128 texels with a 4-texel border (wrapped at the texture's edges), block-compressed per tile with the D-026 encoder; an always-resident mip tail (the levels that fit one tile) as a regular texture; tiles as GDeflate streams in a tile section read in place (the M4.6 page-section machinery, generalized); the container stores them uncompressed; unit tests for border continuity, tail packing and encode error | ✅ |
-| M5.2 | Runtime with every tile resident: physical caches (one atlas per format), per-texture page tables with parent fallback, `vt_sample` in material shading (forward and visibility paths) through flagged texture indices; parity with the same textures non-virtual | ⬜ |
+| M5.2 | Runtime with every tile resident: physical caches (one atlas per format), per-texture page tables with parent fallback, `vt_sample` in material shading (forward and visibility paths) through flagged texture indices; parity with the same textures non-virtual | ✅ |
 | M5.3 | Feedback: the material pass writes the tiles it samples for a rotating 1-in-16 pixel pattern, deduplicated per frame by a tile stamp (as M4.6's page requests), read back; GPU test against CPU-computed requests for fixed views | ⬜ |
 | M5.4 | Streaming: tile requests through the I/O scheduler (in place, GDeflate) or from the tile section in memory, LRU eviction under a cache budget (`--vt-cache <MiB>`), per-frame upload budgets, page table updates with parent fallback; GPU test: a small cache never shows holes and converges | ⬜ |
 | M5.5 | Stacks: a material's virtual textures of the same size share one page table and one feedback request (one slot per stack across the format atlases) | ⬜ |
@@ -224,10 +224,14 @@ _As of 2026-12-01, after M4.7._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-01**: M5.2 done: virtual textures render, every tile resident.
+  - **GPU:** a 2D atlas per format (136² slots, 64 MiB per format by default), one page table for every virtual texture (entries point at the tile or its nearest resident ancestor, else the mip tail) and a record per texture; materials reference a virtual texture through a flagged index, so the forward path, the visibility material pass and alpha-tested raster all sample it.
+  - **Sampling:** `vt_sample` picks the level from the UV gradients (anisotropy capped at 8:1 by the tile border), blends two tiled levels, and hands off to the tail texture with hardware filtering from the tail level on.
+  - **Loading:** tiles come in place from `.fpak` when packaged and from memory in editor builds; M5.2 uploads every tile at once (streaming is M5.4). RHI: `Footprint::region` and `copy_buffer_to_texture_at`.
+  - **Verified:** a 1024² virtual texture matches its regular cook up close (mean 0.02 of 255) on both paths; the helmet's color map cooked virtual matches in SampleGame, and packaged equals editor-standalone pixel for pixel.
 - **2026-12-01**: M5 started (plan above). M5.1 done: cooked virtual textures.
   - **Format:** `.ctex` v2. A texture with `virtual_texture: true` (square, a power of two, at least 256) is cut into 128² tiles with 4-texel borders that wrap at the edges, each block-compressed on its own and stored as a GDeflate stream in a tile section after the payload; the levels that fit one tile stay resident as the mip tail. The container stores such textures uncompressed.
   - **Shared machinery:** the M4.6 page-section code is now `fe_asset::stream`, and `fe_io::vgeo_pages` reads texture tiles in place or from memory too.
-  - **Interim:** the renderer draws a virtual texture's 128² mip tail until the runtime arrives (M5.2).
 - **2026-12-01**: M4.7 done: the `VGeoField` exit demo; M4 (virtual geometry v1) complete, tag pending a full `fe ci`.
   - **Content:** `SourceArt/VGeoField/make_field.py` generates a noise-displaced rock (327,680 triangles), a fluted column (263,168) and 4,096 instancing nodes on a jittered 64 × 64 grid (about 1.26 billion source triangles), plus a ground plane. Imported with `--virtual-geometry on` (the ground as a regular mesh); `Maps/VGeoField` places both. Cooking both DAGs takes about 2 s; the cooked meshes are 6.2 and 4.7 MB.
   - **Camera:** SampleGame's `vgeo_camera` flies four 2-second shots (low along an aisle, close to one instance, high above the field, a low diagonal) with a hard cut after each.

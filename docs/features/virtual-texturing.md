@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M5): cooked virtual textures, tiles in a streamed tile section (M5.1) |
+| **Status** | In progress (M5): cooked virtual textures, tiles in a streamed tile section (M5.1); the runtime with every tile resident: atlases, page tables, `vt_sample` in material shading (M5.2) |
 | **Milestone** | M5 (streaming VT) · M8 (runtime VT for terrain/decals) |
 | **Crates** | `fe_vtex` (runtime), texture processor in `fe_cook` |
 | **Depends on** | [Renderer](renderer.md) (visibility buffer, material shading), [Runtime I/O](runtime-io-and-packaging.md) |
@@ -50,8 +50,18 @@
   - **Mip tail:** the levels that fit in one tile (128 × 128 and smaller) are encoded whole and kept in `TextureAsset::mips`, always resident. A 16K texture has 7 tiled levels (21,845 tiles) and an 8-level tail.
 - **Streams, generalized:** the M4.6 page-section machinery moved to `fe_asset::stream` (`StreamedPage`, `PageSource`, `build_section`, `check_section`). `fe_io::vgeo_pages::FilePages::for_texture` reads tiles in place through the I/O scheduler, `SectionPages::for_texture` from the section the decoder keeps (editor builds).
 - **Container:** `fe_cook::pak` stores virtual textures uncompressed, like streamed meshes, so their tiles are read at an offset into the chunk.
-- **Until the runtime (M5.2):** the renderer uploads a virtual texture's mip tail as a regular texture, so it draws at 128 × 128 rather than failing.
 - **Verified:** border texels equal the neighbouring tile's interior and wrap at the edges; the tail equals the same levels of the texture cooked regular; tiles and section are deterministic; a BC7 sRGB tile decodes (with `bcdec_rs`, tests only) within RMSE 1.5 and 12 codes of its source; a cooked virtual texture comes back identical from the DDC; tiles read in place from a container chunk and from memory equal the originals.
+
+### Implemented (M5.2: runtime, every tile resident)
+- **Physical caches** (`fe_render::vtex`): one 2D atlas per pixel format of 136 × 136 slots, sized from a budget per format (64 MiB by default: 60 × 60 BC7 slots, 85 × 85 BC4), at most 120 × 120 slots (16,320 texels, within D3D12's limit). A 2D atlas per format instead of an array keeps the shader to one texture and one sample; 14,400 slots (236 MB of BC7) is enough for v1.
+- **Page table:** one `uint` per tile of every tiled level, all virtual textures in one GPU buffer, level 0 first. An entry is the atlas slot (bits 0..24) and the level (bits 24..28) of the tile itself or of its **nearest resident ancestor**; with nothing resident in the chain it is `VT_ENTRY_TAIL` and the shader samples the mip tail. A lookup always finds valid data. `page_entries` builds them on the CPU (unit tested).
+- **Records:** a `GpuVirtualTexture` per texture (size, tail level, page table offset, tail and atlas views, atlas slots across, tile base for feedback). Materials keep their texture fields; a virtual texture is `VT_TEXTURE_FLAG` | its record index, so every material path supports it without new fields. Both tables are GPU buffers with persistent views passed in `SceneFrame::vt`; every pass that samples materials declares them, so the render graph orders their copies before the reads.
+- **Sampling** (`VirtualTexture.hlsli`, called by `sample_material` for flagged indices, on the forward path, the visibility material pass and alpha-tested raster):
+  - The level comes from the UV gradients with the hardware's anisotropic rule, the ratio capped at **8:1**: the 4-texel border bounds the filter footprint within a tile, and the atlas gradients are clamped to it.
+  - **Trilinear:** two tiled levels are sampled and blended; from the tail level on, the tail texture is sampled with the original gradients, so the hardware filters it exactly as a regular texture.
+  - Pixel shaders now pass `ddx`/`ddy` of their UVs, taken in uniform control flow; virtual textures always sample with explicit gradients.
+- **Loading:** `fe_game` gives a virtual texture its tile source (in place through the I/O scheduler when packaged, from the tile section in memory otherwise). M5.2 reads every tile when the texture is added (coarsest levels first) and uploads them into the atlas at once (`CommandList::copy_buffer_to_texture_at`, `Footprint::region`); tiles that do not fit fall back to their resident ancestors or the tail. A virtual texture added without a source draws its tail.
+- **Verified** (`tools/gpu_tests/tests/vtex.rs`, WARP): a 1024² texture cooked virtual (84 tiles, all resident) and regular, on a floor seen low and close: up close the frames match to rounding (mean difference 0.02 of 255, largest 2) on both the visibility and forward paths, while the tail alone differs by 9.2 (so the test discriminates); at grazing angles the 8:1 cap shows (mean 0.55, largest about 40). The helmet's 4096² color map cooked virtual renders like the regular one in SampleGame (mean 0.02), and the packaged build (tiles read in place from `.fpak`) gives the same frame as editor-standalone, pixel for pixel.
 
 ### Runtime VT (RVT)
 - Tiles are rendered on demand by compute or raster passes (terrain layer blend, decals, splines) into an RVT cache, using the same page table and feedback machinery.

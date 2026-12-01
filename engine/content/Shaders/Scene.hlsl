@@ -161,7 +161,7 @@ float4 ps(VsOut input) : SV_Target
 {
     StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[params.materials];
     GpuMaterial m = materials[input.material];
-    SurfaceUv uv = { input.uv, float2(0.0, 0.0), float2(0.0, 0.0) };
+    SurfaceUv uv = { input.uv, ddx(input.uv), ddy(input.uv) };
     float4 base = material_base<false>(m, input.color, uv);
     if (m.alpha_cutoff > 0.0 && base.a < m.alpha_cutoff)
     {

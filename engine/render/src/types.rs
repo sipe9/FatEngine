@@ -334,9 +334,39 @@ pub struct SceneVertex {
 
 /// No texture: the material's factor alone.
 pub const NO_TEXTURE: u32 = u32::MAX;
+/// Set in a material's texture field for a virtual texture: the low bits index the virtual
+/// texture table ([`GpuVirtualTexture`]). [`NO_TEXTURE`] is checked first.
+pub const VT_TEXTURE_FLAG: u32 = 0x8000_0000;
+/// A page table entry with no resident tile in its chain: sample the mip tail.
+pub const VT_ENTRY_TAIL: u32 = u32::MAX;
+/// Page table entry: atlas slot in bits 0..24, the level of the resident tile it points at in
+/// bits 24..28 (the tile itself, or the nearest resident ancestor).
+pub const VT_ENTRY_SLOT_BITS: u32 = 24;
 
-/// A material as the scene shaders read it. Texture fields are bindless SRV indices or
-/// [`NO_TEXTURE`].
+/// A virtual texture as the scene shaders read it (virtual-texturing.md, M5.2).
+#[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
+#[repr(C)]
+pub struct GpuVirtualTexture {
+    /// Texels across mip 0 (square, a power of two).
+    pub size: u32,
+    /// Levels `0..tail_level` are tiled; the tail texture holds `tail_level` and up.
+    pub tail_level: u32,
+    /// Page table element of level 0's tile (0, 0); levels follow, each row by row.
+    pub page_table: u32,
+    /// Bindless SRV of the mip tail texture.
+    pub tail_texture: u32,
+    /// Bindless SRV of the physical cache atlas of its format.
+    pub atlas: u32,
+    /// Atlas slots across: slot `s` is at texel (`s % across`, `s / across`) × 136.
+    pub atlas_across: u32,
+    /// 1 / the atlas width (and height) in texels.
+    pub atlas_inv_size: f32,
+    /// This texture's first tile among every virtual texture's tiles (feedback, M5.3).
+    pub tile_base: u32,
+}
+
+/// A material as the scene shaders read it. Texture fields are bindless SRV indices,
+/// [`VT_TEXTURE_FLAG`] | a virtual texture, or [`NO_TEXTURE`].
 #[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
 #[repr(C)]
 pub struct GpuMaterial {
@@ -426,7 +456,9 @@ pub struct SceneFrame {
     pub camera: [f32; 4],
     /// The material sampler (anisotropic, wrap).
     pub sampler: u32,
-    pub reserved: [u32; 3],
+    /// Virtual textures (M5): bindless SRVs of the [`GpuVirtualTexture`] table and of the page
+    /// table (`uint` entries); the third is unused.
+    pub vt: [u32; 3],
     /// Inverse of `view_projection` (the visibility buffer's material pass rebuilds rays).
     pub inverse_view_projection: [[f32; 4]; 4],
     /// Render size in pixels and its reciprocal.
@@ -606,6 +638,7 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<GpuDraw>(),
         info::<SceneVertex>(),
         info::<GpuMaterial>(),
+        info::<GpuVirtualTexture>(),
         info::<DrawArgs>(),
         info::<SceneParams>(),
         info::<SceneFrame>(),

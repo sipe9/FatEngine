@@ -167,6 +167,36 @@ impl Processor for TextureProcessor {
     }
 }
 
+/// Cooks PNG `image` with `settings` into the bytes of a cooked texture file (a virtual
+/// texture's tile section included), as the processor does without a project or the DDC
+/// (GPU tests, tools). The guid and name are left empty.
+pub fn cook_png(image: &[u8], settings: TextureSettings) -> Result<Vec<u8>, String> {
+    use crate::bulk::BulkRef;
+    use crate::imported::{ImageInfo, SCHEMA_VERSION, TEXTURE_FORMAT};
+    let decoded = image::load_from_memory_with_format(image, ImageFormat::Png)
+        .map_err(|e| format!("cannot decode the image: {e}"))?;
+    let source = TextureSource {
+        format: TEXTURE_FORMAT.into(),
+        schema_version: SCHEMA_VERSION,
+        guid: Guid::NIL,
+        name: String::new(),
+        image: ImageInfo {
+            container: ImageContainer::Png,
+            width: decoded.width(),
+            height: decoded.height(),
+            channels: 4,
+            bits: 8,
+        },
+        settings,
+        bulk: vec![BulkRef {
+            file: String::new(),
+            hash: crate::hash::ContentHash::of(image),
+        }],
+    };
+    let (texture, section) = process(&source, image)?;
+    Ok(texture::encode_with_tiles(&texture, &section))
+}
+
 /// An image in linear float RGBA (normal maps: unit XYZ in RGB, A = 1).
 #[derive(Debug, Clone)]
 struct Plane {

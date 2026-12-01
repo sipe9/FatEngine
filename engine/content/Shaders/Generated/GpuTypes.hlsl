@@ -219,6 +219,19 @@ struct GpuMaterial
     uint reserved; // offset 76
 };
 
+// 32 bytes
+struct GpuVirtualTexture
+{
+    uint size; // offset 0
+    uint tail_level; // offset 4
+    uint page_table; // offset 8
+    uint tail_texture; // offset 12
+    uint atlas; // offset 16
+    uint atlas_across; // offset 20
+    float atlas_inv_size; // offset 24
+    uint tile_base; // offset 28
+};
+
 // 24 bytes
 struct DrawArgs
 {
@@ -265,7 +278,7 @@ struct SceneFrame
     float4 background; // offset 176
     float4 camera; // offset 192
     uint sampler; // offset 208
-    uint3 reserved; // offset 212
+    uint3 vt; // offset 212
     float4x4 inverse_view_projection; // offset 224
     float4 viewport; // offset 288
     uint4 vis; // offset 304

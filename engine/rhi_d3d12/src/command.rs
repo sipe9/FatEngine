@@ -615,6 +615,41 @@ impl CommandList {
         }
     }
 
+    /// Copies buffer data laid out per `footprint` (a region, see [`Footprint::region`]) into
+    /// mip `footprint.mip` of `dst` with its top-left corner at texel (`x`, `y`) (multiples of
+    /// 4 for block-compressed formats).
+    pub fn copy_buffer_to_texture_at(
+        &mut self,
+        src: &Buffer,
+        footprint: &Footprint,
+        dst: &Texture,
+        x: u32,
+        y: u32,
+    ) {
+        let dst_loc = D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: used only for the call below, within the borrow.
+            pResource: unsafe { borrowed(dst.raw()) },
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                SubresourceIndex: footprint.mip,
+            },
+        };
+        let src_loc = D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: as above.
+            pResource: unsafe { borrowed(src.raw()) },
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: footprint.raw,
+            },
+        };
+        // SAFETY: valid locations; the region lies within the texture and it is in CopyDest
+        // layout (caller).
+        unsafe {
+            self.list
+                .CopyTextureRegion(&dst_loc, x, y, 0, &src_loc, None);
+        }
+    }
+
     /// Copies mip `footprint.mip` of a texture in `CopySource` layout into a buffer laid out
     /// per `footprint`.
     pub fn copy_texture_to_buffer(&mut self, src: &Texture, dst: &Buffer, footprint: &Footprint) {

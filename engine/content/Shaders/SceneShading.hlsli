@@ -3,10 +3,13 @@
 // generated GPU types.
 #pragma once
 
+#include "VirtualTexture.hlsli"
+
 static const uint NO_TEXTURE = 0xFFFFFFFF;
 static const float PI = 3.14159265358979;
 
-// Texture coordinates and, for compute passes, their screen-space derivatives.
+// Texture coordinates and their screen-space derivatives (pixel shaders fill them with
+// ddx/ddy up front, in uniform control flow: virtual textures sample with explicit gradients).
 struct SurfaceUv
 {
     float2 uv;
@@ -14,10 +17,15 @@ struct SurfaceUv
     float2 dy;
 };
 
-// GRAD: sample with explicit derivatives (compute); otherwise implicit (pixel shaders).
+// GRAD: sample regular textures with explicit derivatives (compute); otherwise implicit (pixel
+// shaders). Virtual textures (VT_TEXTURE_FLAG) always use the explicit ones.
 template<bool GRAD>
 float4 sample_material(uint texture, SurfaceUv uv)
 {
+    if ((texture & VT_TEXTURE_FLAG) != 0)
+    {
+        return vt_sample(texture & ~VT_TEXTURE_FLAG, uv.uv, uv.dx, uv.dy);
+    }
     Texture2D<float4> t = ResourceDescriptorHeap[texture];
     SamplerState s = SamplerDescriptorHeap[frame.sampler];
     if (GRAD)

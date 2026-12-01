@@ -399,6 +399,7 @@ Reproducible by construction: every input that affects timing is fixed and recor
 - Unit: page table update logic (CPU model). Every mapped entry points at a resident tile or a valid parent fallback. LRU eviction order. [M5]
 - GPU functional: the feedback buffer collects the expected tiles for a fixed view (compared with CPU-computed expected requests). Compaction deduplicates correctly. [M5]
 - GPU functional: page table GPU update matches the CPU model after random request/evict sequences. [M5]
+- ✅ GPU functional (M5.2, `tools/gpu_tests/tests/vtex.rs`): with every tile resident, a 1024² virtual texture renders like the same image cooked regular on the visibility and forward paths: up close (fine levels across tile edges and a texture edge) within a mean of 0.2 and 8 codes, at grazing angles within 1.5 and 64 (the 8:1 anisotropy cap). Control: the mip tail alone differs by more than 4. Unit: page table entries point at the tile or its nearest resident ancestor, else the tail; atlas sizes follow the budget and the 16,320-texel limit. [M5]
 - Golden: VT scene vs the same scene rendered with fully resident non-virtual textures, within the FLIP threshold. This catches border and filtering seams. [M5]
 - Streaming: camera cut with a small cache gives no "hole" texels (only lower-mip fallback). Converges within N frames. [M5]
 - Perf: feedback + update GPU cost, tiles streamed per second, and upload budget compliance per frame. [M5]

@@ -885,9 +885,11 @@ void vis_ps(VisVertex v, VisPrimitive p)
 {
     StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[params.materials];
     GpuMaterial m = materials[p.material];
+    float2 uv_dx = ddx(v.uv);
+    float2 uv_dy = ddy(v.uv);
     if (m.alpha_cutoff > 0.0)
     {
-        SurfaceUv uv = { v.uv, float2(0.0, 0.0), float2(0.0, 0.0) };
+        SurfaceUv uv = { v.uv, uv_dx, uv_dy };
         if (material_base<false>(m, float3(1.0, 1.0, 1.0), uv).a < m.alpha_cutoff)
         {
             return;

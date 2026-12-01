@@ -52,8 +52,8 @@ use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
     CHUNK_TRIANGLES, DrawArgs, GpuBvhNode, GpuChunk, GpuDraw, GpuInstance, GpuMaterial, GpuMesh,
-    GpuVCluster, InstanceUpdate, MAX_HZB_LEVELS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, SceneFrame,
-    SceneParams, SceneVertex, VisCluster, VisParams,
+    GpuVCluster, GpuVirtualTexture, InstanceUpdate, MAX_HZB_LEVELS, MAX_VISIBLE_CLUSTERS,
+    NO_TEXTURE, SceneFrame, SceneParams, SceneVertex, VT_TEXTURE_FLAG, VisCluster, VisParams,
 };
 
 /// Shader library of the GPU scene.
@@ -578,12 +578,20 @@ impl Geometry {
     }
 }
 
-/// A texture on the GPU and its bindless view.
+/// A texture uploaded with its bindless view.
 #[derive(Debug)]
-struct GpuTexture {
-    #[allow(dead_code, reason = "kept alive while the view is used")]
+struct UploadedTexture {
     texture: Texture,
     srv: Descriptor,
+}
+
+/// A scene texture: what materials put in their texture fields (a bindless SRV, or
+/// `VT_TEXTURE_FLAG` | a virtual texture), and the regular texture it keeps alive.
+#[derive(Debug)]
+struct GpuTexture {
+    shader_index: u32,
+    #[allow(dead_code, reason = "kept alive while the view is used")]
+    resource: Option<UploadedTexture>,
 }
 
 /// A table the shaders read (draws, materials): a GPU buffer re-uploaded when its bytes change.
@@ -593,6 +601,9 @@ struct GpuTable {
     state: Option<BufferAccess>,
     /// The bytes last uploaded.
     uploaded: Vec<u8>,
+    /// A view of the current buffer for shaders that read it outside the graph's views
+    /// (virtual texture tables, through the frame constants).
+    srv: Option<Descriptor>,
 }
 
 impl GpuTable {
@@ -614,6 +625,7 @@ impl GpuTable {
             self.buffer =
                 Some(device.create_buffer(size.next_power_of_two(), MemoryKind::Gpu, name)?);
             self.state = None;
+            self.srv = None;
         }
         let slice = ring.alloc(device, size, 16)?;
         slice.bytes[..bytes.len()].copy_from_slice(bytes);
@@ -623,6 +635,14 @@ impl GpuTable {
 
     fn buffer(&self) -> &Buffer {
         self.buffer.as_ref().expect("staged before the first frame")
+    }
+
+    /// A persistent shader view of the buffer as `view` (made again when the buffer grows).
+    fn srv(&mut self, device: &Device, view: BufferView) -> Result<u32> {
+        if self.srv.is_none() {
+            self.srv = Some(device.create_buffer_srv(self.buffer(), view)?);
+        }
+        Ok(self.srv.as_ref().expect("just made").index())
     }
 }
 
@@ -639,7 +659,7 @@ const fn rhi_format(format: PixelFormat) -> Format {
 
 /// Creates a texture with every mip of `asset` and uploads them (waits for the copy). A
 /// virtual texture uploads its mip tail (the levels it keeps resident).
-fn upload_texture(device: &Device, asset: &TextureAsset) -> Result<GpuTexture> {
+fn upload_texture(device: &Device, asset: &TextureAsset) -> Result<UploadedTexture> {
     fe_core::profile_scope!("upload texture", asset.name);
     let format = rhi_format(asset.format);
     let (width, height) = asset.tail_extent();
@@ -698,7 +718,7 @@ fn upload_texture(device: &Device, asset: &TextureAsset) -> Result<GpuTexture> {
     let done = device.submit(cmd)?;
     device.wait(QueueKind::Graphics, done, UPLOAD_TIMEOUT_MS)?;
     let srv = device.create_texture_srv(&texture)?;
-    Ok(GpuTexture { texture, srv })
+    Ok(UploadedTexture { texture, srv })
 }
 
 /// The GPU form of `material` (texture ids resolved to bindless views).
@@ -709,7 +729,7 @@ fn gpu_material(material: &MaterialData, textures: &[GpuTexture]) -> GpuMaterial
             .iter()
             .find(|(s, _)| *s == slot)
             .and_then(|(_, id)| textures.get(id.0 as usize))
-            .map_or(NO_TEXTURE, |t| t.srv.index())
+            .map_or(NO_TEXTURE, |t| t.shader_index)
     };
     GpuMaterial {
         base_color: material.base_color,
@@ -756,6 +776,9 @@ pub struct SceneFrameData {
     /// Ring ranges of table updates this frame (draws, materials).
     draws_copy: Option<(u64, u64)>,
     materials_copy: Option<(u64, u64)>,
+    /// Ring ranges of the virtual texture tables' updates (records, page table).
+    vt_records_copy: Option<(u64, u64)>,
+    vt_pages_copy: Option<(u64, u64)>,
     /// Ring ranges of the streaming tables' updates (page table, group residency).
     page_table_copy: Option<(u64, u64)>,
     group_resident_copy: Option<(u64, u64)>,
@@ -796,6 +819,10 @@ pub struct SceneRenderer {
     draw_table: Vec<GpuDraw>,
     draws_gpu: GpuTable,
     materials_gpu: GpuTable,
+    /// Virtual textures (M5): atlases and page tables, and the two tables on the GPU.
+    vtex: crate::vtex::VirtualTextures,
+    vt_records_gpu: GpuTable,
+    vt_pages_gpu: GpuTable,
     /// Table uploads so far (draws and materials counted separately).
     table_uploads: u64,
     /// Per frame-in-flight slot: visible counts per draw, read when the slot comes around.
@@ -862,6 +889,9 @@ impl SceneRenderer {
             draw_table: Vec::new(),
             draws_gpu: GpuTable::default(),
             materials_gpu: GpuTable::default(),
+            vtex: crate::vtex::VirtualTextures::default(),
+            vt_records_gpu: GpuTable::default(),
+            vt_pages_gpu: GpuTable::default(),
             table_uploads: 0,
             stats: (0..frames_in_flight.max(1))
                 .map(|_| Ok((stats_buffer(device, 1)?, false)))
@@ -955,6 +985,11 @@ impl SceneRenderer {
     /// Virtual geometry streaming counters (as of the last prepared frame).
     pub fn streaming(&self) -> crate::vgeo_stream::StreamStats {
         self.geometry.stream.stats()
+    }
+
+    /// The scene's virtual textures (M5).
+    pub fn virtual_textures(&self) -> &crate::vtex::VirtualTextures {
+        &self.vtex
     }
 
     /// Two-pass HZB occlusion culling in the visibility path (on by default).
@@ -1116,8 +1151,27 @@ impl SceneRenderer {
         if streaming {
             self.stream_pages(device, slot)?;
         }
-        for asset in scene.take_new_textures() {
-            let texture = upload_texture(device, &asset)?;
+        for data in scene.take_new_textures() {
+            let uploaded = upload_texture(device, &data.asset)?;
+            let texture = if data.asset.virtual_texture.is_some() {
+                // The upload is the mip tail; the virtual texture keeps it.
+                let index = self.vtex.add(
+                    device,
+                    &data.asset,
+                    data.tiles.as_ref(),
+                    uploaded.texture,
+                    uploaded.srv,
+                )?;
+                GpuTexture {
+                    shader_index: VT_TEXTURE_FLAG | index,
+                    resource: None,
+                }
+            } else {
+                GpuTexture {
+                    shader_index: uploaded.srv.index(),
+                    resource: Some(uploaded),
+                }
+            };
             self.textures.push(texture);
         }
         let (materials, version) = scene.materials();
@@ -1221,6 +1275,29 @@ impl SceneRenderer {
             "fe.scene.materials",
         )?;
         self.table_uploads += u64::from(draws_copy.is_some()) + u64::from(materials_copy.is_some());
+        let vt_records_copy = self.vt_records_gpu.stage(
+            device,
+            &mut self.ring,
+            bytes_of(&self.vtex.records()),
+            "fe.scene.vt_records",
+        )?;
+        let vt_pages_copy = self.vt_pages_gpu.stage(
+            device,
+            &mut self.ring,
+            &u32_bytes(&self.vtex.page_table()),
+            "fe.scene.vt_pages",
+        )?;
+        let vt_tables = [
+            self.vt_records_gpu.srv(
+                device,
+                BufferView::Structured {
+                    stride: GpuVirtualTexture::SIZE as u32,
+                },
+            )?,
+            self.vt_pages_gpu
+                .srv(device, BufferView::Structured { stride: 4 })?,
+            0,
+        ];
         let (page_table_copy, group_resident_copy) = if streaming {
             let mut page_table = self.geometry.stream.page_table(self.geometry.pool_base);
             page_table.resize(page_table.len().max(1), crate::vgeo_stream::NOT_RESIDENT);
@@ -1291,7 +1368,7 @@ impl SceneRenderer {
             ],
             camera: [eye.x, eye.y, eye.z, 1.0],
             sampler: self.sampler.index(),
-            reserved: [0; 3],
+            vt: vt_tables,
             inverse_view_projection: inverse_view_projection.transpose().to_cols_array_2d(),
             viewport: [
                 size.0 as f32,
@@ -1345,6 +1422,8 @@ impl SceneRenderer {
             size,
             draws_copy,
             materials_copy,
+            vt_records_copy,
+            vt_pages_copy,
             page_table_copy,
             group_resident_copy,
         })
@@ -1448,6 +1527,48 @@ impl SceneRenderer {
             materials_from,
             BufferAccess::ShaderRead,
         );
+        // Virtual texture tables: read through the frame constants by every pass that samples
+        // materials, which declare them so the graph orders the copies before the reads.
+        let vt_records_from = import_table(&mut self.vt_records_gpu);
+        let vt_pages_from = import_table(&mut self.vt_pages_gpu);
+        let vt = VtTables {
+            records: graph.import_buffer(
+                "vt records",
+                self.vt_records_gpu.buffer(),
+                vt_records_from,
+                BufferAccess::ShaderRead,
+            ),
+            pages: graph.import_buffer(
+                "vt page table",
+                self.vt_pages_gpu.buffer(),
+                vt_pages_from,
+                BufferAccess::ShaderRead,
+            ),
+        };
+        if frame.vt_records_copy.is_some() || frame.vt_pages_copy.is_some() {
+            let ring = self.ring.buffer();
+            graph
+                .add_pass("vt-tables")
+                .buffer(vt.records, BufferUse::CopyDest)
+                .buffer(vt.pages, BufferUse::CopyDest)
+                .execute(move |ctx| {
+                    for (table, copy) in [
+                        (vt.records, frame.vt_records_copy),
+                        (vt.pages, frame.vt_pages_copy),
+                    ] {
+                        if let Some((offset, size)) = copy {
+                            ctx.cmd.copy_buffer_region(
+                                ctx.res.buffer(table),
+                                0,
+                                ring,
+                                offset,
+                                size,
+                            );
+                        }
+                    }
+                    Ok(())
+                });
+        }
         let stats_slot = slot % self.stats.len();
         self.stats[stats_slot].1 = true;
         let stats = graph.import_buffer(
@@ -1745,6 +1866,7 @@ impl SceneRenderer {
                     meshes,
                     vertices,
                     materials,
+                    vt,
                     args,
                     chunks,
                     indices,
@@ -1799,6 +1921,7 @@ impl SceneRenderer {
                 .buffer(vertices, BufferUse::ShaderRead(VERTEX))
                 .buffer(draws, BufferUse::ShaderRead(DRAW))
                 .buffer(materials, BufferUse::ShaderRead(MATERIAL))
+                .virtual_textures(vt)
                 .buffer(indices, BufferUse::Index)
                 .buffer(visible, BufferUse::ShaderRead(INDEX))
                 .buffer(args, BufferUse::Indirect)
@@ -1874,6 +1997,33 @@ impl SceneRenderer {
     }
 }
 
+/// The virtual texture tables in the graph (read through the frame constants).
+#[derive(Clone, Copy)]
+struct VtTables {
+    records: ResourceId,
+    pages: ResourceId,
+}
+
+/// Passes that sample materials read the virtual texture tables.
+trait ReadsVirtualTextures {
+    fn virtual_textures(self, vt: VtTables) -> Self;
+}
+
+impl ReadsVirtualTextures for crate::graph::PassBuilder<'_, '_> {
+    fn virtual_textures(self, vt: VtTables) -> Self {
+        self.buffer(
+            vt.records,
+            BufferUse::ShaderRead(BufferView::Structured {
+                stride: GpuVirtualTexture::SIZE as u32,
+            }),
+        )
+        .buffer(
+            vt.pages,
+            BufferUse::ShaderRead(BufferView::Structured { stride: 4 }),
+        )
+    }
+}
+
 /// Resources the visibility passes use.
 #[derive(Clone, Copy)]
 struct VisInputs {
@@ -1881,6 +2031,7 @@ struct VisInputs {
     meshes: ResourceId,
     vertices: ResourceId,
     materials: ResourceId,
+    vt: VtTables,
     args: ResourceId,
     chunks: ResourceId,
     indices: ResourceId,
@@ -2112,6 +2263,7 @@ fn add_visibility_passes<'a>(
         .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
         .buffer(r.indices, BufferUse::ShaderRead(U32))
         .buffer(r.materials, BufferUse::ShaderRead(MATERIAL))
+        .virtual_textures(r.vt)
         .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
         .buffer(r.pages, BufferUse::ShaderRead(RAW))
         .buffer(r.page_table, BufferUse::ShaderRead(U32))
@@ -2194,6 +2346,7 @@ fn add_cull_pass<'a>(
         .buffer(r.meshes, BufferUse::ShaderRead(MESH))
         .buffer(r.chunks, BufferUse::ShaderRead(CHUNK))
         .buffer(r.materials, BufferUse::ShaderRead(MATERIAL))
+        .virtual_textures(r.vt)
         .buffer(r.args, BufferUse::Storage(ARGS))
         .buffer(l.count, BufferUse::Storage(U32))
         .buffer(l.clusters, BufferUse::Storage(CLUSTER))
@@ -2273,6 +2426,7 @@ fn add_select_passes<'a>(
         .buffer(r.meshes, BufferUse::ShaderRead(MESH))
         .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
         .buffer(r.materials, BufferUse::ShaderRead(MATERIAL))
+        .virtual_textures(r.vt)
         .buffer(r.bvh_nodes, BufferUse::ShaderRead(BVH_NODE))
         .buffer(r.bvh_clusters, BufferUse::ShaderRead(U32))
         .buffer(l.count, BufferUse::Storage(U32))
@@ -2321,6 +2475,8 @@ fn add_select_passes<'a>(
             .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
             .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
             .buffer(r.materials, BufferUse::ShaderRead(MATERIAL))
+            .virtual_textures(r.vt)
+            .virtual_textures(r.vt)
             .buffer(hzb, BufferUse::ShaderRead(F32))
             .buffer(l.count, BufferUse::Storage(U32))
             .buffer(l.clusters, BufferUse::Storage(CLUSTER))
@@ -2389,6 +2545,7 @@ fn add_raster_passes<'a>(
         .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
         .buffer(r.indices, BufferUse::ShaderRead(U32))
         .buffer(r.materials, BufferUse::ShaderRead(MATERIAL))
+        .virtual_textures(r.vt)
         .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
         .buffer(r.pages, BufferUse::ShaderRead(RAW))
         .buffer(r.page_table, BufferUse::ShaderRead(U32))

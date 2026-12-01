@@ -103,7 +103,10 @@ impl Added {
         guid: Guid,
     ) -> Result<TextureId, IoError> {
         let asset = loaded::<TextureAsset>(loader, guid)?;
-        let id = scene.add_texture((*asset).clone());
+        let id = match tile_source(loader, guid, &asset) {
+            Some(tiles) => scene.add_virtual_texture((*asset).clone(), tiles),
+            None => scene.add_texture((*asset).clone()),
+        };
         self.textures.insert(guid, id);
         Ok(id)
     }
@@ -199,6 +202,27 @@ fn page_source(
     let source: Arc<dyn fe_asset::vgeo::PageSource> = match file {
         Some(file) => Arc::new(file),
         None => Arc::new(SectionPages::new(vgeo)?),
+    };
+    Some(fe_render::mesh::PageSourceRef(source))
+}
+
+/// Where a virtual texture's tiles come from (M5): read in place from its cooked file through
+/// the I/O scheduler when the source stores it uncompressed (packaged builds), from the tile
+/// section the decoder kept otherwise (textures cooked on the fly). `None` for a regular
+/// texture.
+fn tile_source(
+    loader: &AssetLoader,
+    guid: Guid,
+    texture: &TextureAsset,
+) -> Option<fe_render::mesh::PageSourceRef> {
+    use fe_io::vgeo_pages::{FilePages, SectionPages};
+    texture.virtual_texture.as_ref()?;
+    let file = loader
+        .in_place(guid)
+        .and_then(|place| FilePages::for_texture(crate::content::io_scheduler(), &place, texture));
+    let source: Arc<dyn fe_asset::stream::PageSource> = match file {
+        Some(file) => Arc::new(file),
+        None => Arc::new(SectionPages::for_texture(texture)?),
     };
     Some(fe_render::mesh::PageSourceRef(source))
 }

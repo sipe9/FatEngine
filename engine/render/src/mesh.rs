@@ -149,6 +149,14 @@ impl MeshData {
     }
 }
 
+/// A texture for the scene: the cooked asset and, for a virtual texture, where its tiles come
+/// from (virtual-texturing.md; without one only the mip tail draws).
+#[derive(Debug, Clone)]
+pub struct TextureData {
+    pub asset: fe_asset::texture::TextureAsset,
+    pub tiles: Option<PageSourceRef>,
+}
+
 /// A material: metallic-roughness factors and the textures that modulate them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MaterialData {
