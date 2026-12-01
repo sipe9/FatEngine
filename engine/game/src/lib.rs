@@ -905,9 +905,13 @@ pub fn run_in_mode<G: Game>(
     #[cfg(windows)]
     presenter.configure_scene(
         shaders.get(fe_render::scene_gpu::VISIBILITY_LIBRARY),
-        args.scene_path.as_deref(),
-        args.vgeo_debug.as_deref(),
-        args.occlusion,
+        present::SceneOptions {
+            path: args.scene_path.as_deref(),
+            debug_view: args.vgeo_debug.as_deref(),
+            occlusion: args.occlusion,
+            software_raster: args.software_raster,
+            lod_threshold: args.lod_threshold,
+        },
     )?;
     let mut services = Services {
         presenter,

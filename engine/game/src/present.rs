@@ -26,6 +26,18 @@ fn vsync(args: &LaunchArgs) -> bool {
         .unwrap_or(!args.headless && args.window != WindowMode::Hidden)
 }
 
+/// Command-line choices for the 3D scene (`--scene-path`, `--vgeo-debug`, `--occlusion`,
+/// `--software-raster`, `--lod-threshold`); `None` keeps the renderer's default.
+#[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(not(windows), allow(dead_code, reason = "GPU presenter only"))]
+pub(crate) struct SceneOptions<'a> {
+    pub path: Option<&'a str>,
+    pub debug_view: Option<&'a str>,
+    pub occlusion: Option<bool>,
+    pub software_raster: Option<bool>,
+    pub lod_threshold: Option<f32>,
+}
+
 impl Presenter {
     /// The GPU presenter needs the overlay shader library and font (engine content); without
     /// a GPU, or if they are missing (minimal test content), the software presenter is used.
@@ -142,10 +154,15 @@ impl Presenter {
     pub(crate) fn configure_scene(
         &mut self,
         visibility: Option<&fe_asset::shader::ShaderLibrary>,
-        requested: Option<&str>,
-        debug_view: Option<&str>,
-        occlusion: Option<bool>,
+        options: SceneOptions<'_>,
     ) -> Result<(), RunError> {
+        let SceneOptions {
+            path: requested,
+            debug_view,
+            occlusion,
+            software_raster,
+            lod_threshold,
+        } = options;
         #[cfg(windows)]
         if let Presenter::Gpu(p) = self {
             use fe_render::scene_gpu::ScenePath;
@@ -173,6 +190,18 @@ impl Presenter {
                 p.set_occlusion(enabled);
                 tracing::info!(enabled, "visibility occlusion culling");
             }
+            if let Some(enabled) = software_raster {
+                p.set_software_raster(if enabled {
+                    fe_render::scene_gpu::DEFAULT_SOFTWARE_RASTER
+                } else {
+                    0.0
+                });
+                tracing::info!(enabled, "visibility software raster");
+            }
+            if let Some(pixels) = lod_threshold {
+                p.set_lod_threshold(pixels);
+                tracing::info!(pixels, "virtual geometry LOD threshold");
+            }
             if let Some(text) = debug_view {
                 let view = text
                     .parse::<fe_render::scene_gpu::DebugView>()
@@ -182,7 +211,14 @@ impl Presenter {
             }
         }
         #[cfg(not(windows))]
-        let _ = (visibility, requested, debug_view, occlusion);
+        let _ = (
+            visibility,
+            requested,
+            debug_view,
+            occlusion,
+            software_raster,
+            lod_threshold,
+        );
         Ok(())
     }
 

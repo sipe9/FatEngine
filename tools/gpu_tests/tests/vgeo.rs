@@ -472,6 +472,112 @@ fn lod_cuts_have_no_pinholes() {
     assert_clean(&device);
 }
 
+/// A field of virtual spheres and built-in meshes, from a few metres to far away, for the
+/// software raster tests (replaces the default instances).
+fn raster_field(rig: &mut Rig) {
+    for (key, _) in rig.instances.clone() {
+        rig.scene.remove(key);
+    }
+    let sphere = rig.instances[0].1.mesh;
+    let builtins = [
+        fe_render::mesh::BuiltinMesh::Cube.id(),
+        fe_render::mesh::BuiltinMesh::Sphere.id(),
+    ];
+    let mut instances = Vec::new();
+    let mut key = 100u64;
+    for row in 0..8 {
+        for x in -5..=5 {
+            let mesh = match (x + row) % 4 {
+                0 => builtins[0],
+                1 => builtins[1],
+                _ => sphere,
+            };
+            let z = -2.0 - row as f32 * row as f32 * 3.0;
+            let desc = InstanceDesc {
+                mesh,
+                transform: Affine3A::from_scale_rotation_translation(
+                    Vec3::splat(0.6 + row as f32 * 0.2),
+                    Quat::from_rotation_y(x as f32 * 0.7 + row as f32),
+                    Vec3::new(
+                        x as f32 * (1.5 + row as f32),
+                        (row % 3) as f32 * 0.5 - 0.5,
+                        z,
+                    ),
+                ),
+                color: [0.7, 0.75, 0.8],
+            };
+            rig.scene.set(key, &desc);
+            instances.push((key, desc));
+            key += 1;
+        }
+    }
+    rig.instances = instances;
+}
+
+/// The latest complete frame's clusters per rasterizer, `(hardware, software)`.
+fn raster_split(rig: &Rig) -> (u32, u32) {
+    let renderer = rig.presenter.scene_renderer().expect("scene");
+    (0..4)
+        .map(|slot| renderer.raster_split(slot))
+        .max_by_key(|(h, s)| h + s)
+        .unwrap_or((0, 0))
+}
+
+/// Raster parity: the same clusters drawn by the software rasterizer (every cluster up to the
+/// largest threshold) and by the hardware one (software raster off) cover the same pixels with
+/// the same triangles, up to a few edge pixels where snapping or depth rounding differs.
+#[test]
+fn software_raster_matches_the_hardware() {
+    let device = Arc::new(device());
+    let mut rig = rig(&device, ScenePath::Visibility);
+    raster_field(&mut rig);
+    rig.presenter.set_debug_view(DebugView::Triangles);
+    rig.presenter
+        .set_software_raster(fe_render::scene_gpu::MAX_SOFTWARE_RASTER);
+    let software = frames(&mut rig);
+    let (hw_split, sw_split) = raster_split(&rig);
+    rig.presenter.set_software_raster(0.0);
+    let hardware = frames(&mut rig);
+    let (_, sw_off) = raster_split(&rig);
+    if let Ok(dir) = std::env::var("FE_TEST_DUMP_DIR") {
+        let dir = std::path::Path::new(&dir);
+        software.save_png(&dir.join("raster-sw.png")).expect("dump");
+        hardware.save_png(&dir.join("raster-hw.png")).expect("dump");
+        rig.presenter
+            .set_software_raster(fe_render::scene_gpu::DEFAULT_SOFTWARE_RASTER);
+        rig.presenter.set_debug_view(DebugView::Raster);
+        frames(&mut rig)
+            .save_png(&dir.join("raster-view.png"))
+            .expect("dump");
+    }
+    assert!(
+        sw_split > 100 && hw_split > 0,
+        "both rasterizers draw: {hw_split} hardware, {sw_split} software clusters"
+    );
+    assert_eq!(sw_off, 0, "software raster off draws nothing in software");
+    let bg = hardware.pixel(0, 0);
+    let mut covered = 0usize;
+    let mut differing = 0usize;
+    for (a, b) in software
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(hardware.rgba.as_chunks::<4>().0)
+    {
+        covered += usize::from(a[..3] != bg[..3] || b[..3] != bg[..3]);
+        differing += usize::from((0..3).any(|k| a[k].abs_diff(b[k]) > 2));
+    }
+    eprintln!("raster parity: {differing} of {covered} covered pixels differ");
+    assert!(covered > 2000, "the field covers {covered} pixels");
+    assert!(
+        differing * 200 <= covered,
+        "{differing} of {covered} covered pixels differ between the rasterizers"
+    );
+    drop(rig);
+    assert_clean(&device);
+}
+
 /// Two-pass occlusion: a wall hides a field of virtual spheres and built-in meshes. While the
 /// camera slides past the wall's edge, frame after frame, the image with occlusion culling
 /// equals the image without (nothing visible is ever culled, disocclusions included), and the

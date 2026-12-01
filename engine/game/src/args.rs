@@ -34,8 +34,13 @@ Options:
   --scene-path <PATH>   How the 3D scene is drawn: visibility (default: clusters into a
                         visibility buffer, shaded in compute) or forward (indexed draws).
   --vgeo-debug <VIEW>   Visibility path debug view: off (default), clusters, levels (virtual
-                        geometry LOD levels) or triangles.
+                        geometry LOD levels), triangles or raster (hardware or software).
   --occlusion <on|off>  Two-pass HZB occlusion culling in the visibility path (default on).
+  --software-raster <on|off>
+                        Rasterize clusters small on screen in compute in the visibility path
+                        (default on).
+  --lod-threshold <PX>  Virtual geometry LOD threshold: a cluster's error on screen, in pixels
+                        (default 1).
   --screenshot-on-exit <PNG>
                         Save the last presented frame (automation builds only).
   --gpu-capture-on-exit <DIR>
@@ -59,7 +64,7 @@ Options:
   -h, --help            Show this help.";
 
 /// Parsed command line.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LaunchArgs {
     /// Stop after this many ticks; `None` = run until a quit is requested.
     pub frames: Option<u64>,
@@ -78,6 +83,10 @@ pub struct LaunchArgs {
     pub vgeo_debug: Option<String>,
     /// `--occlusion`; `None` = on.
     pub occlusion: Option<bool>,
+    /// `--software-raster`; `None` = on.
+    pub software_raster: Option<bool>,
+    /// `--lod-threshold` in pixels; `None` = the renderer's default.
+    pub lod_threshold: Option<f32>,
     /// `--vsync`; `None` = on for visible windows only.
     pub vsync: Option<bool>,
     pub screenshot_on_exit: Option<PathBuf>,
@@ -113,6 +122,8 @@ impl Default for LaunchArgs {
             scene_path: None,
             vgeo_debug: None,
             occlusion: None,
+            software_raster: None,
+            lod_threshold: None,
             vsync: None,
             screenshot_on_exit: None,
             gpu_capture_on_exit: None,
@@ -240,7 +251,7 @@ where
             }
             "--vgeo-debug" => {
                 let value = value_for("--vgeo-debug")?;
-                if !["off", "clusters", "levels", "triangles"].contains(&value.as_str()) {
+                if !["off", "clusters", "levels", "triangles", "raster"].contains(&value.as_str()) {
                     return Err(ArgError::InvalidValue {
                         flag: "--vgeo-debug".to_owned(),
                         value,
@@ -260,6 +271,30 @@ where
                         });
                     }
                 });
+            }
+            "--software-raster" => {
+                let value = value_for("--software-raster")?;
+                parsed.software_raster = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--software-raster".to_owned(),
+                            value,
+                        });
+                    }
+                });
+            }
+            "--lod-threshold" => {
+                let value = value_for("--lod-threshold")?;
+                let pixels: f32 = number("--lod-threshold", value.clone())?;
+                if !pixels.is_finite() || pixels < 0.0 {
+                    return Err(ArgError::InvalidValue {
+                        flag: "--lod-threshold".to_owned(),
+                        value,
+                    });
+                }
+                parsed.lod_threshold = Some(pixels);
             }
             "--agent" => parsed.agent = true,
             "--agent-port" => {
@@ -352,6 +387,39 @@ mod tests {
         assert_eq!(args.gpu_debug, Some(DebugLevel::GpuValidation));
         assert_eq!(args.vsync, Some(false));
         assert!(args.help);
+    }
+
+    #[test]
+    fn scene_options() {
+        let args = parse_strs(&[
+            "--scene-path",
+            "visibility",
+            "--vgeo-debug",
+            "raster",
+            "--occlusion",
+            "off",
+            "--software-raster",
+            "off",
+            "--lod-threshold",
+            "0.5",
+        ])
+        .expect("valid");
+        assert_eq!(args.scene_path.as_deref(), Some("visibility"));
+        assert_eq!(args.vgeo_debug.as_deref(), Some("raster"));
+        assert_eq!(args.occlusion, Some(false));
+        assert_eq!(args.software_raster, Some(false));
+        assert_eq!(args.lod_threshold, Some(0.5));
+        for bad in [
+            ["--software-raster", "yes"],
+            ["--lod-threshold", "-1"],
+            ["--lod-threshold", "inf"],
+            ["--vgeo-debug", "pages"],
+        ] {
+            assert!(
+                matches!(parse_strs(&bad), Err(ArgError::InvalidValue { .. })),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

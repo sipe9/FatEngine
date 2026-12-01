@@ -381,7 +381,7 @@ Reproducible by construction: every input that affects timing is fixed and recor
   - **Debug view:** the levels view shows a finer level near the camera than far away, and a finer one still at τ = 0.05.
   - Validation clean.
 - ✅ Unit (M4.3): the cook snaps positions to its grid before building, so a sphere whose seam is not bit-identical in f32 gives closed decoded cuts from every view.
-- GPU functional: the SW raster and HW raster give the same visibility buffer for the same clusters (tolerance limited to edge pixels per fill rule). [M4]
+- ✅ GPU functional (M4.5, `tools/gpu_tests/tests/vgeo.rs`): the SW raster and HW raster give the same visibility buffer for the same clusters. A field of virtual spheres and built-in meshes is drawn in the per-triangle debug view with every eligible cluster in software and with software raster off; at most 0.5% of covered pixels may differ (none do on WARP), more than 100 clusters must go to software, and none when it is off. The pinhole, occlusion and path-parity tests run with software raster on, so it is watertight, keeps occlusion exact and handles 2D dispatches (the 80k-instance field).
 - Golden: high-poly scenes at multiple distances. LOD transition sequences show no popping beyond the FLIP threshold between consecutive frames of a slow dolly. [M4]
 - Streaming: camera-cut test with a constrained pool, which must never render holes (only ancestor fallbacks are allowed, verified by comparing against an "all resident" render using a coverage mask). It converges to the full-resident image within N frames. [M4]
 - Streaming: eviction under pressure keeps resident memory ≤ budget, and root pages are never evicted. [M4]

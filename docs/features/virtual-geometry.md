@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M4): offline builder (item 1, ahead of M4); cooked virtual geometry: materials, encoding, pages, BVH and proxy mesh (M4.1); the visibility buffer the runtime draws into (M4.2, [renderer.md](renderer.md#implemented-m42-visibility-buffer)); the non-streaming runtime: GPU LOD selection, mesh-shader raster, debug views (M4.3); BVH traversal and two-pass HZB occlusion (M4.4) |
+| **Status** | In progress (M4): offline builder (item 1, ahead of M4); cooked virtual geometry: materials, encoding, pages, BVH and proxy mesh (M4.1); the visibility buffer the runtime draws into (M4.2, [renderer.md](renderer.md#implemented-m42-visibility-buffer)); the non-streaming runtime: GPU LOD selection, mesh-shader raster, debug views (M4.3); BVH traversal and two-pass HZB occlusion (M4.4); software raster with hardware/software binning (M4.5) |
 | **Milestone** | M4 (v1) · later: masked, deformation, foliage, RT clusters |
 | **Crates** | `fe_vgeo` (runtime), `fe_vgeo_build` (offline build, used by the mesh processor), `fe_vgeo_tool` (`fe-vgeo`), `fe_asset::vgeo` (cooked format) |
 | **Depends on** | [Renderer](renderer.md) (GPU scene, visibility buffer, HZB), [Runtime I/O](runtime-io-and-packaging.md), [Asset pipeline](asset-pipeline.md) |
@@ -92,7 +92,7 @@
   - `cull-clusters` sends a virtual mesh's visible instances to a selection list instead of appending chunks.
   - `select-clusters` (indirect compute, one group per instance) tests every cluster of the mesh. It is drawn if its own error projects within τ and its parent's does not (`error · s / (distance − radius · s) · pixels per unit`, uniform scale `s`), and if its culling sphere passes the frustum.
   - Selected clusters join the visible cluster list, marked by bit 31 of `VisCluster::chunk`.
-  - The threshold is 1 pixel by default (`SceneRenderer::set_lod_threshold`). The flat test becomes BVH traversal in M4.4.
+  - The threshold is 1 pixel by default (`SceneRenderer::set_lod_threshold`, `--lod-threshold <px>` since M4.5). The flat test becomes BVH traversal in M4.4.
 - **Raster and shading:** the mesh shader (128 threads) decodes a virtual cluster from its page: a vertex and a triangle per thread, with bit-packed grid positions, octahedral normals and tangents, 16-bit UVs and 8-bit local indices. The material pass decodes a pixel's triangle the same way. Chunks keep their path.
 - **Debug views** (`--vgeo-debug clusters|levels|triangles`): a colour per cluster, per DAG level (chunks are level 0) or per triangle, keyed by instance and cluster so it is stable across frames.
 - **Grid snapping in the cook:** positions are snapped to the encoding grid **before** the DAG is built. Vertices that decode to the same point therefore weld for simplification too, and nearly coincident seams no longer leave LOD pinholes. Found by the GPU pinhole test on a naive sphere, whose seam column at φ = 2π is not bit-identical to φ = 0 in f32.
@@ -115,6 +115,20 @@
   - The first frame, and any frame after a resize, skips the pass-1 test.
 - **Verified:** a wall hides a field of virtual spheres and built-in meshes while the camera slides past its edge. Every frame with occlusion culling is pixel-identical to the frame without it (disocclusions appear in the same frame through pass 2), and occluded frames draw less than half the clusters. The golden references pass with occlusion on.
 - **Root constants:** the universal root signature grew from 16 to 32 dwords for the extra descriptor indices, and the GPU profiler from 16 to 64 scopes for the extra passes.
+
+### Implemented (M4.5: software raster)
+- **Binning** (in `cull-clusters`, `select-clusters` and `retest-clusters`, so in both occlusion passes): a virtual cluster goes to the software rasterizer when the screen rectangle of its culling sphere's bounding box is at most τ_sw pixels wide and high (`SceneRenderer::set_software_raster`, 32 by default, at most 64; 0 or `--software-raster off` turns it off).
+  - The rectangle comes from projecting the box's eight corners, so it holds every vertex of the cluster: that bound keeps the rasterizer's integer edge functions within 32 bits. A cluster with a corner behind the camera stays on the hardware path.
+  - A regular mesh's chunks are binned by their instance's sphere.
+  - Alpha-tested materials stay on the hardware path (its pixel shader samples them).
+- **One list, two regions:** the visible cluster list holds the hardware region, then the software region from element `capacity`; each has its own count, range per occlusion pass and dispatch arguments. Payloads index the whole list, so the material pass and the debug views read both alike. Each region's capacity is capped at 2^24 clusters (the 25-bit payload addresses both).
+- **Software rasterizer** (`vis_sw`, `vis-raster-sw` after `vis-raster` in each pass): a 128-thread group per cluster.
+  - Every vertex is projected, put through the viewport transform and snapped to 8-bit subpixels into group memory, as the hardware does.
+  - Each triangle thread walks the pixels of its box (clamped to the screen) with integer edge functions relative to the box corner. It applies the top-left fill rule, culls back faces (front faces are counter-clockwise on screen) and interpolates depth across the screen from the edge weights, dropping pixels outside the depth range (what clipping would).
+  - Writes are the same 64-bit `InterlockedMax` of depth and payload as the mesh shader's.
+- **Debug view:** `--vgeo-debug raster` colours pixels blue (mesh shader) or orange (compute).
+- **Verified:** a field of virtual spheres and built-in meshes drawn in the per-triangle debug view with every eligible cluster in software (τ_sw 64) and with software raster off gives the same image on WARP (no pixel differs). On an RTX 5060 Ti, 6 of 921,600 pixels of the 100k-instance map differ. Pinhole, occlusion and path-parity tests pass with software raster on (the default).
+- **Measured** (RTX 5060 Ti, 1080p, `Maps/Instances100k`, mostly small instances): raster 0.73 ms with software raster against 2.27 ms with mesh shaders only; culling costs about 0.03 ms more for the binning.
 
 ### Runtime
 - **Culling** (compute, each frame):
@@ -147,7 +161,7 @@
 1. ✅ Offline builder: clusterize, group, simplify, DAG, error metric (CPU only, unit tested; ahead of M4)
 2. ✅ Non-streaming runtime: all pages resident, HW raster only, LOD selection debug views (M4.3)
 3. ✅ BVH traversal culling + two-pass HZB (M4.4)
-4. Software raster path + HW/SW binning
+4. ✅ Software raster path + HW/SW binning (M4.5)
 5. 🟨 Encoding/compression + paging + streaming + eviction (encoding and pages: M4.1; GDeflate, streaming and eviction: M4.6)
 6. Masked material support
 7. VSM integration

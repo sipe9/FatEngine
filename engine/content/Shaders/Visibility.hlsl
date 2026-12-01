@@ -18,6 +18,12 @@
 // previous camera, draws what is visible and lists what is not; the HZB is rebuilt from this
 // frame's depth; pass 2 re-tests the lists against it and draws what became visible. Both
 // passes append to one visible cluster list; each raster draws its own range of it.
+//
+// Software raster (M4.5): a cluster whose screen rectangle is at most `frame.lod.z` pixels
+// (and whose material is not alpha tested) goes to the list's second region, from element
+// `cluster_capacity()`, and a compute rasterizer draws it into the same visibility buffer with
+// the same rules as the hardware (8-bit subpixel snapping, top-left fill rule, back faces
+// culled). Payloads index the whole list, so shading does not tell the two apart.
 #include <Engine/Shaders/Generated/GpuTypes.hlsl>
 
 ConstantBuffer<VisParams> params : register(b0);
@@ -35,6 +41,11 @@ static const uint ATTR_UV0 = 2;
 static const uint DEBUG_CLUSTERS = 1;
 static const uint DEBUG_LEVELS = 2;
 static const uint DEBUG_TRIANGLES = 3;
+static const uint DEBUG_RASTER = 4;
+// Software raster: the largest cluster on screen, in pixels (it keeps the rasterizer's edge
+// functions within 32 bits), and the subpixel precision (8 bits, as the hardware).
+static const float SOFTWARE_LIMIT = 64.0;
+static const int SUBPIXEL = 256;
 
 static const uint NO_NODE = 0xFFFFFFFF;
 static const uint HZB_OCCLUSION = 1;
@@ -46,6 +57,8 @@ uint slots() { return frame.vis.x; }
 uint mesh_count() { return frame.vis.y; }
 uint cluster_capacity() { return frame.vis.z; }
 uint vinstance_capacity() { return frame.vis.w; }
+// The software region of the visible cluster list starts here.
+uint software_base() { return cluster_capacity(); }
 
 // Clears the visibility buffer (one thread per pixel) and the list counts.
 [numthreads(8, 8, 1)]
@@ -58,6 +71,10 @@ void vis_clear(uint3 id : SV_DispatchThreadID)
         count[1] = 0;
         count[2] = 1;
         count[3] = 1;
+        count[4] = 0;
+        count[5] = 0;
+        count[6] = 1;
+        count[7] = 1;
         RWStructuredBuffer<uint> vcount = ResourceDescriptorHeap[params.vinstance_count];
         vcount[0] = 0;
         vcount[1] = 0;
@@ -73,6 +90,8 @@ void vis_clear(uint3 id : SV_DispatchThreadID)
         RWStructuredBuffer<uint> total = ResourceDescriptorHeap[params.cluster_total];
         total[0] = 0;
         total[1] = 0;
+        total[2] = 0;
+        total[3] = 0;
     }
     if (id.x >= (uint)frame.viewport.x || id.y >= (uint)frame.viewport.y)
     {
@@ -223,24 +242,61 @@ void occlusion_args(uint3 id : SV_DispatchThreadID)
     vcount[0] = 0;
 }
 
-void append_cluster(uint instance, uint chunk)
+// Whether a sphere is small enough on screen for the software rasterizer: the screen rectangle
+// of its bounding box (holding every point inside, as all corners are in front of the camera)
+// is at most `frame.lod.z` pixels wide and high. Off when that is 0.
+bool small_on_screen(float3 center, float radius)
+{
+    float limit = min(frame.lod.z, SOFTWARE_LIMIT);
+    if (limit <= 0.0)
+    {
+        return false;
+    }
+    float2 lo = float2(1e30, 1e30);
+    float2 hi = float2(-1e30, -1e30);
+    [unroll]
+    for (uint k = 0; k < 8; k++)
+    {
+        float3 corner = center + radius * float3((k & 1) ? 1.0 : -1.0, (k & 2) ? 1.0 : -1.0, (k & 4) ? 1.0 : -1.0);
+        float4 c = mul(frame.view_projection, float4(corner, 1.0));
+        if (c.w <= 1e-5)
+        {
+            return false;
+        }
+        lo = min(lo, c.xy / c.w);
+        hi = max(hi, c.xy / c.w);
+    }
+    float2 extent = (hi - lo) * 0.5 * frame.viewport.xy;
+    return max(extent.x, extent.y) <= limit;
+}
+
+// Alpha-tested materials stay on the hardware rasterizer (its pixel shader samples them).
+bool alpha_tested(uint material)
+{
+    StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[params.materials];
+    return materials[material].alpha_cutoff > 0.0;
+}
+
+// Appends to the hardware region of the visible cluster list, or the software one.
+void append_cluster(uint instance, uint chunk, bool software)
 {
     RWStructuredBuffer<uint> count = ResourceDescriptorHeap[params.cluster_count];
     RWStructuredBuffer<VisCluster> clusters = ResourceDescriptorHeap[params.clusters];
     uint slot;
-    InterlockedAdd(count[0], 1, slot);
+    InterlockedAdd(count[software ? 4 : 0], 1, slot);
     if (slot < cluster_capacity())
     {
         VisCluster v;
         v.instance = instance;
         v.chunk = chunk;
-        clusters[slot] = v;
+        clusters[(software ? software_base() : 0) + slot] = v;
     }
 }
 
 // One thread per instance slot: frustum test; a regular mesh's chunks go to the visible cluster
-// list (one atomic per instance), a virtual mesh's instance to the selection list. Visible
-// instances are also counted per draw, as the forward path does (statistics).
+// list (one atomic per region and instance; an instance small on screen sends its chunks to the
+// software region), a virtual mesh's instance to the selection list. Visible instances are also
+// counted per draw, as the forward path does (statistics).
 [numthreads(64, 1, 1)]
 void cull_clusters(uint3 id : SV_DispatchThreadID)
 {
@@ -299,17 +355,38 @@ void cull_clusters(uint3 id : SV_DispatchThreadID)
     }
     RWStructuredBuffer<uint> count = ResourceDescriptorHeap[params.cluster_count];
     RWStructuredBuffer<VisCluster> clusters = ResourceDescriptorHeap[params.clusters];
-    uint first;
-    InterlockedAdd(count[0], m.chunk_count, first);
-    for (uint c = 0; c < m.chunk_count; c++)
+    StructuredBuffer<GpuChunk> chunks = ResourceDescriptorHeap[params.chunks];
+    bool small = small_on_screen(i.bounds.xyz, i.bounds.w);
+    uint software = 0;
+    if (small)
     {
-        uint at = first + c;
+        for (uint c = 0; c < m.chunk_count; c++)
+        {
+            software += alpha_tested(chunks[m.first_chunk + c].material) ? 0 : 1;
+        }
+    }
+    uint hardware = m.chunk_count - software;
+    uint first_hardware = 0;
+    uint first_software = 0;
+    if (hardware > 0)
+    {
+        InterlockedAdd(count[0], hardware, first_hardware);
+    }
+    if (software > 0)
+    {
+        InterlockedAdd(count[4], software, first_software);
+    }
+    for (uint k = 0; k < m.chunk_count; k++)
+    {
+        uint chunk = m.first_chunk + k;
+        bool sw = small && !alpha_tested(chunks[chunk].material);
+        uint at = sw ? first_software++ : first_hardware++;
         if (at < cluster_capacity())
         {
             VisCluster v;
             v.instance = slot;
-            v.chunk = m.first_chunk + c;
-            clusters[at] = v;
+            v.chunk = chunk;
+            clusters[(sw ? software_base() : 0) + at] = v;
         }
     }
 }
@@ -373,7 +450,7 @@ void test_cluster(uint slot, uint c, float3x4 t, float scale, float tau)
         }
         return;
     }
-    append_cluster(slot, VGEO_CLUSTER | c);
+    append_cluster(slot, VGEO_CLUSTER | c, small_on_screen(center, radius) && !alpha_tested(v.material));
 }
 
 groupshared uint g_queue[2][QUEUE];
@@ -488,29 +565,36 @@ void retest_clusters(uint3 id : SV_DispatchThreadID)
     float3x4 t = inst.transform;
     float scale = length(float3(t[0][0], t[1][0], t[2][0]));
     float3 center = mul(t, float4(v.bounds.xyz, 1.0));
-    if (!occluded(center, v.bounds.w * scale, false))
+    float radius = v.bounds.w * scale;
+    if (!occluded(center, radius, false))
     {
-        append_cluster(e.instance, VGEO_CLUSTER | e.chunk);
+        append_cluster(e.instance, VGEO_CLUSTER | e.chunk, small_on_screen(center, radius) && !alpha_tested(v.material));
     }
 }
 
-// One thread: the mesh dispatch's group counts for this pass's range of the visible cluster
-// list (2D past 65,535 groups); `total` holds the range's end and start.
+// One thread: this pass's ranges of both regions of the visible cluster list, and the group
+// counts of their dispatches (2D past 65,535 groups): the mesh dispatch at `count[1..4]`, the
+// software raster's at `count[5..8]`. `total` holds each range's end and start (hardware, then
+// software, counted within the region).
 [numthreads(1, 1, 1)]
 void cluster_args(uint3 id : SV_DispatchThreadID)
 {
     RWStructuredBuffer<uint> count = ResourceDescriptorHeap[params.cluster_count];
     RWStructuredBuffer<uint> total = ResourceDescriptorHeap[params.cluster_total];
-    uint n = min(count[0], cluster_capacity());
-    // Pass 2 draws what it appended after pass 1's range.
-    uint base = params.pass == 2 ? total[0] : 0;
-    count[0] = n;
-    total[0] = n;
-    total[1] = base;
-    uint draw = n - min(base, n);
-    count[1] = min(draw, MESH_DISPATCH_WIDTH);
-    count[2] = max((draw + MESH_DISPATCH_WIDTH - 1) / MESH_DISPATCH_WIDTH, 1);
-    count[3] = 1;
+    [unroll]
+    for (uint r = 0; r < 2; r++)
+    {
+        uint n = min(count[r * 4], cluster_capacity());
+        // Pass 2 draws what it appended after pass 1's range.
+        uint base = params.pass == 2 ? total[r * 2] : 0;
+        count[r * 4] = n;
+        total[r * 2] = n;
+        total[r * 2 + 1] = base;
+        uint draw = n - min(base, n);
+        count[r * 4 + 1] = min(draw, MESH_DISPATCH_WIDTH);
+        count[r * 4 + 2] = max((draw + MESH_DISPATCH_WIDTH - 1) / MESH_DISPATCH_WIDTH, 1);
+        count[r * 4 + 3] = 1;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -753,6 +837,176 @@ void vis_ps(VisVertex v, VisPrimitive p)
 }
 
 // ---------------------------------------------------------------------------------------------
+// Software raster
+
+// A cluster's vertices: snapped screen position (subpixels) and depth; NaN depth when behind
+// the camera (never, for binned clusters; such triangles are skipped).
+groupshared int2 g_pixel[256];
+groupshared float g_depth[256];
+
+void project_vertex(uint index, float3 world)
+{
+    float4 c = mul(frame.view_projection, float4(world, 1.0));
+    if (c.w <= 0.0)
+    {
+        g_pixel[index] = int2(0, 0);
+        g_depth[index] = asfloat(0x7fc00000);
+        return;
+    }
+    float3 ndc = c.xyz / c.w;
+    // The viewport transform, then 8-bit subpixel snapping (round to nearest even, as the
+    // hardware).
+    float2 screen = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * frame.viewport.xy;
+    g_pixel[index] = int2(round(clamp(screen, -16384.0, 16384.0) * SUBPIXEL));
+    g_depth[index] = ndc.z;
+}
+
+// Twice the signed area of (a, b, p), y down: positive when p is right of a -> b seen on screen
+// (the inside of a clockwise triangle).
+int orient(int2 a, int2 b, int2 p)
+{
+    return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+}
+
+// The top-left rule for edge a -> b of a triangle with positive `orient`: a top edge (horizontal,
+// the inside below) or a left edge (going up) owns pixel centres exactly on it.
+int edge_bias(int2 a, int2 b)
+{
+    bool top = a.y == b.y && b.x > a.x;
+    bool left = b.y < a.y;
+    return top || left ? 0 : -1;
+}
+
+// One triangle into the visibility buffer: every pixel centre inside it (fill rule), at depth
+// interpolated across the screen as the hardware does, kept if nearer.
+void raster_triangle(RWTexture2D<uint64_t> vis, uint3 tri, uint payload)
+{
+    int2 a = g_pixel[tri.x];
+    int2 b = g_pixel[tri.y];
+    int2 c = g_pixel[tri.z];
+    float za = g_depth[tri.x];
+    float zb = g_depth[tri.y];
+    float zc = g_depth[tri.z];
+    if (isnan(za) || isnan(zb) || isnan(zc))
+    {
+        return;
+    }
+    int2 lo = min(a, min(b, c));
+    int2 hi = max(a, max(b, c));
+    // Binning keeps clusters within the limit; anything larger would overflow the edge functions.
+    if (any(hi - lo > int(SOFTWARE_LIMIT) * SUBPIXEL))
+    {
+        return;
+    }
+    a -= lo;
+    b -= lo;
+    c -= lo;
+    // Front faces are counter-clockwise on screen (the pipelines' winding): negative here. Swap
+    // two corners so the inside is on the positive side of every edge.
+    int area = orient(a, b, c);
+    if (area >= 0)
+    {
+        return; // a back face, or no area
+    }
+    int2 t = b;
+    b = c;
+    c = t;
+    float tz = zb;
+    zb = zc;
+    zc = tz;
+    area = -area;
+    // Pixels whose centres (x + 0.5) lie within the triangle's box, clamped to the screen.
+    int half_pixel = SUBPIXEL / 2;
+    int2 p0 = max((lo - half_pixel + SUBPIXEL - 1) >> 8, int2(0, 0));
+    int2 p1 = min((hi - half_pixel) >> 8, int2(frame.viewport.xy) - 1);
+    int bias_a = edge_bias(b, c);
+    int bias_b = edge_bias(c, a);
+    int bias_c = edge_bias(a, b);
+    float inv_area = 1.0 / (float)area;
+    for (int y = p0.y; y <= p1.y; y++)
+    {
+        for (int x = p0.x; x <= p1.x; x++)
+        {
+            int2 p = int2(x, y) * SUBPIXEL + half_pixel - lo;
+            int wa = orient(b, c, p);
+            int wb = orient(c, a, p);
+            int wc = orient(a, b, p);
+            if (wa + bias_a < 0 || wb + bias_b < 0 || wc + bias_c < 0)
+            {
+                continue;
+            }
+            float z = (za * (float)wa + zb * (float)wb + zc * (float)wc) * inv_area;
+            // The hardware clips to the depth range.
+            if (z < 0.0 || z > 1.0)
+            {
+                continue;
+            }
+            InterlockedMax(vis[uint2(x, y)], ((uint64_t)asuint(z) << 32) | (uint64_t)payload);
+        }
+    }
+}
+
+// One group per cluster of this pass's software range: its vertices projected and snapped into
+// group memory, then one thread per triangle.
+[numthreads(128, 1, 1)]
+void vis_sw(uint thread : SV_GroupThreadID, uint3 group : SV_GroupID)
+{
+    StructuredBuffer<uint> total = ResourceDescriptorHeap[params.cluster_total];
+    uint index = total[3] + group.y * MESH_DISPATCH_WIDTH + group.x;
+    // Uniform per group: the last row of a 2D dispatch can run past the range.
+    if (index >= total[2])
+    {
+        return;
+    }
+    uint cluster = software_base() + index;
+    StructuredBuffer<VisCluster> clusters = ResourceDescriptorHeap[params.clusters];
+    StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
+    VisCluster v = clusters[cluster];
+    GpuInstance inst = instances[v.instance];
+    uint triangle_count = 0;
+    uint3 tri = uint3(0, 0, 0);
+    if ((v.chunk & VGEO_CLUSTER) != 0)
+    {
+        StructuredBuffer<GpuVCluster> vclusters = ResourceDescriptorHeap[params.vclusters];
+        ByteAddressBuffer pages = ResourceDescriptorHeap[params.pages];
+        GpuVCluster c = vclusters[v.chunk & ~VGEO_CLUSTER];
+        triangle_count = min(c.triangle_count, 128u);
+        if (thread < min(c.vertex_count, 128u))
+        {
+            project_vertex(thread, mul(inst.transform, float4(vgeo_position(pages, c, thread), 1.0)));
+        }
+        if (thread < triangle_count)
+        {
+            tri = vgeo_triangle(pages, c, thread);
+        }
+    }
+    else
+    {
+        StructuredBuffer<GpuChunk> chunks = ResourceDescriptorHeap[params.chunks];
+        GpuChunk chunk = chunks[v.chunk];
+        triangle_count = min(chunk.triangle_count, CHUNK_TRIANGLES);
+        if (thread < triangle_count)
+        {
+            StructuredBuffer<SceneVertex> vertices = ResourceDescriptorHeap[params.vertices];
+            StructuredBuffer<uint> indices = ResourceDescriptorHeap[params.indices];
+            [unroll]
+            for (uint k = 0; k < 3; k++)
+            {
+                uint i = indices[chunk.first_index + thread * 3 + k] + chunk.base_vertex;
+                project_vertex(thread * 3 + k, mul(inst.transform, float4(vertices[i].position, 1.0)));
+            }
+            tri = uint3(thread * 3, thread * 3 + 1, thread * 3 + 2);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (thread < triangle_count)
+    {
+        RWTexture2D<uint64_t> vis = ResourceDescriptorHeap[params.vis];
+        raster_triangle(vis, tri, (cluster << 7) | thread);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Material pass
 
 // The ray through pixel position `pixel`, from the camera.
@@ -895,6 +1149,7 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
         uint key = v.instance * 2654435761u ^ v.chunk;
         float3 color = debug == DEBUG_LEVELS ? level_color(level)
             : debug == DEBUG_TRIANGLES ? hash_color(key * 131u + tri)
+            : debug == DEBUG_RASTER ? (cluster >= software_base() ? float3(0.95, 0.55, 0.15) : float3(0.25, 0.45, 0.95))
             : hash_color(key);
         float ndl = saturate(dot(normalize(normal), frame.light.xyz));
         scene_color[id.xy] = float4(color * (0.35 + 0.65 * ndl), 1.0);

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6), GPU scene with GPU culling and indirect draws (M2.7), linear HDR scene color (M2.8), meshes from assets with bindless material textures and simple shading (M3.4), the visibility buffer with mesh-shader raster and compute material shading (M4.2), virtual geometry clusters in it (M4.3), two-pass HZB occlusion (M4.4) |
+| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6), GPU scene with GPU culling and indirect draws (M2.7), linear HDR scene color (M2.8), meshes from assets with bindless material textures and simple shading (M3.4), the visibility buffer with mesh-shader raster and compute material shading (M4.2), virtual geometry clusters in it (M4.3), two-pass HZB occlusion (M4.4), software raster for small clusters (M4.5) |
 | **Milestone** | M2 (graph, GPU scene) · M6 (materials, post, upscaling) |
 | **Crates** | `fe_render` |
 | **Depends on** | [RHI](rhi.md), [Shader pipeline](shader-pipeline.md) |
@@ -31,6 +31,7 @@
   - `cull-clusters`: one thread per instance, frustum test, then every chunk of its mesh goes into the **visible cluster list** (`VisCluster`: instance and chunk), with one atomic per instance. Visible instances are still counted per draw, so the statistics match the forward path.
   - `cluster-args` writes the mesh dispatch's group counts: 2D past 65,535 groups.
   - `vis-raster`: one mesh-shader group per visible cluster, one thread per triangle. The pixel shader does a **64-bit atomic max** of `depth << 32 | cluster << 7 | triangle` into an `R32G32_UINT` texture viewed as `RWTexture2D<uint64_t>`. Under reversed depth, nearer is larger, so the max keeps the nearest surface with no depth buffer and no render target. Alpha-tested pixels simply do not write.
+  - `vis-raster-sw` (since M4.5): clusters small on screen (at most 32 pixels by default) are rasterized in compute into the same visibility buffer with the same rules and atomics. They sit in a second region of the visible cluster list, so shading reads both alike ([virtual-geometry.md](virtual-geometry.md#implemented-m45-software-raster)).
   - `vis-shade` (compute, 8×8): reads each pixel's cluster and triangle, transforms its three vertices, and intersects the pixel's camera ray with the triangle's plane for exact perspective barycentrics. It repeats that one pixel right and one down for screen-space UV derivatives (`SampleGrad`), then shades with the material code the forward path uses. Empty pixels get the background.
 - **Limits:** 2²⁵ visible clusters (the visibility buffer's cluster bits); the list is sized from the live instances' chunk counts every frame.
 - **RHI additions:** `Format::Rg32Uint`, dispatch-mesh command signatures, target-less graphics pipelines (UAV-only pixel shaders) and `begin_render_size`.

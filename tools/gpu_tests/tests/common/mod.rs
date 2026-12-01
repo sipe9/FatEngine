@@ -210,6 +210,7 @@ pub fn visibility_library() -> ShaderLibrary {
             ("occlusion_args", Stage::Compute, ShaderStage::Compute),
             ("cluster_args", Stage::Compute, ShaderStage::Compute),
             ("hzb_build", Stage::Compute, ShaderStage::Compute),
+            ("vis_sw", Stage::Compute, ShaderStage::Compute),
             ("vis_ms", Stage::Mesh, ShaderStage::Mesh),
             ("vis_ps", Stage::Pixel, ShaderStage::Pixel),
             ("vis_shade", Stage::Compute, ShaderStage::Compute),

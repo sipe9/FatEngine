@@ -273,6 +273,14 @@ impl GpuPresenter {
         }
     }
 
+    /// The visibility path's software raster threshold in pixels (0: off; see
+    /// [`crate::scene_gpu::SceneRenderer::set_software_raster`]).
+    pub fn set_software_raster(&mut self, pixels: f32) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_software_raster(pixels);
+        }
+    }
+
     /// Tests: read back the visible cluster list of every frame (see
     /// [`crate::scene_gpu::SceneRenderer::visible_clusters`]).
     pub fn capture_scene_clusters(&mut self, max_clusters: u32) -> Result<()> {

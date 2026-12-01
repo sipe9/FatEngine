@@ -199,10 +199,12 @@ pub struct VisParams {
     pub chunks: u32,
     /// The visible cluster list (`VisCluster`).
     pub clusters: u32,
-    /// `uint[4]`: visible cluster count, then the mesh dispatch's thread group counts.
+    /// `uint[8]`: per region of the visible cluster list (hardware raster, then software from
+    /// element `SceneFrame::vis.z`), its count and its raster dispatch's thread group counts.
     pub cluster_count: u32,
-    /// `uint[1]`: the visible cluster count, for shaders of the pass that dispatches from
-    /// `cluster_count` (a pass declares a buffer one way only).
+    /// `uint[4]`: the current raster ranges (hardware end and start, software end and start),
+    /// for shaders of the passes that dispatch from `cluster_count` (a pass declares a buffer
+    /// one way only).
     pub cluster_total: u32,
     /// The visibility buffer (`RWTexture2D<uint64_t>`).
     pub vis: u32,
@@ -279,7 +281,8 @@ pub struct GpuVCluster {
 /// `VisCluster::chunk` with this bit set names a [`GpuVCluster`] instead of a chunk.
 pub const VGEO_CLUSTER: u32 = 1 << 31;
 
-/// Visible clusters the visibility buffer can address (25 bits beside a 7-bit triangle).
+/// Visible clusters the visibility buffer can address (25 bits beside a 7-bit triangle): both
+/// regions of the list (hardware and software raster) together.
 pub const MAX_VISIBLE_CLUSTERS: u32 = 1 << 25;
 /// Thread groups per dimension of a mesh dispatch.
 pub const MESH_DISPATCH_WIDTH: u32 = 65_535;
@@ -416,7 +419,8 @@ pub struct SceneFrame {
     /// instance list capacity.
     pub vis: [u32; 4],
     /// LOD selection: pixels per world unit at distance 1 (`height / (2 tan(fov_y / 2))`),
-    /// the error threshold in pixels; z, w unused.
+    /// the error threshold in pixels, the software raster threshold in pixels (clusters at most
+    /// this wide and high on screen; 0: off); w unused.
     pub lod: [f32; 4],
     /// Debug view (`DebugView`), then unused.
     pub debug: [u32; 4],

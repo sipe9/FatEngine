@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-30_
 
-**Current phase:** M4, virtual geometry v1: M4.1–M4.4 done, M4.5 (software raster) next ([where we are](#where-we-are-and-whats-next)). M3 done and tagged (`milestone-m3`)
+**Current phase:** M4, virtual geometry v1: M4.1–M4.5 done, M4.6 (streaming) next ([where we are](#where-we-are-and-whats-next)). M3 done and tagged (`milestone-m3`)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0–M3 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
@@ -53,7 +53,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Ground-truth validation (reference path tracer, CPU reference, brute-force modes) | [reference-validation.md](features/reference-validation.md) | M2 (harness) · M3–M5 track (path tracers) · M6+ | 🟨 |
 | Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 (v1 done) · virtual geometry cook M4 | 🟨 |
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 (v1 done) · page streaming M4.6 | 🟨 |
-| Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 (M4.1–M4.4 done) | 🟨 |
+| Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 (M4.1–M4.5 done) | 🟨 |
 | Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 | ⬜ |
 | Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 | ⬜ |
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
@@ -162,32 +162,30 @@ Exit demo: `VGeoField`, an instanced field of high-polygon meshes (about a billi
 | M4.2 | Visibility buffer (64-bit: depth, instance and cluster, triangle) and a compute material pass that shades it with the M3.4 materials; regular meshes enter it as 64-triangle clusters (it replaces the forward path by default) | ✅ |
 | M4.3 | Non-streaming runtime: every page resident, GPU LOD selection matching the CPU `select`, hardware raster with mesh shaders, debug views (clusters, LOD levels, triangles) | ✅ |
 | M4.4 | BVH traversal culling (frustum, LOD error) and two-pass HZB occlusion for instances and clusters | ✅ |
-| M4.5 | Software raster in compute (64-bit atomics) for small triangles, per-cluster hardware/software binning, raster parity tests | ⬜ |
+| M4.5 | Software raster in compute (64-bit atomics) for small triangles, per-cluster hardware/software binning, raster parity tests | ✅ |
 | M4.6 | Streaming: page requests from culling, readback, I/O through the scheduler (GDeflate), the GPU page pool and page table, LRU eviction under a budget, fallback to resident ancestors | ⬜ |
 | M4.7 | `VGeoField` exit demo: generated high-polygon content, editor-standalone and packaged parity, golden images, performance against the targets | ⬜ |
 
 Later milestones take the rest of the work breakdown: masked materials (with the M6 material domains), virtual shadow map integration (lighting and shadows), the proxy mesh BLAS (GI), and the optimization pass.
 
 ### Where we are and what's next
-_As of 2026-11-30, after M4.4._
+_As of 2026-12-01, after M4.5._
 - **Working now:** meshes marked `--virtual-geometry on` cook into a cluster-LOD DAG (pages, BVH, proxy). The default scene path is the visibility buffer:
   - regular meshes enter as 64-triangle chunks;
   - virtual meshes are selected per instance on the GPU through their BVH;
   - two-pass HZB occlusion culls instances and virtual clusters;
-  - mesh shaders rasterize with 64-bit atomics, and a compute pass shades.
-  - Every page is resident. `--scene-path forward`, `--occlusion off` and `--vgeo-debug clusters|levels|triangles` are there for comparisons.
-- **Next: M4.5, software raster.**
-  - A compute rasterizer for clusters whose triangles are small on screen, writing the same 64-bit visibility buffer with `InterlockedMax`.
-  - Per-cluster binning between hardware (mesh shader) and software from a screen-space edge-length estimate, in both occlusion passes.
-  - Parity tests: the same clusters through both rasterizers give the same visibility buffer, up to edge pixels per fill rule.
-  - Where it plugs in: `select-clusters`/`cull-clusters` append to a second (software) list or flag entries. `vis-raster` gets a compute sibling; the shade pass is unchanged.
-- **Then:** M4.6 streaming (page requests from selection, readback, I/O scheduler with GDeflate, page pool and table, LRU, ancestor fallback), and M4.7 the `VGeoField` exit demo (generated high-polygon content, parity, goldens, performance against the targets).
+  - clusters at most 32 pixels wide and high on screen are rasterized in compute (software), the rest by mesh shaders, both with 64-bit atomics into one visibility buffer; a compute pass shades.
+  - Every page is resident. `--scene-path forward`, `--occlusion off`, `--software-raster off`, `--lod-threshold <px>` and `--vgeo-debug clusters|levels|triangles|raster` are there for comparisons.
+- **Next: M4.6, streaming.**
+  - Page requests from selection: a cluster whose page is not resident requests it, and draws its resident ancestor meanwhile (roots always resident).
+  - Readback of requests, I/O through the scheduler (GDeflate), a GPU page pool and page table, LRU eviction under a budget.
+  - Where it plugs in: `GpuVCluster::data_offset` becomes a page index plus offset through the page table; `select-clusters`/`retest-clusters` check residency; `fe_asset::vgeo` pages are already 128 KiB, roots first.
+- **Then:** M4.7 the `VGeoField` exit demo (generated high-polygon content, parity, goldens, performance against the targets).
 - **Open items:**
   - **No virtual content is checked in yet.** The shipped maps draw regular meshes only. Virtual geometry is covered by GPU tests (`tools/gpu_tests/tests/vgeo.rs`) and was checked on a scratch import of the helmet. M4.7 brings content.
-  - **Perf baselines are stale:** the visibility path became the default in M4.2 and occlusion arrived in M4.4, but `fe perf run` has not been run since M3.10. Re-run before comparing.
+  - **Perf baselines are stale:** the visibility path became the default in M4.2, occlusion arrived in M4.4 and software raster in M4.5, but `fe perf run` has not been run since M3.10. Re-run before comparing. (Spot check, RTX 5060 Ti at 1080p, `Maps/Instances100k`: raster 0.73 ms with software raster, 2.27 ms with mesh shaders only.)
   - **CI for `milestone-m3`** was triggered but not checked from here (`gh` is not authenticated on this machine).
   - **DirectStorage DLL redistribution:** the licence decision is still open (see [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md)); it must be made before shipping a game.
-  - **LOD threshold:** fixed at 1 pixel by default (`SceneRenderer::set_lod_threshold`), with no command-line option yet.
 
 ## Top risks
 
@@ -209,6 +207,11 @@ _As of 2026-11-30, after M4.4._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-01**: M4.5 done: software raster.
+  - **Binning:** a cluster (or a regular mesh's chunk, by its instance) whose screen rectangle is at most 32 pixels goes to a second region of the visible cluster list, in both occlusion passes; alpha-tested materials stay on the hardware path.
+  - **Software raster:** a compute group per cluster projects and snaps its vertices (8-bit subpixels), then a thread per triangle walks its pixel box with integer edge functions, the top-left fill rule and back-face culling, writing the same 64-bit `InterlockedMax` as the mesh shader. Shading is unchanged.
+  - **Verified:** in the per-triangle debug view, the same field drawn by either rasterizer is pixel-identical on WARP, and 6 of 921,600 pixels differ on an RTX 5060 Ti. The 100k-instance map rasterizes in 0.73 ms instead of 2.27 ms there.
+  - **Options:** `--software-raster on|off`, `--lod-threshold <px>` (closing that open item), `--vgeo-debug raster`.
 - **2026-11-30**: M4.4 done: BVH traversal and two-pass HZB occlusion.
   - **BVH traversal:** cluster selection walks each virtual instance's BVH breadth first in group memory, skipping nodes outside the frustum or already fine enough. It still matches the CPU reference exactly.
   - **Occlusion:** pass 1 tests instances and virtual clusters against the previous frame's HZB (a min-depth pyramid) with the previous camera and draws what is visible. Pass 2 rebuilds the HZB from that depth, re-tests what was hidden and draws what became visible.

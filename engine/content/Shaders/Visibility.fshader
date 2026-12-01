@@ -3,7 +3,7 @@
   "schema_version": 1,
   "guid": "55a7aebe-cf37-47bf-b241-587f76ce662e",
   "name": "Visibility",
-  "notes": "Visibility buffer path (M4.2-M4.4): cluster culling, BVH LOD selection, two-pass HZB occlusion, mesh-shader raster with 64-bit atomics, compute material pass and debug views (fe_render::scene_gpu).",
+  "notes": "Visibility buffer path (M4.2-M4.5): cluster culling, BVH LOD selection, two-pass HZB occlusion, mesh-shader and compute (software) raster with 64-bit atomics, compute material pass and debug views (fe_render::scene_gpu).",
   "source": "Visibility.hlsl",
   "max_permutations": 1,
   "entries": [
@@ -51,6 +51,11 @@
       "name": "vis_ms",
       "function": "vis_ms",
       "stage": "mesh"
+    },
+    {
+      "name": "vis_sw",
+      "function": "vis_sw",
+      "stage": "compute"
     },
     {
       "name": "vis_ps",
