@@ -150,6 +150,42 @@ impl LocalLight {
     }
 }
 
+/// A procedural field of point lights (many-light test scenes, M6.3): `count` lights spread
+/// uniformly over a square `2 · extent` metres across at `height` metres, each of `lumens`
+/// with `range`, in saturated colours. The same seed gives the same lights.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightField {
+    pub count: u32,
+    pub seed: u64,
+    pub extent: f32,
+    pub height: f32,
+    pub lumens: f32,
+    pub range: f32,
+}
+
+impl LightField {
+    pub fn lights(&self) -> Vec<LocalLight> {
+        let mut rng = fe_math::SplitMix64(self.seed);
+        let mut unit = move || (rng.next_u64() >> 40) as f32 / (1u64 << 24) as f32;
+        (0..self.count)
+            .map(|_| {
+                let x = (unit() * 2.0 - 1.0) * self.extent;
+                let z = (unit() * 2.0 - 1.0) * self.extent;
+                // A hue around the colour wheel at full saturation.
+                let hue = unit() * 6.0;
+                let f = |n: f32| {
+                    let k = (n + hue) % 6.0;
+                    1.0 - (k.min(4.0 - k).clamp(0.0, 1.0))
+                };
+                LocalLight {
+                    color: [f(5.0), f(3.0), f(1.0)],
+                    ..LocalLight::point(Vec3::new(x, self.height, z), self.lumens, self.range)
+                }
+            })
+            .collect()
+    }
+}
+
 /// Entries per axis of the BRDF lookup table (view angle cosine × perceptual roughness).
 pub const DFG_SIZE: usize = 32;
 /// The smallest perceptual roughness (as the reference: α = roughness², at least 0.02²).
@@ -358,6 +394,28 @@ mod tests {
             "{}",
             default_sun_lux()
         );
+    }
+
+    #[test]
+    fn light_fields_are_reproducible_and_within_their_square() {
+        let field = LightField {
+            count: 500,
+            seed: 7,
+            extent: 10.0,
+            height: 1.5,
+            lumens: 300.0,
+            range: 4.0,
+        };
+        let lights = field.lights();
+        assert_eq!(lights.len(), 500);
+        assert_eq!(lights, field.lights(), "same seed, same lights");
+        assert!(lights.iter().all(|l| l.position.x.abs() <= 10.0
+            && l.position.z.abs() <= 10.0
+            && l.position.y == 1.5
+            && l.range == 4.0
+            && l.color.iter().any(|c| *c > 0.99)));
+        let other = LightField { seed: 8, ..field }.lights();
+        assert_ne!(lights, other);
     }
 
     #[test]

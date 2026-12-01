@@ -29,6 +29,7 @@ fn map_json(guid: u128, name: &str, red: f32) -> String {
             clear_color: [red, 0.5, 1.0],
             instance_field: None,
             scenes: Vec::new(),
+            lighting: None,
         },
     }
     .to_canonical_json()

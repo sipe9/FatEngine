@@ -449,6 +449,12 @@ pub struct SceneParams {
     /// request list (see [`VisParams::vt_stamps`]).
     pub vt_stamps: u32,
     pub vt_requests: u32,
+    /// Light culling (M6.3): UAVs of the froxel records (`uint2` offset, count), the light
+    /// index list and its counter (`uint[2]`: allocated, dropped), and the list's capacity.
+    pub light_records: u32,
+    pub light_indices: u32,
+    pub light_counter: u32,
+    pub light_capacity: u32,
 }
 
 /// Per-frame constants of `Engine/Shaders/Scene` (root CBV `b1`).
@@ -509,7 +515,22 @@ pub struct SceneFrame {
     pub lights: [u32; 4],
     /// The BRDF lookup table: bindless SRV (`float4` entries), entries per axis; z, w unused.
     pub dfg: [u32; 4],
+    /// The camera's basis (M6.3, view space for light culling): right with `tan(fov_x / 2)`,
+    /// up with `tan(fov_y / 2)`, forward (w unused).
+    pub view_right: [f32; 4],
+    pub view_up: [f32; 4],
+    pub view_forward: [f32; 4],
+    /// Clustered lights: bindless SRVs of the froxel records and of the light index list, tiles
+    /// across and down.
+    pub clusters: [u32; 4],
+    /// Froxel depth slices: near plane, `slices / ln(far / near)`, far plane; w unused.
+    pub cluster_depth: [f32; 4],
 }
+
+/// Pixels across a light-culling tile (M6.3).
+pub const CLUSTER_TILE: u32 = 32;
+/// Depth slices of the froxel grid.
+pub const CLUSTER_SLICES: u32 = 32;
 
 /// `SceneFrame::lights` flag: multiple-scattering energy compensation.
 pub const LIGHTING_ENERGY_COMPENSATION: u32 = 1;

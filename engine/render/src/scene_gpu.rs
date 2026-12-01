@@ -51,10 +51,10 @@ use crate::graph::{BufferUse, RenderGraph, ResourceId, TextureUse};
 use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
-    CHUNK_TRIANGLES, DrawArgs, GpuBvhNode, GpuChunk, GpuDraw, GpuInstance, GpuLight, GpuMaterial,
-    GpuMesh, GpuVCluster, GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION,
-    MAX_HZB_LEVELS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, SceneFrame, SceneParams, SceneVertex,
-    VT_TEXTURE_FLAG, VisCluster, VisParams,
+    CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE, DrawArgs, GpuBvhNode, GpuChunk, GpuDraw,
+    GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuVCluster, GpuVirtualTexture, InstanceUpdate,
+    LIGHTING_ENERGY_COMPENSATION, MAX_HZB_LEVELS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, SceneFrame,
+    SceneParams, SceneVertex, VT_TEXTURE_FLAG, VisCluster, VisParams,
 };
 
 /// Shader library of the GPU scene.
@@ -103,6 +103,9 @@ pub enum DebugView {
     /// Virtual textures: whether that level is resident (green), or how many levels coarser
     /// the stand-in is (yellow 1, orange 2, red 3+; dark red: only the tail).
     VtResidency,
+    /// Clustered lights (M6.3): local lights in each pixel's froxel, blue (few) through green,
+    /// yellow and red (512) to white.
+    LightCount,
 }
 
 impl std::str::FromStr for DebugView {
@@ -117,9 +120,10 @@ impl std::str::FromStr for DebugView {
             "raster" => Ok(DebugView::Raster),
             "vt-mip" => Ok(DebugView::VtMip),
             "vt-residency" => Ok(DebugView::VtResidency),
+            "light-count" => Ok(DebugView::LightCount),
             other => Err(format!(
-                "debug view is off, clusters, levels, triangles, raster, vt-mip or \
-                 vt-residency, not '{other}'"
+                "debug view is off, clusters, levels, triangles, raster, vt-mip, \
+                 vt-residency or light-count, not '{other}'"
             )),
         }
     }
@@ -253,6 +257,8 @@ struct Pipelines {
     scatter: ComputePipeline,
     cull_reset: ComputePipeline,
     cull: ComputePipeline,
+    light_cull_reset: ComputePipeline,
+    light_cull: ComputePipeline,
     draw: GraphicsPipeline,
     background: GraphicsPipeline,
     resolve: GraphicsPipeline,
@@ -310,9 +316,67 @@ impl Pipelines {
             scatter: compute("scatter")?,
             cull_reset: compute("cull_reset")?,
             cull: compute("cull")?,
+            light_cull_reset: compute("light_cull_reset")?,
+            light_cull: compute("light_cull")?,
             draw,
             background,
             digest: library.digest,
+        })
+    }
+}
+
+/// Clustered light lists (M6.3): froxel records and the light index list, sized for one render
+/// size, kept across frames (shading reads them through bindless views in the frame constants).
+#[derive(Debug)]
+struct Clusters {
+    size: (u32, u32),
+    tiles: (u32, u32),
+    capacity: u32,
+    records: Buffer,
+    indices: Buffer,
+    counter: Buffer,
+    records_srv: Descriptor,
+    indices_srv: Descriptor,
+    records_uav: Descriptor,
+    indices_uav: Descriptor,
+    counter_uav: Descriptor,
+    state: BufferAccess,
+}
+
+impl Clusters {
+    fn new(device: &Device, size: (u32, u32)) -> Result<Clusters> {
+        let tiles = (
+            size.0.div_ceil(CLUSTER_TILE).max(1),
+            size.1.div_ceil(CLUSTER_TILE).max(1),
+        );
+        let froxels = tiles.0 * tiles.1 * CLUSTER_SLICES;
+        // Room for 16 lights per froxel on average (at least 64k entries).
+        let capacity = (froxels * 16).max(65_536);
+        let records = device.create_buffer(
+            u64::from(froxels) * 8,
+            MemoryKind::Gpu,
+            "fe.scene.light_records",
+        )?;
+        let indices = device.create_buffer(
+            u64::from(capacity) * 4,
+            MemoryKind::Gpu,
+            "fe.scene.light_indices",
+        )?;
+        let counter = device.create_buffer(16, MemoryKind::Gpu, "fe.scene.light_counter")?;
+        let pair = BufferView::Structured { stride: 8 };
+        Ok(Clusters {
+            size,
+            tiles,
+            capacity,
+            records_srv: device.create_buffer_srv(&records, pair)?,
+            indices_srv: device.create_buffer_srv(&indices, U32)?,
+            records_uav: device.create_buffer_uav(&records, pair)?,
+            indices_uav: device.create_buffer_uav(&indices, U32)?,
+            counter_uav: device.create_buffer_uav(&counter, U32)?,
+            records,
+            indices,
+            counter,
+            state: BufferAccess::None,
         })
     }
 }
@@ -876,6 +940,8 @@ pub struct SceneRenderer {
     /// Multiple-scattering energy compensation (on by default; tests compare single scattering
     /// with the reference path tracer).
     energy_compensation: bool,
+    /// Clustered light lists for the current render size.
+    clusters: Option<Clusters>,
     scratch: Vec<InstanceUpdate>,
     draw_table: Vec<GpuDraw>,
     draws_gpu: GpuTable,
@@ -973,6 +1039,7 @@ impl SceneRenderer {
             dfg,
             dfg_srv,
             energy_compensation: true,
+            clusters: None,
             scratch: Vec::new(),
             draw_table: Vec::new(),
             draws_gpu: GpuTable::default(),
@@ -1485,6 +1552,27 @@ impl SceneRenderer {
             });
         }
         let planes = Frustum::from_view_projection(&view_projection).to_arrays();
+        if self.clusters.as_ref().is_none_or(|c| c.size != size) {
+            self.clusters = Some(Clusters::new(device, size)?);
+        }
+        let cluster_views = self.clusters.as_ref().map_or([0; 4], |c| {
+            [
+                c.records_srv.index(),
+                c.indices_srv.index(),
+                c.tiles.0,
+                c.tiles.1,
+            ]
+        });
+        let forward =
+            (scene.camera.target - scene.camera.position).normalize_or(fe_math::Vec3::NEG_Z);
+        let right = forward
+            .cross(scene.camera.up)
+            .normalize_or(fe_math::Vec3::X);
+        let up = right.cross(forward);
+        let tan_y = (scene.camera.fov_y * 0.5).tan();
+        let tan_x = tan_y * aspect;
+        let near = scene.camera.near.max(1e-4);
+        let far = scene.camera.far.max(near * 1.01);
         let sun = scene.sun.direction.normalize_or_zero();
         let sun_lux = scene.sun.color.map(|c| c * scene.sun.illuminance.max(0.0));
         let lights: Vec<GpuLight> = scene.lights.iter().map(|l| l.gpu()).collect();
@@ -1560,6 +1648,11 @@ impl SceneRenderer {
                 },
             ],
             dfg: [self.dfg_srv.index(), crate::lighting::DFG_SIZE as u32, 0, 0],
+            view_right: [right.x, right.y, right.z, tan_x],
+            view_up: [up.x, up.y, up.z, tan_y],
+            view_forward: [forward.x, forward.y, forward.z, 0.0],
+            clusters: cluster_views,
+            cluster_depth: [near, CLUSTER_SLICES as f32 / (far / near).ln(), far, 0.0],
         };
         self.prev_view_projection = Some(view_projection);
         let bytes = bytes_of(std::slice::from_ref(&frame));
@@ -1926,6 +2019,62 @@ impl SceneRenderer {
                 ctx.cmd.dispatch(groups(draw_count), 1, 1);
                 Ok(())
             });
+        // Clustered light lists (M6.3): every frame, before either path shades.
+        let clusters = self.clusters.as_mut().expect("prepared");
+        // New buffers start with no access; afterwards the lists end each frame readable and the
+        // counter writable.
+        let from = std::mem::replace(&mut clusters.state, BufferAccess::ShaderRead);
+        let light_records = graph.import_buffer(
+            "light records",
+            &clusters.records,
+            from,
+            BufferAccess::ShaderRead,
+        );
+        let light_indices = graph.import_buffer(
+            "light indices",
+            &clusters.indices,
+            from,
+            BufferAccess::ShaderRead,
+        );
+        let light_counter = graph.import_buffer(
+            "light counter",
+            &clusters.counter,
+            if from == BufferAccess::None {
+                BufferAccess::None
+            } else {
+                BufferAccess::UnorderedAccess
+            },
+            BufferAccess::UnorderedAccess,
+        );
+        let light_params = SceneParams {
+            light_records: clusters.records_uav.index(),
+            light_indices: clusters.indices_uav.index(),
+            light_counter: clusters.counter_uav.index(),
+            light_capacity: clusters.capacity,
+            ..base
+        };
+        let light_tiles = clusters.tiles;
+        graph
+            .add_pass("light-cull")
+            .buffer(light_records, BufferUse::Storage(U32))
+            .buffer(light_indices, BufferUse::Storage(U32))
+            .buffer(light_counter, BufferUse::Storage(U32))
+            .execute(move |ctx| {
+                ctx.cmd.set_compute_pipeline(&pipelines.light_cull_reset);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                constants(ctx.cmd, &light_params)?;
+                ctx.cmd.dispatch(1, 1, 1);
+                ctx.cmd.buffer_barrier(
+                    ctx.res.buffer(light_counter),
+                    BufferAccess::UnorderedAccess,
+                    BufferAccess::UnorderedAccess,
+                );
+                ctx.cmd.set_compute_pipeline(&pipelines.light_cull);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                constants(ctx.cmd, &light_params)?;
+                ctx.cmd.dispatch(light_tiles.0, light_tiles.1, 1);
+                Ok(())
+            });
         if visibility {
             let vis = self.vis.as_ref().expect("set_path checks the pipelines");
             let chunk_buffer = geometry
@@ -2067,6 +2216,8 @@ impl SceneRenderer {
                 graph,
                 vis,
                 VisInputs {
+                    light_records,
+                    light_indices,
                     instances,
                     meshes,
                     vertices,
@@ -2124,6 +2275,8 @@ impl SceneRenderer {
                 .add_pass("scene")
                 .texture(scene_color, TextureUse::RenderTarget)
                 .texture(depth, TextureUse::DepthWrite)
+                .buffer(light_records, BufferUse::ShaderRead(U32))
+                .buffer(light_indices, BufferUse::ShaderRead(U32))
                 .buffer(instances, BufferUse::ShaderRead(INSTANCE))
                 .buffer(vertices, BufferUse::ShaderRead(VERTEX))
                 .buffer(draws, BufferUse::ShaderRead(DRAW))
@@ -2261,6 +2414,9 @@ impl ReadsVirtualTextures for crate::graph::PassBuilder<'_, '_> {
 /// Resources the visibility passes use.
 #[derive(Clone, Copy)]
 struct VisInputs {
+    /// Clustered light lists (M6.3), read when shading.
+    light_records: ResourceId,
+    light_indices: ResourceId,
     instances: ResourceId,
     meshes: ResourceId,
     vertices: ResourceId,
@@ -2494,6 +2650,8 @@ fn add_visibility_passes<'a>(
         .add_pass("vis-shade")
         .texture(l.vis, TextureUse::Sampled)
         .texture(r.scene_color, TextureUse::Storage)
+        .buffer(r.light_records, BufferUse::ShaderRead(U32))
+        .buffer(r.light_indices, BufferUse::ShaderRead(U32))
         .buffer(l.clusters, BufferUse::ShaderRead(CLUSTER))
         .buffer(r.chunks, BufferUse::ShaderRead(CHUNK))
         .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))

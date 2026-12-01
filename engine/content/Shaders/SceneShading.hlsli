@@ -109,6 +109,42 @@ struct ShadingSurface
     float3 compensation;
 };
 
+// ---------------------------------------------------------------------------------------------
+// Clustered lights (M6.3): froxels of CLUSTER_TILE² pixels × CLUSTER_SLICES depth slices,
+// logarithmic in view depth from the near plane to the far plane. `light_cull` (Scene.hlsl)
+// writes each froxel's (offset, count) into the light index list every frame.
+
+static const uint CLUSTER_TILE = 32;
+static const uint CLUSTER_SLICES = 32;
+
+// View depth (along the camera's forward axis) of a world position.
+float view_depth(float3 world)
+{
+    return dot(world - frame.camera.xyz, frame.view_forward.xyz);
+}
+
+uint cluster_slice(float depth)
+{
+    float near = frame.cluster_depth.x;
+    float s = log(max(depth, near) / near) * frame.cluster_depth.y;
+    return min(uint(max(s, 0.0)), CLUSTER_SLICES - 1);
+}
+
+// The froxel of a pixel (position in pixels) at a world position.
+uint cluster_index(float2 pixel, float3 world)
+{
+    uint2 tiles = frame.clusters.zw;
+    uint2 tile = min(uint2(pixel) / CLUSTER_TILE, tiles - 1);
+    return (cluster_slice(view_depth(world)) * tiles.y + tile.y) * tiles.x + tile.x;
+}
+
+// The froxel's lights: offset into the index list, count.
+uint2 cluster_lights(uint cluster)
+{
+    StructuredBuffer<uint2> records = ResourceDescriptorHeap[frame.clusters.x];
+    return records[cluster];
+}
+
 // Reflected luminance per unit of illuminance arriving from `l` (f · cos).
 float3 direct_light(ShadingSurface s, float3 l)
 {
@@ -138,9 +174,10 @@ float local_falloff(GpuLight light, float d2, float3 l)
 }
 
 // Material shading: `normal_variance` is the screen-space variance of the interpolated world
-// normal (|dN/dx|² + |dN/dy|²) for specular antialiasing. Returns pre-exposed luminance.
+// normal (|dN/dx|² + |dN/dy|²) for specular antialiasing, `pixel` the pixel position (the
+// froxel). Returns pre-exposed luminance.
 template<bool GRAD>
-float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tangent, SurfaceUv uv, float normal_variance)
+float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tangent, SurfaceUv uv, float normal_variance, float2 pixel)
 {
     float3 n = normalize(normal);
     if (m.normal_texture != NO_TEXTURE)
@@ -223,13 +260,15 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
 
     lit += direct_light(s, frame.sun_direction.xyz) * frame.sun_illuminance.rgb;
 
-    uint count = frame.lights.x;
-    if (count > 0)
+    // The local lights of this pixel's froxel.
+    uint2 range = frame.lights.x > 0 ? cluster_lights(cluster_index(pixel, world)) : uint2(0, 0);
+    if (range.y > 0)
     {
         StructuredBuffer<GpuLight> lights = ResourceDescriptorHeap[frame.lights.y];
-        for (uint i = 0; i < count; i++)
+        StructuredBuffer<uint> list = ResourceDescriptorHeap[frame.clusters.y];
+        for (uint i = 0; i < range.y; i++)
         {
-            GpuLight light = lights[frame.lights.z + i];
+            GpuLight light = lights[frame.lights.z + list[range.x + i]];
             float3 to = light.position - world;
             float d2 = dot(to, to);
             float3 l = to * rsqrt(max(d2, 1e-8));

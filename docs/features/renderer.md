@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6), GPU scene with GPU culling and indirect draws (M2.7), linear HDR scene color (M2.8), meshes from assets with bindless material textures and simple shading (M3.4), the visibility buffer with mesh-shader raster and compute material shading (M4.2), virtual geometry clusters in it (M4.3), two-pass HZB occlusion (M4.4), software raster for small clusters (M4.5); physical lights, exposure and the reference BRDF in shading (M6.1, [lighting-and-shadows.md](lighting-and-shadows.md)) |
+| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6), GPU scene with GPU culling and indirect draws (M2.7), linear HDR scene color (M2.8), meshes from assets with bindless material textures and simple shading (M3.4), the visibility buffer with mesh-shader raster and compute material shading (M4.2), virtual geometry clusters in it (M4.3), two-pass HZB occlusion (M4.4), software raster for small clusters (M4.5); physical lights, exposure and the reference BRDF in shading (M6.1, [lighting-and-shadows.md](lighting-and-shadows.md)), clustered light culling (M6.3) |
 | **Milestone** | M2 (graph, GPU scene) · M6 (materials, post, upscaling) |
 | **Crates** | `fe_render` |
 | **Depends on** | [RHI](rhi.md), [Shader pipeline](shader-pipeline.md) |

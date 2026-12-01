@@ -52,6 +52,7 @@ static const uint DEBUG_RASTER = 4;
 // Virtual texture views (M5.6): the level samples want; how far below it they had to fall back.
 static const uint DEBUG_VT_MIP = 5;
 static const uint DEBUG_VT_RESIDENCY = 6;
+static const uint DEBUG_LIGHTS = 7;
 // Software raster: the largest cluster on screen, in pixels (it keeps the rasterizer's edge
 // functions within 32 bits), and the subpixel precision (8 bits, as the hardware).
 static const float SOFTWARE_LIMIT = 64.0;
@@ -1215,6 +1216,21 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     tangent = float4(mul((float3x3)inst.transform, tangent.xyz), t[0].w);
 
     uint debug = frame.debug.x;
+    if (debug == DEBUG_LIGHTS)
+    {
+        // Local lights in the pixel's froxel: black none, then blue, green, yellow, red at 8, 32,
+        // 128 and 512 (log scale), white beyond.
+        uint lights = frame.lights.x > 0 ? cluster_lights(cluster_index(centre, world)).y : 0;
+        float x = lights == 0 ? 0.0 : log2(float(lights)) / 9.0;
+        float3 color = lights == 0 ? float3(0.05, 0.05, 0.05)
+            : x < 0.333 ? lerp(float3(0.1, 0.2, 0.9), float3(0.1, 0.8, 0.3), x * 3.0)
+            : x < 0.667 ? lerp(float3(0.1, 0.8, 0.3), float3(0.95, 0.85, 0.1), x * 3.0 - 1.0)
+            : x < 1.0 ? lerp(float3(0.95, 0.85, 0.1), float3(0.9, 0.15, 0.1), x * 3.0 - 2.0)
+            : float3(1.0, 1.0, 1.0);
+        float ndl = saturate(dot(normalize(normal), frame.sun_direction.xyz));
+        scene_color[id.xy] = float4(color * (0.6 + 0.4 * ndl), 1.0);
+        return;
+    }
     if (debug == DEBUG_VT_MIP || debug == DEBUG_VT_RESIDENCY)
     {
         // Sample the material for what its first virtual texture records; gray without one.
@@ -1261,5 +1277,5 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[params.materials];
     GpuMaterial m = materials[material];
     float4 base = material_base<true>(m, inst.color.rgb, uv);
-    scene_color[id.xy] = float4(shade<true>(m, base, world, normal, tangent, uv, variance), 1.0);
+    scene_color[id.xy] = float4(shade<true>(m, base, world, normal, tangent, uv, variance, centre), 1.0);
 }

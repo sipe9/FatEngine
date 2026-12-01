@@ -8,6 +8,16 @@
   "max_permutations": 1,
   "entries": [
     {
+      "name": "light_cull_reset",
+      "function": "light_cull_reset",
+      "stage": "compute"
+    },
+    {
+      "name": "light_cull",
+      "function": "light_cull",
+      "stage": "compute"
+    },
+    {
       "name": "clear",
       "function": "clear",
       "stage": "compute"

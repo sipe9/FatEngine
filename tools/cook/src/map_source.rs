@@ -3,7 +3,10 @@
 use std::path::Path;
 
 use fe_asset::Guid;
-use fe_asset::map::{InstanceFieldSettings, MapAsset, MapSettings, ScenePlacement};
+use fe_asset::map::{
+    InstanceFieldSettings, LightFieldSettings, MapAsset, MapLight, MapLighting, MapSettings,
+    MapSpot, ScenePlacement,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::CookError;
@@ -38,6 +41,174 @@ pub struct MapSettingsSource {
     /// Scene assets placed in the map.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenes: Vec<ScenePlacementSource>,
+    /// Sun, sky, exposure and local lights (M6.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lighting: Option<LightingSource>,
+}
+
+/// Intermediate map lighting (photometric units); unset fields keep the engine defaults.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightingSource {
+    /// Direction towards the sun (any length but zero).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun_direction: Option<[f32; 3]>,
+    /// Sun illuminance in lux (0 to 200,000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun_lux: Option<f32>,
+    /// Linear RGB tint, each channel in [0, 1].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun_color: Option<[f32; 3]>,
+    /// Uniform sky luminance in nits (0 to 100,000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sky_nits: Option<f32>,
+    /// Camera exposure value (-10 to 25).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ev100: Option<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lights: Vec<LightSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light_field: Option<LightFieldSource>,
+}
+
+/// A point light (a spot light with `spot`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightSource {
+    pub position: [f32; 3],
+    /// Luminous power in lumens (0 to 10,000,000).
+    pub lumens: f32,
+    /// Linear RGB tint, each channel in [0, 1].
+    #[serde(default = "white")]
+    pub color: [f32; 3],
+    /// Distance where it fades out, in metres (0: unlimited).
+    #[serde(default)]
+    pub range: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spot: Option<SpotSource>,
+}
+
+/// A spot light's cone: half-angles in degrees, `0 <= inner <= outer <= 90`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpotSource {
+    pub direction: [f32; 3],
+    pub inner_degrees: f32,
+    pub outer_degrees: f32,
+}
+
+/// A procedural field of point lights.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightFieldSource {
+    /// 1 to 65,536 lights.
+    pub count: u32,
+    pub seed: u64,
+    /// Half the side of the square they are spread over, in metres.
+    pub extent: f32,
+    /// Height above the ground plane, in metres.
+    pub height: f32,
+    pub lumens: f32,
+    /// Distance where each fades out, in metres (more than 0: a field needs ranges to cull).
+    pub range: f32,
+}
+
+/// Most lights a light field may hold.
+pub const MAX_FIELD_LIGHTS: u32 = 65_536;
+
+fn white() -> [f32; 3] {
+    [1.0; 3]
+}
+
+impl LightingSource {
+    /// Checks the values and converts into the runtime form; the problem otherwise.
+    fn to_runtime(&self) -> Result<MapLighting, String> {
+        let finite3 = |v: &[f32; 3]| v.iter().all(|x| x.is_finite());
+        let unit3 = |v: &[f32; 3]| v.iter().all(|x| x.is_finite() && (0.0..=1.0).contains(x));
+        let nonzero = |v: &[f32; 3]| finite3(v) && v.iter().any(|x| *x != 0.0);
+        if self.sun_direction.as_ref().is_some_and(|d| !nonzero(d)) {
+            return Err("sun_direction must be finite and not zero".into());
+        }
+        if self
+            .sun_lux
+            .is_some_and(|v| !(0.0..=200_000.0).contains(&v))
+        {
+            return Err("sun_lux must be 0 to 200,000".into());
+        }
+        if self.sun_color.as_ref().is_some_and(|c| !unit3(c)) {
+            return Err("sun_color channels must be in [0, 1]".into());
+        }
+        if self
+            .sky_nits
+            .is_some_and(|v| !(0.0..=100_000.0).contains(&v))
+        {
+            return Err("sky_nits must be 0 to 100,000".into());
+        }
+        if self.ev100.is_some_and(|v| !(-10.0..=25.0).contains(&v)) {
+            return Err("ev100 must be -10 to 25".into());
+        }
+        let mut lights = Vec::with_capacity(self.lights.len());
+        for (i, l) in self.lights.iter().enumerate() {
+            let spot_ok = l.spot.is_none_or(|s| {
+                nonzero(&s.direction)
+                    && (0.0..=90.0).contains(&s.inner_degrees)
+                    && (s.inner_degrees..=90.0).contains(&s.outer_degrees)
+            });
+            if !finite3(&l.position)
+                || !(0.0..=10_000_000.0).contains(&l.lumens)
+                || !unit3(&l.color)
+                || !(l.range.is_finite() && l.range >= 0.0)
+                || !spot_ok
+            {
+                return Err(format!(
+                    "lights[{i}]: needs a finite position, 0 to 10,000,000 lumens, color                      channels in [0, 1], a range of 0 or more and a valid cone"
+                ));
+            }
+            lights.push(MapLight {
+                position: l.position,
+                lumens: l.lumens,
+                color: l.color,
+                range: l.range,
+                spot: l.spot.map(|s| MapSpot {
+                    direction: s.direction,
+                    inner_degrees: s.inner_degrees,
+                    outer_degrees: s.outer_degrees,
+                }),
+            });
+        }
+        let light_field = match self.light_field {
+            Some(f) => {
+                let ok = (1..=MAX_FIELD_LIGHTS).contains(&f.count)
+                    && (f.extent.is_finite() && f.extent > 0.0)
+                    && f.height.is_finite()
+                    && (0.0..=10_000_000.0).contains(&f.lumens)
+                    && (f.range.is_finite() && f.range > 0.0);
+                if !ok {
+                    return Err(format!(
+                        "light_field: count must be 1..={MAX_FIELD_LIGHTS}, extent and range                          more than 0, lumens 0 to 10,000,000"
+                    ));
+                }
+                Some(LightFieldSettings {
+                    count: f.count,
+                    seed: f.seed,
+                    extent: f.extent,
+                    height: f.height,
+                    lumens: f.lumens,
+                    range: f.range,
+                })
+            }
+            None => None,
+        };
+        Ok(MapLighting {
+            sun_direction: self.sun_direction,
+            sun_lux: self.sun_lux,
+            sun_color: self.sun_color,
+            sky_nits: self.sky_nits,
+            ev100: self.ev100,
+            lights,
+            light_field,
+        })
+    }
 }
 
 /// A scene asset placed in a map: its GUID and a transform (uniform scale).
@@ -166,10 +337,17 @@ impl MapSource {
                 ));
             }
         }
+        let lighting = match &self.settings.lighting {
+            Some(l) => l
+                .to_runtime()
+                .map_err(|e| CookError::invalid(path, format!("settings.lighting.{e}")))?,
+            None => MapLighting::default(),
+        };
         Ok(MapAsset {
             guid: self.guid,
             name: self.name.clone(),
             settings: MapSettings {
+                lighting,
                 clear_color: self.settings.clear_color,
                 instance_field: self.settings.instance_field.map(|f| InstanceFieldSettings {
                     count: f.count,
@@ -207,6 +385,7 @@ mod tests {
                 clear_color: [0.05, 0.07, 0.1],
                 instance_field: None,
                 scenes: Vec::new(),
+                lighting: None,
             },
         }
     }
@@ -310,6 +489,72 @@ mod tests {
             bad.settings.scenes = vec![broken];
             assert!(bad.to_asset(path).is_err(), "{broken:?}");
         }
+    }
+
+    #[test]
+    fn lighting_parses_validates_and_converts() {
+        let path = Path::new("Maps/Boot.fmap");
+        let text = r#"{
+  "format": "fe.map",
+  "schema_version": 1,
+  "guid": "00000000-0000-0000-0000-000000000005",
+  "name": "Boot",
+  "settings": {
+    "clear_color": [0.0, 0.0, 0.0],
+    "lighting": {
+      "sun_lux": 0.0,
+      "sky_nits": 0.5,
+      "ev100": 4.0,
+      "lights": [
+        { "position": [1.0, 2.0, 3.0], "lumens": 800.0, "range": 6.0 },
+        {
+          "position": [0.0, 4.0, 0.0],
+          "lumens": 1200.0,
+          "color": [1.0, 0.5, 0.2],
+          "spot": { "direction": [0.0, -1.0, 0.0], "inner_degrees": 20.0, "outer_degrees": 35.0 }
+        }
+      ],
+      "light_field": { "count": 1000, "seed": 3, "extent": 40.0, "height": 1.0, "lumens": 600.0, "range": 5.0 }
+    }
+  }
+}"#;
+        let source = MapSource::parse(text, path).expect("parses");
+        let asset = source.to_asset(path).expect("valid");
+        let l = &asset.settings.lighting;
+        assert_eq!(
+            (l.sun_lux, l.sky_nits, l.ev100),
+            (Some(0.0), Some(0.5), Some(4.0))
+        );
+        assert_eq!(l.sun_direction, None, "unset: the engine default");
+        assert_eq!(l.lights.len(), 2);
+        assert_eq!(l.lights[0].color, [1.0; 3], "white by default");
+        assert_eq!(l.lights[1].range, 0.0, "unlimited by default");
+        assert_eq!(l.lights[1].spot.expect("spot").outer_degrees, 35.0);
+        assert_eq!(l.light_field.expect("field").count, 1000);
+        // The canonical form round-trips; maps without lighting stay as they were.
+        let canonical = source.to_canonical_json();
+        assert_eq!(MapSource::parse(&canonical, path).expect("parses"), source);
+        assert!(
+            !super::tests::source()
+                .to_canonical_json()
+                .contains("lighting")
+        );
+        // Bad values are refused with the field named.
+        let refuse = |edit: fn(&mut LightingSource)| {
+            let mut bad = source.clone();
+            edit(bad.settings.lighting.as_mut().expect("lighting"));
+            match bad.to_asset(path) {
+                Err(e) => assert!(e.to_string().contains("settings.lighting."), "{e}"),
+                Ok(_) => panic!("accepted"),
+            }
+        };
+        refuse(|l| l.sun_direction = Some([0.0; 3]));
+        refuse(|l| l.sky_nits = Some(-1.0));
+        refuse(|l| l.ev100 = Some(40.0));
+        refuse(|l| l.lights[0].lumens = f32::NAN);
+        refuse(|l| l.lights[1].spot.as_mut().expect("spot").inner_degrees = 50.0);
+        refuse(|l| l.light_field.as_mut().expect("field").range = 0.0);
+        refuse(|l| l.light_field.as_mut().expect("field").count = 0);
     }
 
     #[test]

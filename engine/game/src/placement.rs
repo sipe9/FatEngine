@@ -728,6 +728,7 @@ mod tests {
                     rotation: [0.0, 0.0, 0.0, 1.0],
                     scale: 1.0,
                 }],
+                lighting: Default::default(),
             },
         };
         let mut scene = Scene::new();

@@ -8,6 +8,10 @@ Intermediate map assets (`*.fmap`, canonical JSON per D-008). The cooker turns t
   performance gate scenes. The same procedural `instance_field` (seed 2027, 3 m spacing) at
   different sizes, with a scripted camera and 64 spinning cubes in SampleGame. Start one with
   `--map Maps/Instances100k`.
+- `Lights1k.fmap` (M6.3): the `Instances1k` field at night (`settings.lighting`: no sun, a
+  dim sky, EV100 4) lit by a `light_field` of 1,000 coloured point lights with 8 m ranges, drawn
+  through clustered light culling. `--light-debug count` shows the lights per froxel. Start it
+  with `--map Maps/Lights1k`.
 - `Meshes.fmap` (M3.4): the imported helmet and suit (`Content/Imported/`) placed side by side as
   scene assets (`settings.scenes`): indexed meshes, bindless material textures and simple
   shading, with an orbiting camera. Start it with `--map Maps/Meshes`.

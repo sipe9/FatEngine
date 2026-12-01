@@ -1,0 +1,32 @@
+{
+  "format": "fe.map",
+  "schema_version": 1,
+  "guid": "1d83b362-6273-42f0-a610-923318f7bcd9",
+  "name": "Lights1k",
+  "notes": "M6.3 many-light scene: the Instances1k field at night, lit by 1,000 coloured point lights (light_field) through clustered light culling.",
+  "settings": {
+    "clear_color": [
+      0.01,
+      0.012,
+      0.02
+    ],
+    "instance_field": {
+      "count": 1000,
+      "seed": 2027,
+      "spacing": 3.0
+    },
+    "lighting": {
+      "sun_lux": 0.0,
+      "sky_nits": 0.3,
+      "ev100": 4.0,
+      "light_field": {
+        "count": 1000,
+        "seed": 6,
+        "extent": 47.0,
+        "height": 3.0,
+        "lumens": 2000.0,
+        "range": 8.0
+      }
+    }
+  }
+}

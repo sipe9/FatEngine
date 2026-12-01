@@ -247,7 +247,7 @@ struct DrawArgs
     uint start_instance; // offset 20
 };
 
-// 72 bytes
+// 88 bytes
 struct SceneParams
 {
     uint instances; // offset 0
@@ -268,9 +268,13 @@ struct SceneParams
     uint draw; // offset 60
     uint vt_stamps; // offset 64
     uint vt_requests; // offset 68
+    uint light_records; // offset 72
+    uint light_indices; // offset 76
+    uint light_counter; // offset 80
+    uint light_capacity; // offset 84
 };
 
-// 560 bytes
+// 640 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -300,6 +304,11 @@ struct SceneFrame
     float4 sky; // offset 512
     uint4 lights; // offset 528
     uint4 dfg; // offset 544
+    float4 view_right; // offset 560
+    float4 view_up; // offset 576
+    float4 view_forward; // offset 592
+    uint4 clusters; // offset 608
+    float4 cluster_depth; // offset 624
 };
 
 // 64 bytes

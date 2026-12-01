@@ -227,6 +227,8 @@ pub fn scene_library() -> ShaderLibrary {
             ("scatter", Stage::Compute, ShaderStage::Compute),
             ("cull_reset", Stage::Compute, ShaderStage::Compute),
             ("cull", Stage::Compute, ShaderStage::Compute),
+            ("light_cull_reset", Stage::Compute, ShaderStage::Compute),
+            ("light_cull", Stage::Compute, ShaderStage::Compute),
             ("vs", Stage::Vertex, ShaderStage::Vertex),
             ("ps", Stage::Pixel, ShaderStage::Pixel),
             ("background_vs", Stage::Vertex, ShaderStage::Vertex),

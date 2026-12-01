@@ -557,15 +557,183 @@ fn the_normal_map_roughness_companion_antialiases_minified_bumps() {
     let without_error = error(&render(&without, 1));
     eprintln!("relative error: with the companion {with_error:.4}, without {without_error:.4}");
     // Without it the minified bumps average to a flat mirror and the sun's highlight blows up
-    // (2.3 times the reference); with it the error drops to about a third (a single widened lobe
+    // (2.3 times the reference); with it the error drops below a quarter (a single widened lobe
     // cannot match the highlight's shape exactly).
     assert!(
         without_error > 1.0,
         "the bumps alias without it: {without_error}"
     );
     assert!(
-        with_error < without_error * 0.5,
+        with_error < without_error * 0.35,
         "with {with_error}, without {without_error}"
+    );
+    assert_clean(&device);
+}
+
+/// Little-endian `u32`s of a capture file.
+fn capture_words(dir: &std::path::Path, name: &str) -> Vec<u32> {
+    let bytes = std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
+        .collect()
+}
+
+/// Which lights meet a froxel, in f64 with each light's radius scaled by `scale`: the
+/// shader's tile-frustum and slice-box tests (lights with no range meet every froxel).
+#[allow(clippy::too_many_arguments)]
+fn froxel_lights(
+    lights: &[LocalLight],
+    camera: &Camera,
+    size: (u32, u32),
+    tile: (u32, u32),
+    slice: u32,
+    scale: f64,
+) -> std::collections::BTreeSet<u32> {
+    use fe_math::glam::DVec3;
+    let tile_px = f64::from(fe_render::types::CLUSTER_TILE);
+    let slices = f64::from(fe_render::types::CLUSTER_SLICES);
+    let (w, h) = (f64::from(size.0), f64::from(size.1));
+    let eye = camera.position.as_dvec3();
+    let forward = (camera.target.as_dvec3() - eye).normalize();
+    let right = forward.cross(camera.up.as_dvec3()).normalize();
+    let up = right.cross(forward);
+    let ty = (f64::from(camera.fov_y) * 0.5).tan();
+    let tx = ty * w / h;
+    let (near, far) = (f64::from(camera.near), f64::from(camera.far));
+    let k = slices / (far / near).ln();
+    let p0 = (f64::from(tile.0) * tile_px, f64::from(tile.1) * tile_px);
+    let p1 = ((p0.0 + tile_px).min(w), (p0.1 + tile_px).min(h));
+    let (l, r) = (p0.0 / w * 2.0 - 1.0, p1.0 / w * 2.0 - 1.0);
+    let (t, b) = (1.0 - p0.1 / h * 2.0, 1.0 - p1.1 / h * 2.0);
+    let planes = [
+        DVec3::new(1.0, 0.0, -l * tx).normalize(),
+        DVec3::new(-1.0, 0.0, r * tx).normalize(),
+        DVec3::new(0.0, -1.0, t * ty).normalize(),
+        DVec3::new(0.0, 1.0, -b * ty).normalize(),
+    ];
+    let z0 = near * (f64::from(slice) / k).exp();
+    let z1 = if f64::from(slice) + 1.0 == slices {
+        far
+    } else {
+        near * ((f64::from(slice) + 1.0) / k).exp()
+    };
+    let lo = DVec3::new(
+        (l * tx * z0).min(l * tx * z1),
+        (b * ty * z0).min(b * ty * z1),
+        z0,
+    );
+    let hi = DVec3::new(
+        (r * tx * z0).max(r * tx * z1),
+        (t * ty * z0).max(t * ty * z1),
+        z1,
+    );
+    let mut out = std::collections::BTreeSet::new();
+    for (i, light) in lights.iter().enumerate() {
+        let d = light.position.as_dvec3() - eye;
+        let c = DVec3::new(d.dot(right), d.dot(up), d.dot(forward));
+        let radius = if light.range > 0.0 {
+            f64::from(light.range) * scale
+        } else {
+            1e30
+        };
+        let tile_in = c.z + radius >= near
+            && c.z - radius <= far
+            && planes.iter().all(|n| n.dot(c) >= -radius);
+        let e = (lo - c).max(c - hi).max(DVec3::ZERO);
+        if tile_in && e.length_squared() <= radius * radius {
+            out.insert(i as u32);
+        }
+    }
+    out
+}
+
+/// Clustered light lists (M6.3): every froxel's list, read back from a capture, holds exactly
+/// the lights a brute-force CPU assignment finds (up to float rounding at the boundaries), for
+/// a random light set with ranges plus two unlimited lights.
+#[test]
+fn clustered_light_lists_match_a_brute_force_assignment() {
+    let device = Arc::new(device());
+    let size = (160u32, 96u32);
+    let mut p = sized_presenter(&device, size);
+    let triangles: Vec<[Vec3; 3]> = fe_ref::gpu::icosphere(DVec3::ZERO, 1.0, 2)
+        .into_iter()
+        .map(|t| t.map(|v| v.as_vec3()))
+        .collect();
+    let mut scene = raster_scene(&triangles, MaterialData::default_material());
+    scene.camera = Camera {
+        position: Vec3::new(0.0, 4.0, 12.0),
+        target: Vec3::new(0.0, 0.0, -6.0),
+        far: 200.0,
+        ..Camera::default()
+    };
+    scene.lights = fe_render::lighting::LightField {
+        count: 400,
+        seed: 11,
+        extent: 18.0,
+        height: 0.5,
+        lumens: 500.0,
+        range: 3.0,
+    }
+    .lights();
+    scene
+        .lights
+        .push(LocalLight::point(Vec3::new(0.0, 5.0, 0.0), 100.0, 0.0));
+    scene
+        .lights
+        .push(LocalLight::point(Vec3::new(50.0, 5.0, -80.0), 100.0, 0.0));
+    let list = DrawList::default();
+    for _ in 0..2 {
+        p.present_scene(&list, Some(&mut scene), size)
+            .expect("present");
+    }
+    let dir = tempfile::tempdir().expect("dir");
+    p.capture_gpu_frame(&list, Some(&mut scene), dir.path())
+        .expect("capture");
+    let records = capture_words(dir.path(), "light_records.bin");
+    let indices = capture_words(dir.path(), "light_indices.bin");
+    let counter = capture_words(dir.path(), "light_counter.bin");
+    assert_eq!(counter[1], 0, "nothing dropped");
+    let tile = fe_render::types::CLUSTER_TILE;
+    let tiles = (size.0.div_ceil(tile), size.1.div_ceil(tile));
+    let (mut pairs, mut nonempty) = (0usize, 0usize);
+    for slice in 0..fe_render::types::CLUSTER_SLICES {
+        for y in 0..tiles.1 {
+            for x in 0..tiles.0 {
+                let froxel = ((slice * tiles.1 + y) * tiles.0 + x) as usize;
+                let (offset, count) = (records[froxel * 2], records[froxel * 2 + 1]);
+                let gpu: std::collections::BTreeSet<u32> = indices
+                    [offset as usize..(offset + count) as usize]
+                    .iter()
+                    .copied()
+                    .collect();
+                assert_eq!(gpu.len(), count as usize, "froxel {froxel}: no duplicates");
+                let certain =
+                    froxel_lights(&scene.lights, &scene.camera, size, (x, y), slice, 0.999);
+                let possible =
+                    froxel_lights(&scene.lights, &scene.camera, size, (x, y), slice, 1.001);
+                let missing: Vec<_> = certain.difference(&gpu).collect();
+                let extra: Vec<_> = gpu.difference(&possible).collect();
+                assert!(
+                    missing.is_empty() && extra.is_empty(),
+                    "froxel ({x}, {y}, {slice}): missing {missing:?}, extra {extra:?}"
+                );
+                assert!(
+                    gpu.contains(&400) && gpu.contains(&401),
+                    "unlimited lights everywhere"
+                );
+                pairs += gpu.len();
+                nonempty += usize::from(gpu.len() > 2);
+            }
+        }
+    }
+    eprintln!("light lists: {pairs} entries, {nonempty} froxels with ranged lights");
+    assert!(nonempty > 20, "the field reaches many froxels: {nonempty}");
+    assert_eq!(
+        counter[0] as usize, pairs,
+        "the allocation counts every entry"
     );
     assert_clean(&device);
 }

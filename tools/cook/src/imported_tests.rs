@@ -38,6 +38,7 @@ fn boot_map() -> String {
             clear_color: [0.0, 0.0, 0.0],
             instance_field: None,
             scenes: Vec::new(),
+            lighting: None,
         },
     }
     .to_canonical_json()

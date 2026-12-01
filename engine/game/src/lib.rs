@@ -900,6 +900,7 @@ pub fn run_in_mode<G: Game>(
     drop(overlay);
     let mut scene = Scene::new();
     scene.background = map.settings.clear_color;
+    apply_lighting(&mut scene, &map.settings.lighting);
     if let Some(field) = map.settings.instance_field {
         let started = std::time::Instant::now();
         InstanceField {
@@ -947,7 +948,16 @@ pub fn run_in_mode<G: Game>(
     );
     // `--vt-debug mip` is the debug view `vt-mip` (and so on).
     #[cfg(windows)]
-    let vt_debug_view = args.vt_debug.as_ref().map(|view| format!("vt-{view}"));
+    let vt_debug_view = args
+        .vt_debug
+        .as_ref()
+        .map(|view| format!("vt-{view}"))
+        // `--light-debug count` is `light-count`.
+        .or_else(|| {
+            args.light_debug
+                .as_ref()
+                .map(|view| format!("light-{view}"))
+        });
     #[cfg(windows)]
     presenter.configure_scene(
         shaders.get(fe_render::scene_gpu::VISIBILITY_LIBRARY),
@@ -1395,6 +1405,58 @@ fn executable_dir() -> Result<PathBuf, RunError> {
         .ok_or_else(|| RunError::Environment("executable has no parent directory".to_owned()))
 }
 
+/// A map's lighting on the scene (M6.3): sun, sky and exposure where set, its lights and its
+/// light field.
+fn apply_lighting(scene: &mut Scene, lighting: &fe_asset::map::MapLighting) {
+    use fe_render::lighting::{LightField, LightShape, LocalLight, exposure_from_ev100};
+    if let Some(d) = lighting.sun_direction {
+        scene.sun.direction = fe_math::Vec3::from(d).normalize_or_zero();
+    }
+    if let Some(lux) = lighting.sun_lux {
+        scene.sun.illuminance = lux;
+    }
+    if let Some(color) = lighting.sun_color {
+        scene.sun.color = color;
+    }
+    if let Some(nits) = lighting.sky_nits {
+        scene.sky = [nits; 3];
+    }
+    if let Some(ev) = lighting.ev100 {
+        scene.exposure = exposure_from_ev100(ev);
+    }
+    scene.lights = lighting
+        .lights
+        .iter()
+        .map(|l| LocalLight {
+            position: fe_math::Vec3::from(l.position),
+            shape: l.spot.map_or(LightShape::Point, |s| LightShape::Spot {
+                direction: fe_math::Vec3::from(s.direction).normalize_or_zero(),
+                inner: s.inner_degrees.to_radians(),
+                outer: s.outer_degrees.to_radians(),
+            }),
+            lumens: l.lumens,
+            color: l.color,
+            range: l.range,
+        })
+        .collect();
+    if let Some(f) = lighting.light_field {
+        scene.lights.extend(
+            LightField {
+                count: f.count,
+                seed: f.seed,
+                extent: f.extent,
+                height: f.height,
+                lumens: f.lumens,
+                range: f.range,
+            }
+            .lights(),
+        );
+    }
+    if !scene.lights.is_empty() {
+        tracing::info!(lights = scene.lights.len(), "map lights");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1470,6 +1532,7 @@ mod tests {
                 clear_color: [0.1, 0.2, 0.3],
                 instance_field: None,
                 scenes: Vec::new(),
+                lighting: Default::default(),
             },
         };
         fs::write(content.join("Maps/Boot.cmap"), fe_asset::map::encode(&map)).expect("map");

@@ -48,6 +48,8 @@ Options:
   --vt-debug <VIEW>     Virtual texture debug view (visibility path): mip (the level samples
                         want) or residency (green: resident; yellow to red: how many levels
                         coarser the stand-in is).
+  --light-debug <VIEW>  Clustered light debug view (visibility path): count (local lights in
+                        each pixel's froxel, blue few to red 512).
   --screenshot-on-exit <PNG>
                         Save the last presented frame (automation builds only).
   --gpu-capture-on-exit <DIR>
@@ -100,6 +102,8 @@ pub struct LaunchArgs {
     pub vt_cache_mib: Option<u32>,
     /// `--vt-debug`: `mip` or `residency`.
     pub vt_debug: Option<String>,
+    /// `--light-debug`: `count`.
+    pub light_debug: Option<String>,
     /// `--vsync`; `None` = on for visible windows only.
     pub vsync: Option<bool>,
     pub screenshot_on_exit: Option<PathBuf>,
@@ -140,6 +144,7 @@ impl Default for LaunchArgs {
             page_pool_mib: None,
             vt_cache_mib: None,
             vt_debug: None,
+            light_debug: None,
             vsync: None,
             screenshot_on_exit: None,
             gpu_capture_on_exit: None,
@@ -343,6 +348,16 @@ where
                     });
                 }
                 parsed.vt_debug = Some(value);
+            }
+            "--light-debug" => {
+                let value = value_for("--light-debug")?;
+                if value != "count" {
+                    return Err(ArgError::InvalidValue {
+                        flag: "--light-debug".to_owned(),
+                        value,
+                    });
+                }
+                parsed.light_debug = Some(value);
             }
             "--agent" => parsed.agent = true,
             "--agent-port" => {

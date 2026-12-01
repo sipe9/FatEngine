@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2) |
+| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3) |
 | **Milestone** | M6 |
 | **Crates** | `fe_render` (lighting module) |
 | **Depends on** | [Renderer](renderer.md), [Virtual geometry](virtual-geometry.md) |
@@ -33,13 +33,26 @@
   - **White furnace:** a white rough metal sphere under a white sky reflects 0.9999 with energy compensation (0.41 single scattering).
   - **Local lights:** a white Lambertian surface under a point light shows `lm / 4π / d² / π` at two distances (within 2%), nothing past the range; a spot light is full on its axis and dark outside its cone.
 
+## Implemented (M6.3: many lights)
+- **Clustered light culling** (`light_cull` in `Scene.hlsl`, the `light-cull` pass before shading in both scene paths): the screen is cut into froxels of 32 × 32 pixels × 32 depth slices, logarithmic in view depth from the near plane to the far plane.
+  - One compute group per screen tile: its threads first test every light against the tile's four side planes and the depth range (the survivors go to group memory, up to 1,024 per tile), then each thread takes one depth slice and keeps the lights whose sphere (centre and range) meets the slice's view-space box.
+  - Each froxel gets an `(offset, count)` record into one light index list (a count pass, one atomic allocation, a write pass), sized for 16 lights per froxel on average; anything beyond the tile limit or the list's room is dropped and counted.
+  - Lights without a range meet every froxel (give local lights a range to cull them).
+  - The records and the list are persistent buffers per render size, read through bindless views in the frame constants (`SceneFrame::clusters`, with the camera basis in `view_right/up/forward` and the slice parameters in `cluster_depth`).
+- **Shading** finds its froxel from the pixel position and the view depth and loops over that froxel's lights only (the M6.1 loop over every light is gone).
+- **Lights in maps** (`settings.lighting` in `*.fmap`, cooked into `MapSettings::lighting`): the sun's direction, illuminance and tint, the sky's luminance and the exposure (EV100), each optional; explicit point and spot lights (`lights`: position, lumens, tint, range, an optional cone); and a seeded `light_field` (`fe_render::lighting::LightField`: count, extent, height, lumens, range) for many-light scenes. The cooker validates every value and names the field it refuses.
+- **Debug view:** `--light-debug count` colours each pixel by its froxel's light count (blue few, green, yellow, red at 512, white beyond).
+- **`Maps/Lights1k`:** the `Instances1k` field at night lit by 1,000 coloured point lights with 8 m ranges (EV100 4), with a WARP golden image.
+- **Measured** (RTX 5060 Ti, 2560 × 1440, `Maps/Lights1k`, 1,000 lights, mostly 32–128 per froxel): `light-cull` 0.60 ms, `vis-shade` (all material shading) 0.49 ms: 1.09 ms against the 1.5 ms target. The tile pass loops over every light per tile: a coarser first level (or depth-bounded tiles from the visibility buffer) would cut it for scenes with many more lights.
+- **Verified** (`tools/gpu_tests/tests/lighting.rs`): every froxel's list, read back from a capture, holds exactly the lights a brute-force CPU assignment finds (in f64 with a 0.1% radius margin either way), for 400 random lights with ranges and 2 unlimited ones; nothing is dropped and the allocation counts every entry. The local-light falloff and cone tests and the reference comparison run through the clustered path. Unit tests cover the light field's determinism and bounds and the map lighting's parsing, defaults, validation and canonical form.
+
 ## Implemented (M6.2: specular antialiasing from normal maps)
-- **A roughness companion per normal map** (D-027; `fe_asset::texture::RoughnessCompanion`): the texture processor keeps the mean of level 0's unit normals under each mip texel (not renormalized). Its length `r` gives the von Mises–Fisher concentration `κ = (3r − r³) / (1 − r²)` and the roughness that spread is worth, `Δα² = 1.0 / κ`. Each companion texel stores `(Δα²)^¼` in BC4 (8 bits keep small values), starting at the normal map's level 1, so it is half the normal map's size.
+- **A roughness companion per normal map** (D-027; `fe_asset::texture::RoughnessCompanion`): the texture processor keeps the mean of level 0's unit normals under each mip texel (not renormalized). Its length `r` gives the von Mises–Fisher concentration `κ = (3r − r³) / (1 − r²)` and the roughness that spread is worth, `Δα² = 0.5 / κ`. Each companion texel stores `(Δα²)^¼` in BC4 (8 bits keep small values), starting at the normal map's level 1, so it is half the normal map's size.
 - **Shading** samples the companion with the normal map's coordinates and gradients (its size makes the hardware pick the matching level), fades it in across levels 0 to 1 (level 0 has no spread; the level comes from the UV derivatives and the normal map's size, which the material record carries), and adds `Δα²` to `α²` before the lighting. It composes with the geometric specular antialiasing of M6.1 and with any roughness source (constant, roughness map, metallic-roughness map).
 - **Not yet:** virtual normal maps (no companion), anisotropic lobes (MIPNet, M11).
 - **Verified:**
   - **Cook:** a flat normal map's companion is 0; columns tilted ±45° give exactly the companion of `r = cos 45°` (within 8-bit quantization); color, linear and mip-less textures get none.
-  - **GPU** (`tools/gpu_tests/tests/lighting.rs`): a glossy plane with a fine random-bump normal map, minified about 6× at a grazing view, against a 12 × 12 supersampled render without the companion (the bumps resolved). Without the companion the bumps average to a flat mirror and the sun's highlight comes out 2.3 times too bright (mean error 2.34 of the reference); with it the error is 0.82.
+  - **GPU** (`tools/gpu_tests/tests/lighting.rs`): a glossy plane with a fine random-bump normal map, minified about 6× at a grazing view, against a 12 × 12 supersampled render without the companion (the bumps resolved). Without the companion the bumps average to a flat mirror and the sun's highlight comes out 2.3 times too bright (mean error 2.34 of the reference); with it the error is 0.52.
 - **WARP:** calling `GetDimensions` on the normal texture in the material pass broke WARP (black frames, no error) in one map; the material record carries the normal map's size instead.
 
 ## Design

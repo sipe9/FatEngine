@@ -152,9 +152,9 @@ pub struct RoughnessCompanion {
 /// distribution over vMF-spread normals against one GGX lobe) gives 2 to 2.9, but that ignores
 /// masking, which grows with α and dims a widened lobe at grazing views. Against a
 /// supersampled reference of a glossy bumpy plane at a grazing view
-/// (`tools/gpu_tests/tests/lighting.rs`) the per-pixel error is lowest and flat from 0.4 to 1.0
-/// (and 25% higher at 2.5); 1.0 sits on that plateau.
-pub const ROUGHNESS_FROM_SPREAD: f32 = 1.0;
+/// (`tools/gpu_tests/tests/lighting.rs`) the per-pixel error is lowest at 0.5 (0.52 of the
+/// reference, against 0.59 at 0.3, 0.61 at 1.0, 0.82 at 2.5 and 2.34 without the companion).
+pub const ROUGHNESS_FROM_SPREAD: f32 = 0.5;
 
 /// The GGX `α²` the spread of unit normals whose mean has length `r` adds (0 for `r` = 1).
 pub fn spread_alpha2(r: f32) -> f32 {
