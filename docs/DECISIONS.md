@@ -219,6 +219,7 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
 - Programmers: Rust gameplay crates with hot reload (dylib in dev builds, static in shipping).
 - Designers: options are (a) a visual scripting graph compiled to bytecode; (b) an embedded language (Luau, Rhai, or WASM-hosted); (c) data-driven only (no scripting) at first.
 - Decide before M10.
+- Research (2026-12): [gameplay-architecture.md](research/gameplay-architecture.md) proposes Luau, no visual graph. Background: [ue6-verse-scene-graph.md](research/ue6-verse-scene-graph.md).
 
 ## D-014: Large world coordinates — **Proposed**
 - World-space transforms use `f64`. The renderer works camera-relative in `f32`, using a per-frame camera origin. The GPU never sees absolute `f64` positions.

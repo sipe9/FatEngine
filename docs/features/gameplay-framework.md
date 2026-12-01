@@ -7,6 +7,7 @@
 | **Crates** | `fe_world` (ECS facade), `fe_game` (app framework) |
 | **Depends on** | [Core](core.md), [Platform](platform.md) |
 | **Tests** | [TESTING.md → Gameplay framework](../TESTING.md#gameplay-framework) |
+| **Research** | [Gameplay architecture proposal](../research/gameplay-architecture.md) · [UE6, Verse & Scene Graph notes](../research/ue6-verse-scene-graph.md) |
 
 ## Goals
 - Use an **ECS** world (D-006) as the single runtime representation of entities. The same world type is used by the game, by PIE in the editor, and by streaming.
