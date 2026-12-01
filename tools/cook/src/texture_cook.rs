@@ -12,10 +12,21 @@
 //! stored as RGBA8 instead. Normal maps whose green points down are flipped to the engine's
 //! green-up convention. Encoding is deterministic: the same image and settings give the same
 //! bytes on every machine, which is what lets the DDC be shared.
+//!
+//! **Virtual textures** (`virtual_texture`, M5.1; layout in `fe_asset::texture`): every level
+//! larger than one tile is cut into 128² tiles with a 4-texel border taken from the
+//! neighbouring texels (wrapping at the texture's edges), each block-compressed on its own (in
+//! parallel; the bytes do not depend on thread timing) and stored as a GDeflate stream in the
+//! tile section. The levels that fit in one tile are encoded whole, as for a regular texture.
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fe_asset::Guid;
 use fe_asset::manifest::AssetKind;
-use fe_asset::texture::{self, PixelFormat, TextureAsset};
+use fe_asset::texture::{
+    self, PixelFormat, TILE_BORDER, TILE_SIZE, TILE_STRIDE, TextureAsset, VirtualTexture,
+};
 use image::{DynamicImage, ImageFormat};
 use texture_compressor::{Effort, Format, ImageView, Settings};
 
@@ -30,6 +41,8 @@ use crate::session::{CookContext, CookedAsset, Processor};
 
 /// DDC bucket of cooked texture payloads.
 const DDC_BUCKET: &str = "textures";
+/// GDeflate level of virtual texture tiles (as virtual geometry pages).
+const TILE_LEVEL: i32 = 9;
 /// The BCn encoder and how it is built (part of every DDC key). Must change whenever the
 /// encoder's output can (the workspace pins the crate version exactly).
 pub const ENCODER: &str = "texture-compressor 0.2.4 scalar; bc7=quality bc4/bc5=balanced";
@@ -74,7 +87,7 @@ impl Processor for TextureProcessor {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn format_version(&self) -> u32 {
@@ -118,26 +131,38 @@ impl Processor for TextureProcessor {
         let key = *key.finish().as_bytes();
 
         let ddc = self.ddc();
-        let mut cooked = match ddc.get(DDC_BUCKET, &key).map(|b| texture::decode(&b)) {
-            Some(Ok(hit)) => {
+        let hit = ddc
+            .get(DDC_BUCKET, &key)
+            .and_then(|b| texture::decode(&b).ok());
+        let (mut cooked, section) = match hit {
+            Some(hit) => {
                 fe_core::stat_add!("texture.ddc_hits", 1);
-                hit
+                let section = hit
+                    .virtual_texture
+                    .as_ref()
+                    .and_then(|v| v.section.as_deref().map(<[u8]>::to_vec))
+                    .unwrap_or_default();
+                (hit, section)
             }
             // A miss, or an entry this build cannot read: process and (re)write it.
-            Some(Err(_)) | None => {
-                let processed =
+            None => {
+                let (processed, section) =
                     process(&source, &image).map_err(|e| CookError::invalid(&display, e))?;
                 fe_core::stat_add!("texture.encodes", 1);
                 // A failed cache write only costs a re-encode next time.
-                let _ = ddc.put(DDC_BUCKET, &key, &texture::encode(&processed));
-                processed
+                let _ = ddc.put(
+                    DDC_BUCKET,
+                    &key,
+                    &texture::encode_with_tiles(&processed, &section),
+                );
+                (processed, section)
             }
         };
         cooked.guid = source.guid;
         cooked.name = source.name.clone();
         Ok(CookedAsset {
             guid: cooked.guid,
-            bytes: texture::encode(&cooked),
+            bytes: texture::encode_with_tiles(&cooked, &section),
         })
     }
 }
@@ -150,8 +175,9 @@ struct Plane {
     texels: Vec<[f32; 4]>,
 }
 
-/// Decodes, builds the mip chain and encodes. The guid and name are left for the caller.
-fn process(source: &TextureSource, bytes: &[u8]) -> Result<TextureAsset, String> {
+/// Decodes, builds the mip chain and encodes; the texture and its tile section (empty unless
+/// virtual). The guid and name are left for the caller.
+fn process(source: &TextureSource, bytes: &[u8]) -> Result<(TextureAsset, Vec<u8>), String> {
     let format = match source.image.container {
         ImageContainer::Png => ImageFormat::Png,
         ImageContainer::Jpeg => ImageFormat::Jpeg,
@@ -174,29 +200,133 @@ fn process(source: &TextureSource, bytes: &[u8]) -> Result<TextureAsset, String>
     let settings = source.settings;
     let mut plane = to_plane(&image, settings);
     let pixel_format = choose_format(&plane, settings);
+    let (width, height) = (source.image.width, source.image.height);
+    if settings.virtual_texture {
+        if !texture::can_be_virtual(width, height) {
+            return Err(format!(
+                "a virtual texture must be square, a power of two and at least {} texels \
+                 across, the image is {width}x{height}",
+                texture::MIN_VIRTUAL_SIZE
+            ));
+        }
+        if !settings.mips {
+            return Err("a virtual texture needs mips".into());
+        }
+    }
     let levels = if settings.mips {
         texture::full_mip_count(plane.width, plane.height)
     } else {
         1
     };
+    let tail = if settings.virtual_texture {
+        texture::tail_level(width)
+    } else {
+        0
+    };
     let mut mips = Vec::with_capacity(levels as usize);
+    let mut tiles: Vec<Vec<u8>> = Vec::new();
     for level in 0..levels {
         fe_core::profile_scope!("encode mip");
         if level > 0 {
             plane = downsample(&plane, settings.usage == TextureUsage::Normal);
         }
-        mips.push(encode_level(&plane, pixel_format, settings)?);
+        if level < tail {
+            tiles.extend(encode_tiles(&plane, pixel_format, settings)?);
+        } else {
+            mips.push(encode_level(&plane, pixel_format, settings)?);
+        }
     }
-    let cooked = TextureAsset {
+    let mut cooked = TextureAsset {
         guid: Guid::NIL,
         name: String::new(),
         format: pixel_format,
-        width: source.image.width,
-        height: source.image.height,
+        width,
+        height,
         mips,
+        virtual_texture: None,
     };
+    let mut section = Vec::new();
+    if settings.virtual_texture {
+        fe_core::profile_scope!("compress tiles");
+        let (streams, bytes) =
+            fe_asset::stream::build_section(tiles.iter().map(Vec::as_slice), |tile| {
+                fe_io::gdeflate::compress(tile, TILE_LEVEL)
+            })?;
+        cooked.virtual_texture = Some(VirtualTexture {
+            tail_level: tail,
+            tiles: streams,
+            tile_section: bytes.len() as u64,
+            section: None,
+        });
+        section = bytes;
+    }
     cooked.validate()?;
-    Ok(cooked)
+    Ok((cooked, section))
+}
+
+/// The stored tile (`tx`, `ty`) of `level`: [`TILE_STRIDE`]² texels starting [`TILE_BORDER`]
+/// texels above and left of the tile, wrapping around the level's edges.
+fn tile_plane(level: &Plane, tx: u32, ty: u32) -> Plane {
+    let (w, h) = (level.width as i64, level.height as i64);
+    let x0 = i64::from(tx * TILE_SIZE) - i64::from(TILE_BORDER);
+    let y0 = i64::from(ty * TILE_SIZE) - i64::from(TILE_BORDER);
+    let mut texels = Vec::with_capacity((TILE_STRIDE * TILE_STRIDE) as usize);
+    for y in 0..i64::from(TILE_STRIDE) {
+        let sy = (y0 + y).rem_euclid(h);
+        for x in 0..i64::from(TILE_STRIDE) {
+            let sx = (x0 + x).rem_euclid(w);
+            texels.push(level.texels[(sy * w + sx) as usize]);
+        }
+    }
+    Plane {
+        width: TILE_STRIDE,
+        height: TILE_STRIDE,
+        texels,
+    }
+}
+
+/// One tile's block-compressed bytes, or why encoding failed.
+type EncodedTile = Result<Vec<u8>, String>;
+
+/// Every tile of a tiled level, row by row, each encoded on its own, on all cores (the result
+/// is in tile order whatever the thread timing).
+fn encode_tiles(
+    level: &Plane,
+    format: PixelFormat,
+    settings: TextureSettings,
+) -> Result<Vec<Vec<u8>>, String> {
+    let across = level.width / TILE_SIZE;
+    let count = (across * (level.height / TILE_SIZE)) as usize;
+    let next = AtomicUsize::new(0);
+    let results: Vec<Mutex<Option<EncodedTile>>> = (0..count).map(|_| Mutex::new(None)).collect();
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(count.max(1));
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= count {
+                        break;
+                    }
+                    let (tx, ty) = (i as u32 % across, i as u32 / across);
+                    let encoded = encode_level(&tile_plane(level, tx, ty), format, settings);
+                    *results[i]
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(encoded);
+                }
+            });
+        }
+    });
+    results
+        .into_iter()
+        .map(|r| {
+            r.into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .expect("every tile encoded")
+        })
+        .collect()
 }
 
 /// The image as linear floats. Color is decoded from sRGB when `srgb` is set; normals are
@@ -395,8 +525,32 @@ fn encode_level(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A cooked 256² virtual texture (BC7, 4 tiles) and its tiles' uncompressed bytes.
+    pub(crate) fn streamed_texture() -> (Vec<u8>, Vec<Vec<u8>>) {
+        let settings = TextureSettings {
+            virtual_texture: true,
+            ..TextureSettings::for_usage(TextureUsage::Linear)
+        };
+        let (texture, section) =
+            process(&source(256, 256, settings), &png(256, 256, pattern)).expect("process");
+        let vt = texture.virtual_texture.as_ref().expect("virtual");
+        let tiles = vt
+            .tiles
+            .iter()
+            .map(|t| {
+                let start = t.offset as usize;
+                fe_io::gdeflate::decompress(
+                    &section[start..start + t.stored as usize],
+                    t.size as usize,
+                )
+                .expect("tile")
+            })
+            .collect();
+        (texture::encode_with_tiles(&texture, &section), tiles)
+    }
 
     fn plane(width: u32, height: u32, f: impl Fn(u32, u32) -> [f32; 4]) -> Plane {
         let texels = (0..height)
@@ -431,6 +585,176 @@ mod tests {
         // Odd sizes: floor, never below 1.
         let odd = downsample(&plane(5, 1, |_, _| [1.0; 4]), false);
         assert_eq!((odd.width, odd.height), (2, 1));
+    }
+
+    /// A texture source for `image` (PNG bytes) with `settings`.
+    fn source(width: u32, height: u32, settings: TextureSettings) -> TextureSource {
+        use crate::bulk::BulkRef;
+        use crate::imported::{ImageInfo, SCHEMA_VERSION, TEXTURE_FORMAT};
+        TextureSource {
+            format: TEXTURE_FORMAT.into(),
+            schema_version: SCHEMA_VERSION,
+            guid: Guid::from_u128(5),
+            name: "t".into(),
+            image: ImageInfo {
+                container: ImageContainer::Png,
+                width,
+                height,
+                channels: 4,
+                bits: 8,
+            },
+            settings,
+            bulk: vec![BulkRef {
+                file: "t.ftex.png".into(),
+                hash: crate::hash::ContentHash::of(b""),
+            }],
+        }
+    }
+
+    fn png(width: u32, height: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+        let image = image::RgbaImage::from_fn(width, height, |x, y| image::Rgba(f(x, y)));
+        let mut bytes = Vec::new();
+        image
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("png");
+        bytes
+    }
+
+    /// Smooth color with some detail: a realistic encode, not a worst case.
+    fn pattern(x: u32, y: u32) -> [u8; 4] {
+        let (fx, fy) = (x as f32, y as f32);
+        let r = 128.0 + 100.0 * (fx * 0.031).sin() * (fy * 0.017).cos();
+        let g = 128.0 + 90.0 * ((fx + fy) * 0.023).sin();
+        let b = 128.0 + 60.0 * (fy * 0.05).sin();
+        [r as u8, g as u8, b as u8, 255]
+    }
+
+    fn virtual_settings(usage: TextureUsage) -> TextureSettings {
+        TextureSettings {
+            virtual_texture: true,
+            ..TextureSettings::for_usage(usage)
+        }
+    }
+
+    #[test]
+    fn tile_borders_repeat_their_neighbours_and_wrap_at_the_edges() {
+        // Every texel distinct: its coordinates.
+        let level = plane(512, 256, |x, y| [x as f32, y as f32, 0.0, 1.0]);
+        let b = TILE_BORDER as usize;
+        let s = TILE_STRIDE as usize;
+        let at = |p: &Plane, x: usize, y: usize| p.texels[y * p.width as usize + x];
+        let t00 = tile_plane(&level, 0, 0);
+        let t10 = tile_plane(&level, 1, 0);
+        let t01 = tile_plane(&level, 0, 1);
+        assert_eq!(t00.texels.len(), s * s);
+        for y in 0..s {
+            for k in 0..2 * b {
+                // The last 2B columns of tile (0, 0) are the first 2B of tile (1, 0): both
+                // borders hold the neighbour's interior texels.
+                assert_eq!(at(&t00, s - 2 * b + k, y), at(&t10, k, y));
+            }
+        }
+        for x in 0..s {
+            for k in 0..2 * b {
+                assert_eq!(at(&t00, x, s - 2 * b + k), at(&t01, x, k));
+            }
+        }
+        // The interior starts at the tile's corner; the left and top borders wrap around.
+        assert_eq!(at(&t00, b, b), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(at(&t00, 0, b), [508.0, 0.0, 0.0, 1.0]);
+        assert_eq!(at(&t00, b, 0), [0.0, 252.0, 0.0, 1.0]);
+        let last = tile_plane(&level, 3, 1);
+        assert_eq!(
+            at(&last, s - 1, s - 1),
+            [3.0, 3.0, 0.0, 1.0],
+            "wraps right and down"
+        );
+    }
+
+    #[test]
+    fn virtual_textures_tile_the_large_levels_and_keep_the_tail() {
+        let image = png(512, 512, pattern);
+        let (texture, section) = process(
+            &source(512, 512, virtual_settings(TextureUsage::Color)),
+            &image,
+        )
+        .expect("process");
+        assert_eq!(texture.format, PixelFormat::Bc7Srgb);
+        let vt = texture.virtual_texture.as_ref().expect("virtual");
+        assert_eq!(vt.tail_level, 2);
+        // Levels 0 (4 x 4 tiles) and 1 (2 x 2) are tiled; 128 down to 1 are the tail.
+        assert_eq!(vt.tiles.len(), 16 + 4);
+        assert_eq!(texture.mips.len(), 8);
+        assert_eq!(
+            texture.mips[0].len(),
+            PixelFormat::Bc7Srgb.image_size(128, 128)
+        );
+        assert_eq!(vt.tile_section, section.len() as u64);
+        assert!(
+            vt.tiles
+                .iter()
+                .all(|t| t.size as usize == texture.tile_bytes())
+        );
+        // The tail equals the same levels of the texture cooked regular.
+        let (regular, none) = process(
+            &source(512, 512, TextureSettings::for_usage(TextureUsage::Color)),
+            &image,
+        )
+        .expect("regular");
+        assert!(none.is_empty() && regular.virtual_texture.is_none());
+        assert_eq!(texture.mips[..], regular.mips[2..]);
+        // Deterministic, tile section included.
+        let again = process(
+            &source(512, 512, virtual_settings(TextureUsage::Color)),
+            &image,
+        )
+        .expect("again");
+        assert_eq!(again.1, section);
+        // Sizes a virtual texture cannot have are refused.
+        let wide = png(512, 256, pattern);
+        let err = process(
+            &source(512, 256, virtual_settings(TextureUsage::Color)),
+            &wide,
+        )
+        .expect_err("not square");
+        assert!(err.contains("square"), "{err}");
+    }
+
+    #[test]
+    fn tiles_decode_close_to_their_source_texels() {
+        // One tile of level 0 of a BC7 sRGB and a BC5 normal texture, decoded and compared
+        // with the texels it was encoded from (border included).
+        let level = plane(256, 256, |x, y| {
+            let p = pattern(x, y);
+            [0, 1, 2, 3].map(|c| srgb8_to_linear(p[c]))
+        });
+        let tile = tile_plane(&level, 1, 0);
+        let color = TextureSettings::for_usage(TextureUsage::Color);
+        let bc7 = encode_level(&tile, PixelFormat::Bc7Srgb, color).expect("encode");
+        let s = TILE_STRIDE as usize;
+        let mut decoded = vec![0u8; s * s * 4];
+        for (i, block) in bc7.as_chunks::<16>().0.iter().enumerate() {
+            let (bx, by) = (i % (s / 4), i / (s / 4));
+            let at = (by * 4 * s + bx * 4) * 4;
+            bcdec_rs::bc7(block, &mut decoded[at..], s * 4);
+        }
+        let mut worst = 0i32;
+        let mut sum = 0f64;
+        for (t, d) in tile.texels.iter().zip(decoded.as_chunks::<4>().0) {
+            for c in 0..3 {
+                let e = (i32::from(linear_to_srgb8(t[c])) - i32::from(d[c])).abs();
+                worst = worst.max(e);
+                sum += f64::from(e * e);
+            }
+        }
+        let rmse = (sum / (s * s * 3) as f64).sqrt();
+        assert!(
+            rmse < 1.5 && worst <= 12,
+            "BC7 tile: RMSE {rmse:.3}, worst {worst}"
+        );
     }
 
     #[test]

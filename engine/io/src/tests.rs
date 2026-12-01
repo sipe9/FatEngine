@@ -79,6 +79,7 @@ fn texture(guid: u128) -> (Guid, (AssetKind, Vec<u8>)) {
         width: 1,
         height: 1,
         mips: vec![vec![1, 2, 3, 4]],
+        virtual_texture: None,
     };
     (g(guid), (AssetKind::Texture, fe_asset::texture::encode(&t)))
 }

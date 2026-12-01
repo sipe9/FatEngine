@@ -543,6 +543,7 @@ mod tests {
             width: 1,
             height: 1,
             mips: vec![vec![pixel; 4]],
+            virtual_texture: None,
         };
         source.put(
             g(TEXTURE),

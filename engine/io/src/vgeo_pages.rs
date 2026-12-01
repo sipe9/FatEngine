@@ -1,5 +1,7 @@
-//! Streamed virtual geometry pages (virtual-geometry.md, M4.6): [`PageSource`]s for the pages
-//! a cooked mesh keeps in its page section ([`fe_asset::vgeo::VirtualGeometry::streamed`]).
+//! Streamed virtual geometry pages (virtual-geometry.md, M4.6) and virtual texture tiles
+//! (virtual-texturing.md, M5.1): [`PageSource`]s for the streams a cooked mesh keeps in its
+//! page section ([`fe_asset::vgeo::VirtualGeometry::streamed`]) and a cooked texture in its
+//! tile section ([`fe_asset::texture::VirtualTexture::tiles`]).
 //!
 //! - [`FilePages`]: reads each page in place from the cooked file (a loose file or a stored
 //!   container chunk, [`crate::AssetSource::in_place`]) through the [`IoScheduler`]. Backends
@@ -12,6 +14,7 @@
 
 use std::sync::Arc;
 
+use fe_asset::texture::TextureAsset;
 use fe_asset::vgeo::{PageDone, PageSource, StreamedPage, VirtualGeometry, page_hash};
 
 use crate::sched::{IoFile, IoPriority, IoScheduler, ReadRequest};
@@ -60,6 +63,17 @@ impl SectionPages {
             pages,
         })
     }
+
+    /// The tiles of a decoded virtual texture (M5.1; `None` without a tile section). Tile `i`
+    /// is read as stream `i`.
+    pub fn for_texture(texture: &TextureAsset) -> Option<SectionPages> {
+        let vt = texture.virtual_texture.as_ref()?;
+        Some(SectionPages {
+            section: Arc::clone(vt.section.as_ref()?),
+            first: 0,
+            pages: vt.tiles.clone(),
+        })
+    }
 }
 
 impl PageSource for SectionPages {
@@ -100,17 +114,41 @@ impl FilePages {
         place: &InPlace,
         vgeo: &VirtualGeometry,
     ) -> Option<FilePages> {
-        if vgeo.page_section == 0 || vgeo.page_section > place.len {
+        let (first, pages) = streamed(vgeo);
+        FilePages::open_section(scheduler, place, vgeo.page_section, first, pages)
+    }
+
+    /// The tiles of a virtual texture whose cooked bytes lie at `place` (M5.1; `None` without
+    /// a tile section, or when the file cannot be opened or is too short). Tile `i` is read as
+    /// stream `i`.
+    pub fn for_texture(
+        scheduler: Arc<IoScheduler>,
+        place: &InPlace,
+        texture: &TextureAsset,
+    ) -> Option<FilePages> {
+        let vt = texture.virtual_texture.as_ref()?;
+        FilePages::open_section(scheduler, place, vt.tile_section, 0, vt.tiles.clone())
+    }
+
+    /// Streams `first..` at `streams` in a section of `section_len` bytes at the end of the
+    /// cooked bytes at `place`.
+    fn open_section(
+        scheduler: Arc<IoScheduler>,
+        place: &InPlace,
+        section_len: u64,
+        first: u32,
+        streams: Vec<StreamedPage>,
+    ) -> Option<FilePages> {
+        if section_len == 0 || section_len > place.len {
             return None;
         }
         let file = scheduler.open(&place.path).ok()?;
-        let (first, pages) = streamed(vgeo);
         Some(FilePages {
             scheduler,
             file,
-            section: place.offset + place.len - vgeo.page_section,
+            section: place.offset + place.len - section_len,
             first,
-            pages,
+            pages: streams,
             priority: IoPriority::High,
         })
     }
@@ -224,5 +262,67 @@ mod tests {
         let disk = FilePages::open(scheduler, &place, &vgeo).expect("open");
         assert!(read(&disk, 2).is_err(), "damage is detected");
         assert_eq!(read(&disk, 1).expect("intact page"), originals[1]);
+    }
+
+    #[test]
+    fn texture_tiles_read_from_memory_and_in_place() {
+        use fe_asset::texture::{PixelFormat, VirtualTexture, encode_with_tiles, mip_extent};
+        // A 256² BC4 virtual texture: 4 tiles of level 0, levels 1 to 8 in the tail.
+        let format = PixelFormat::Bc4;
+        let mut texture = TextureAsset {
+            guid: fe_asset::Guid::from_u128(3),
+            name: "v".into(),
+            format,
+            width: 256,
+            height: 256,
+            mips: (1..9)
+                .map(|l| {
+                    let (w, h) = mip_extent(256, 256, l);
+                    vec![0; format.image_size(w, h)]
+                })
+                .collect(),
+            virtual_texture: None,
+        };
+        let tiles: Vec<Vec<u8>> = (0..4u32)
+            .map(|k| {
+                (0..texture.tile_bytes() as u32)
+                    .map(|i| (i * 3 + k * 29) as u8 ^ (i >> 7) as u8)
+                    .collect()
+            })
+            .collect();
+        let (streams, section) =
+            fe_asset::stream::build_section(tiles.iter().map(Vec::as_slice), |b| {
+                crate::gdeflate::compress(b, 6)
+            })
+            .expect("section");
+        texture.virtual_texture = Some(VirtualTexture {
+            tail_level: 1,
+            tiles: streams,
+            tile_section: section.len() as u64,
+            section: None,
+        });
+        let bytes = encode_with_tiles(&texture, &section);
+        let decoded = fe_asset::texture::decode(&bytes).expect("decode");
+        let memory = SectionPages::for_texture(&decoded).expect("tile section");
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("t.ctex");
+        std::fs::write(&path, &bytes).expect("write");
+        let place = InPlace {
+            path,
+            offset: 0,
+            len: bytes.len() as u64,
+        };
+        let scheduler = Arc::new(IoScheduler::with_threads(1, false));
+        let disk = FilePages::for_texture(scheduler, &place, &decoded).expect("open");
+        for (i, tile) in tiles.iter().enumerate() {
+            assert_eq!(&read(&memory, i as u32).expect("memory"), tile);
+            assert_eq!(&read(&disk, i as u32).expect("disk"), tile);
+        }
+        assert!(read(&disk, 4).is_err());
+        let regular = TextureAsset {
+            virtual_texture: None,
+            ..decoded
+        };
+        assert!(SectionPages::for_texture(&regular).is_none());
     }
 }

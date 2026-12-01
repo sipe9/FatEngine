@@ -14,6 +14,7 @@ pub mod material;
 pub mod mesh;
 pub mod scene;
 pub mod shader;
+pub mod stream;
 pub mod texture;
 pub mod vgeo;
 

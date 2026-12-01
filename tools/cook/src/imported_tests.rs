@@ -117,6 +117,10 @@ impl Project {
     }
 
     fn texture(&self, name: &str, guid: u128, usage: TextureUsage, image: &[u8]) {
+        self.texture_with(name, guid, TextureSettings::for_usage(usage), image);
+    }
+
+    fn texture_with(&self, name: &str, guid: u128, settings: TextureSettings, image: &[u8]) {
         let decoded = image::load_from_memory(image).expect("decode");
         let file = format!("{}.ftex.png", name.rsplit('/').next().expect("name"));
         let source = TextureSource {
@@ -131,7 +135,7 @@ impl Project {
                 channels: 4,
                 bits: 8,
             },
-            settings: TextureSettings::for_usage(usage),
+            settings,
             bulk: vec![BulkRef {
                 file: file.clone(),
                 hash: ContentHash::of(image),
@@ -386,6 +390,42 @@ fn textures_come_from_the_ddc_when_cooked_again() {
     assert_eq!(
         project.output("a", "Tex/Color.ctex"),
         project.output("b", "Tex/Color.ctex")
+    );
+}
+
+#[test]
+fn virtual_textures_cook_with_their_tile_section_and_come_from_the_ddc() {
+    let project = Project::new();
+    project.texture_with(
+        "Tex/Rough",
+        ROUGH,
+        TextureSettings {
+            virtual_texture: true,
+            ..TextureSettings::for_usage(TextureUsage::Linear)
+        },
+        &png(256, 256, |x, y| {
+            let v = ((x ^ y) & 0xFF) as u8;
+            [v, v, v, 255]
+        }),
+    );
+    let first = project.ddc();
+    project.cook_with("a", 4, &first).expect("cook");
+    let second = project.ddc();
+    project.cook_with("b", 4, &second).expect("cook");
+    assert_eq!(
+        second.ddc_stats().misses,
+        0,
+        "the virtual texture comes from the DDC"
+    );
+    let a = project.output("a", "Tex/Rough.ctex");
+    assert_eq!(a, project.output("b", "Tex/Rough.ctex"));
+    let texture = fe_asset::texture::decode(&a).expect("decode");
+    assert_eq!(texture.format, fe_asset::texture::PixelFormat::Bc4);
+    let vt = texture.virtual_texture.as_ref().expect("virtual");
+    assert_eq!((vt.tail_level, vt.tiles.len()), (1, 4));
+    assert_eq!(
+        vt.section.as_ref().map(|s| s.len() as u64),
+        Some(vt.tile_section)
     );
 }
 

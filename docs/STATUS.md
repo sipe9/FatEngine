@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-01_
 
-**Current phase:** M4, virtual geometry v1: M4.1–M4.7 done (the `VGeoField` exit demo meets the targets); the `milestone-m4` tag waits for a full `fe ci` ([where we are](#where-we-are-and-whats-next)). M3 done and tagged (`milestone-m3`)
+**Current phase:** M5, virtual texturing v1: M5.1 (cooked virtual textures) done, M5.2 (the all-resident runtime) next ([plan](#m5-plan-virtual-texturing-v1)). M4 done and tagged (`milestone-m4`)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0–M3 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
@@ -22,8 +22,8 @@ Milestones are mostly sequential, but some can overlap: tooling and asset pipeli
 | M1 | Foundation | [Core](features/core.md), [Platform (Win64)](features/platform.md), [Python tooling](features/python-tooling.md), [Build targets & run modes](features/build-targets.md), [Agent control (MCP)](features/agent-control-mcp.md) | `Boot`: window, input, jobs, Tracy, logging, crash dumps. Runs as editor-standalone **and** a staged packaged build; an agent drives it over MCP (inject input → screenshot) | ✅ |
 | M2 | Rendering bring-up | [RHI](features/rhi.md) (D3D12), [Shader pipeline](features/shader-pipeline.md), [Renderer](features/renderer.md) (render graph, GPU scene) | `Instances100k`: GPU-culled, bindless rendering of 100k instanced meshes. Also the D-018 UI host spike starts | ✅ |
 | M3 | Asset pipeline v1 | [Asset pipeline](features/asset-pipeline.md), [Runtime I/O](features/runtime-io-and-packaging.md) | `ImportedScene`: glTF → intermediate → cooked on demand (editor-standalone) and packaged in `.fpak` (packaged), with parity between the two | ✅ |
-| M4 | Virtual geometry v1 | [Virtual geometry](features/virtual-geometry.md) | `VGeoField`: cluster-LOD DAG, GPU culling, HW + SW raster, page streaming | 🟨 |
-| M5 | Virtual texturing v1 | [Virtual texturing](features/virtual-texturing.md) | `VTGallery`: feedback-driven streamed VT, no visible holes | ⬜ |
+| M4 | Virtual geometry v1 | [Virtual geometry](features/virtual-geometry.md) | `VGeoField`: cluster-LOD DAG, GPU culling, HW + SW raster, page streaming | ✅ |
+| M5 | Virtual texturing v1 | [Virtual texturing](features/virtual-texturing.md) | `VTGallery`: feedback-driven streamed VT, no visible holes | 🟨 |
 | M6 | Lighting | [Lighting & shadows](features/lighting-and-shadows.md), materials | `LightingLab`: material shading, VSM, clustered lights, sky, TAA/upscaler | ⬜ |
 | M7 | Global illumination v1 | [Global illumination](features/global-illumination.md) | `GICornell` / `GIInterior` / `GIOutdoor`: RT probe clipmap GI + RT reflections | ⬜ |
 | M8 | Large worlds | [World streaming](features/world-streaming.md), [Terrain](features/terrain.md) | `OpenWorld16k`: flythrough with no hitches above budget, HLOD, f64 coordinates | ⬜ |
@@ -54,7 +54,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 (v1 done) · virtual geometry cook M4 | 🟨 |
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 (v1 done) · page streaming M4.6 | 🟨 |
 | Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 (v1 done, M4.1–M4.7) | 🟩 |
-| Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 | ⬜ |
+| Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 (M5.1 done) | 🟨 |
 | Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 | ⬜ |
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
 | World streaming & large worlds | [world-streaming.md](features/world-streaming.md) | M8 | ⬜ |
@@ -168,6 +168,22 @@ Exit demo: `VGeoField`, an instanced field of high-polygon meshes (about a billi
 
 Later milestones take the rest of the work breakdown: masked materials (with the M6 material domains), virtual shadow map integration (lighting and shadows), the proxy mesh BLAS (GI), and the optimization pass.
 
+## M5 plan (Virtual texturing v1)
+
+Exit demo: `VTGallery`, a gallery of surfaces carrying very large textures (several 16K × 16K and larger virtual textures, far more texel data than the physical cache holds), sampled through page tables with feedback-driven streaming under a fixed cache budget. It runs in editor-standalone and packaged builds with image parity. Targets ([virtual-texturing.md](features/virtual-texturing.md#performance-targets-v1)): no visible holes after camera cuts (the always-resident mip tail and parent fallbacks), and feedback + compaction + update ≤ 0.3 ms GPU per frame at 1440p. WARP runs every path in CI.
+
+| Step | Work | Status |
+|---|---|---|
+| M5.1 | Cooked virtual textures: a `virtual_texture` texture setting; tiles of 128 × 128 texels with a 4-texel border (wrapped at the texture's edges), block-compressed per tile with the D-026 encoder; an always-resident mip tail (the levels that fit one tile) as a regular texture; tiles as GDeflate streams in a tile section read in place (the M4.6 page-section machinery, generalized); the container stores them uncompressed; unit tests for border continuity, tail packing and encode error | ✅ |
+| M5.2 | Runtime with every tile resident: physical caches (one atlas per format), per-texture page tables with parent fallback, `vt_sample` in material shading (forward and visibility paths) through flagged texture indices; parity with the same textures non-virtual | ⬜ |
+| M5.3 | Feedback: the material pass writes the tiles it samples for a rotating 1-in-16 pixel pattern, deduplicated per frame by a tile stamp (as M4.6's page requests), read back; GPU test against CPU-computed requests for fixed views | ⬜ |
+| M5.4 | Streaming: tile requests through the I/O scheduler (in place, GDeflate) or from the tile section in memory, LRU eviction under a cache budget (`--vt-cache <MiB>`), per-frame upload budgets, page table updates with parent fallback; GPU test: a small cache never shows holes and converges | ⬜ |
+| M5.5 | Stacks: a material's virtual textures of the same size share one page table and one feedback request (one slot per stack across the format atlases) | ⬜ |
+| M5.6 | Debug views (`--vt-debug residency|mip|requests`), streaming counters in `engine_stats` and perf reports | ⬜ |
+| M5.7 | `VTGallery` exit demo: generated very large textures through the asset pipeline, editor-standalone and packaged parity, golden images (also against non-virtual textures), performance against the targets | ⬜ |
+
+Later: runtime virtual texturing for terrain and decals (M8, with [terrain.md](features/terrain.md)), non-square and non-power-of-two virtual textures, trilinear across tiles by quality tier.
+
 ### Where we are and what's next
 _As of 2026-12-01, after M4.7._
 - **Working now:** meshes marked `--virtual-geometry on` cook into a cluster-LOD DAG (pages, BVH, proxy). The default scene path is the visibility buffer:
@@ -208,6 +224,10 @@ _As of 2026-12-01, after M4.7._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-01**: M5 started (plan above). M5.1 done: cooked virtual textures.
+  - **Format:** `.ctex` v2. A texture with `virtual_texture: true` (square, a power of two, at least 256) is cut into 128² tiles with 4-texel borders that wrap at the edges, each block-compressed on its own and stored as a GDeflate stream in a tile section after the payload; the levels that fit one tile stay resident as the mip tail. The container stores such textures uncompressed.
+  - **Shared machinery:** the M4.6 page-section code is now `fe_asset::stream`, and `fe_io::vgeo_pages` reads texture tiles in place or from memory too.
+  - **Interim:** the renderer draws a virtual texture's 128² mip tail until the runtime arrives (M5.2).
 - **2026-12-01**: M4.7 done: the `VGeoField` exit demo; M4 (virtual geometry v1) complete, tag pending a full `fe ci`.
   - **Content:** `SourceArt/VGeoField/make_field.py` generates a noise-displaced rock (327,680 triangles), a fluted column (263,168) and 4,096 instancing nodes on a jittered 64 × 64 grid (about 1.26 billion source triangles), plus a ground plane. Imported with `--virtual-geometry on` (the ground as a regular mesh); `Maps/VGeoField` places both. Cooking both DAGs takes about 2 s; the cooked meshes are 6.2 and 4.7 MB.
   - **Camera:** SampleGame's `vgeo_camera` flies four 2-second shots (low along an aisle, close to one instance, high above the field, a low diagonal) with a hard cut after each.

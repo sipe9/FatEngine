@@ -363,6 +363,53 @@ fn scheduled_async_reads_match_synchronous_reads() {
     }
 }
 
+/// A virtual texture with a tile section is stored uncompressed like a streamed mesh, and its
+/// tiles read in place.
+#[test]
+fn virtual_textures_are_stored_and_read_in_place() {
+    let mut content = Content::new(2);
+    let (bytes, tiles) = crate::texture_cook::tests::streamed_texture();
+    let file = "Textures/Big.ctex";
+    let path = content.dir.path().join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    content.manifest.assets.push(ManifestEntry {
+        guid: Guid::from_u128(78),
+        kind: AssetKind::Texture,
+        name: "Textures/Big".into(),
+        file: file.into(),
+    });
+    std::fs::write(
+        content.dir.path().join(fe_asset::manifest::FILE_NAME),
+        content.manifest.to_toml(),
+    )
+    .unwrap();
+    let pak_path = content.pak("Game.fpak", &PakOptions::default());
+    let pak = PakFile::open(&pak_path).expect("open");
+    let entry = pak.find(Guid::from_u128(78)).copied().expect("entry");
+    assert_eq!(entry.compression, Compression::Stored);
+    let source = PakSource::mount(vec![pak]).expect("mount");
+    assert_eq!(load(&source, 78), bytes);
+    let place = source.in_place(Guid::from_u128(78)).expect("in place");
+    let texture = fe_asset::texture::decode(&bytes).expect("decode");
+    let scheduler = std::sync::Arc::new(fe_io::IoScheduler::with_threads(2, false));
+    let reader =
+        fe_io::vgeo_pages::FilePages::for_texture(scheduler, &place, &texture).expect("tiles");
+    for (i, original) in tiles.iter().enumerate() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        fe_asset::stream::PageSource::read(
+            &reader,
+            i as u32,
+            Box::new(move |r| sender.send(r).expect("send")),
+        );
+        assert_eq!(
+            &receiver.recv().expect("done").expect("tile"),
+            original,
+            "tile {i}"
+        );
+    }
+}
+
 /// A virtual mesh with a page section is stored uncompressed (its pages are compressed one by
 /// one), so the runtime finds it in place and reads single pages through the I/O scheduler.
 #[test]

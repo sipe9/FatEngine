@@ -119,35 +119,7 @@ pub struct Page {
     pub bytes: Vec<u8>,
 }
 
-/// Where a streamed page is in the page section, and how to check it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StreamedPage {
-    /// Byte offset of its GDeflate stream in the page section.
-    pub offset: u64,
-    /// Stored (compressed) and page sizes in bytes.
-    pub stored: u32,
-    pub size: u32,
-    /// [`page_hash`] of the page's bytes.
-    pub hash: u64,
-}
-
-/// The hash streamed pages are checked with (FNV-1a, 64 bits): it catches damaged or stale
-/// reads, it is not a security measure.
-pub fn page_hash(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
-}
-
-/// The completion of [`PageSource::read`]: the page's bytes or what went wrong.
-pub type PageDone = Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>;
-
-/// Provides a virtual mesh's pages on demand (the runtime streams them into a GPU pool).
-pub trait PageSource: Send + Sync + std::fmt::Debug {
-    /// Starts reading page `page` (an index into the mesh's pages); `done` runs exactly once,
-    /// on any thread, possibly before `read` returns.
-    fn read(&self, page: u32, done: PageDone);
-}
+pub use crate::stream::{PageDone, PageSource, StreamedPage, page_hash};
 
 /// Pages held inline in the [`VirtualGeometry`] (meshes built in memory, tests).
 #[derive(Debug, Clone)]
@@ -478,17 +450,10 @@ impl VirtualGeometry {
         if !self.streamed.is_empty() {
             return Err("pages already split".into());
         }
-        let mut section = Vec::new();
-        for page in self.pages.drain(self.root_pages as usize..) {
-            let stored = compress(&page.bytes)?;
-            self.streamed.push(StreamedPage {
-                offset: section.len() as u64,
-                stored: stored.len() as u32,
-                size: page.bytes.len() as u32,
-                hash: page_hash(&page.bytes),
-            });
-            section.extend_from_slice(&stored);
-        }
+        let streamed: Vec<Page> = self.pages.drain(self.root_pages as usize..).collect();
+        let (streams, section) =
+            crate::stream::build_section(streamed.iter().map(|p| p.bytes.as_slice()), compress)?;
+        self.streamed = streams;
         self.page_section = section.len() as u64;
         Ok(section)
     }
@@ -625,16 +590,8 @@ impl VirtualGeometry {
         if !self.streamed.is_empty() && self.pages.len() != self.root_pages as usize {
             return Err("streamed pages, but inline pages beyond the root pages".into());
         }
-        let mut end = 0u64;
-        for (i, s) in self.streamed.iter().enumerate() {
-            if s.offset != end || s.size as usize > PAGE_SIZE || s.stored == 0 {
-                return Err(format!("streamed page {i}: bad location or size"));
-            }
-            end += u64::from(s.stored);
-        }
-        if end != self.page_section {
-            return Err("the page section does not match the streamed pages".into());
-        }
+        crate::stream::check_section(&self.streamed, self.page_section, PAGE_SIZE, |_| None)
+            .map_err(|e| format!("page section: {e}"))?;
         for (i, c) in self.clusters.iter().enumerate() {
             let page_size = self
                 .page_size(c.page as usize)

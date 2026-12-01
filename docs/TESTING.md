@@ -395,7 +395,7 @@ Reproducible by construction: every input that affects timing is fixed and recor
 - ✅ Perf (M4.7): `fe perf run` records `Maps/VGeoField` at 2560×1440 with a 6 MiB page pool and checks the targets (reported, not gated): `VGeoField.vgeo_cull_raster_ms` (the culling and raster passes' medians summed: both occlusion passes, the HZB and page requests) ≤ 3.0 ms, and `VGeoField.streaming.catchup_frames.max` (the longest run of frames that drew stand-ins after the scripted camera's cuts) ≤ 4. RTX 5080, packaged: 0.446 ms and 3 frames. [M4]
 
 ## Virtual texturing
-- Unit (cooker): tile borders match their neighbours' texels (filtering continuity). The mip tail packs correctly. BCn encode error is within the threshold. [M5]
+- ✅ Unit (cooker, M5.1): tile borders match their neighbours' texels and wrap at the texture's edges (filtering continuity). The mip tail equals the same levels cooked regular, tile counts and the tile section are right, and cooking is deterministic. A BC7 sRGB tile decoded with `bcdec_rs` is within RMSE 1.5 and 12 codes of its source texels. A virtual texture comes back identical from the DDC, the container stores it uncompressed, and its tiles read in place and from memory equal the originals. [M5]
 - Unit: page table update logic (CPU model). Every mapped entry points at a resident tile or a valid parent fallback. LRU eviction order. [M5]
 - GPU functional: the feedback buffer collects the expected tiles for a fixed view (compared with CPU-computed expected requests). Compaction deduplicates correctly. [M5]
 - GPU functional: page table GPU update matches the CPU model after random request/evict sequences. [M5]

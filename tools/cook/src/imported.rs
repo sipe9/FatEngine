@@ -543,6 +543,10 @@ pub struct TextureSettings {
     /// uses; `down` (DirectX-style) maps are flipped when cooked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normal_green: Option<NormalGreen>,
+    /// Cook as a virtual texture (M5): tiles streamed on demand. The image must be square, a
+    /// power of two and at least 256 texels across.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub virtual_texture: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -571,6 +575,7 @@ impl TextureSettings {
             srgb: usage == TextureUsage::Color,
             mips: true,
             normal_green: (usage == TextureUsage::Normal).then_some(NormalGreen::Up),
+            virtual_texture: false,
         }
     }
 }

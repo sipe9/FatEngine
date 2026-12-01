@@ -93,11 +93,19 @@ fn gpu_bound(kind: u8) -> bool {
 }
 
 /// Whether a chunk must stay uncompressed in the container: a virtual mesh with a page section
-/// (its pages are compressed one by one and read on demand at an offset into the chunk).
+/// or a virtual texture with a tile section (their pages and tiles are compressed one by one
+/// and read on demand at an offset into the chunk).
 fn read_in_place(item: &Item) -> bool {
-    item.kind == pak::kind_code(fe_asset::manifest::AssetKind::Mesh)
-        && fe_asset::mesh::decode(&item.bytes)
+    use fe_asset::manifest::AssetKind;
+    if item.kind == pak::kind_code(AssetKind::Mesh) {
+        fe_asset::mesh::decode(&item.bytes)
             .is_ok_and(|m| m.virtual_geometry.is_some_and(|v| v.page_section > 0))
+    } else if item.kind == pak::kind_code(AssetKind::Texture) {
+        fe_asset::texture::decode(&item.bytes)
+            .is_ok_and(|t| t.virtual_texture.is_some_and(|v| v.tile_section > 0))
+    } else {
+        false
+    }
 }
 
 fn pack(item: &Item, level: i32, gpu_compression: bool) -> Result<Packed, String> {

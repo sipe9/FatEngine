@@ -1,18 +1,40 @@
 //! Runtime texture (cooked form): GPU-ready pixel data, block-compressed where possible
 //! (D-026), with the full mip chain. The renderer uploads mips as they are; nothing is decoded
 //! or converted at load time.
+//!
+//! **Virtual textures** (M5, virtual-texturing.md) are cut into tiles of [`TILE_SIZE`]² texels
+//! plus a [`TILE_BORDER`]-texel border on every side ([`TILE_STRIDE`]² stored), so filtering at
+//! a tile's edge reads the right neighbours; the border wraps around the texture's edges
+//! (materials repeat their textures). Each tile is block-compressed on its own and stored as a
+//! GDeflate stream in a *tile section* after the payload ([`crate::stream`]), levels from mip 0
+//! up, each level's tiles row by row. The levels that fit in one tile (the *mip tail*, from
+//! [`VirtualTexture::tail_level`]) stay in [`TextureAsset::mips`]: always resident, so there is
+//! always something to sample.
+
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::Guid;
 use crate::cooked::{self, CookedError, Magic};
+use crate::stream::{self, StreamedPage};
 
 /// Cooked texture file extension.
 pub const COOKED_EXTENSION: &str = "ctex";
 /// Cooked texture magic.
 pub const MAGIC: Magic = *b"FETEX\0\0\0";
 /// Cooked format version. Bump on any change to [`TextureAsset`]'s layout.
-pub const COOKED_VERSION: u32 = 1;
+/// 2: optional virtual texture tiles in a tile section (M5.1).
+pub const COOKED_VERSION: u32 = 2;
+
+/// Texels across a virtual texture tile, without its border.
+pub const TILE_SIZE: u32 = 128;
+/// Border texels on each side of a tile.
+pub const TILE_BORDER: u32 = 4;
+/// Texels across a stored tile (with its borders).
+pub const TILE_STRIDE: u32 = TILE_SIZE + 2 * TILE_BORDER;
+/// Smallest virtual texture (its mip 0 spans 2 × 2 tiles).
+pub const MIN_VIRTUAL_SIZE: u32 = 2 * TILE_SIZE;
 
 /// Pixel format of every mip (DXGI names in the docs; the RHI maps them).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -95,13 +117,68 @@ pub struct TextureAsset {
     /// Size of mip 0 in texels.
     pub width: u32,
     pub height: u32,
-    /// Mip 0 first; each tightly packed in rows of blocks (or texels), top row first.
+    /// Mip 0 first; each tightly packed in rows of blocks (or texels), top row first. For a
+    /// virtual texture only the mip tail: levels [`VirtualTexture::tail_level`] and up.
     pub mips: Vec<Vec<u8>>,
+    /// Tiles of a virtual texture (`None`: a regular texture).
+    pub virtual_texture: Option<VirtualTexture>,
+}
+
+/// The tiled levels of a virtual texture (see the module docs). Virtual textures are square,
+/// a power of two and at least [`MIN_VIRTUAL_SIZE`] texels across (v1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VirtualTexture {
+    /// The first level in [`TextureAsset::mips`]: the largest that fits in one tile.
+    pub tail_level: u32,
+    /// Every tile of levels `0..tail_level` in the tile section, in [`tile_index`] order.
+    pub tiles: Vec<StreamedPage>,
+    /// Length of the tile section at the end of the cooked file.
+    pub tile_section: u64,
+    /// The tile section's bytes, when the cooked file was decoded from memory (not
+    /// serialized; see [`decode`]).
+    #[serde(skip)]
+    pub section: Option<Arc<[u8]>>,
+}
+
+/// The mip tail's first level of a virtual texture `size` texels across.
+pub const fn tail_level(size: u32) -> u32 {
+    let mut level = 0;
+    while (size >> level) > TILE_SIZE {
+        level += 1;
+    }
+    level
+}
+
+/// Tiles across level `level` of a virtual texture `size` texels across.
+pub const fn tiles_across(size: u32, level: u32) -> u32 {
+    let n = (size >> level) / TILE_SIZE;
+    if n == 0 { 1 } else { n }
+}
+
+/// Index of tile (`x`, `y`) of level `level` among a virtual texture's tiles.
+pub fn tile_index(size: u32, level: u32, x: u32, y: u32) -> usize {
+    let before: u32 = (0..level).map(|l| tiles_across(size, l).pow(2)).sum();
+    (before + y * tiles_across(size, level) + x) as usize
+}
+
+/// Tiles of every tiled level of a virtual texture `size` texels across.
+pub fn tile_count(size: u32) -> usize {
+    (0..tail_level(size))
+        .map(|l| tiles_across(size, l).pow(2) as usize)
+        .sum()
+}
+
+/// Whether a texture of this size can be virtual (v1: square powers of two, two tiles or more).
+pub fn can_be_virtual(width: u32, height: u32) -> bool {
+    width == height && width.is_power_of_two() && width >= MIN_VIRTUAL_SIZE
 }
 
 impl TextureAsset {
     /// Checks that the mip chain is consistent with the format and size.
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(vt) = &self.virtual_texture {
+            return self.validate_virtual(vt);
+        }
         if self.width == 0 || self.height == 0 {
             return Err("texture has no texels".into());
         }
@@ -135,20 +212,109 @@ impl TextureAsset {
         Ok(())
     }
 
-    /// Total bytes of pixel data.
+    fn validate_virtual(&self, vt: &VirtualTexture) -> Result<(), String> {
+        if !can_be_virtual(self.width, self.height) {
+            return Err(format!(
+                "a virtual texture must be square, a power of two and at least \
+                 {MIN_VIRTUAL_SIZE} texels across, is {}x{}",
+                self.width, self.height
+            ));
+        }
+        if !self.format.is_block_compressed() {
+            return Err(format!(
+                "virtual textures are block compressed, not {:?}",
+                self.format
+            ));
+        }
+        let size = self.width;
+        let tail = tail_level(size);
+        if vt.tail_level != tail {
+            return Err(format!(
+                "mip tail at level {}, expected {tail}",
+                vt.tail_level
+            ));
+        }
+        let levels = full_mip_count(size, size);
+        if self.mips.len() != (levels - tail) as usize {
+            return Err(format!(
+                "{} tail mips, expected {} (levels {tail} to {})",
+                self.mips.len(),
+                levels - tail,
+                levels - 1
+            ));
+        }
+        for (i, mip) in self.mips.iter().enumerate() {
+            let level = tail + i as u32;
+            let (w, h) = mip_extent(size, size, level);
+            if mip.len() != self.format.image_size(w, h) {
+                return Err(format!("tail mip {level} ({w}x{h}) has the wrong size"));
+            }
+        }
+        if vt.tiles.len() != tile_count(size) {
+            return Err(format!(
+                "{} tiles, expected {}",
+                vt.tiles.len(),
+                tile_count(size)
+            ));
+        }
+        let tile_bytes = self.tile_bytes();
+        stream::check_section(&vt.tiles, vt.tile_section, tile_bytes, |_| Some(tile_bytes))
+            .map_err(|e| format!("tile section: {e}"))
+    }
+
+    /// Total bytes of pixel data (resident: a virtual texture's mip tail).
     pub fn data_size(&self) -> usize {
         self.mips.iter().map(Vec::len).sum()
     }
+
+    /// Bytes of one stored tile (with borders) in this texture's format.
+    pub fn tile_bytes(&self) -> usize {
+        self.format.image_size(TILE_STRIDE, TILE_STRIDE)
+    }
+
+    /// Size of the first level in [`TextureAsset::mips`]: mip 0, or a virtual texture's tail.
+    pub fn tail_extent(&self) -> (u32, u32) {
+        let level = self.virtual_texture.as_ref().map_or(0, |v| v.tail_level);
+        mip_extent(self.width, self.height, level)
+    }
 }
 
+/// Encodes a regular cooked texture.
 pub fn encode(texture: &TextureAsset) -> Vec<u8> {
-    cooked::encode(&MAGIC, COOKED_VERSION, texture)
+    encode_with_tiles(texture, &[])
 }
 
-/// Decodes and validates a cooked texture.
+/// Encodes a cooked texture; a virtual texture's tile section follows the payload.
+pub fn encode_with_tiles(texture: &TextureAsset, tile_section: &[u8]) -> Vec<u8> {
+    let mut out = cooked::encode(&MAGIC, COOKED_VERSION, texture);
+    out.extend_from_slice(tile_section);
+    out
+}
+
+/// Where the tile section is in a cooked texture file of `file_len` bytes (an empty range
+/// when it has none).
+pub fn tile_section(texture: &TextureAsset, file_len: u64) -> std::ops::Range<u64> {
+    let len = texture
+        .virtual_texture
+        .as_ref()
+        .map_or(0, |v| v.tile_section);
+    file_len.saturating_sub(len)..file_len
+}
+
+/// Decodes and validates a cooked texture; a virtual texture keeps its tile section's bytes
+/// ([`VirtualTexture::section`]) for in-memory streaming.
 pub fn decode(bytes: &[u8]) -> Result<TextureAsset, CookedError> {
-    let texture: TextureAsset = cooked::decode(&MAGIC, COOKED_VERSION, bytes)?;
+    let mut texture: TextureAsset = cooked::decode(&MAGIC, COOKED_VERSION, bytes)?;
     texture.validate().map_err(CookedError::Payload)?;
+    if let Some(vt) = &mut texture.virtual_texture
+        && vt.tile_section > 0
+    {
+        let start = bytes
+            .len()
+            .checked_sub(vt.tile_section as usize)
+            .ok_or(CookedError::Truncated)?;
+        vt.section = Some(Arc::from(&bytes[start..]));
+    }
     Ok(texture)
 }
 
@@ -179,6 +345,7 @@ mod tests {
             width: 8,
             height: 4,
             mips: vec![vec![1; 32], vec![2; 16], vec![3; 16], vec![4; 16]],
+            virtual_texture: None,
         };
         assert_eq!(decode(&encode(&texture)), Ok(texture.clone()));
         assert_eq!(texture.data_size(), 80);
@@ -187,5 +354,73 @@ mod tests {
         texture.mips[1].push(0);
         texture.width = 6;
         assert!(texture.validate().unwrap_err().contains("multiple of 4"));
+    }
+
+    #[test]
+    fn virtual_texture_tiles_and_tail() {
+        assert_eq!(tail_level(256), 1);
+        assert_eq!(tail_level(16384), 7);
+        assert_eq!(tiles_across(16384, 0), 128);
+        assert_eq!(tiles_across(512, 2), 1);
+        assert_eq!(tile_count(512), 16 + 4);
+        assert_eq!(tile_index(512, 0, 3, 2), 11);
+        assert_eq!(tile_index(512, 1, 1, 1), 19);
+        assert!(can_be_virtual(1024, 1024));
+        assert!(!can_be_virtual(1024, 512));
+        assert!(!can_be_virtual(128, 128));
+        assert!(!can_be_virtual(768, 768));
+    }
+
+    /// A 512² BC4 virtual texture (20 tiles, levels 2 to 9 in the tail) and its tile section.
+    fn virtual_bc4() -> (TextureAsset, Vec<u8>) {
+        let mut texture = TextureAsset {
+            guid: Guid::from_u128(9),
+            name: "V".into(),
+            format: PixelFormat::Bc4,
+            width: 512,
+            height: 512,
+            mips: (2..10)
+                .map(|l| {
+                    let (w, h) = mip_extent(512, 512, l);
+                    vec![l as u8; PixelFormat::Bc4.image_size(w, h)]
+                })
+                .collect(),
+            virtual_texture: None,
+        };
+        let tile = texture.tile_bytes();
+        assert_eq!(tile, 34 * 34 * 8);
+        let tiles: Vec<Vec<u8>> = (0..20u8).map(|k| vec![k; tile]).collect();
+        let (streams, section) =
+            stream::build_section(tiles.iter().map(Vec::as_slice), |b| Ok(b[..9].to_vec()))
+                .expect("section");
+        texture.virtual_texture = Some(VirtualTexture {
+            tail_level: 2,
+            tiles: streams,
+            tile_section: section.len() as u64,
+            section: None,
+        });
+        (texture, section)
+    }
+
+    #[test]
+    fn virtual_textures_round_trip_with_their_tile_section() {
+        let (texture, section) = virtual_bc4();
+        texture.validate().expect("valid");
+        assert_eq!(texture.tail_extent(), (128, 128));
+        let bytes = encode_with_tiles(&texture, &section);
+        let decoded = decode(&bytes).expect("decode");
+        let vt = decoded.virtual_texture.as_ref().expect("virtual");
+        assert_eq!(vt.section.as_deref(), Some(section.as_slice()));
+        let range = tile_section(&decoded, bytes.len() as u64);
+        assert_eq!(&bytes[range.start as usize..], section.as_slice());
+        let mut wrong = texture.clone();
+        wrong.mips.pop();
+        assert!(wrong.validate().unwrap_err().contains("tail mips"));
+        let mut wrong = texture.clone();
+        wrong.virtual_texture.as_mut().expect("virtual").tiles.pop();
+        assert!(wrong.validate().unwrap_err().contains("tiles"));
+        let mut wrong = texture;
+        wrong.width = 1024;
+        assert!(wrong.validate().is_err());
     }
 }

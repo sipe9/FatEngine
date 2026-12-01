@@ -637,13 +637,15 @@ const fn rhi_format(format: PixelFormat) -> Format {
     }
 }
 
-/// Creates a texture with every mip of `asset` and uploads them (waits for the copy).
+/// Creates a texture with every mip of `asset` and uploads them (waits for the copy). A
+/// virtual texture uploads its mip tail (the levels it keeps resident).
 fn upload_texture(device: &Device, asset: &TextureAsset) -> Result<GpuTexture> {
     fe_core::profile_scope!("upload texture", asset.name);
     let format = rhi_format(asset.format);
+    let (width, height) = asset.tail_extent();
     let texture = device.create_texture_mips(
-        asset.width,
-        asset.height,
+        width,
+        height,
         asset.mips.len() as u32,
         format,
         TextureUsage {

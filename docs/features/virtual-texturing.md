@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Not started |
+| **Status** | In progress (M5): cooked virtual textures, tiles in a streamed tile section (M5.1) |
 | **Milestone** | M5 (streaming VT) · M8 (runtime VT for terrain/decals) |
 | **Crates** | `fe_vtex` (runtime), texture processor in `fe_cook` |
 | **Depends on** | [Renderer](renderer.md) (visibility buffer, material shading), [Runtime I/O](runtime-io-and-packaging.md) |
@@ -40,6 +40,18 @@
 ### Sampling
 - Shader-side `vt_sample(stack, uv, ddx, ddy)`: page table lookup → physical UV → hardware sample. Anisotropic filtering works within the borders.
 - Trilinear filtering: two lookups across mips (or a stochastic mip choice resolved by TAA). The choice depends on the quality tier.
+
+### Implemented (M5.1: cooked virtual textures)
+- **Setting:** `virtual_texture: true` in a texture's `.ftex` settings (kept on reimport). v1 virtual textures are square, a power of two and at least 256 texels across; anything else fails to cook with a message. The format follows the usual rules (BC7 / BC7 sRGB / BC5 / BC4).
+- **Cooked form** (`.ctex` v2, `fe_asset::texture::VirtualTexture`):
+  - Every level larger than one tile is cut into 128 × 128 tiles stored as 136 × 136 texels: a 4-texel border on each side copied from the neighbouring texels, **wrapping around the texture's edges** (materials repeat their textures), so bilinear and anisotropic filtering at a tile edge reads what it would in the full texture.
+  - Each tile is block-compressed on its own with the D-026 encoder (136 is a multiple of 4), on all cores, in a fixed order: the bytes do not depend on thread timing.
+  - Tiles are GDeflate streams in a **tile section** after the payload, level 0 first, each level row by row (`tile_index`), checked by size and hash on read.
+  - **Mip tail:** the levels that fit in one tile (128 × 128 and smaller) are encoded whole and kept in `TextureAsset::mips`, always resident. A 16K texture has 7 tiled levels (21,845 tiles) and an 8-level tail.
+- **Streams, generalized:** the M4.6 page-section machinery moved to `fe_asset::stream` (`StreamedPage`, `PageSource`, `build_section`, `check_section`). `fe_io::vgeo_pages::FilePages::for_texture` reads tiles in place through the I/O scheduler, `SectionPages::for_texture` from the section the decoder keeps (editor builds).
+- **Container:** `fe_cook::pak` stores virtual textures uncompressed, like streamed meshes, so their tiles are read at an offset into the chunk.
+- **Until the runtime (M5.2):** the renderer uploads a virtual texture's mip tail as a regular texture, so it draws at 128 × 128 rather than failing.
+- **Verified:** border texels equal the neighbouring tile's interior and wrap at the edges; the tail equals the same levels of the texture cooked regular; tiles and section are deterministic; a BC7 sRGB tile decodes (with `bcdec_rs`, tests only) within RMSE 1.5 and 12 codes of its source; a cooked virtual texture comes back identical from the DDC; tiles read in place from a container chunk and from memory equal the originals.
 
 ### Runtime VT (RVT)
 - Tiles are rendered on demand by compute or raster passes (terrain layer blend, decals, splines) into an RVT cache, using the same page table and feedback machinery.

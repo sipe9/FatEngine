@@ -81,6 +81,8 @@ texture-compressor = { version = "=0.2.4", default-features = false, features = 
 # zstd chunk compression in .fpak containers (fe_io reads, fe_cook writes; M3.6). The reference
 # C implementation: fastest, and deterministic for a fixed version and level.
 zstd = { version = "0.14", default-features = false }
+# Tests only: decodes BCn blocks to measure encode error (virtual texture tiles, M5.1).
+bcdec_rs = "0.2"
 # MikkTSpace tangents for meshes that come without them (mesh processor, M3.3).
 bevy_mikktspace = "1"
 # Math for presentation and rendering (fe_math re-exports it; D-014: f64 world types later).
