@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M5): cooked virtual textures, tiles in a streamed tile section (M5.1); the runtime with every tile resident: atlases, page tables, `vt_sample` in material shading (M5.2) |
+| **Status** | In progress (M5): cooked virtual textures, tiles in a streamed tile section (M5.1); the runtime with every tile resident: atlases, page tables, `vt_sample` in material shading (M5.2); feedback of the tiles each frame samples (M5.3) |
 | **Milestone** | M5 (streaming VT) · M8 (runtime VT for terrain/decals) |
 | **Crates** | `fe_vtex` (runtime), texture processor in `fe_cook` |
 | **Depends on** | [Renderer](renderer.md) (visibility buffer, material shading), [Runtime I/O](runtime-io-and-packaging.md) |
@@ -62,6 +62,13 @@
   - Pixel shaders now pass `ddx`/`ddy` of their UVs, taken in uniform control flow; virtual textures always sample with explicit gradients.
 - **Loading:** `fe_game` gives a virtual texture its tile source (in place through the I/O scheduler when packaged, from the tile section in memory otherwise). M5.2 reads every tile when the texture is added (coarsest levels first) and uploads them into the atlas at once (`CommandList::copy_buffer_to_texture_at`, `Footprint::region`); tiles that do not fit fall back to their resident ancestors or the tail. A virtual texture added without a source draws its tail.
 - **Verified** (`tools/gpu_tests/tests/vtex.rs`, WARP): a 1024² texture cooked virtual (84 tiles, all resident) and regular, on a floor seen low and close: up close the frames match to rounding (mean difference 0.02 of 255, largest 2) on both the visibility and forward paths, while the tail alone differs by 9.2 (so the test discriminates); at grazing angles the 8:1 cap shows (mean 0.55, largest about 40). The helmet's 4096² color map cooked virtual renders like the regular one in SampleGame (mean 0.02), and the packaged build (tiles read in place from `.fpak`) gives the same frame as editor-standalone, pixel for pixel.
+
+### Implemented (M5.3: feedback)
+- **Where:** the visibility path's material pass (`vis_shade`), the default path. Each thread calls `vt_feedback_begin`, which turns feedback on for one pixel in 16: a 4 × 4 pattern whose phase moves every frame, so every pixel reports once in 16 frames. The forward path and alpha-tested raster sample without feedback.
+- **What:** `vt_sample` records the finer of the two levels it blends (the tile under the UV at that level); nothing at or beyond the tail. Streaming brings a tile's ancestors with it (M5.4), so the coarser level need not be requested.
+- **Deduplication:** instead of a GPU hash set and a compaction pass, a **stamp per tile** of every virtual texture (`InterlockedExchange` of the frame number): a tile enters the request list once per frame, as M4.6's page requests do. The list holds 16,384 tile ids (count first); requests past it are counted as dropped.
+- **Readback:** the list is copied to a readback buffer per frame slot (`vt-feedback` pass) and read when the slot comes around (two frames later); `VirtualTextures::feedback` keeps the latest frame's sorted tile ids, and `locate` maps an id to its texture, level and tile. `render.vt_requests` counts them.
+- **Verified** (`tools/gpu_tests/tests/vtex.rs`, WARP): a 1024² virtual texture on a wall seen head on and tilted; over 16 frames the union of requests equals a CPU reference that casts a ray through every pixel centre and applies the same level rule (8 tiles on one level, and 12 on three), and each frame's list has every tile once. Unit: lists are deduplicated, bounded, ids out of range are ignored, and ids locate their tile.
 
 ### Runtime VT (RVT)
 - Tiles are rendered on demand by compute or raster passes (terrain layer blend, decals, splines) into an RVT cache, using the same page table and feedback machinery.

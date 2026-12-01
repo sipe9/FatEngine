@@ -30,6 +30,9 @@ use crate::types::{GpuVirtualTexture, VT_ENTRY_SLOT_BITS, VT_ENTRY_TAIL};
 
 /// Most slots across an atlas (120 × 136 = 16,320 texels, within D3D12's 16,384).
 pub const MAX_ATLAS_ACROSS: u32 = 120;
+/// Capacity of the tile request list the material pass writes (`VT_REQUESTS` in
+/// `VirtualTexture.hlsli`).
+pub const VT_REQUESTS: u32 = 16 * 1024;
 /// Default physical cache budget of each format's atlas.
 pub const DEFAULT_CACHE_PER_FORMAT: u64 = 64 << 20;
 /// Longest wait for a tile read or an atlas upload.
@@ -58,9 +61,8 @@ struct Vt {
     tile_base: u32,
     /// Per tile ([`tile_index`] order): its atlas slot, if resident.
     slots: Vec<Option<u32>>,
-    #[allow(dead_code, reason = "kept alive while the view is used")]
-    tail: Texture,
-    tail_srv: Descriptor,
+    /// The mip tail texture and its view (`None` only in unit tests without a GPU).
+    tail: Option<(Texture, Descriptor)>,
     #[allow(dead_code, reason = "streaming reads more tiles from it (M5.4)")]
     tiles: Option<PageSourceRef>,
 }
@@ -75,6 +77,23 @@ pub struct VirtualTextures {
     cache_per_format: u64,
     /// Tiles that did not fit their atlas (drawn from coarser data).
     overflow: u64,
+    /// The latest feedback read back: the frame that wrote it and its tile ids (sorted,
+    /// unique), and whether the list overflowed.
+    feedback: Feedback,
+}
+
+/// Tile requests read back from one frame's material pass (M5.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Feedback {
+    /// The frame that wrote them (the streaming frame number).
+    pub frame: u32,
+    /// Tile ids (a texture's `tile_base` + the tile's index), sorted, each once.
+    pub tiles: Vec<u32>,
+    /// Entries the material pass wrote (the stamps make each tile appear once a frame, so this
+    /// equals `tiles.len()` unless the list overflowed).
+    pub requested: u32,
+    /// Requests that did not fit the list.
+    pub dropped: u32,
 }
 
 impl Default for VirtualTextures {
@@ -86,6 +105,7 @@ impl Default for VirtualTextures {
             tiles: 0,
             cache_per_format: DEFAULT_CACHE_PER_FORMAT,
             overflow: 0,
+            feedback: Feedback::default(),
         }
     }
 }
@@ -142,6 +162,56 @@ impl VirtualTextures {
     /// Tiles that did not fit in their atlas.
     pub fn overflow(&self) -> u64 {
         self.overflow
+    }
+
+    /// Tiles of every virtual texture (the size of the stamp buffer feedback uses).
+    pub fn tile_total(&self) -> u32 {
+        self.tiles
+    }
+
+    /// The latest feedback read back.
+    pub fn feedback(&self) -> &Feedback {
+        &self.feedback
+    }
+
+    /// Takes a request list read back from the frame numbered `frame`: the count, then ids.
+    pub(crate) fn take_requests(&mut self, frame: u32, words: &[u32]) {
+        let count = words.first().copied().unwrap_or(0);
+        let stored = count.min(VT_REQUESTS) as usize;
+        let mut tiles: Vec<u32> = words
+            .get(1..1 + stored)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .filter(|&t| t < self.tiles)
+            .collect();
+        tiles.sort_unstable();
+        tiles.dedup();
+        fe_core::stat_set!("render.vt_requests", tiles.len() as i64);
+        self.feedback = Feedback {
+            frame,
+            tiles,
+            requested: stored as u32,
+            dropped: count.saturating_sub(VT_REQUESTS),
+        };
+    }
+
+    /// Which texture, level and tile a tile id names (tests, debug views).
+    pub fn locate(&self, id: u32) -> Option<(usize, u32, u32, u32)> {
+        let (index, t) = self
+            .textures
+            .iter()
+            .enumerate()
+            .find(|(_, t)| id >= t.tile_base && id < t.tile_base + t.slots.len() as u32)?;
+        let mut local = id - t.tile_base;
+        for level in 0..t.tail_level {
+            let n = tiles_across(t.size, level);
+            if local < n * n {
+                return Some((index, level, local % n, local / n));
+            }
+            local -= n * n;
+        }
+        None
     }
 
     /// Resident tiles in every atlas.
@@ -211,8 +281,7 @@ impl VirtualTextures {
             page_table,
             tile_base: self.tiles,
             slots,
-            tail,
-            tail_srv,
+            tail: Some((tail, tail_srv)),
             tiles: tiles.cloned(),
         });
         self.tiles += count as u32;
@@ -266,7 +335,7 @@ impl VirtualTextures {
                     size: t.size,
                     tail_level: t.tail_level,
                     page_table: t.page_table,
-                    tail_texture: t.tail_srv.index(),
+                    tail_texture: t.tail.as_ref().map_or(0, |(_, srv)| srv.index()),
                     atlas: atlas.srv.index(),
                     atlas_across: atlas.across,
                     atlas_inv_size: 1.0 / (atlas.across * TILE_STRIDE) as f32,
@@ -430,6 +499,43 @@ mod tests {
         assert_eq!(e[tile_index(512, 0, 2, 2)], VT_ENTRY_TAIL);
         assert_eq!(e[tile_index(512, 1, 1, 0)], VT_ENTRY_TAIL);
         assert_eq!(slot_level(e[tile_index(512, 1, 0, 0)]), (7, 1));
+    }
+
+    #[test]
+    fn request_lists_are_deduplicated_bounded_and_located() {
+        let mut vt = VirtualTextures::default();
+        // Two textures' worth of tile ids, without GPU resources: 512² (20 tiles) then 256²
+        // (4 tiles).
+        for (size, base) in [(512u32, 0u32), (256, 20)] {
+            vt.tiles += tile_count(size) as u32;
+            vt.textures.push(Vt {
+                format: PixelFormat::Bc4,
+                size,
+                tail_level: tail_level(size),
+                page_table: 0,
+                tile_base: base,
+                slots: vec![None; tile_count(size)],
+                tail: None,
+                tiles: None,
+            });
+        }
+        // Count 5: ids out of range (99) are ignored, duplicates folded.
+        vt.take_requests(7, &[5, 21, 3, 99, 3, 17]);
+        let f = vt.feedback();
+        assert_eq!(f.frame, 7);
+        assert_eq!(f.tiles, [3, 17, 21]);
+        assert_eq!((f.requested, f.dropped), (5, 0));
+        // An overflowed list keeps what fits and counts the rest.
+        let mut words = vec![VT_REQUESTS + 10];
+        words.extend((0..VT_REQUESTS).map(|i| i % 24));
+        vt.take_requests(8, &words);
+        assert_eq!(vt.feedback().tiles.len(), 24);
+        assert_eq!(vt.feedback().dropped, 10);
+        // Ids name a texture, level and tile.
+        assert_eq!(vt.locate(0), Some((0, 0, 0, 0)));
+        assert_eq!(vt.locate(17), Some((0, 1, 1, 0)));
+        assert_eq!(vt.locate(21), Some((1, 0, 1, 0)));
+        assert_eq!(vt.locate(24), None);
     }
 
     #[test]

@@ -108,7 +108,7 @@ struct VisCluster
     uint chunk; // offset 4
 };
 
-// 112 bytes
+// 120 bytes
 struct VisParams
 {
     uint instances; // offset 0
@@ -139,6 +139,8 @@ struct VisParams
     uint group_resident; // offset 100
     uint page_stamps; // offset 104
     uint page_requests; // offset 108
+    uint vt_stamps; // offset 112
+    uint vt_requests; // offset 116
 };
 
 // 144 bytes

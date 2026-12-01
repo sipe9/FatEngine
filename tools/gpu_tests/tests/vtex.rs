@@ -229,3 +229,232 @@ fn resident_virtual_textures_render_like_regular_textures() {
     }
     assert_clean(&device);
 }
+
+/// A quad `half` metres from its centre to each edge in the XY plane, facing +Z, its texture
+/// once across (v = 0 at the top).
+fn wall(material: fe_render::mesh::MaterialId, half: f32) -> MeshData {
+    let corner = |x: f32, y: f32| SceneVertex {
+        position: [x * half, y * half, 0.0],
+        normal: [0.0, 0.0, 1.0],
+        tangent: [1.0, 0.0, 0.0, -1.0],
+        uv: [(x + 1.0) * 0.5, (1.0 - y) * 0.5],
+    };
+    MeshData {
+        name: "wall".into(),
+        vertices: vec![
+            corner(-1.0, -1.0),
+            corner(1.0, -1.0),
+            corner(1.0, 1.0),
+            corner(-1.0, 1.0),
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        submeshes: vec![Submesh {
+            first_index: 0,
+            index_count: 6,
+            material,
+        }],
+        bounds: Sphere::new(Vec3::ZERO, half * 2f32.sqrt()),
+        virtual_geometry: None,
+        page_source: None,
+    }
+}
+
+/// The tiles the material pass should request for `camera` looking at [`wall`] (`half`, the
+/// texture `size` texels across): a ray through every pixel centre, the UV gradients from the
+/// rays one pixel right and down (as the material pass computes them), and `vt_lod`'s level
+/// rule. `jitter` perturbs UVs and levels to bound rounding: the result with `jitter` 0 and the
+/// union over jitters.
+fn expected_tiles(
+    camera: &Camera,
+    half: f32,
+    size: u32,
+    jitter: f32,
+) -> (
+    std::collections::BTreeSet<u32>,
+    std::collections::BTreeSet<u32>,
+) {
+    use fe_asset::texture::{tail_level, tile_index, tiles_across};
+    let (w, h) = SIZE;
+    let inverse = camera.view_projection(w as f32 / h as f32).inverse();
+    // UV where the ray through (`px`, `py`) meets the wall's plane, and whether it hits the
+    // wall itself (the material pass extends the surface's plane for its gradients).
+    let uv_at = |px: f32, py: f32| -> Option<(fe_math::Vec2, bool)> {
+        let ndc = fe_math::Vec2::new(px / w as f32 * 2.0 - 1.0, 1.0 - py / h as f32 * 2.0);
+        let near = inverse.project_point3(Vec3::new(ndc.x, ndc.y, 1.0));
+        let far = inverse.project_point3(Vec3::new(ndc.x, ndc.y, 0.5));
+        let dir = far - near;
+        if dir.z.abs() < 1e-9 {
+            return None;
+        }
+        let t = -near.z / dir.z;
+        let p = near + dir * t;
+        let uv = fe_math::Vec2::new((p.x / half + 1.0) * 0.5, (1.0 - p.y / half) * 0.5);
+        Some((uv, p.x.abs() <= half && p.y.abs() <= half))
+    };
+    let tail = tail_level(size);
+    let mut certain = std::collections::BTreeSet::new();
+    let mut possible = std::collections::BTreeSet::new();
+    for py in 0..h {
+        for px in 0..w {
+            let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+            let (Some((uv, true)), Some((ux, _)), Some((uy, _))) =
+                (uv_at(cx, cy), uv_at(cx + 1.0, cy), uv_at(cx, cy + 1.0))
+            else {
+                continue;
+            };
+            let (dx, dy) = ((ux - uv) * size as f32, (uy - uv) * size as f32);
+            let (lx, ly) = (dx.length(), dy.length());
+            let (major, minor) = (lx.max(ly), lx.min(ly).max(1e-8));
+            let lod = (major / (major / minor).min(8.0)).max(1e-8).log2();
+            let mut tiles = Vec::new();
+            for (dl, du) in [
+                (0.0, 0.0),
+                (jitter, jitter),
+                (-jitter, -jitter),
+                (jitter, -jitter),
+                (-jitter, jitter),
+            ] {
+                let l = lod + dl * 4.0;
+                if l >= tail as f32 {
+                    tiles.push(None);
+                    continue;
+                }
+                let level = l.max(0.0) as u32;
+                let n = tiles_across(size, level);
+                let p = (uv + fe_math::Vec2::splat(du)).fract();
+                let (tx, ty) = (
+                    ((p.x * n as f32) as u32).min(n - 1),
+                    ((p.y * n as f32) as u32).min(n - 1),
+                );
+                tiles.push(Some(tile_index(size, level, tx, ty) as u32));
+            }
+            if tiles.iter().all(|t| *t == tiles[0])
+                && let Some(t) = tiles[0]
+            {
+                certain.insert(t);
+            }
+            possible.extend(tiles.into_iter().flatten());
+        }
+    }
+    (certain, possible)
+}
+
+#[test]
+fn feedback_requests_the_tiles_the_view_samples() {
+    let device = Arc::new(device());
+    let texture = cook(&image(1024), true);
+    let mut p: GpuPresenter = presenter(&device, PresentTarget::Offscreen, SIZE);
+    p.enable_scene(&scene_library()).expect("scene");
+    p.enable_visibility(&visibility_library())
+        .expect("visibility");
+    p.set_scene_path(ScenePath::Visibility).expect("path");
+    let mut scene = Scene::new();
+    let tiles = fe_io::vgeo_pages::SectionPages::for_texture(&texture).expect("tiles");
+    let id = scene.add_virtual_texture(texture, PageSourceRef(Arc::new(tiles)));
+    let material = scene.add_material(MaterialData {
+        specular: 0.0,
+        textures: vec![(TextureSlot::BaseColor, id)],
+        ..MaterialData::default_material()
+    });
+    let half = 2.0;
+    let mesh = scene.add_mesh(wall(material, half));
+    scene.set(
+        1,
+        &InstanceDesc {
+            mesh,
+            transform: Affine3A::IDENTITY,
+            color: [1.0; 3],
+        },
+    );
+    // Head on, filling the view (one level); then tilted, from close to far (several levels).
+    let cameras = [
+        Camera {
+            position: Vec3::new(0.0, 0.0, 1.6),
+            target: Vec3::ZERO,
+            ..Camera::default()
+        },
+        Camera {
+            position: Vec3::new(-1.7, 0.2, 0.9),
+            target: Vec3::new(1.0, 0.0, 0.0),
+            near: 0.05,
+            ..Camera::default()
+        },
+    ];
+    for (view, camera) in cameras.iter().enumerate() {
+        scene.camera = *camera;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut frames = std::collections::BTreeSet::new();
+        // Feedback is read back a few frames late: only frames rendered with this camera count
+        // (later than the latest one read so far), for all 16 pattern phases.
+        let stale = p
+            .scene_renderer()
+            .expect("scene")
+            .virtual_textures()
+            .feedback()
+            .frame
+            + 3;
+        for _ in 0..24 {
+            p.present_scene(&DrawList::default(), Some(&mut scene), SIZE)
+                .expect("present");
+            let renderer = p.scene_renderer().expect("scene");
+            let feedback = renderer.virtual_textures().feedback().clone();
+            if feedback.frame > stale && frames.insert(feedback.frame) {
+                assert_eq!(feedback.dropped, 0);
+                assert_eq!(
+                    feedback.requested as usize,
+                    feedback.tiles.len(),
+                    "view {view}: the stamps deduplicate"
+                );
+                seen.extend(feedback.tiles);
+            }
+        }
+        assert!(
+            frames.len() >= 16,
+            "view {view}: every pattern phase read back"
+        );
+        let (certain, possible) = expected_tiles(camera, half, 1024, 0.002);
+        let missing: Vec<_> = certain.difference(&seen).collect();
+        let extra: Vec<_> = seen.difference(&possible).collect();
+        let levels: std::collections::BTreeSet<u32> = seen
+            .iter()
+            .map(|&t| {
+                p.scene_renderer()
+                    .expect("scene")
+                    .virtual_textures()
+                    .locate(t)
+                    .expect("a tile")
+                    .1
+            })
+            .collect();
+        eprintln!(
+            "view {view}: {} tiles requested on levels {levels:?}; expected {} certain, {} possible",
+            seen.len(),
+            certain.len(),
+            possible.len()
+        );
+        let describe = |set: &std::collections::BTreeSet<u32>| -> Vec<(u32, u32, u32)> {
+            let vt = p.scene_renderer().expect("scene").virtual_textures();
+            set.iter()
+                .map(|&t| {
+                    let (_, l, x, y) = vt.locate(t).expect("a tile");
+                    (l, x, y)
+                })
+                .collect()
+        };
+        eprintln!("  gpu {:?}", describe(&seen));
+        eprintln!("  cpu {:?}", describe(&possible));
+        assert!(
+            missing.is_empty(),
+            "view {view}: not requested: {missing:?}"
+        );
+        assert!(
+            extra.is_empty(),
+            "view {view}: requested, not sampled: {extra:?}"
+        );
+        if view == 1 {
+            assert!(levels.len() >= 2, "the tilted view samples several levels");
+        }
+    }
+    drop(p);
+    assert_clean(&device);
+}

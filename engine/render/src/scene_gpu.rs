@@ -839,6 +839,12 @@ pub struct SceneRenderer {
     page_stamps_state: BufferAccess,
     stream_frame: u32,
     request_readback: Vec<(Buffer, Option<u32>)>,
+    /// Virtual texture feedback: a stamp per tile of every virtual texture (and how many tiles
+    /// it covers), its state, and per frame slot the request readback and the frame that wrote
+    /// it.
+    vt_stamps: Option<(Buffer, u32)>,
+    vt_stamps_state: BufferAccess,
+    vt_readback: Vec<(Buffer, Option<u32>)>,
 }
 
 impl SceneRenderer {
@@ -913,6 +919,17 @@ impl SceneRenderer {
                             MemoryKind::Readback,
                             "fe.scene.page_requests",
                         )?,
+                        None,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?,
+            vt_stamps: None,
+            vt_stamps_state: BufferAccess::None,
+            vt_readback: (0..frames_in_flight.max(1))
+                .map(|_| {
+                    let size = u64::from(crate::vtex::VT_REQUESTS + 1) * 4;
+                    Ok((
+                        device.create_buffer(size, MemoryKind::Readback, "fe.scene.vt_requests")?,
                         None,
                     ))
                 })
@@ -1174,6 +1191,21 @@ impl SceneRenderer {
             };
             self.textures.push(texture);
         }
+        // A feedback stamp per tile of every virtual texture (made again, zeroed, when textures
+        // add tiles; zero is never a frame number).
+        let tiles = self.vtex.tile_total().max(1);
+        if self.vt_stamps.as_ref().is_none_or(|(_, n)| *n < tiles) {
+            let buffer = upload_static(
+                device,
+                &vec![0u8; tiles as usize * 4],
+                "fe.scene.vt_tile_stamps",
+            )?;
+            self.vt_stamps = Some((buffer, tiles));
+            self.vt_stamps_state = BufferAccess::None;
+        }
+        if streaming {
+            self.read_vt_feedback(slot);
+        }
         let (materials, version) = scene.materials();
         if version != self.materials_version {
             self.materials = materials
@@ -1431,6 +1463,20 @@ impl SceneRenderer {
 
     /// Streaming for frame slot `slot`: that slot's page requests (written a few frames ago),
     /// then reads, installs and their uploads.
+    /// Virtual texture feedback for frame slot `slot`: that slot's tile requests (written a few
+    /// frames ago).
+    fn read_vt_feedback(&mut self, slot: usize) {
+        let readback = slot % self.vt_readback.len();
+        if let Some(frame) = self.vt_readback[readback].1.take() {
+            let bytes = self.vt_readback[readback].0.readback();
+            let word =
+                |k: usize| u32::from_le_bytes(bytes[k * 4..k * 4 + 4].try_into().expect("4"));
+            let stored = word(0).min(crate::vtex::VT_REQUESTS) as usize;
+            let words: Vec<u32> = (0..=stored).map(word).collect();
+            self.vtex.take_requests(frame, &words);
+        }
+    }
+
     fn stream_pages(&mut self, device: &Device, slot: usize) -> Result<()> {
         let readback = slot % self.request_readback.len();
         if let Some(frame) = self.request_readback[readback].1.take() {
@@ -1784,6 +1830,26 @@ impl SceneRenderer {
                 BufferAccess::CopyDest,
                 BufferAccess::CopyDest,
             );
+            // Virtual texture feedback (M5.3): the material pass's tile requests, read back
+            // when this frame slot comes around again.
+            let vt_stamps = graph.import_buffer(
+                "vt tile stamps",
+                &self.vt_stamps.as_ref().expect("made in prepare").0,
+                std::mem::replace(&mut self.vt_stamps_state, BufferAccess::UnorderedAccess),
+                BufferAccess::UnorderedAccess,
+            );
+            let vt_requests = graph.create_buffer(
+                "vt tile requests",
+                u64::from(crate::vtex::VT_REQUESTS + 1) * 4,
+            );
+            let vt_slot = slot % self.vt_readback.len();
+            self.vt_readback[vt_slot].1 = Some(self.stream_frame);
+            let vt_readback = graph.import_buffer(
+                "vt tile request readback",
+                &self.vt_readback[vt_slot].0,
+                BufferAccess::CopyDest,
+                BufferAccess::CopyDest,
+            );
             let page_copies = std::mem::take(&mut self.page_copies);
             if !page_copies.is_empty()
                 || frame.page_table_copy.is_some()
@@ -1882,6 +1948,9 @@ impl SceneRenderer {
                     page_stamps,
                     page_requests,
                     request_readback,
+                    vt_stamps,
+                    vt_requests,
+                    vt_readback,
                 },
                 size,
                 frame,
@@ -2050,6 +2119,10 @@ struct VisInputs {
     page_stamps: ResourceId,
     page_requests: ResourceId,
     request_readback: ResourceId,
+    /// Virtual texture feedback: tile stamps, this frame's request list and its readback.
+    vt_stamps: ResourceId,
+    vt_requests: ResourceId,
+    vt_readback: ResourceId,
 }
 
 /// The hierarchical depth buffer and what it holds.
@@ -2199,6 +2272,7 @@ fn add_visibility_passes<'a>(
         .buffer(l.occluded_instances, BufferUse::Storage(U32))
         .buffer(l.occluded_clusters, BufferUse::Storage(CLUSTER))
         .buffer(r.page_requests, BufferUse::Storage(U32))
+        .buffer(r.vt_requests, BufferUse::Storage(U32))
         .execute(move |ctx| {
             ctx.cmd.set_compute_pipeline(&vis.clear);
             ctx.cmd.set_frame_constants(frame.frame_constants);
@@ -2212,6 +2286,7 @@ fn add_visibility_passes<'a>(
                     occluded_instances: ctx.res.buffer_uav(l.occluded_instances, U32),
                     occluded_clusters: ctx.res.buffer_uav(l.occluded_clusters, CLUSTER),
                     page_requests: ctx.res.buffer_uav(r.page_requests, U32),
+                    vt_requests: ctx.res.buffer_uav(r.vt_requests, U32),
                     ..VisParams::default()
                 },
             )?;
@@ -2267,6 +2342,8 @@ fn add_visibility_passes<'a>(
         .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
         .buffer(r.pages, BufferUse::ShaderRead(RAW))
         .buffer(r.page_table, BufferUse::ShaderRead(U32))
+        .buffer(r.vt_stamps, BufferUse::Storage(U32))
+        .buffer(r.vt_requests, BufferUse::Storage(U32))
         .execute(move |ctx| {
             ctx.cmd.set_compute_pipeline(&vis.shade);
             ctx.cmd.set_frame_constants(frame.frame_constants);
@@ -2284,10 +2361,22 @@ fn add_visibility_passes<'a>(
                     vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
                     pages: ctx.res.buffer_srv(r.pages, RAW),
                     page_table: ctx.res.buffer_srv(r.page_table, U32),
+                    vt_stamps: ctx.res.buffer_uav(r.vt_stamps, U32),
+                    vt_requests: ctx.res.buffer_uav(r.vt_requests, U32),
                     ..VisParams::default()
                 },
             )?;
             ctx.cmd.dispatch(tiles.0, tiles.1, 1);
+            Ok(())
+        });
+    graph
+        .add_pass("vt-feedback")
+        .buffer(r.vt_requests, BufferUse::CopySource)
+        .buffer(r.vt_readback, BufferUse::CopyDest)
+        .execute(move |ctx| {
+            let dest = ctx.res.buffer(r.vt_readback);
+            ctx.cmd
+                .copy_buffer_region(dest, 0, ctx.res.buffer(r.vt_requests), 0, dest.size());
             Ok(())
         });
     graph

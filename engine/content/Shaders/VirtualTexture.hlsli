@@ -17,6 +17,27 @@ static const uint VT_STRIDE = 136;
 // Within a tile the filter footprint must stay inside the 4-texel border: at most 8 texels
 // along the major axis at the sampled level, so 8:1 anisotropy.
 static const float VT_MAX_ANISO = 8.0;
+// Capacity of the tile request list (fe_render::vtex::VT_REQUESTS).
+static const uint VT_REQUESTS = 16384;
+
+// Feedback (M5.3): a pass that samples materials sets these per thread (the visibility
+// material pass does, for one pixel in 16 on a pattern that shifts every frame); vt_sample
+// then records the tile it needs. Off by default.
+static bool g_vt_feedback = false;
+static uint g_vt_stamps = 0;
+static uint g_vt_requests = 0;
+static uint g_vt_frame = 0;
+
+// Turns feedback on for pixel `pixel` of frame `frame` if it is on this frame's 1-in-16
+// pattern (every pixel is once in 16 frames).
+void vt_feedback_begin(uint2 pixel, uint frame, uint stamps, uint requests)
+{
+    uint phase = frame & 15;
+    g_vt_feedback = ((pixel.x & 3) == (phase & 3)) && ((pixel.y & 3) == (phase >> 2));
+    g_vt_stamps = stamps;
+    g_vt_requests = requests;
+    g_vt_frame = frame;
+}
 
 // Page table element of level `level`'s first tile, counted from a texture's first entry: the
 // finer levels before it are squares of (tiles0 >> l)^2 tiles, which sum to
@@ -74,6 +95,33 @@ float4 vt_sample_level(GpuVirtualTexture vt, uint level, float2 uv, float2 dx, f
     return atlas.SampleGrad(s, atlas_uv, gx, gy);
 }
 
+// Records that tile (`uv`, level `level`) of `vt` is wanted, once per frame per tile (a stamp
+// per tile), into the request list. Only with feedback on (vt_feedback_begin).
+void vt_request(GpuVirtualTexture vt, uint level, float2 uv)
+{
+    if (!g_vt_feedback)
+    {
+        return;
+    }
+    uint tiles0 = vt.size / VT_TILE;
+    uint n = tiles0 >> level;
+    uint2 tile = min(uint2(frac(uv) * n), uint2(n - 1, n - 1));
+    uint id = vt.tile_base + vt_level_offset(tiles0, level) + tile.y * n + tile.x;
+    RWStructuredBuffer<uint> stamps = ResourceDescriptorHeap[g_vt_stamps];
+    uint previous;
+    InterlockedExchange(stamps[id], g_vt_frame, previous);
+    if (previous != g_vt_frame)
+    {
+        RWStructuredBuffer<uint> requests = ResourceDescriptorHeap[g_vt_requests];
+        uint at;
+        InterlockedAdd(requests[0], 1, at);
+        if (at < VT_REQUESTS)
+        {
+            requests[at + 1] = id;
+        }
+    }
+}
+
 // Samples virtual texture `index` (a material texture field without VT_TEXTURE_FLAG).
 float4 vt_sample(uint index, float2 uv, float2 dx, float2 dy)
 {
@@ -90,6 +138,8 @@ float4 vt_sample(uint index, float2 uv, float2 dx, float2 dy)
     }
     lod = max(lod, 0.0);
     uint m0 = (uint)lod;
+    // The finer of the two levels blended; streaming brings its ancestors with it (M5.4).
+    vt_request(vt, m0, uv);
     float t = lod - (float)m0;
     float4 a = vt_sample_level(vt, m0, uv, dx, dy);
     if (t <= 0.0)

@@ -251,6 +251,11 @@ pub struct VisParams {
     pub page_stamps: u32,
     /// The page request list: count at element 0, then global pages.
     pub page_requests: u32,
+    /// Virtual texture feedback (M5.3): `RWStructuredBuffer<uint>` per tile of every virtual
+    /// texture, the frame that last requested it.
+    pub vt_stamps: u32,
+    /// The tile request list: count at element 0, then tile ids (`tile_base` + the tile's index).
+    pub vt_requests: u32,
 }
 
 /// Most HZB levels ([`SceneFrame::hzb_offsets0`] … `hzb_offsets3`).

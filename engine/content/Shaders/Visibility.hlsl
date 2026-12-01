@@ -114,6 +114,8 @@ void vis_clear(uint3 id : SV_DispatchThreadID)
         total[3] = 0;
         RWStructuredBuffer<uint> requests = ResourceDescriptorHeap[params.page_requests];
         requests[0] = 0;
+        RWStructuredBuffer<uint> tile_requests = ResourceDescriptorHeap[params.vt_requests];
+        tile_requests[0] = 0;
     }
     if (id.x >= (uint)frame.viewport.x || id.y >= (uint)frame.viewport.y)
     {
@@ -1131,6 +1133,8 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
         scene_color[id.xy] = float4(frame.background.rgb, 1.0);
         return;
     }
+    // Virtual texture feedback for this pixel, if it is on this frame's pattern.
+    vt_feedback_begin(id.xy, frame.debug.y, params.vt_stamps, params.vt_requests);
     uint payload = value.x;
     uint cluster = payload >> 7;
     uint tri = payload & 127;

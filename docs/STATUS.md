@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-01_
 
-**Current phase:** M5, virtual texturing v1: M5.1–M5.2 done (cooked virtual textures, the all-resident runtime), M5.3 (feedback) next ([plan](#m5-plan-virtual-texturing-v1)). M4 done and tagged (`milestone-m4`)
+**Current phase:** M5, virtual texturing v1: M5.1–M5.3 done (cooked virtual textures, the all-resident runtime, feedback), M5.4 (streaming) next ([plan](#m5-plan-virtual-texturing-v1)). M4 done and tagged (`milestone-m4`)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0–M3 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
@@ -54,7 +54,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 (v1 done) · virtual geometry cook M4 | 🟨 |
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 (v1 done) · page streaming M4.6 | 🟨 |
 | Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 (v1 done, M4.1–M4.7) | 🟩 |
-| Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 (M5.1–M5.2 done) | 🟨 |
+| Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 (M5.1–M5.3 done) | 🟨 |
 | Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 | ⬜ |
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
 | World streaming & large worlds | [world-streaming.md](features/world-streaming.md) | M8 | ⬜ |
@@ -176,7 +176,7 @@ Exit demo: `VTGallery`, a gallery of surfaces carrying very large textures (seve
 |---|---|---|
 | M5.1 | Cooked virtual textures: a `virtual_texture` texture setting; tiles of 128 × 128 texels with a 4-texel border (wrapped at the texture's edges), block-compressed per tile with the D-026 encoder; an always-resident mip tail (the levels that fit one tile) as a regular texture; tiles as GDeflate streams in a tile section read in place (the M4.6 page-section machinery, generalized); the container stores them uncompressed; unit tests for border continuity, tail packing and encode error | ✅ |
 | M5.2 | Runtime with every tile resident: physical caches (one atlas per format), per-texture page tables with parent fallback, `vt_sample` in material shading (forward and visibility paths) through flagged texture indices; parity with the same textures non-virtual | ✅ |
-| M5.3 | Feedback: the material pass writes the tiles it samples for a rotating 1-in-16 pixel pattern, deduplicated per frame by a tile stamp (as M4.6's page requests), read back; GPU test against CPU-computed requests for fixed views | ⬜ |
+| M5.3 | Feedback: the material pass writes the tiles it samples for a rotating 1-in-16 pixel pattern, deduplicated per frame by a tile stamp (as M4.6's page requests), read back; GPU test against CPU-computed requests for fixed views | ✅ |
 | M5.4 | Streaming: tile requests through the I/O scheduler (in place, GDeflate) or from the tile section in memory, LRU eviction under a cache budget (`--vt-cache <MiB>`), per-frame upload budgets, page table updates with parent fallback; GPU test: a small cache never shows holes and converges | ⬜ |
 | M5.5 | Stacks: a material's virtual textures of the same size share one page table and one feedback request (one slot per stack across the format atlases) | ⬜ |
 | M5.6 | Debug views (`--vt-debug residency|mip|requests`), streaming counters in `engine_stats` and perf reports | ⬜ |
@@ -224,6 +224,9 @@ _As of 2026-12-01, after M4.7._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-01**: M5.3 done: virtual texture feedback.
+  - **GPU:** the visibility material pass reports, for one pixel in 16 (a 4 × 4 pattern that moves every frame), the tile each virtual texture sample needs at the finer blended level. A stamp per tile keeps each tile once per frame in a 16,384-entry request list, read back per frame slot.
+  - **Verified:** over 16 frames the requests equal a CPU reference (a ray through every pixel, the same gradients and level rule) for a wall seen head on and tilted, with every tile once per frame.
 - **2026-12-01**: M5.2 done: virtual textures render, every tile resident.
   - **GPU:** a 2D atlas per format (136² slots, 64 MiB per format by default), one page table for every virtual texture (entries point at the tile or its nearest resident ancestor, else the mip tail) and a record per texture; materials reference a virtual texture through a flagged index, so the forward path, the visibility material pass and alpha-tested raster all sample it.
   - **Sampling:** `vt_sample` picks the level from the UV gradients (anisotropy capped at 8:1 by the tile border), blends two tiled levels, and hands off to the tail texture with hardware filtering from the tail level on.
