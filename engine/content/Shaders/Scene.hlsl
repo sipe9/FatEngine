@@ -162,6 +162,8 @@ float4 ps(VsOut input) : SV_Target
     StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[params.materials];
     GpuMaterial m = materials[input.material];
     SurfaceUv uv = { input.uv, ddx(input.uv), ddy(input.uv) };
+    // Virtual texture feedback for this pixel, if it is on this frame's pattern.
+    vt_feedback_begin(uint2(input.position.xy), frame.vt.z, params.vt_stamps, params.vt_requests);
     float4 base = material_base<false>(m, input.color, uv);
     if (m.alpha_cutoff > 0.0 && base.a < m.alpha_cutoff)
     {

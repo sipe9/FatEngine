@@ -845,6 +845,10 @@ pub struct SceneRenderer {
     vt_stamps: Option<(Buffer, u32)>,
     vt_stamps_state: BufferAccess,
     vt_readback: Vec<(Buffer, Option<u32>)>,
+    /// The virtual texture feedback frame number (tile stamps; never 0).
+    vt_frame: u32,
+    /// Four zero bytes: clears the tile request count.
+    vt_zero: Buffer,
 }
 
 impl SceneRenderer {
@@ -925,6 +929,12 @@ impl SceneRenderer {
                 .collect::<Result<Vec<_>>>()?,
             vt_stamps: None,
             vt_stamps_state: BufferAccess::None,
+            vt_frame: 0,
+            vt_zero: {
+                let mut zero = device.create_buffer(16, MemoryKind::Upload, "fe.scene.vt_zero")?;
+                zero.upload_mut().fill(0);
+                zero
+            },
             vt_readback: (0..frames_in_flight.max(1))
                 .map(|_| {
                     let size = u64::from(crate::vtex::VT_REQUESTS + 1) * 4;
@@ -1007,6 +1017,12 @@ impl SceneRenderer {
     /// The scene's virtual textures (M5).
     pub fn virtual_textures(&self) -> &crate::vtex::VirtualTextures {
         &self.vtex
+    }
+
+    /// The physical cache budget of each virtual texture format, in bytes (atlases made after
+    /// the call; set it before content loads).
+    pub fn set_vt_cache(&mut self, bytes: u64) {
+        self.vtex.set_cache_per_format(bytes);
     }
 
     /// Two-pass HZB occlusion culling in the visibility path (on by default).
@@ -1203,9 +1219,9 @@ impl SceneRenderer {
             self.vt_stamps = Some((buffer, tiles));
             self.vt_stamps_state = BufferAccess::None;
         }
-        if streaming {
-            self.read_vt_feedback(slot);
-        }
+        self.vt_frame = self.vt_frame.wrapping_add(1).max(1);
+        self.read_vt_feedback(slot);
+        self.vtex.update(device)?;
         let (materials, version) = scene.materials();
         if version != self.materials_version {
             self.materials = materials
@@ -1328,7 +1344,7 @@ impl SceneRenderer {
             )?,
             self.vt_pages_gpu
                 .srv(device, BufferView::Structured { stride: 4 })?,
-            0,
+            self.vt_frame,
         ];
         let (page_table_copy, group_resident_copy) = if streaming {
             let mut page_table = self.geometry.stream.page_table(self.geometry.pool_base);
@@ -1591,6 +1607,41 @@ impl SceneRenderer {
                 BufferAccess::ShaderRead,
             ),
         };
+        // Virtual texture feedback (M5.3, both paths since M5.4): the shading pass's tile
+        // requests, read back when this frame slot comes around again.
+        let vt_feedback = VtFeedback {
+            stamps: graph.import_buffer(
+                "vt tile stamps",
+                &self.vt_stamps.as_ref().expect("made in prepare").0,
+                std::mem::replace(&mut self.vt_stamps_state, BufferAccess::UnorderedAccess),
+                BufferAccess::UnorderedAccess,
+            ),
+            requests: graph.create_buffer(
+                "vt tile requests",
+                u64::from(crate::vtex::VT_REQUESTS + 1) * 4,
+            ),
+            readback: {
+                let vt_slot = slot % self.vt_readback.len();
+                self.vt_readback[vt_slot].1 = Some(self.vt_frame);
+                graph.import_buffer(
+                    "vt tile request readback",
+                    &self.vt_readback[vt_slot].0,
+                    BufferAccess::CopyDest,
+                    BufferAccess::CopyDest,
+                )
+            },
+        };
+        {
+            let zero = &self.vt_zero;
+            graph
+                .add_pass("vt-clear")
+                .buffer(vt_feedback.requests, BufferUse::CopyDest)
+                .execute(move |ctx| {
+                    ctx.cmd
+                        .copy_buffer_region(ctx.res.buffer(vt_feedback.requests), 0, zero, 0, 4);
+                    Ok(())
+                });
+        }
         if frame.vt_records_copy.is_some() || frame.vt_pages_copy.is_some() {
             let ring = self.ring.buffer();
             graph
@@ -1830,26 +1881,6 @@ impl SceneRenderer {
                 BufferAccess::CopyDest,
                 BufferAccess::CopyDest,
             );
-            // Virtual texture feedback (M5.3): the material pass's tile requests, read back
-            // when this frame slot comes around again.
-            let vt_stamps = graph.import_buffer(
-                "vt tile stamps",
-                &self.vt_stamps.as_ref().expect("made in prepare").0,
-                std::mem::replace(&mut self.vt_stamps_state, BufferAccess::UnorderedAccess),
-                BufferAccess::UnorderedAccess,
-            );
-            let vt_requests = graph.create_buffer(
-                "vt tile requests",
-                u64::from(crate::vtex::VT_REQUESTS + 1) * 4,
-            );
-            let vt_slot = slot % self.vt_readback.len();
-            self.vt_readback[vt_slot].1 = Some(self.stream_frame);
-            let vt_readback = graph.import_buffer(
-                "vt tile request readback",
-                &self.vt_readback[vt_slot].0,
-                BufferAccess::CopyDest,
-                BufferAccess::CopyDest,
-            );
             let page_copies = std::mem::take(&mut self.page_copies);
             if !page_copies.is_empty()
                 || frame.page_table_copy.is_some()
@@ -1948,9 +1979,8 @@ impl SceneRenderer {
                     page_stamps,
                     page_requests,
                     request_readback,
-                    vt_stamps,
-                    vt_requests,
-                    vt_readback,
+                    vt_stamps: vt_feedback.stamps,
+                    vt_requests: vt_feedback.requests,
                 },
                 size,
                 frame,
@@ -1991,6 +2021,8 @@ impl SceneRenderer {
                 .buffer(draws, BufferUse::ShaderRead(DRAW))
                 .buffer(materials, BufferUse::ShaderRead(MATERIAL))
                 .virtual_textures(vt)
+                .buffer(vt_feedback.stamps, BufferUse::Storage(U32))
+                .buffer(vt_feedback.requests, BufferUse::Storage(U32))
                 .buffer(indices, BufferUse::Index)
                 .buffer(visible, BufferUse::ShaderRead(INDEX))
                 .buffer(args, BufferUse::Indirect)
@@ -2020,6 +2052,8 @@ impl SceneRenderer {
                             draws: ctx.res.buffer_srv(draws, DRAW),
                             materials: ctx.res.buffer_srv(materials, MATERIAL),
                             visible: ctx.res.buffer_srv(visible, INDEX),
+                            vt_stamps: ctx.res.buffer_uav(vt_feedback.stamps, U32),
+                            vt_requests: ctx.res.buffer_uav(vt_feedback.requests, U32),
                             ..base
                         },
                     )?;
@@ -2028,6 +2062,21 @@ impl SceneRenderer {
                     Ok(())
                 });
         }
+        graph
+            .add_pass("vt-feedback")
+            .buffer(vt_feedback.requests, BufferUse::CopySource)
+            .buffer(vt_feedback.readback, BufferUse::CopyDest)
+            .execute(move |ctx| {
+                let dest = ctx.res.buffer(vt_feedback.readback);
+                ctx.cmd.copy_buffer_region(
+                    dest,
+                    0,
+                    ctx.res.buffer(vt_feedback.requests),
+                    0,
+                    dest.size(),
+                );
+                Ok(())
+            });
         graph
             .add_pass("scene-resolve")
             .texture(scene_color, TextureUse::Sampled)
@@ -2064,6 +2113,14 @@ impl SceneRenderer {
         self.ring.submitted(QueueKind::Graphics, fence);
         self.page_ring.submitted(QueueKind::Graphics, fence);
     }
+}
+
+/// Virtual texture feedback in the graph: tile stamps, the request list and its readback.
+#[derive(Clone, Copy)]
+struct VtFeedback {
+    stamps: ResourceId,
+    requests: ResourceId,
+    readback: ResourceId,
 }
 
 /// The virtual texture tables in the graph (read through the frame constants).
@@ -2119,10 +2176,9 @@ struct VisInputs {
     page_stamps: ResourceId,
     page_requests: ResourceId,
     request_readback: ResourceId,
-    /// Virtual texture feedback: tile stamps, this frame's request list and its readback.
+    /// Virtual texture feedback: tile stamps and this frame's request list.
     vt_stamps: ResourceId,
     vt_requests: ResourceId,
-    vt_readback: ResourceId,
 }
 
 /// The hierarchical depth buffer and what it holds.
@@ -2272,7 +2328,6 @@ fn add_visibility_passes<'a>(
         .buffer(l.occluded_instances, BufferUse::Storage(U32))
         .buffer(l.occluded_clusters, BufferUse::Storage(CLUSTER))
         .buffer(r.page_requests, BufferUse::Storage(U32))
-        .buffer(r.vt_requests, BufferUse::Storage(U32))
         .execute(move |ctx| {
             ctx.cmd.set_compute_pipeline(&vis.clear);
             ctx.cmd.set_frame_constants(frame.frame_constants);
@@ -2286,7 +2341,6 @@ fn add_visibility_passes<'a>(
                     occluded_instances: ctx.res.buffer_uav(l.occluded_instances, U32),
                     occluded_clusters: ctx.res.buffer_uav(l.occluded_clusters, CLUSTER),
                     page_requests: ctx.res.buffer_uav(r.page_requests, U32),
-                    vt_requests: ctx.res.buffer_uav(r.vt_requests, U32),
                     ..VisParams::default()
                 },
             )?;
@@ -2367,16 +2421,6 @@ fn add_visibility_passes<'a>(
                 },
             )?;
             ctx.cmd.dispatch(tiles.0, tiles.1, 1);
-            Ok(())
-        });
-    graph
-        .add_pass("vt-feedback")
-        .buffer(r.vt_requests, BufferUse::CopySource)
-        .buffer(r.vt_readback, BufferUse::CopyDest)
-        .execute(move |ctx| {
-            let dest = ctx.res.buffer(r.vt_readback);
-            ctx.cmd
-                .copy_buffer_region(dest, 0, ctx.res.buffer(r.vt_requests), 0, dest.size());
             Ok(())
         });
     graph

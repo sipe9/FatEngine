@@ -37,6 +37,7 @@ pub(crate) struct SceneOptions<'a> {
     pub software_raster: Option<bool>,
     pub lod_threshold: Option<f32>,
     pub page_pool_mib: Option<u32>,
+    pub vt_cache_mib: Option<u32>,
 }
 
 /// Consecutive settled frames [`Presenter::settle_streaming`] waits for (the page requests
@@ -168,6 +169,7 @@ impl Presenter {
             software_raster,
             lod_threshold,
             page_pool_mib,
+            vt_cache_mib,
         } = options;
         #[cfg(windows)]
         if let Presenter::Gpu(p) = self {
@@ -212,6 +214,10 @@ impl Presenter {
                 p.set_page_pool(u64::from(mib) << 20);
                 tracing::info!(mib, "virtual geometry page pool");
             }
+            if let Some(mib) = vt_cache_mib {
+                p.set_vt_cache(u64::from(mib) << 20);
+                tracing::info!(mib, "virtual texture cache per format");
+            }
             if let Some(text) = debug_view {
                 let view = text
                     .parse::<fe_render::scene_gpu::DebugView>()
@@ -229,6 +235,7 @@ impl Presenter {
             software_raster,
             lod_threshold,
             page_pool_mib,
+            vt_cache_mib,
         );
         Ok(())
     }
@@ -305,6 +312,23 @@ impl Presenter {
         }
     }
 
+    /// Virtual texture streaming counters; `None` without a GPU scene renderer.
+    pub(crate) fn vt_streaming(&self) -> Option<fe_render::vtex_stream::VtStats> {
+        match self {
+            Presenter::Software => None,
+            #[cfg(windows)]
+            Presenter::Gpu(p) => p.scene_renderer().map(|s| s.virtual_textures().stats()),
+        }
+    }
+
+    /// Whether virtual geometry and virtual texture streaming have both settled (scenes
+    /// without streamed data have; `None` without a GPU scene renderer).
+    fn all_settled(&self) -> Option<bool> {
+        let geometry = self.streaming()?;
+        let textures = self.vt_streaming()?;
+        Some((geometry.pages == 0 || geometry.settled()) && textures.settled())
+    }
+
     /// Presents `list` over `scene` again (same camera) until virtual geometry streaming has
     /// been settled for [`SETTLED_FRAMES`] frames in a row, or `timeout` passes, so a capture
     /// taken next shows the complete LOD cut whatever the I/O timing (golden images, editor /
@@ -320,20 +344,21 @@ impl Presenter {
         let started = std::time::Instant::now();
         let mut frames = 0;
         let mut settled = 0;
+        let streams = match (self.streaming(), self.vt_streaming()) {
+            (Some(geometry), Some(textures)) => geometry.pages > 0 || textures.tiles > 0,
+            _ => false,
+        };
+        if !streams {
+            return Ok((frames, true));
+        }
         while settled < SETTLED_FRAMES {
-            let Some(stats) = self.streaming() else {
-                return Ok((frames, true));
-            };
-            if stats.pages == 0 {
-                return Ok((frames, true));
-            }
             if started.elapsed() > timeout {
                 return Ok((frames, false));
             }
             self.present(surface, list, scene)?;
             frames += 1;
-            settled = match self.streaming() {
-                Some(s) if s.settled() => settled + 1,
+            settled = match self.all_settled() {
+                Some(true) => settled + 1,
                 _ => 0,
             };
         }

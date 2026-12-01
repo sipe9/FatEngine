@@ -144,22 +144,39 @@ fn render(
             far: 50.0,
             ..Camera::default()
         };
-        let mut image = None;
-        // A few frames: the tables reach the GPU on the first, the HZB settles.
-        for _ in 0..3 {
-            p.present_scene(&DrawList::default(), Some(&mut scene), SIZE)
-                .expect("present");
-            image = p.capture().expect("capture");
-        }
-        images.push(image.expect("frame"));
+        images.push(settled_frame(&mut p, &mut scene));
     }
-    let resident = p
-        .scene_renderer()
-        .expect("scene")
-        .virtual_textures()
-        .resident();
+    let resident = vt_stats(&p).resident as usize;
     drop(p);
     (images, resident)
+}
+
+fn vt_stats(p: &GpuPresenter) -> fe_render::vtex_stream::VtStats {
+    p.scene_renderer()
+        .expect("scene")
+        .virtual_textures()
+        .stats()
+}
+
+/// Presents frames until virtual texture streaming has settled for 4 frames in a row (at least
+/// 16, so feedback covers every pixel; at most 96); the last frame.
+fn settled_frame(p: &mut GpuPresenter, scene: &mut Scene) -> fe_platform::Image {
+    let mut image = None;
+    let mut settled = 0;
+    for frame in 0..96 {
+        p.present_scene(&DrawList::default(), Some(scene), SIZE)
+            .expect("present");
+        image = p.capture().expect("capture");
+        settled = if vt_stats(p).settled() {
+            settled + 1
+        } else {
+            0
+        };
+        if frame >= 16 && settled >= 4 {
+            break;
+        }
+    }
+    image.expect("frame")
 }
 
 /// Mean and largest per-channel difference (0–255) between two frames.
@@ -199,8 +216,11 @@ fn resident_virtual_textures_render_like_regular_textures() {
         let (expected, none) = render(&device, regular.clone(), path, true);
         assert_eq!(none, 0);
         let (actual, resident) = render(&device, virtual_texture.clone(), path, true);
-        // 1024²: 8 x 8 + 4 x 4 + 2 x 2 tiles, all resident.
-        assert_eq!(resident, 84, "{path:?}");
+        // 1024²: 8 x 8 + 4 x 4 + 2 x 2 tiles; the views stream in what they sample.
+        assert!(
+            resident > 4 && resident <= 84,
+            "{path:?}: {resident} tiles resident"
+        );
         // Control: the mip tail alone (128²) is visibly worse, so the comparison discriminates.
         let (tail_only, _) = render(&device, virtual_texture.clone(), path, false);
         let (tail_mean, _) = difference(&expected[1], &tail_only[1]);
@@ -455,6 +475,146 @@ fn feedback_requests_the_tiles_the_view_samples() {
             assert!(levels.len() >= 2, "the tilted view samples several levels");
         }
     }
+    drop(p);
+    assert_clean(&device);
+}
+
+/// A floor scene with `texture` (streamed from memory when virtual) and a presenter whose
+/// virtual texture cache holds `cache` bytes per format.
+fn floor_rig(
+    device: &Arc<fe_rhi_d3d12::Device>,
+    texture: TextureAsset,
+    cache: Option<u64>,
+) -> (GpuPresenter, Scene) {
+    let mut p: GpuPresenter = presenter(device, PresentTarget::Offscreen, SIZE);
+    p.enable_scene(&scene_library()).expect("scene");
+    p.enable_visibility(&visibility_library())
+        .expect("visibility");
+    p.set_scene_path(ScenePath::Visibility).expect("path");
+    if let Some(bytes) = cache {
+        p.set_vt_cache(bytes);
+    }
+    let mut scene = Scene::new();
+    scene.background = [0.0; 3];
+    scene.light = Vec3::Y;
+    let id = match fe_io::vgeo_pages::SectionPages::for_texture(&texture) {
+        Some(tiles) => scene.add_virtual_texture(texture, PageSourceRef(Arc::new(tiles))),
+        None => scene.add_texture(texture),
+    };
+    let material = scene.add_material(MaterialData {
+        specular: 0.0,
+        textures: vec![(TextureSlot::BaseColor, id)],
+        ..MaterialData::default_material()
+    });
+    let mesh = scene.add_mesh(floor(material, 4.0, 3.0));
+    scene.set(
+        1,
+        &InstanceDesc {
+            mesh,
+            transform: Affine3A::IDENTITY,
+            color: [1.0; 3],
+        },
+    );
+    (p, scene)
+}
+
+/// Close views straight down on three parts of the floor (each needs a few fine tiles).
+fn close_view(x: f32, z: f32) -> Camera {
+    Camera {
+        position: Vec3::new(x, 0.35, z - 0.03),
+        target: Vec3::new(x, 0.0, z),
+        near: 0.05,
+        far: 50.0,
+        ..Camera::default()
+    }
+}
+
+#[test]
+fn a_small_cache_streams_on_camera_cuts_without_holes() {
+    let device = Arc::new(device());
+    let png = image(1024);
+    let regular = cook(&png, false);
+    let virtual_texture = cook(&png, true);
+    let views = [
+        close_view(1.33, 1.33),
+        close_view(-2.0, -1.5),
+        close_view(0.5, -2.6),
+        close_view(1.33, 1.33),
+    ];
+    // References: the regular texture, and the virtual one drawn from its tail alone (the
+    // coarsest stand-in a frame may show while tiles stream).
+    let mut references = Vec::new();
+    let mut tails = Vec::new();
+    for (texture, out, tail_only) in [
+        (regular.clone(), &mut references, false),
+        (virtual_texture.clone(), &mut tails, true),
+    ] {
+        let mut texture = texture;
+        if tail_only {
+            // Without a tile source the virtual texture draws its tail.
+            if let Some(vt) = texture.virtual_texture.as_mut() {
+                vt.section = None;
+            }
+        }
+        let (mut p, mut scene) = floor_rig(&device, texture, None);
+        for camera in &views {
+            scene.camera = *camera;
+            out.push(settled_frame(&mut p, &mut scene));
+        }
+    }
+    // The cache: 16 BC7 slots (4 x 4), against the texture's 84 tiles.
+    let (mut p, mut scene) = floor_rig(&device, virtual_texture, Some(16 * 18_496 + 1000));
+    assert_eq!(
+        vt_stats(&p).slots,
+        0,
+        "atlases are made with the first texture"
+    );
+    let mut cut_frames = Vec::new();
+    for (view, camera) in views.iter().enumerate() {
+        scene.camera = *camera;
+        let (tail_mean, _) = difference(&references[view], &tails[view]);
+        let mut converged = None;
+        for frame in 0..64 {
+            p.present_scene(&DrawList::default(), Some(&mut scene), SIZE)
+                .expect("present");
+            let image = p.capture().expect("capture").expect("frame");
+            let stats = vt_stats(&p);
+            assert!(stats.resident <= stats.slots, "{stats:?}");
+            assert_eq!(stats.failures, 0);
+            // No holes or wrong tiles: while streaming, a frame is never further from the
+            // reference than the coarsest stand-in.
+            let (mean, _) = difference(&references[view], &image);
+            assert!(
+                mean <= tail_mean + 0.5,
+                "view {view} frame {frame}: mean difference {mean:.3}, the tail's {tail_mean:.3}"
+            );
+            if converged.is_none() && mean < 0.2 && stats.settled() {
+                converged = Some(frame);
+            }
+            if converged.is_some_and(|c| frame >= c + 3) {
+                break;
+            }
+        }
+        let converged = converged.unwrap_or_else(|| panic!("view {view} did not converge"));
+        cut_frames.push(converged);
+        let (mean, worst) = difference(
+            &references[view],
+            &p.capture().expect("capture").expect("frame"),
+        );
+        assert!(
+            mean < 0.2 && worst <= 8,
+            "view {view}: mean {mean:.3}, largest {worst}"
+        );
+    }
+    let stats = vt_stats(&p);
+    eprintln!("converged after {cut_frames:?} frames; {stats:?}");
+    assert_eq!(stats.slots, 16);
+    assert!(
+        stats.evictions > 0,
+        "the views do not fit the cache together"
+    );
+    // Back on the first view: its tiles were evicted and stream again.
+    assert!(stats.loads > u64::from(stats.slots), "{stats:?}");
     drop(p);
     assert_clean(&device);
 }

@@ -35,6 +35,7 @@ pub mod selftest;
 pub mod vgeo_stream;
 #[cfg(windows)]
 pub mod vtex;
+pub mod vtex_stream;
 
 #[cfg(windows)]
 pub use pipelines::{PipelineCache, PipelineError};

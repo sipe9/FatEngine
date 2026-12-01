@@ -293,6 +293,14 @@ impl GpuPresenter {
         }
     }
 
+    /// The physical cache budget of each virtual texture format, in bytes (see
+    /// [`crate::scene_gpu::SceneRenderer::set_vt_cache`]).
+    pub fn set_vt_cache(&mut self, bytes: u64) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_vt_cache(bytes);
+        }
+    }
+
     /// The visibility path's software raster threshold in pixels (0: off; see
     /// [`crate::scene_gpu::SceneRenderer::set_software_raster`]).
     pub fn set_software_raster(&mut self, pixels: f32) {

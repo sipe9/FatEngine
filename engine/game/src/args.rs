@@ -43,6 +43,8 @@ Options:
                         (default 1).
   --page-pool <MIB>     GPU page pool for streamed virtual geometry pages, in MiB (default
                         256; root pages are resident outside it).
+  --vt-cache <MIB>      Physical cache of each virtual texture format, in MiB (default 64;
+                        mip tails are resident outside it).
   --screenshot-on-exit <PNG>
                         Save the last presented frame (automation builds only).
   --gpu-capture-on-exit <DIR>
@@ -91,6 +93,8 @@ pub struct LaunchArgs {
     pub lod_threshold: Option<f32>,
     /// `--page-pool` in MiB; `None` = the renderer's default.
     pub page_pool_mib: Option<u32>,
+    /// `--vt-cache` in MiB; `None` = the renderer's default.
+    pub vt_cache_mib: Option<u32>,
     /// `--vsync`; `None` = on for visible windows only.
     pub vsync: Option<bool>,
     pub screenshot_on_exit: Option<PathBuf>,
@@ -129,6 +133,7 @@ impl Default for LaunchArgs {
             software_raster: None,
             lod_threshold: None,
             page_pool_mib: None,
+            vt_cache_mib: None,
             vsync: None,
             screenshot_on_exit: None,
             gpu_capture_on_exit: None,
@@ -312,6 +317,17 @@ where
                 }
                 parsed.page_pool_mib = Some(mib);
             }
+            "--vt-cache" => {
+                let value = value_for("--vt-cache")?;
+                let mib: u32 = number("--vt-cache", value.clone())?;
+                if mib == 0 {
+                    return Err(ArgError::InvalidValue {
+                        flag: "--vt-cache".to_owned(),
+                        value,
+                    });
+                }
+                parsed.vt_cache_mib = Some(mib);
+            }
             "--agent" => parsed.agent = true,
             "--agent-port" => {
                 parsed.agent_port = number("--agent-port", value_for("--agent-port")?)?
@@ -420,9 +436,12 @@ mod tests {
             "0.5",
             "--page-pool",
             "64",
+            "--vt-cache",
+            "32",
         ])
         .expect("valid");
         assert_eq!(args.page_pool_mib, Some(64));
+        assert_eq!(args.vt_cache_mib, Some(32));
         assert_eq!(args.scene_path.as_deref(), Some("visibility"));
         assert_eq!(args.vgeo_debug.as_deref(), Some("raster"));
         assert_eq!(args.occlusion, Some(false));
@@ -433,6 +452,7 @@ mod tests {
             ["--lod-threshold", "-1"],
             ["--lod-threshold", "inf"],
             ["--page-pool", "0"],
+            ["--vt-cache", "0"],
             ["--vgeo-debug", "pages"],
         ] {
             assert!(

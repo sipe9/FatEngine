@@ -439,6 +439,10 @@ pub struct SceneParams {
     pub draw_count: u32,
     /// Draw index of the current indirect draw.
     pub draw: u32,
+    /// Virtual texture feedback (M5.4: the forward path reports too): tile stamps and the tile
+    /// request list (see [`VisParams::vt_stamps`]).
+    pub vt_stamps: u32,
+    pub vt_requests: u32,
 }
 
 /// Per-frame constants of `Engine/Shaders/Scene` (root CBV `b1`).
@@ -462,7 +466,7 @@ pub struct SceneFrame {
     /// The material sampler (anisotropic, wrap).
     pub sampler: u32,
     /// Virtual textures (M5): bindless SRVs of the [`GpuVirtualTexture`] table and of the page
-    /// table (`uint` entries); the third is unused.
+    /// table (`uint` entries), and the feedback frame number (tile stamps; never 0).
     pub vt: [u32; 3],
     /// Inverse of `view_projection` (the visibility buffer's material pass rebuilds rays).
     pub inverse_view_projection: [[f32; 4]; 4],

@@ -245,7 +245,7 @@ struct DrawArgs
     uint start_instance; // offset 20
 };
 
-// 64 bytes
+// 72 bytes
 struct SceneParams
 {
     uint instances; // offset 0
@@ -264,6 +264,8 @@ struct SceneParams
     uint materials; // offset 52
     uint draw_count; // offset 56
     uint draw; // offset 60
+    uint vt_stamps; // offset 64
+    uint vt_requests; // offset 68
 };
 
 // 496 bytes
