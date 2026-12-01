@@ -26,7 +26,11 @@ from tkinter import ttk
 from fetools import launcher as model
 from fetools.scenarios import SCENARIOS, MapInfo, Scenario, discover_maps
 
-_NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+# Jobs get their own process group (Stop all ends their trees) and no console window: their
+# output streams into the launcher, which may itself run without a console (launcher.cmd).
+_CREATION_FLAGS = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+    subprocess, "CREATE_NO_WINDOW", 0
+)
 
 
 class Jobs:
@@ -58,7 +62,7 @@ class Jobs:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                creationflags=_NEW_GROUP,
+                creationflags=_CREATION_FLAGS,
             )
         except OSError as e:
             self.lines.put(f"[{label}] could not start: {e}\n")

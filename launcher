@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+# Opens the FatEngine launcher window (fe launcher): launch maps with feature toggles and debug
+# views, run golden and GPU tests.
+exec "$(dirname "$0")/fe" launcher "$@"
