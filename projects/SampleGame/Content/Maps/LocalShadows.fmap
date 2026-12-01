@@ -3,7 +3,7 @@
   "schema_version": 1,
   "guid": "8c5251c8-d3a7-4c2d-858c-baaf1111827a",
   "name": "LocalShadows",
-  "notes": "M6.5 local light shadows: the ImportedScene stage at night, a shadowed spot light on each pedestal and a low shadowed point light between them (six cube faces), through virtual shadow maps with page caching.",
+  "notes": "M6.5 local light shadows: the ImportedScene stage at night, a shadowed spot light on each pedestal and a low shadowed point light between them (six cube faces), through virtual shadow maps with page caching; the lights' radii soften their shadows (M6.6).",
   "settings": {
     "clear_color": [
       0.01,
@@ -84,7 +84,8 @@
             "inner_degrees": 24.0,
             "outer_degrees": 36.0
           },
-          "shadows": true
+          "shadows": true,
+          "radius": 0.15
         },
         {
           "position": [
@@ -108,7 +109,8 @@
             "inner_degrees": 24.0,
             "outer_degrees": 36.0
           },
-          "shadows": true
+          "shadows": true,
+          "radius": 0.15
         },
         {
           "position": [
@@ -123,7 +125,8 @@
             0.3
           ],
           "range": 8.0,
-          "shadows": true
+          "shadows": true,
+          "radius": 0.05
         }
       ]
     }

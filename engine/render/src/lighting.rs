@@ -59,7 +59,13 @@ pub struct Sun {
     pub illuminance: f32,
     /// Linear RGB tint.
     pub color: [f32; 3],
+    /// Angular diameter of its disc in radians (M6.6): penumbrae widen with it. The real sun's
+    /// by default ([`SUN_ANGULAR_DIAMETER`]); 0 gives hard shadows.
+    pub angular_diameter: f32,
 }
+
+/// The sun's angular diameter seen from the Earth (0.53°), in radians.
+pub const SUN_ANGULAR_DIAMETER: f32 = 0.53 * std::f32::consts::PI / 180.0;
 
 impl Default for Sun {
     fn default() -> Sun {
@@ -67,6 +73,7 @@ impl Default for Sun {
             direction: Vec3::new(0.4, 1.0, 0.3).normalize(),
             illuminance: default_sun_lux(),
             color: [1.0; 3],
+            angular_diameter: SUN_ANGULAR_DIAMETER,
         }
     }
 }
@@ -100,6 +107,9 @@ pub struct LocalLight {
     /// Casts shadows (M6.5): virtual shadow maps, one view for a spot light and six for a point
     /// light, while the frame's [`crate::types::MAX_SHADOW_VIEWS`] last.
     pub shadows: bool,
+    /// Radius of the emitting sphere in metres (M6.6): its shadows' penumbrae widen with it
+    /// (0: hard shadows). It does not change the light's falloff.
+    pub radius: f32,
 }
 
 impl LocalLight {
@@ -112,6 +122,7 @@ impl LocalLight {
             color: [1.0; 3],
             range,
             shadows: false,
+            radius: 0.0,
         }
     }
 
@@ -150,7 +161,8 @@ impl LocalLight {
             spot_scale: scale,
             spot_offset: offset,
             shadow: crate::types::NO_SHADOW,
-            reserved: [0; 2],
+            radius: self.radius.max(0.0),
+            reserved: 0,
         }
     }
 

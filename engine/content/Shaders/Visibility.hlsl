@@ -1111,8 +1111,8 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
         // The clipmap level the pixel samples its sun shadow from, shaded by the sun's
         // visibility (dark where it is shadowed).
         uint level = vsm_level(world);
-        SunShadow shadow = { params.shadow_atlas, params.shadow_pages };
-        float visible = sun_visibility(shadow, world, normalize(normal));
+        SunShadow shadow = { params.shadow_atlas, params.shadow_pages, NO_TEXTURE };
+        float visible = sun_visibility(shadow, world, normalize(normal), float2(id.xy) + 0.5);
         float3 color = level_color(level % 8) * (level >= 8 ? 0.6 : 1.0);
         scene_color[id.xy] = float4(color * (0.25 + 0.75 * visible), 1.0);
         return;
@@ -1178,6 +1178,6 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[params.materials];
     GpuMaterial m = materials[material];
     float4 base = material_base<true>(m, inst.color.rgb, uv);
-    SunShadow sun_shadow = { params.shadow_atlas, params.shadow_pages };
+    SunShadow sun_shadow = { params.shadow_atlas, params.shadow_pages, params.vis };
     scene_color[id.xy] = float4(shade<true>(m, base, world, normal, tangent, uv, variance, centre, sun_shadow), 1.0);
 }

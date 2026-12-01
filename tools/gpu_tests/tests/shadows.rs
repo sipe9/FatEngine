@@ -8,6 +8,10 @@
 //! - Caching (M6.5): a static view renders no pages; moving the cube renders only pages its old
 //!   and new bounds cover; moving the camera renders only pages new to the clipmap; turning the
 //!   sun renders every page again. The shadow stays exact through all of it.
+//! - Soft shadows (M6.6): under a 6° sun the penumbra of a plate 4.5 m up is several times wider
+//!   than one 1.5 m up, and close to `2h · tan(3°) / cos²θ` (contact hardening); a spot light with
+//!   a radius has a far wider partial shadow than without; contact shadows alone darken the plane
+//!   where short rays to the sun hit the cube, and nowhere they do not.
 //! - Local lights (M6.5): a spot light and a point light (its shadow across cube faces) darken
 //!   exactly the plane pixels whose segment to the light the cube blocks (against the same
 //!   frame without shadows); the point light's pages are cached, a moved cube renders some of
@@ -42,6 +46,9 @@ const SIZE: (u32, u32) = (320, 240);
 const LEVEL0: f64 = 16.0;
 const VIRTUAL: f64 = 16384.0;
 const MARGIN: f64 = 3.0;
+/// Soft shadows (M6.6) mark this many coarser levels too, with this margin.
+const SOFT_LEVELS: u32 = 3;
+const SOFT_MARGIN: f64 = 11.0;
 
 fn shadow_presenter(device: &Arc<Device>) -> GpuPresenter {
     let mut p = presenter(device, PresentTarget::Offscreen, SIZE);
@@ -50,6 +57,9 @@ fn shadow_presenter(device: &Arc<Device>) -> GpuPresenter {
         .expect("visibility");
     p.enable_shadows(&shadows_library()).expect("shadows");
     p.set_scene_path(ScenePath::Visibility).expect("path");
+    // Shadow maps alone: the tests that compare against a frame without them would still see
+    // contact shadows (M6.6 tests them separately).
+    p.set_contact_shadows(false);
     p
 }
 
@@ -364,7 +374,7 @@ fn virtual_geometry_casts_through_its_cluster_lod() {
 
 /// The clipmap page per pixel of the plane (CPU), with `margin` texels around the sample, as
 /// the shader marks them; `None` for pixels whose level is too close to a boundary to tell.
-fn plane_pages(scene: &Scene, margin: f64) -> (BTreeSet<u32>, BTreeSet<u32>) {
+fn plane_pages(scene: &Scene, margin: f64, extra_levels: u32) -> (BTreeSet<u32>, BTreeSet<u32>) {
     let camera = &scene.camera;
     let sun = scene.sun.direction.as_dvec3().normalize();
     let light_z = -sun;
@@ -399,6 +409,10 @@ fn plane_pages(scene: &Scene, margin: f64) -> (BTreeSet<u32>, BTreeSet<u32>) {
         } else {
             vec![raw.ceil().clamp(0.0, f64::from(VSM_LEVELS - 1)) as u32]
         };
+        let levels: Vec<u32> = levels
+            .iter()
+            .flat_map(|&l| l..=(l + extra_levels).min(VSM_LEVELS - 1))
+            .collect();
         for &level in &levels {
             let texel = texel0 * 2f64.powi(level as i32);
             let page = texel * f64::from(VSM_PAGE);
@@ -439,40 +453,46 @@ fn page_marking_allocates_the_pages_the_view_needs() {
     let device = Arc::new(device());
     let mut p = shadow_presenter(&device);
     let mut scene = plane_scene(Vec3::new(-0.3, 1.0, 0.45).normalize());
-    let (_, dir) = capture(&mut p, &mut scene);
-    let gpu = marked_pages(&dir);
-    let count = gpu.len();
-    // Every marked page holds a physical page (the pool is far from full).
-    let slots = words(&dir, "vsm_slots.bin");
-    let held = slots
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .filter(|r| r[0] & 0x3FFF_FFFF != 0x3FFF_FFFF)
-        .count();
-    assert!(
-        held >= count,
-        "{held} physical pages hold the {count} marked pages"
-    );
-    // Float rounding moves samples by a hair: compare with slightly smaller and larger margins.
-    let (certain, _) = plane_pages(&scene, MARGIN - 0.05);
-    let (_, possible) = plane_pages(&scene, MARGIN + 0.05);
-    let missing: Vec<_> = certain.difference(&gpu).collect();
-    let extra: Vec<_> = gpu.difference(&possible).collect();
-    eprintln!(
-        "page marking: {count} pages (CPU {} to {}); missing {}, extra {}",
-        certain.len(),
-        possible.len(),
-        missing.len(),
-        extra.len()
-    );
-    assert!(count > 10, "a view of a plane needs pages: {count}");
-    // Depth reconstruction from the visibility buffer differs from the analytic plane by a hair
-    // too: allow a few pages at the margins.
-    assert!(
-        missing.len() * 50 <= certain.len() && extra.len() * 50 <= count,
-        "missing {missing:?}, extra {extra:?}"
-    );
+    // Hard shadows mark the pixel's level; soft ones (the default sun) also three coarser
+    // levels, with a wider margin.
+    for (soft, margin, extra) in [(false, MARGIN, 0), (true, SOFT_MARGIN, SOFT_LEVELS)] {
+        p.set_soft_shadows(soft);
+        let (_, dir) = capture(&mut p, &mut scene);
+        let gpu = marked_pages(&dir);
+        let count = gpu.len();
+        // Every marked page holds a physical page (the pool is far from full).
+        let slots = words(&dir, "vsm_slots.bin");
+        let held = slots
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|r| r[0] & 0x3FFF_FFFF != 0x3FFF_FFFF)
+            .count();
+        assert!(
+            held >= count,
+            "{held} physical pages hold the {count} marked pages"
+        );
+        // Float rounding moves samples by a hair: compare with slightly smaller and larger
+        // margins.
+        let (certain, _) = plane_pages(&scene, margin - 0.05, extra);
+        let (_, possible) = plane_pages(&scene, margin + 0.05, extra);
+        let missing: Vec<_> = certain.difference(&gpu).collect();
+        let extra_pages: Vec<_> = gpu.difference(&possible).collect();
+        eprintln!(
+            "page marking (soft {soft}): {count} pages (CPU {} to {}); missing {}, extra {}",
+            certain.len(),
+            possible.len(),
+            missing.len(),
+            extra_pages.len()
+        );
+        assert!(count > 10, "a view of a plane needs pages: {count}");
+        // Depth reconstruction from the visibility buffer differs from the analytic plane by a
+        // hair too: allow a few pages at the margins.
+        assert!(
+            missing.len() * 50 <= certain.len() && extra_pages.len() * 50 <= count,
+            "missing {missing:?}, extra {extra_pages:?}"
+        );
+    }
     drop(p);
     assert_clean(&device);
 }
@@ -860,6 +880,240 @@ fn a_point_light_shadows_across_cube_faces_and_caches_its_pages() {
         position,
         bounds(centre),
         "point light, moved light",
+    );
+    drop(p);
+    assert_clean(&device);
+}
+
+/// A thin plate `y` metres up over `x0..x1`, `z0..z1` (instance `key`).
+fn plate(scene: &mut Scene, key: u64, (x0, x1): (f32, f32), (z0, z1): (f32, f32), y: f32) {
+    scene.set(
+        key,
+        &InstanceDesc {
+            mesh: BuiltinMesh::Cube.id(),
+            transform: Affine3A::from_scale_rotation_translation(
+                Vec3::new(x1 - x0, 0.05, z1 - z0),
+                fe_math::Quat::IDENTITY,
+                Vec3::new((x0 + x1) * 0.5, y, (z0 + z1) * 0.5),
+            ),
+            color: [1.0; 3],
+        },
+    );
+}
+
+/// The 10–90% width (metres along z) of the shadow edge in `ratio` (shadowed / unshadowed per
+/// pixel) on the plane, averaged over plane points with `x` in `xs`, across `zs`.
+fn penumbra_width(scene: &Scene, ratio: &[f32], xs: (f64, f64), zs: (f64, f64)) -> f64 {
+    let bins = 200;
+    let bin = |z: f64| ((z - zs.0) / (zs.1 - zs.0) * f64::from(bins)) as i64;
+    let (mut sum, mut count) = (vec![0.0f64; bins as usize], vec![0u32; bins as usize]);
+    for i in 0..SIZE.0 * SIZE.1 {
+        let (origin, dir) = pixel_ray(&scene.camera, i % SIZE.0, i / SIZE.0);
+        if dir.y >= 0.0 {
+            continue;
+        }
+        let point = origin + dir * (-origin.y / dir.y);
+        let b = bin(point.z);
+        if point.x < xs.0 || point.x > xs.1 || b < 0 || b >= i64::from(bins) {
+            continue;
+        }
+        sum[b as usize] += f64::from(ratio[i as usize]);
+        count[b as usize] += 1;
+    }
+    let profile: Vec<(f64, f64)> = (0..bins as usize)
+        .filter(|&b| count[b] > 0)
+        .map(|b| {
+            let z = zs.0 + (b as f64 + 0.5) / f64::from(bins) * (zs.1 - zs.0);
+            (z, sum[b] / f64::from(count[b]))
+        })
+        .collect();
+    // From the shadowed side (low z) to the lit side: where the profile first reaches 10% and
+    // 90% of the light.
+    let first = |level: f64| {
+        let k = profile
+            .iter()
+            .position(|(_, v)| *v >= level)
+            .expect("the profile reaches it");
+        if k == 0 {
+            return profile[0].0;
+        }
+        let ((z0, v0), (z1, v1)) = (profile[k - 1], profile[k]);
+        z0 + (level - v0) / (v1 - v0).max(1e-9) * (z1 - z0)
+    };
+    first(0.9) - first(0.1)
+}
+
+/// Shadowed over unshadowed, per pixel.
+fn ratio(image: &[f32], unshadowed: &[f32]) -> Vec<f32> {
+    image
+        .iter()
+        .zip(unshadowed)
+        .map(|(a, b)| a / b.max(1e-9))
+        .collect()
+}
+
+#[test]
+fn penumbrae_widen_with_the_distance_to_the_occluder() {
+    let device = Arc::new(device());
+    let mut p = shadow_presenter(&device);
+    // A 6° sun tilted towards +z (tan θ = 0.6), a camera looking straight down.
+    let tan_theta = 0.6f64;
+    let sun = Vec3::new(0.0, 1.0, -tan_theta as f32).normalize();
+    let mut scene = plane_scene(sun);
+    scene.sun.angular_diameter = 6f32.to_radians();
+    scene.camera = Camera {
+        position: Vec3::new(0.0, 14.0, 0.0),
+        target: Vec3::ZERO,
+        up: Vec3::NEG_Z,
+        fov_y: 0.6,
+        far: 100.0,
+        ..Camera::default()
+    };
+    // Plates 1.5 m and 4.5 m up; their shadows' far edges (z = -1 + h · tan θ) are in view.
+    let heights = [1.5f64, 4.5];
+    plate(&mut scene, 2, (-3.5, -0.5), (-3.0, -1.0), heights[0] as f32);
+    plate(&mut scene, 3, (0.5, 3.5), (-3.0, -1.0), heights[1] as f32);
+    let (image, _) = capture(&mut p, &mut scene);
+    p.set_shadows(false);
+    let (unshadowed, _) = capture(&mut p, &mut scene);
+    let ratio = ratio(&image, &unshadowed);
+    let cos2 = 1.0 / (1.0 + tan_theta * tan_theta);
+    let tan_alpha = 3f64.to_radians().tan();
+    let mut widths = Vec::new();
+    for (h, xs) in heights.iter().zip([(-2.5, -1.5), (1.5, 2.5)]) {
+        let edge = -1.0 + h * tan_theta;
+        let full = 2.0 * h * tan_alpha / cos2;
+        let width = penumbra_width(
+            &scene,
+            &ratio,
+            xs,
+            (edge - full * 1.5 - 0.3, edge + full * 1.5 + 0.3),
+        );
+        // A disc light's 10–90% width is 0.687 of its full penumbra.
+        let expected = 0.687 * full;
+        eprintln!("plate {h} m up: penumbra 10-90% {width:.3} m (expected {expected:.3})");
+        widths.push((width, expected));
+    }
+    let (low, high) = (widths[0], widths[1]);
+    assert!(
+        (high.0 / low.0) > 2.0,
+        "the higher plate's penumbra is wider: {:.3} against {:.3}",
+        high.0,
+        low.0
+    );
+    assert!(
+        (high.0 - high.1).abs() <= 0.35 * high.1,
+        "the 4.5 m plate's penumbra {:.3} m against {:.3} m",
+        high.0,
+        high.1
+    );
+    drop(p);
+    assert_clean(&device);
+}
+
+#[test]
+fn a_local_light_with_a_radius_casts_soft_shadows() {
+    let device = Arc::new(device());
+    let mut p = shadow_presenter(&device);
+    let position = DVec3::new(0.0, 6.0, 0.5);
+    let light = |radius: f32| LocalLight {
+        shape: LightShape::Spot {
+            direction: Vec3::new(0.1, -1.0, -0.15),
+            inner: 0.55,
+            outer: 0.7,
+        },
+        shadows: true,
+        radius,
+        ..LocalLight::point(position.as_vec3(), 1500.0, 20.0)
+    };
+    let (centre, half) = (DVec3::new(0.4, 1.5, 0.0), 0.75);
+    let mut scene = local_scene(light(0.0), centre, half);
+    p.set_shadows(false);
+    let (unshadowed, _) = capture(&mut p, &mut scene);
+    p.set_shadows(true);
+    let mut bands = Vec::new();
+    for radius in [0.0, 0.5] {
+        scene.lights = vec![light(radius)];
+        let (image, _) = capture(&mut p, &mut scene);
+        let ratio = ratio(&image, &unshadowed);
+        let lit = unshadowed.iter().copied().fold(0.0f32, f32::max) * 0.05;
+        let (mut partial, mut umbra) = (0, 0);
+        for (i, r) in ratio.iter().enumerate() {
+            if unshadowed[i] < lit {
+                continue;
+            }
+            partial += usize::from((0.15..0.85).contains(r));
+            umbra += usize::from(*r < 0.05);
+        }
+        eprintln!("spot light radius {radius}: {partial} penumbra pixels, {umbra} umbra");
+        bands.push((partial, umbra));
+    }
+    // The hard shadow's edge already spans a few pixels (the 3 × 3 filter at this light's texel
+    // size); the radius more than doubles that band and eats into the umbra, which remains.
+    assert!(
+        bands[1].0 > 2 * bands[0].0.max(10),
+        "a radius widens the penumbra: {bands:?}"
+    );
+    assert!(
+        bands[1].1 < bands[0].1 && bands[1].1 > 50,
+        "the umbra shrinks but stays: {bands:?}"
+    );
+    drop(p);
+    assert_clean(&device);
+}
+
+#[test]
+fn contact_shadows_darken_where_short_rays_to_the_sun_are_blocked() {
+    let device = Arc::new(device());
+    let mut p = shadow_presenter(&device);
+    // A low sun and a cube resting on the plane; shadow maps off, contact shadows alone.
+    let sun = Vec3::new(0.9, 0.5, 0.3).normalize();
+    let mut scene = plane_scene(sun);
+    scene.camera.position = Vec3::new(-3.0, 4.0, 6.0);
+    let (centre, half) = (DVec3::new(0.0, 0.75, 0.0), 0.75);
+    cube(&mut scene, centre, half);
+    p.set_shadows(false);
+    let (unshadowed, _) = capture(&mut p, &mut scene);
+    p.set_contact_shadows(true);
+    let (image, _) = capture(&mut p, &mut scene);
+    let (lo, hi) = (centre - half, centre + half);
+    let sun = sun.as_dvec3();
+    let (mut near, mut near_dark, mut clear, mut clear_dark) = (0, 0, 0, 0);
+    for i in 0..SIZE.0 * SIZE.1 {
+        let (origin, dir) = pixel_ray(&scene.camera, i % SIZE.0, i / SIZE.0);
+        if dir.y >= 0.0 {
+            continue;
+        }
+        let t = -origin.y / dir.y;
+        if ray_box(origin, dir, lo, hi).is_some_and(|b| b < t) {
+            continue;
+        }
+        let point = origin + dir * t;
+        let dark = image[i as usize] < 0.5 * unshadowed[i as usize];
+        match ray_box(point + sun * 1e-4, sun, lo, hi) {
+            // Blocked within the first 0.2 m (the ray is 0.3 m, from a little above the plane).
+            Some(d) if d < 0.2 => {
+                near += 1;
+                near_dark += usize::from(dark);
+            }
+            Some(_) => {}
+            None => {
+                clear += 1;
+                clear_dark += usize::from(dark);
+            }
+        }
+    }
+    eprintln!(
+        "contact shadows: {near_dark} of {near} near-contact pixels dark, {clear_dark} of {clear} clear ones"
+    );
+    assert!(near > 50, "the contact region is on screen: {near}");
+    assert!(
+        near_dark * 10 >= near * 7,
+        "{near_dark} of {near} near-contact pixels dark"
+    );
+    assert!(
+        clear_dark * 200 <= clear,
+        "{clear_dark} of {clear} unblocked pixels dark"
     );
     drop(p);
     assert_clean(&device);

@@ -317,6 +317,21 @@ impl GpuPresenter {
         }
     }
 
+    /// Soft shadows on or off (see [`crate::scene_gpu::SceneRenderer::set_soft_shadows`]).
+    pub fn set_soft_shadows(&mut self, enabled: bool) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_soft_shadows(enabled);
+        }
+    }
+
+    /// Contact shadows on or off (see
+    /// [`crate::scene_gpu::SceneRenderer::set_contact_shadows`]).
+    pub fn set_contact_shadows(&mut self, enabled: bool) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_contact_shadows(enabled);
+        }
+    }
+
     /// Shadow page caching on or off (see
     /// [`crate::scene_gpu::SceneRenderer::set_shadow_cache`]).
     pub fn set_shadow_cache(&mut self, enabled: bool) {

@@ -10,7 +10,7 @@ pub const COOKED_EXTENSION: &str = "cmap";
 /// Cooked map magic.
 pub const MAGIC: Magic = *b"FEMAP\0\0\0";
 /// Cooked map format version. Bump on any change to [`MapAsset`]'s layout.
-pub const COOKED_VERSION: u32 = 5;
+pub const COOKED_VERSION: u32 = 6;
 
 /// A map as the runtime sees it, identical in every run mode.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48,6 +48,8 @@ pub struct MapLighting {
     pub sky_nits: Option<f32>,
     /// Camera exposure value.
     pub ev100: Option<f32>,
+    /// The sun's angular diameter in degrees (M6.6; the real sun's when unset).
+    pub sun_angle_degrees: Option<f32>,
     /// Point and spot lights.
     pub lights: Vec<MapLight>,
     /// A procedural field of point lights (many-light test scenes).
@@ -66,6 +68,8 @@ pub struct MapLight {
     pub spot: Option<MapSpot>,
     /// Casts shadows (M6.5).
     pub shadows: bool,
+    /// Radius of the emitting sphere in metres: penumbra size (M6.6).
+    pub radius: f32,
 }
 
 /// A spot light's cone.
@@ -155,6 +159,7 @@ mod tests {
                             outer_degrees: 30.0,
                         }),
                         shadows: true,
+                        radius: 0.1,
                     }],
                     light_field: Some(LightFieldSettings {
                         count: 100,

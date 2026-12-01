@@ -353,17 +353,26 @@ void vsm_mark(uint3 id : SV_DispatchThreadID)
     RWStructuredBuffer<uint> marks = ResourceDescriptorHeap[params.marks];
     if (vsm_enabled())
     {
-        uint level = vsm_level(world);
-        float2 t = vsm_texel_coords(vsm_light_space(world), level);
-        // The corners of the sample's footprint (at most four pages).
-        [unroll]
-        for (uint k = 0; k < 4; k++)
+        // A hard shadow reads the pixel's level; a soft one also the coarser levels its blocker
+        // search and penumbra filter may use, with a wider margin.
+        uint level0 = vsm_level(world);
+        bool soft = vsm_sun_softness() > 0.0;
+        float margin = soft ? SOFT_MARGIN : VSM_MARGIN;
+        uint last = soft ? min(level0 + SOFT_LEVELS, VSM_LEVELS - 1) : level0;
+        float3 light = vsm_light_space(world);
+        for (uint level = level0; level <= last; level++)
         {
-            float2 corner = t + float2((k & 1) ? VSM_MARGIN : -VSM_MARGIN, (k & 2) ? VSM_MARGIN : -VSM_MARGIN);
-            int2 page = int2(floor(corner / VSM_PAGE));
-            if (all(page >= 0) && all(page < int(VSM_PAGES)))
+            float2 t = vsm_texel_coords(light, level);
+            // The corners of the sample's footprint (at most four pages).
+            [unroll]
+            for (uint k = 0; k < 4; k++)
             {
-                marks[vsm_page_index(level, uint2(page))] = 1;
+                float2 corner = t + float2((k & 1) ? margin : -margin, (k & 2) ? margin : -margin);
+                int2 page = int2(floor(corner / VSM_PAGE));
+                if (all(page >= 0) && all(page < int(VSM_PAGES)))
+                {
+                    marks[vsm_page_index(level, uint2(page))] = 1;
+                }
             }
         }
     }
@@ -397,15 +406,22 @@ void vsm_mark(uint3 id : SV_DispatchThreadID)
         {
             continue;
         }
-        uint mip = vsm_view_mip(v, d, footprint);
-        float2 t = vsm_view_texel(vsm_view_clip(v, world), mip);
-        int n = int(vsm_mip_pages(mip));
-        [unroll]
-        for (uint k = 0; k < 4; k++)
+        uint mip0 = vsm_view_mip(v, d, footprint);
+        bool soft = light.radius > 0.0;
+        float margin = soft ? SOFT_MARGIN : VSM_MARGIN;
+        uint last = soft ? min(mip0 + SOFT_LEVELS, VSM_LOCAL_MIPS - 1) : mip0;
+        float4 clip = vsm_view_clip(v, world);
+        for (uint mip = mip0; mip <= last; mip++)
         {
-            float2 corner = t + float2((k & 1) ? VSM_MARGIN : -VSM_MARGIN, (k & 2) ? VSM_MARGIN : -VSM_MARGIN);
-            int2 page = clamp(int2(floor(corner / VSM_PAGE)), 0, n - 1);
-            marks[vsm_local_index(view, mip, uint2(page))] = 1;
+            float2 t = vsm_view_texel(clip, mip);
+            int n = int(vsm_mip_pages(mip));
+            [unroll]
+            for (uint k = 0; k < 4; k++)
+            {
+                float2 corner = t + float2((k & 1) ? margin : -margin, (k & 2) ? margin : -margin);
+                int2 page = clamp(int2(floor(corner / VSM_PAGE)), 0, n - 1);
+                marks[vsm_local_index(view, mip, uint2(page))] = 1;
+            }
         }
     }
 }

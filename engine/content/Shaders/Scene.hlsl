@@ -185,7 +185,7 @@ float4 ps(VsOut input) : SV_Target
     }
     // Linear HDR scene color; the resolve pass encodes it for the frame.
     // No sun shadows in the forward path (the virtual shadow map is the visibility path's).
-    SunShadow none = { NO_TEXTURE, NO_TEXTURE };
+    SunShadow none = { NO_TEXTURE, NO_TEXTURE, NO_TEXTURE };
     return float4(shade<false>(m, base, input.world, input.normal, input.tangent, uv, variance, input.position.xy, none), 1.0);
 }
 

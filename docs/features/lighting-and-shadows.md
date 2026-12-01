@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching and local light shadows (M6.5) |
+| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching and local light shadows (M6.5); soft and contact shadows (M6.6) |
 | **Milestone** | M6 |
 | **Crates** | `fe_render` (lighting module) |
 | **Depends on** | [Renderer](renderer.md), [Virtual geometry](virtual-geometry.md) |
@@ -32,6 +32,23 @@
   - **Against the GPU reference path tracer:** spheres of four materials (rough and glossy dielectric, rough and glossy metal) lit by a sun, a point light and the sky, the same tessellation with flat normals, direct lighting only, energy compensation off. Per-pixel χ² against the reference's variance is 0.97–1.07 and the image means agree within 0.3%.
   - **White furnace:** a white rough metal sphere under a white sky reflects 0.9999 with energy compensation (0.41 single scattering).
   - **Local lights:** a white Lambertian surface under a point light shows `lm / 4π / d² / π` at two distances (within 2%), nothing past the range; a spot light is full on its axis and dark outside its cone.
+
+## Implemented (M6.6: soft shadows)
+- **Light sizes:** `Sun::angular_diameter` (the real sun's 0.53° by default; `sun_angle_degrees` in maps) and `LocalLight::radius` (metres, 0 by default; `radius` on map lights). A size of 0 keeps the hard 3 × 3 filter of M6.4–M6.5. `--soft-shadows off` forces hard shadows.
+- **Contact-hardening filter** (D-028; `sun_soft_visibility` and `local_soft_visibility` in `SceneShading.hlsli`):
+  - **Blocker search:** nine taps (the sample and eight points of a Poisson disc, rotated per pixel by interleaved gradient noise) one level or mip coarser, 8 texels around the sample, keep those nearer the light than the receiver.
+  - **Penumbra:** from the blockers' mean distance. The sun: `Δz · tan(angular radius)` in light space. A local light: `radius · (d − d_blocker) / d_blocker` at the receiver.
+  - **Filter:** 16 Poisson taps over the penumbra, in the level (mip) where it spans at most 8 texels, up to three levels coarser; at least a texel, so hard edges stay antialiased.
+  - **Receiver plane depth bias:** each tap compares against the receiver's plane at that tap (the sun: the plane's depth gradient in light space; a local light: where the ray through the tap meets the plane), so wide kernels on slopes stay free of acne.
+  - **Marking:** soft lights mark the pixel's level and the three coarser ones, with an 11-texel margin.
+- **Contact shadows** (`contact_shadow`; `--contact-shadows on|off`): eight steps towards the sun (0.3 m) or a shadowed local light (0.3 m or half its distance) through the visibility buffer's depth. A step that passes behind a surface by more than a bias and less than 0.2 m beyond it shadows the pixel. The bias grows with the pixel's footprint and with grazing view angles, so flat surfaces do not shadow themselves. Visibility path only.
+- **Measured** (RTX 5060 Ti, 2560 × 1440, material pass `vis-shade`; hard shadows without contact shadows in brackets): `VGeoField` 1.26 ms (0.62), `Instances1k` about 0.5 ms (0.30), `LocalShadows` 0.27 ms (0.19). Marking doubles for soft lights (0.06 to 0.12 ms in `VGeoField`). On WARP the `instances1k` golden takes about 90 s instead of 20.
+- **Verified** (`tools/gpu_tests/tests/shadows.rs`):
+  - **Contact hardening:** under a 6° sun, plates 1.5 m and 4.5 m up cast penumbrae with 10–90% widths of 0.154 and 0.464 m, against 0.147 and 0.441 m for a disc light (`0.687 · 2h · tan α / cos²θ`).
+  - **Soft local light:** a 0.5 m radius more than doubles a spot light's partial shadow (201 to 508 pixels) and shrinks the umbra (593 to 411), which remains.
+  - **Contact shadows**, with shadow maps off: 97 of 105 plane pixels whose ray to the sun hits a cube within 0.2 m go dark, none of 71,765 unblocked ones.
+  - The hard-shadow tests keep their results with the default sun (13–14 pixels of 62,451 differ); page marking matches a CPU computation for hard and soft lights; the normal map test is unchanged (contact shadows do not touch flat surfaces).
+- **Not yet:** shadow map ray tracing and temporal accumulation (with TAA, M6.8; D-028), penumbrae wider than three coarser levels allow, contact shadows in the forward path.
 
 ## Implemented (M6.5: local light shadows)
 - **Views:** a local light with `shadows` (`LocalLight::shadows`, `"shadows": true` on a map light) gets perspective views (`GpuShadowView`, `LocalLight::shadow_views`): a spot light one, covering its cone up to a 75° half-angle; a point light six, its cube faces (+X, −X, +Y, −Y, +Z, −Z, picked by the major axis). The frame holds up to 64 views (`MAX_SHADOW_VIEWS`); further shadowed lights stay unshadowed. Views are reversed and infinite: depth is `near / w`, `w` the distance along the view's axis, the near plane 1% of the range (5 to 50 cm).
@@ -106,13 +123,13 @@
 - Optional later: ReSTIR DI for extreme many-light scenes using RT shadow rays.
 
 ### Virtual Shadow Maps
-_The directional light's clipmap, marking, allocation, rendering and filtering (M6.4), page caching and local light shadows (M6.5) are implemented (above); soft shadows follow (M6.6)._
+_The directional light's clipmap, marking, allocation, rendering and filtering (M6.4), page caching and local light shadows (M6.5), soft and contact shadows (M6.6) are implemented (above). Shadow map ray tracing waits for TAA (D-028)._
 - **Directional lights:** a clipmap of 16K × 16K virtual shadow maps (one per clipmap level), split into 128 × 128 pages.
 - **Local lights:** a virtual cube map (6 × 16K virtual faces) or a single page-table view for spot lights.
 - **Page marking:** a pass over the visibility buffer/depth marks the shadow pages each screen pixel needs, at the right resolution.
 - **Page cache:** pages stay valid across frames for static geometry and static lights. They are invalidated when instances move, so the cost is proportional to what changed.
 - **Rendering:** the virtual geometry culling and raster run per shadow view, targeting only the marked, uncached pages (depth-only, SW + HW raster).
-- **Filtering:** contact-hardening soft shadows via shadow map ray marching (SMRT-style) for penumbra, plus a screen-space contact shadow pass.
+- **Filtering:** contact-hardening soft shadows (a PCSS-style filter in v1, shadow map ray marching after TAA: D-028), plus screen-space contact shadows.
 - **Non-virtual geometry** (skinned, deforming) renders into the same VSM pages through the traditional raster path.
 - **RT shadows:** an optional higher-quality path for area lights, using inline ray queries.
 

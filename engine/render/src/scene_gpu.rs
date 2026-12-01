@@ -88,6 +88,10 @@ pub const SHADOW_RESET: u32 = 1;
 pub const SHADOW_PROVISIONAL: u32 = 2;
 /// Render the provisional pages again.
 pub const SHADOW_REFRESH: u32 = 4;
+/// Screen-space contact shadows (M6.6): the ray length towards the light in metres, and the
+/// thickness assumed behind each depth sample.
+const CONTACT_LENGTH: f32 = 0.3;
+const CONTACT_THICKNESS: f32 = 0.2;
 /// While streaming keeps installing pages, provisional shadow pages are refreshed this often.
 const SHADOW_REFRESH_FRAMES: u32 = 8;
 /// Format of the visibility buffer: 64 bits per pixel (`RWTexture2D<uint64_t>`).
@@ -1138,6 +1142,10 @@ pub struct SceneRenderer {
     /// needed renders every frame).
     shadow_cache: Option<ShadowCache>,
     shadow_caching: bool,
+    /// Soft shadows from light sizes (M6.6; off: hard shadows whatever the sizes) and
+    /// screen-space contact shadows.
+    soft_shadows: bool,
+    contact_shadows: bool,
     /// Renderer frames, for the shadow cache's page ages.
     frame_index: u32,
     /// Geometry streaming this frame: settled, and pages installed.
@@ -1253,6 +1261,8 @@ impl SceneRenderer {
             shadow_pool: DEFAULT_SHADOW_POOL,
             shadow_cache: None,
             shadow_caching: true,
+            soft_shadows: true,
+            contact_shadows: true,
             frame_index: 0,
             stream_settled: true,
             stream_installed: false,
@@ -1383,6 +1393,18 @@ impl SceneRenderer {
     /// new or invalidated ones render. Off renders every page needed every frame.
     pub fn set_shadow_cache(&mut self, enabled: bool) {
         self.shadow_caching = enabled;
+    }
+
+    /// Soft shadows (on by default): penumbrae from the sun's angular size and local lights'
+    /// radii. Off: hard shadows whatever the light sizes.
+    pub fn set_soft_shadows(&mut self, enabled: bool) {
+        self.soft_shadows = enabled;
+    }
+
+    /// Screen-space contact shadows (on by default, visibility path): a short ray march through
+    /// the depth towards the sun and shadowed local lights, for detail below a shadow texel.
+    pub fn set_contact_shadows(&mut self, enabled: bool) {
+        self.contact_shadows = enabled;
     }
 
     /// Physical pages of the sun's shadow atlas (128 × 128 texels of depth each).
@@ -1829,6 +1851,11 @@ impl SceneRenderer {
         // Local lights, and the shadow views of those that cast shadows (M6.5) while the frame's
         // views last.
         let mut lights: Vec<GpuLight> = scene.lights.iter().map(|l| l.gpu()).collect();
+        if !self.soft_shadows {
+            for light in &mut lights {
+                light.radius = 0.0;
+            }
+        }
         let mut views: Vec<GpuShadowView> = Vec::new();
         if shadow_path {
             for (gpu, light) in lights.iter_mut().zip(&scene.lights) {
@@ -1958,6 +1985,20 @@ impl SceneRenderer {
             vsm_z: [light_z.x, light_z.y, light_z.z, eye_light[2] - depth_origin],
             vsm_camera: [eye_light[0], eye_light[1], eye_light[2], 0.0],
             vsm_local: [self.views_srv.index(), views.len() as u32, first_view, 0],
+            soft: [
+                if self.soft_shadows {
+                    (scene.sun.angular_diameter.max(0.0) * 0.5).tan()
+                } else {
+                    0.0
+                },
+                if self.contact_shadows && self.path == ScenePath::Visibility {
+                    CONTACT_LENGTH
+                } else {
+                    0.0
+                },
+                CONTACT_THICKNESS,
+                f32::from(u8::from(self.soft_shadows)),
+            ],
         };
         self.prev_view_projection = Some(view_projection);
         let bytes = bytes_of(std::slice::from_ref(&frame));

@@ -546,6 +546,10 @@ pub struct SceneFrame {
     /// Local light shadows (M6.5): the shadow views' SRV (over the upload ring), their count,
     /// the first view's element in it; w unused.
     pub vsm_local: [u32; 4],
+    /// Soft shadows (M6.6): `tan` of the sun's angular radius (0: hard), contact shadows' ray
+    /// length in metres (0: off) and the thickness assumed behind depth, w: 1 if local lights'
+    /// radii soften their shadows.
+    pub soft: [f32; 4],
 }
 
 /// One perspective view of a shadowed local light (M6.5, `Vsm.hlsli`): a spot light's cone, or
@@ -668,7 +672,9 @@ pub struct GpuLight {
     pub spot_offset: f32,
     /// Its first shadow view (a point light's six follow), or [`NO_SHADOW`].
     pub shadow: u32,
-    pub reserved: [u32; 2],
+    /// Radius of the emitting sphere in metres: penumbra size (M6.6; 0: hard shadows).
+    pub radius: f32,
+    pub reserved: u32,
 }
 
 /// Root constants of `Engine/Shaders/Reference` (GPU reference path tracer, D-024): samples

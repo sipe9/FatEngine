@@ -980,6 +980,8 @@ pub fn run_in_mode<G: Game>(
             shadows_library: shaders.get(fe_render::scene_gpu::SHADOWS_LIBRARY),
             shadows: args.shadows,
             shadow_cache: args.shadow_cache,
+            soft_shadows: args.soft_shadows,
+            contact_shadows: args.contact_shadows,
         },
     )?;
     let mut services = Services {
@@ -1429,6 +1431,9 @@ fn apply_lighting(scene: &mut Scene, lighting: &fe_asset::map::MapLighting) {
     if let Some(color) = lighting.sun_color {
         scene.sun.color = color;
     }
+    if let Some(degrees) = lighting.sun_angle_degrees {
+        scene.sun.angular_diameter = degrees.to_radians();
+    }
     if let Some(nits) = lighting.sky_nits {
         scene.sky = [nits; 3];
     }
@@ -1449,6 +1454,7 @@ fn apply_lighting(scene: &mut Scene, lighting: &fe_asset::map::MapLighting) {
             color: l.color,
             range: l.range,
             shadows: l.shadows,
+            radius: l.radius,
         })
         .collect();
     if let Some(f) = lighting.light_field {

@@ -26,6 +26,16 @@ static const uint VSM_RENDER = 0x40000000;
 static const uint VSM_SLOT_MASK = 0xFFFF;
 // Texels around a sample that sampling may read (PCF and normal offset): marking covers them.
 static const float VSM_MARGIN = 3.0;
+// Soft shadows (M6.6, SceneShading.hlsli): a penumbra filter has at most SOFT_KERNEL texels of
+// radius and steps up to SOFT_LEVELS levels (or mips) coarser for wider penumbrae; the blocker
+// search runs one level coarser with SOFT_SEARCH texels of radius. Marking covers all of it.
+static const float SOFT_KERNEL = 8.0;
+static const float SOFT_SEARCH = 8.0;
+static const uint SOFT_LEVELS = 3;
+static const float SOFT_MARGIN = SOFT_KERNEL + VSM_MARGIN;
+
+// Soft sun shadows this frame: `tan` of the sun's angular radius.
+float vsm_sun_softness() { return frame.soft.x; }
 
 // Sun shadows this frame (local light shadows: `vsm_view_count() > 0`).
 bool vsm_enabled() { return (frame.vsm.x & 1) != 0; }

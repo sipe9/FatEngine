@@ -43,6 +43,9 @@ pub(crate) struct SceneOptions<'a> {
     pub shadows: Option<bool>,
     /// `--shadow-cache` (M6.5).
     pub shadow_cache: Option<bool>,
+    /// `--soft-shadows`, `--contact-shadows` (M6.6).
+    pub soft_shadows: Option<bool>,
+    pub contact_shadows: Option<bool>,
 }
 
 /// Consecutive settled frames [`Presenter::settle_streaming`] waits for (the page requests
@@ -178,6 +181,8 @@ impl Presenter {
             shadows_library,
             shadows,
             shadow_cache,
+            soft_shadows,
+            contact_shadows,
         } = options;
         #[cfg(windows)]
         if let Presenter::Gpu(p) = self {
@@ -202,6 +207,14 @@ impl Presenter {
             if let Some(enabled) = shadow_cache {
                 p.set_shadow_cache(enabled);
                 tracing::info!(enabled, "shadow page cache");
+            }
+            if let Some(enabled) = soft_shadows {
+                p.set_soft_shadows(enabled);
+                tracing::info!(enabled, "soft shadows");
+            }
+            if let Some(enabled) = contact_shadows {
+                p.set_contact_shadows(enabled);
+                tracing::info!(enabled, "contact shadows");
             }
             let path = match requested {
                 Some(text) => text.parse::<ScenePath>().map_err(RunError::Environment)?,
@@ -260,6 +273,8 @@ impl Presenter {
             shadows_library,
             shadows,
             shadow_cache,
+            soft_shadows,
+            contact_shadows,
         );
         Ok(())
     }

@@ -92,7 +92,8 @@ def test_every_curated_scenario_round_trips_to_its_arguments() -> None:
 
 def test_scenarios_and_debug_views_use_flags_the_game_knows() -> None:
     usage = ARGS_RS.read_text(encoding="utf-8")
-    known = set(re.findall(r'"(--[a-z-]+)" =>', usage))
+    # Match arms: `"--flag" =>`, or several flags joined by `|`.
+    known = set(re.findall(r'"(--[a-z-]+)"(?=\s*(?:\||=>))', usage))
     assert "--shadow-debug" in known
     used = {a for s in scenarios.SCENARIOS for a in s.args if a.startswith("--")}
     used |= {v[0] for v in launcher.DEBUG_VIEWS.values() if v}

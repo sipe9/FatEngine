@@ -78,6 +78,20 @@ SCENARIOS: tuple[Scenario, ...] = (
         group=LIGHTING,
     ),
     Scenario(
+        "vgeofield-hard-shadows",
+        "VGeoField: hard shadows, no contact shadows (compare with the default, M6.6)",
+        "Maps/VGeoField",
+        ("--soft-shadows", "off", "--contact-shadows", "off"),
+        group=LIGHTING,
+    ),
+    Scenario(
+        "localshadows-hard",
+        "LocalShadows: hard shadows (--soft-shadows off)",
+        "Maps/LocalShadows",
+        ("--soft-shadows", "off"),
+        group=LIGHTING,
+    ),
+    Scenario(
         "vtgallery-shadows",
         "VTGallery: walls shadowing the floor (M6.4)",
         "Maps/VTGallery",

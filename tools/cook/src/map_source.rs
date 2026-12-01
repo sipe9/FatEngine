@@ -65,6 +65,10 @@ pub struct LightingSource {
     /// Camera exposure value (-10 to 25).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ev100: Option<f32>,
+    /// The sun's angular diameter in degrees, 0 to 20 (soft shadows, M6.6; the real sun's 0.53
+    /// when unset, 0: hard).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun_angle_degrees: Option<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lights: Vec<LightSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,6 +93,13 @@ pub struct LightSource {
     /// Casts shadows (M6.5; a spot light takes one shadow view, a point light six).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shadows: bool,
+    /// Radius of the emitting sphere in metres, 0 to 10 (soft shadows, M6.6; 0: hard).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub radius: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 /// A spot light's cone: half-angles in degrees, `0 <= inner <= outer <= 90`.
@@ -150,6 +161,12 @@ impl LightingSource {
         if self.ev100.is_some_and(|v| !(-10.0..=25.0).contains(&v)) {
             return Err("ev100 must be -10 to 25".into());
         }
+        if self
+            .sun_angle_degrees
+            .is_some_and(|v| !(0.0..=20.0).contains(&v))
+        {
+            return Err("sun_angle_degrees must be 0 to 20".into());
+        }
         let mut lights = Vec::with_capacity(self.lights.len());
         for (i, l) in self.lights.iter().enumerate() {
             let spot_ok = l.spot.is_none_or(|s| {
@@ -161,10 +178,11 @@ impl LightingSource {
                 || !(0.0..=10_000_000.0).contains(&l.lumens)
                 || !unit3(&l.color)
                 || !(l.range.is_finite() && l.range >= 0.0)
+                || !(0.0..=10.0).contains(&l.radius)
                 || !spot_ok
             {
                 return Err(format!(
-                    "lights[{i}]: needs a finite position, 0 to 10,000,000 lumens, color                      channels in [0, 1], a range of 0 or more and a valid cone"
+                    "lights[{i}]: needs a finite position, 0 to 10,000,000 lumens, color                      channels in [0, 1], a range of 0 or more, a radius of 0 to 10 and a valid cone"
                 ));
             }
             lights.push(MapLight {
@@ -178,6 +196,7 @@ impl LightingSource {
                     outer_degrees: s.outer_degrees,
                 }),
                 shadows: l.shadows,
+                radius: l.radius,
             });
         }
         let light_field = match self.light_field {
@@ -209,6 +228,7 @@ impl LightingSource {
             sun_color: self.sun_color,
             sky_nits: self.sky_nits,
             ev100: self.ev100,
+            sun_angle_degrees: self.sun_angle_degrees,
             lights,
             light_field,
         })
@@ -516,7 +536,8 @@ mod tests {
           "lumens": 1200.0,
           "color": [1.0, 0.5, 0.2],
           "spot": { "direction": [0.0, -1.0, 0.0], "inner_degrees": 20.0, "outer_degrees": 35.0 },
-          "shadows": true
+          "shadows": true,
+          "radius": 0.2
         }
       ],
       "light_field": { "count": 1000, "seed": 3, "extent": 40.0, "height": 1.0, "lumens": 600.0, "range": 5.0 }
@@ -539,6 +560,12 @@ mod tests {
             !l.lights[0].shadows && l.lights[1].shadows,
             "unshadowed by default"
         );
+        assert_eq!(
+            (l.lights[0].radius, l.lights[1].radius),
+            (0.0, 0.2),
+            "hard by default"
+        );
+        assert_eq!(l.sun_angle_degrees, None, "the real sun's by default");
         assert_eq!(l.light_field.expect("field").count, 1000);
         // The canonical form round-trips; maps without lighting stay as they were.
         let canonical = source.to_canonical_json();

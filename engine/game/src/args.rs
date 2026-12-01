@@ -54,6 +54,12 @@ Options:
   --shadow-cache <on|off>
                         Keep shadow pages across frames, rendering only new or invalidated
                         ones (default on; off renders every page needed every frame).
+  --soft-shadows <on|off>
+                        Penumbrae from the sun's angular size and local lights' radii
+                        (default on; off: hard shadows).
+  --contact-shadows <on|off>
+                        Screen-space contact shadows towards the sun and shadowed local lights
+                        (default on).
   --shadow-debug <VIEW> Sun shadow debug view: levels (the clipmap level each pixel samples,
                         darkened where shadowed).
   --screenshot-on-exit <PNG>
@@ -114,6 +120,9 @@ pub struct LaunchArgs {
     pub shadows: Option<bool>,
     /// `--shadow-cache`; `None` = on.
     pub shadow_cache: Option<bool>,
+    /// `--soft-shadows`, `--contact-shadows`; `None` = on.
+    pub soft_shadows: Option<bool>,
+    pub contact_shadows: Option<bool>,
     /// `--shadow-debug`: `levels`.
     pub shadow_debug: Option<String>,
     /// `--vsync`; `None` = on for visible windows only.
@@ -159,6 +168,8 @@ impl Default for LaunchArgs {
             light_debug: None,
             shadows: None,
             shadow_cache: None,
+            soft_shadows: None,
+            contact_shadows: None,
             shadow_debug: None,
             vsync: None,
             screenshot_on_exit: None,
@@ -399,6 +410,24 @@ where
                         });
                     }
                 });
+            }
+            "--soft-shadows" | "--contact-shadows" => {
+                let value = value_for(arg.as_str())?;
+                let enabled = match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: arg.clone(),
+                            value,
+                        });
+                    }
+                };
+                if arg == "--soft-shadows" {
+                    parsed.soft_shadows = Some(enabled);
+                } else {
+                    parsed.contact_shadows = Some(enabled);
+                }
             }
             "--shadow-debug" => {
                 let value = value_for("--shadow-debug")?;
