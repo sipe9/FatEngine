@@ -37,6 +37,8 @@ pub(crate) struct SceneOptions<'a> {
     pub software_raster: Option<bool>,
     pub lod_threshold: Option<f32>,
     pub page_pool_mib: Option<u32>,
+    /// `--shadow-pool` (MiB of shadow pages, 64 KiB each).
+    pub shadow_pool_mib: Option<u32>,
     pub vt_cache_mib: Option<u32>,
     /// `Engine/Shaders/Shadows` (sun shadows, M6.4) and `--shadows`.
     pub shadows_library: Option<&'a fe_asset::shader::ShaderLibrary>,
@@ -177,6 +179,7 @@ impl Presenter {
             software_raster,
             lod_threshold,
             page_pool_mib,
+            shadow_pool_mib,
             vt_cache_mib,
             shadows_library,
             shadows,
@@ -248,6 +251,10 @@ impl Presenter {
                 p.set_page_pool(u64::from(mib) << 20);
                 tracing::info!(mib, "virtual geometry page pool");
             }
+            if let Some(mib) = shadow_pool_mib {
+                p.set_shadow_pool(mib.saturating_mul(16));
+                tracing::info!(mib, "shadow page pool");
+            }
             if let Some(mib) = vt_cache_mib {
                 p.set_vt_cache(u64::from(mib) << 20);
                 tracing::info!(mib, "virtual texture cache per format");
@@ -269,6 +276,7 @@ impl Presenter {
             software_raster,
             lod_threshold,
             page_pool_mib,
+            shadow_pool_mib,
             vt_cache_mib,
             shadows_library,
             shadows,

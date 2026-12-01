@@ -249,10 +249,24 @@ float sun_soft_visibility(SunShadow shadow, float3 world, float3 normal, float2 
     float2 slope = clamp(-n.xy / nz, -4.0, 4.0);
     float2 angle = poisson_rotation(pixel);
 
+    // The search runs one level coarser, or in the first coarser level whose page under the
+    // sample is there (a full pool drops the finest pages).
     uint search = min(level0 + 1, VSM_LEVELS - 1);
     float texel_s = vsm_texel(search);
     float3 ls = vsm_light_space(world + normal * (texel_s * VSM_NORMAL_OFFSET));
     SunLevel sl = sun_level(search, ls);
+    while (sun_level_tap(atlas, table, sl, float2(0.0, 0.0)) < 0.0)
+    {
+        if (search == VSM_LEVELS - 1)
+        {
+            return 1.0;
+        }
+        search++;
+        texel_s = vsm_texel(search);
+        ls = vsm_light_space(world + normal * (texel_s * VSM_NORMAL_OFFSET));
+        sl = sun_level(search, ls);
+    }
+    level0 = max(level0, search - 1);
     float zs = vsm_z(ls) - texel_s * VSM_DEPTH_BIAS;
     float blockers = 0.0;
     float blocker_z = 0.0;
@@ -416,10 +430,23 @@ float local_soft_visibility(SunShadow shadow, GpuLight light, uint view, float3 
     uint mip0 = vsm_view_mip(v, d, vsm_footprint(world));
     float2 angle = poisson_rotation(pixel);
 
+    // One mip coarser, or the first coarser mip whose page under the sample is there.
     uint search = min(mip0 + 1, VSM_LOCAL_MIPS - 1);
     float texel_s = vsm_view_texel0(v, d) * float(1u << search);
     float3 ps = world + normal * (texel_s * VSM_NORMAL_OFFSET);
     float2 ts = vsm_view_texel(vsm_view_clip(v, ps), search);
+    while (local_tap(atlas, table, vsm_local_index(view, search, uint2(0, 0)), search, ts) < 0.0)
+    {
+        if (search == VSM_LOCAL_MIPS - 1)
+        {
+            return 1.0;
+        }
+        search++;
+        texel_s = vsm_view_texel0(v, d) * float(1u << search);
+        ps = world + normal * (texel_s * VSM_NORMAL_OFFSET);
+        ts = vsm_view_texel(vsm_view_clip(v, ps), search);
+    }
+    mip0 = max(mip0, search - 1);
     float blockers = 0.0;
     float blocker_d = 0.0;
     uint base_s = vsm_local_index(view, search, uint2(0, 0));

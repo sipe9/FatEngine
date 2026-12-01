@@ -285,6 +285,13 @@ impl GpuPresenter {
         }
     }
 
+    /// Physical shadow pages (see [`crate::scene_gpu::SceneRenderer::set_shadow_pool`]).
+    pub fn set_shadow_pool(&mut self, pages: u32) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_shadow_pool(pages);
+        }
+    }
+
     /// The GPU page pool budget for streamed virtual geometry pages, in bytes (see
     /// [`crate::scene_gpu::SceneRenderer::set_page_pool`]).
     pub fn set_page_pool(&mut self, bytes: u64) {

@@ -50,7 +50,10 @@ Options:
                         coarser the stand-in is).
   --light-debug <VIEW>  Clustered light debug view (visibility path): count (local lights in
                         each pixel's froxel, blue few to red 512).
-  --shadows <on|off>    Sun shadows (virtual shadow maps, visibility path; default on).
+  --shadows <on|off>    Shadows (virtual shadow maps and contact shadows, visibility path;
+                        default on).
+  --shadow-pool <MIB>   Physical shadow pages, in MiB (64 KiB each; default sized for the
+                        window: 64 MiB at 1080p, 160 MiB at 4K).
   --shadow-cache <on|off>
                         Keep shadow pages across frames, rendering only new or invalidated
                         ones (default on; off renders every page needed every frame).
@@ -110,6 +113,8 @@ pub struct LaunchArgs {
     pub lod_threshold: Option<f32>,
     /// `--page-pool` in MiB; `None` = the renderer's default.
     pub page_pool_mib: Option<u32>,
+    /// `--shadow-pool`: MiB of shadow pages.
+    pub shadow_pool_mib: Option<u32>,
     /// `--vt-cache` in MiB; `None` = the renderer's default.
     pub vt_cache_mib: Option<u32>,
     /// `--vt-debug`: `mip` or `residency`.
@@ -163,6 +168,7 @@ impl Default for LaunchArgs {
             software_raster: None,
             lod_threshold: None,
             page_pool_mib: None,
+            shadow_pool_mib: None,
             vt_cache_mib: None,
             vt_debug: None,
             light_debug: None,
@@ -353,6 +359,17 @@ where
                     });
                 }
                 parsed.page_pool_mib = Some(mib);
+            }
+            "--shadow-pool" => {
+                let value = value_for("--shadow-pool")?;
+                let mib: u32 = number("--shadow-pool", value.clone())?;
+                if mib == 0 {
+                    return Err(ArgError::InvalidValue {
+                        flag: "--shadow-pool".to_owned(),
+                        value,
+                    });
+                }
+                parsed.shadow_pool_mib = Some(mib);
             }
             "--vt-cache" => {
                 let value = value_for("--vt-cache")?;

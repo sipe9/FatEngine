@@ -1065,16 +1065,26 @@ fn a_local_light_with_a_radius_casts_soft_shadows() {
 #[test]
 fn contact_shadows_darken_where_short_rays_to_the_sun_are_blocked() {
     let device = Arc::new(device());
-    let mut p = shadow_presenter(&device);
-    // A low sun and a cube resting on the plane; shadow maps off, contact shadows alone.
+    // Contact shadows alone: the visibility path without the shadow map pipelines.
+    let mut p = presenter(&device, PresentTarget::Offscreen, SIZE);
+    p.enable_scene(&scene_library()).expect("scene");
+    p.enable_visibility(&visibility_library())
+        .expect("visibility");
+    p.set_scene_path(ScenePath::Visibility).expect("path");
+    // A low sun and a cube resting on the plane.
     let sun = Vec3::new(0.9, 0.5, 0.3).normalize();
     let mut scene = plane_scene(sun);
     scene.camera.position = Vec3::new(-3.0, 4.0, 6.0);
     let (centre, half) = (DVec3::new(0.0, 0.75, 0.0), 0.75);
     cube(&mut scene, centre, half);
-    p.set_shadows(false);
+    p.set_contact_shadows(false);
     let (unshadowed, _) = capture(&mut p, &mut scene);
+    // Shadows off (`--shadows off`) means no contact shadows either.
     p.set_contact_shadows(true);
+    p.set_shadows(false);
+    let (off, _) = capture(&mut p, &mut scene);
+    assert_eq!(off, unshadowed, "shadows off turns contact shadows off");
+    p.set_shadows(true);
     let (image, _) = capture(&mut p, &mut scene);
     let (lo, hi) = (centre - half, centre + half);
     let sun = sun.as_dvec3();
@@ -1114,6 +1124,72 @@ fn contact_shadows_darken_where_short_rays_to_the_sun_are_blocked() {
     assert!(
         clear_dark * 200 <= clear,
         "{clear_dark} of {clear} unblocked pixels dark"
+    );
+    drop(p);
+    assert_clean(&device);
+}
+
+#[test]
+fn a_full_pool_drops_the_finest_pages_first() {
+    let device = Arc::new(device());
+    let mut p = shadow_presenter(&device);
+    // The view needs 34 pages (soft shadows mark four levels); the pool holds 16.
+    p.set_shadow_pool(16);
+    let sun = Vec3::new(0.9, 1.0, 0.6).normalize();
+    let mut scene = plane_scene(sun);
+    let (centre, half) = (DVec3::new(0.0, 1.5, 0.0), 0.75);
+    cube(&mut scene, centre, half);
+    let (image, dir) = capture(&mut p, &mut scene);
+    let level = |index: u32| index / (VSM_PAGES * VSM_PAGES);
+    let mut marked = [0u32; VSM_LEVELS as usize];
+    for page in marked_pages(&dir) {
+        marked[level(page) as usize] += 1;
+    }
+    let mut held = [0u32; VSM_LEVELS as usize];
+    for record in words(&dir, "vsm_slots.bin").as_chunks::<4>().0 {
+        let index = record[0] & 0x3FFF_FFFF;
+        if index != 0x3FFF_FFFF {
+            held[level(index) as usize] += 1;
+        }
+    }
+    eprintln!("full pool: marked per level {marked:?}, held {held:?}");
+    assert_eq!(
+        held.iter().sum::<u32>(),
+        16,
+        "every physical page holds a page"
+    );
+    // From the coarsest level down: whole levels, then at most one partly, then none.
+    let mut partial = false;
+    for l in (0..VSM_LEVELS as usize).rev() {
+        if partial {
+            assert_eq!(held[l], 0, "level {l} held below a partly held level");
+        } else if held[l] < marked[l] {
+            partial = true;
+        }
+    }
+    // The shadow is still there, from coarser levels.
+    let lit = 3.0 * f64::from(sun.y) / std::f64::consts::PI;
+    let (lo, hi) = (centre - half, centre + half);
+    let sun_d = sun.as_dvec3();
+    let mut shadowed = 0;
+    for i in 0..SIZE.0 * SIZE.1 {
+        let (origin, dir) = pixel_ray(&scene.camera, i % SIZE.0, i / SIZE.0);
+        if dir.y >= 0.0 {
+            continue;
+        }
+        let t = -origin.y / dir.y;
+        let point = origin + dir * t;
+        if ray_box(origin, dir, lo, hi).is_none_or(|b| b >= t)
+            && ray_box(point + sun_d * 1e-4, sun_d, lo, hi).is_some()
+            && f64::from(image[i as usize]) < lit * 0.5
+        {
+            shadowed += 1;
+        }
+    }
+    eprintln!("full pool: {shadowed} shadowed pixels where the cube blocks the sun");
+    assert!(
+        shadowed > 400,
+        "the shadow survives a full pool: {shadowed}"
     );
     drop(p);
     assert_clean(&device);

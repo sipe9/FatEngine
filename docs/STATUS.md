@@ -254,6 +254,9 @@ _As of 2026-12-01, after M6.6._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-01**: Shadow fixes after M6.6 (reported from the launcher):
+  - **`--shadows off` left contact shadows on**, which alone drew grainy slivers under every rock. Contact shadows now follow the shadows switch.
+  - **The shadow page pool overflowed at 4K** with soft shadows (about 1,400 pages needed, 1,024 held), dropping pages in no particular order. The pool is sized for the render size (2,560 pages at 4K; `--shadow-pool <MiB>`), a pool still too small drops the finest pages first, and the soft filter's blocker search falls back to coarser levels.
 - **2026-12-01**: M6.6 done: soft and contact shadows.
   - **Soft shadows** (D-028): a contact-hardening filter instead of shadow map ray tracing, which needs TAA to hide its noise. Nine taps search for blockers one level coarser; their distance and the light's size give the penumbra; 16 Poisson taps filter it in the level where it spans at most 8 texels; taps compare against the receiver's plane. Light sizes: `Sun::angular_diameter` (0.53° by default; `sun_angle_degrees` in maps) and `LocalLight::radius` (`radius` on map lights; cooked map version 6). Soft lights mark three coarser levels.
   - **Contact shadows:** eight steps through the visibility buffer's depth towards the sun and shadowed local lights, with a bias that grows at grazing angles so flat surfaces do not shadow themselves (found by the normal map test, which a first version disturbed).

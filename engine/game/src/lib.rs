@@ -976,6 +976,7 @@ pub fn run_in_mode<G: Game>(
             software_raster: args.software_raster,
             lod_threshold: args.lod_threshold,
             page_pool_mib: args.page_pool_mib,
+            shadow_pool_mib: args.shadow_pool_mib,
             vt_cache_mib: args.vt_cache_mib,
             shadows_library: shaders.get(fe_render::scene_gpu::SHADOWS_LIBRARY),
             shadows: args.shadows,

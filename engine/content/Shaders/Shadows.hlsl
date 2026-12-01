@@ -57,6 +57,26 @@ static const uint FLAG_PROVISIONAL = 2;
 static const uint FLAG_REFRESH = 4;
 // Physical pages not needed for this many frames are evicted before more recent ones.
 static const uint OLD_FRAMES = 8;
+// The need list (`params.need`): a total, NEED_BUCKETS counts and then their offsets, then
+// (page, place in its bucket) pairs. Buckets order pages coarsest first, so a pool too small
+// for a frame drops the finest pages and sampling falls back to coarser ones it has.
+static const uint NEED_BUCKETS = 16;
+static const uint NEED_COUNTS = 1;
+static const uint NEED_OFFSETS = NEED_COUNTS + NEED_BUCKETS;
+static const uint NEED_ENTRIES = NEED_OFFSETS + NEED_BUCKETS;
+
+// A page's need bucket: 0 for the coarsest (the sun's level 15, a local view's mip 5).
+uint need_bucket(uint vpage)
+{
+    if (vpage >= VSM_SUN_PAGES)
+    {
+        uint view, mip;
+        uint2 page;
+        vsm_local_page(vpage, view, mip, page);
+        return VSM_LOCAL_MIPS - 1 - mip;
+    }
+    return VSM_LEVELS - 1 - vpage / (VSM_PAGES * VSM_PAGES);
+}
 
 uint virtual_pages() { return VSM_TABLE_ENTRIES; }
 uint pool() { return frame.vsm.z; }
@@ -172,7 +192,10 @@ void vsm_update(uint3 id : SV_DispatchThreadID)
         RWStructuredBuffer<uint> render = ResourceDescriptorHeap[params.render_list];
         render[0] = 0;
         RWStructuredBuffer<uint> need = ResourceDescriptorHeap[params.need];
-        need[0] = 0;
+        for (uint b = 0; b < NEED_COUNTS + NEED_BUCKETS; b++)
+        {
+            need[b] = 0;
+        }
         RWStructuredBuffer<uint> avail = ResourceDescriptorHeap[params.avail];
         avail[0] = 0;
         avail[1] = 0;
@@ -459,12 +482,12 @@ void vsm_allocate_a(uint3 id : SV_DispatchThreadID)
         return;
     }
     RWStructuredBuffer<uint> need = ResourceDescriptorHeap[params.need];
+    uint place;
+    InterlockedAdd(need[NEED_COUNTS + need_bucket(id.x)], 1, place);
     uint at;
     InterlockedAdd(need[0], 1, at);
-    if (at < pool())
-    {
-        need[at + 1] = id.x;
-    }
+    need[NEED_ENTRIES + at * 2] = id.x;
+    need[NEED_ENTRIES + at * 2 + 1] = place;
 }
 
 // One thread per physical page: the ones not needed this frame, in three lists (free, not needed
@@ -472,6 +495,17 @@ void vsm_allocate_a(uint3 id : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void vsm_allocate_b(uint3 id : SV_DispatchThreadID)
 {
+    if (id.x == 0)
+    {
+        // Where each bucket's pages start in the allocation order.
+        RWStructuredBuffer<uint> need = ResourceDescriptorHeap[params.need];
+        uint offset = 0;
+        for (uint b = 0; b < NEED_BUCKETS; b++)
+        {
+            need[NEED_OFFSETS + b] = offset;
+            offset += need[NEED_COUNTS + b];
+        }
+    }
     if (id.x >= pool())
     {
         return;
@@ -491,20 +525,23 @@ void vsm_allocate_b(uint3 id : SV_DispatchThreadID)
     avail[3 + list * pool() + at] = id.x;
 }
 
-// One thread per needed page (up to the pool): the next available physical page; what it held
-// leaves the page table.
+// One thread per needed page: in the allocation order (coarsest bucket first), the next
+// available physical page; what it held leaves the page table. Pages past what is available
+// stay unallocated (the finest of them).
 [numthreads(64, 1, 1)]
 void vsm_allocate_c(uint3 id : SV_DispatchThreadID)
 {
     // The allocate pass binds its lists for writing.
     RWStructuredBuffer<uint> need = ResourceDescriptorHeap[params.need];
     uint j = id.x;
-    if (j >= min(need[0], pool()))
+    if (j >= need[0])
     {
         return;
     }
+    uint vpage = need[NEED_ENTRIES + j * 2];
+    uint rank = need[NEED_OFFSETS + need_bucket(vpage)] + need[NEED_ENTRIES + j * 2 + 1];
     RWStructuredBuffer<uint> avail = ResourceDescriptorHeap[params.avail];
-    uint k = j;
+    uint k = rank;
     uint list = 0;
     while (list < 3 && k >= avail[list])
     {
@@ -528,7 +565,6 @@ void vsm_allocate_c(uint3 id : SV_DispatchThreadID)
             table[old] = 0;
         }
     }
-    uint vpage = need[j + 1];
     uint t = table_index_of(vpage);
     // A sun page's absolute coordinates (vsm_update checks them); local pages have none.
     int2 a = int2(0, 0);

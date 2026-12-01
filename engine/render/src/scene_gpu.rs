@@ -66,6 +66,16 @@ pub const VISIBILITY_LIBRARY: &str = "Engine/Shaders/Visibility";
 pub const SHADOWS_LIBRARY: &str = "Engine/Shaders/Shadows";
 /// Physical pages of the sun's shadow atlas by default (64 MiB of depth).
 pub const DEFAULT_SHADOW_POOL: u32 = 1024;
+
+/// Physical shadow pages for a render size unless set (`set_shadow_pool`): pages needed grow
+/// with the pixels (about 170 per megapixel with soft shadows, which mark four levels), so twice
+/// that, in steps of 256, from [`DEFAULT_SHADOW_POOL`] up to 4,096 (256 MiB): 1,024 at 1080p,
+/// 1,280 at 1440p, 2,560 at 4K.
+pub fn auto_shadow_pool(size: (u32, u32)) -> u32 {
+    let pixels = u64::from(size.0) * u64::from(size.1);
+    let pages = (pixels * 300 / 1_000_000) as u32;
+    pages.next_multiple_of(256).clamp(DEFAULT_SHADOW_POOL, 4096)
+}
 /// Pages across the shadow atlas.
 const VSM_ATLAS_ACROSS: u32 = 32;
 /// Shadow raster items (chunk or virtual cluster, page) a frame can hold.
@@ -1137,7 +1147,9 @@ pub struct SceneRenderer {
     /// Virtual shadow maps for the sun (M6.4): pipelines, on/off, physical pages.
     shadow_pipelines: Option<ShadowPipelines>,
     shadows: bool,
+    /// This frame's physical shadow pages: the set pool, or one sized for the render size.
     shadow_pool: u32,
+    shadow_pool_set: Option<u32>,
     /// Shadow pages kept across frames (M6.5), and whether caching is on (off: every page
     /// needed renders every frame).
     shadow_cache: Option<ShadowCache>,
@@ -1259,6 +1271,7 @@ impl SceneRenderer {
             shadow_pipelines: None,
             shadows: true,
             shadow_pool: DEFAULT_SHADOW_POOL,
+            shadow_pool_set: None,
             shadow_cache: None,
             shadow_caching: true,
             soft_shadows: true,
@@ -1407,9 +1420,11 @@ impl SceneRenderer {
         self.contact_shadows = enabled;
     }
 
-    /// Physical pages of the sun's shadow atlas (128 × 128 texels of depth each).
+    /// Physical pages of the shadow atlas (128 × 128 texels of depth each, 64 KiB); by default
+    /// sized for the render size ([`auto_shadow_pool`]). A pool too small for a frame drops its
+    /// finest pages first (shadows blur rather than break).
     pub fn set_shadow_pool(&mut self, pages: u32) {
-        self.shadow_pool = pages.clamp(16, 8192);
+        self.shadow_pool_set = Some(pages.clamp(16, 8192));
     }
 
     /// Multiple-scattering energy compensation in shading (on by default).
@@ -1882,6 +1897,9 @@ impl SceneRenderer {
             scene.camera.position.dot(light_y),
             scene.camera.position.dot(light_z),
         ];
+        self.shadow_pool = self
+            .shadow_pool_set
+            .unwrap_or_else(|| auto_shadow_pool(size));
         let atlas_rows = self.shadow_pool.div_ceil(VSM_ATLAS_ACROSS);
         self.frame_index = self.frame_index.wrapping_add(1);
         let depth_step = (eye_light[2] / VSM_DEPTH_STEP).round();
@@ -1991,7 +2009,8 @@ impl SceneRenderer {
                 } else {
                     0.0
                 },
-                if self.contact_shadows && self.path == ScenePath::Visibility {
+                // Part of shadows: `--shadows off` turns them off too (they need no shadow maps).
+                if self.contact_shadows && self.shadows && self.path == ScenePath::Visibility {
                     CONTACT_LENGTH
                 } else {
                     0.0
@@ -3239,7 +3258,8 @@ fn add_shadow_passes<'a>(
     let pool = frame.shadow_pool;
     let marks = graph.create_buffer("vsm marks", u64::from(virtual_pages) * 4);
     let render_list = graph.create_buffer("vsm render list", u64::from(pool + 1) * 4);
-    let need = graph.create_buffer("vsm need", u64::from(pool + 1) * 4);
+    // A total, 16 bucket counts and offsets, then (page, place) per needed page.
+    let need = graph.create_buffer("vsm need", u64::from(33 + 2 * virtual_pages) * 4);
     let avail = graph.create_buffer("vsm avail", u64::from(3 * pool + 3) * 4);
     let render_args = graph.create_buffer("vsm render args", 16);
     let pairs = graph.create_buffer("vsm pairs", u64::from(VSM_PAIRS + 1) * 8);
@@ -3355,7 +3375,7 @@ fn add_shadow_passes<'a>(
             let steps: [(&ComputePipeline, u32); 4] = [
                 (&sp.allocate_a, virtual_pages.div_ceil(64)),
                 (&sp.allocate_b, pool_groups),
-                (&sp.allocate_c, pool_groups),
+                (&sp.allocate_c, virtual_pages.div_ceil(64)),
                 (&sp.render_args, 1),
             ];
             for (i, (pipeline, groups)) in steps.into_iter().enumerate() {
