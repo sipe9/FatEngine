@@ -213,12 +213,41 @@ class Showcase:
     title: str
     map: str
     frames: int
+    # Extra game arguments (debug views).
+    args: tuple[str, ...] = ()
 
 
 SHOWCASE = (
-    Showcase("instances100k", "100,000 GPU-culled instances", "Maps/Instances100k", 300),
+    Showcase(
+        "vgeofield",
+        "VGeoField: 1.26 billion source triangles of virtual geometry (M4)",
+        "Maps/VGeoField",
+        300,
+    ),
+    Showcase(
+        "vgeofield-clusters",
+        "VGeoField: virtual geometry clusters (--vgeo-debug clusters)",
+        "Maps/VGeoField",
+        300,
+        ("--vgeo-debug", "clusters"),
+    ),
+    Showcase("vtgallery", "VTGallery: streamed 8K virtual textures (M5)", "Maps/VTGallery", 60),
+    Showcase(
+        "vtgallery-mip",
+        "VTGallery: the texture level each pixel samples (--vt-debug mip)",
+        "Maps/VTGallery",
+        60,
+        ("--vt-debug", "mip"),
+    ),
+    Showcase(
+        "importedscene",
+        "ImportedScene: glTF through the asset pipeline (M3)",
+        "Maps/ImportedScene",
+        120,
+    ),
+    Showcase("instances100k", "100,000 GPU-culled instances (M2)", "Maps/Instances100k", 300),
     Showcase("instances1m", "1,000,000 instances (stretch scene)", "Maps/Instances1M", 300),
-    Showcase("boot", "Boot map: input echo overlay", "Maps/Boot", 60),
+    Showcase("boot", "Boot map: input echo overlay (M1)", "Maps/Boot", 60),
 )
 
 _ADAPTER = re.compile(r"gpu ready adapter=(.+?) kind=")
@@ -233,6 +262,7 @@ def render_showcase(exe: Path, staged: Path, out: Path, commit: str) -> list[dic
             png = out / f"render-{shot.id}.png"
             args = ["--map", shot.map, "--frames", str(shot.frames), "--headless"]
             args += ["--width", "1920", "--height", "1080", "--gpu", "auto"]
+            args += list(shot.args)
             result = runner.run_game(
                 copy / exe.name, [*args, "--screenshot-on-exit", str(png)], cwd=copy, timeout=600
             )
