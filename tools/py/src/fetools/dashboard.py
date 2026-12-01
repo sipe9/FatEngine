@@ -219,6 +219,16 @@ class Showcase:
 
 SHOWCASE = (
     Showcase(
+        "lights1k", "Lights1k: 1,000 point lights, clustered culling (M6.3)", "Maps/Lights1k", 120
+    ),
+    Showcase(
+        "lights1k-count",
+        "Lights1k: lights per froxel (--light-debug count)",
+        "Maps/Lights1k",
+        120,
+        ("--light-debug", "count"),
+    ),
+    Showcase(
         "vgeofield",
         "VGeoField: 1.26 billion source triangles of virtual geometry (M4)",
         "Maps/VGeoField",
