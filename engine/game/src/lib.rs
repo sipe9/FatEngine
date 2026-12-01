@@ -707,6 +707,9 @@ impl Services<'_> {
                         if name == fe_render::scene_gpu::VISIBILITY_LIBRARY {
                             self.presenter.reload_visibility(library);
                         }
+                        if name == fe_render::scene_gpu::SHADOWS_LIBRARY {
+                            self.presenter.reload_shadows(library);
+                        }
                         match cache.refresh(&name, library) {
                             Ok(0) => {}
                             Ok(count) => {
@@ -952,11 +955,16 @@ pub fn run_in_mode<G: Game>(
         .vt_debug
         .as_ref()
         .map(|view| format!("vt-{view}"))
-        // `--light-debug count` is `light-count`.
+        // `--light-debug count` is `light-count`, `--shadow-debug levels` `shadow-levels`.
         .or_else(|| {
             args.light_debug
                 .as_ref()
                 .map(|view| format!("light-{view}"))
+        })
+        .or_else(|| {
+            args.shadow_debug
+                .as_ref()
+                .map(|view| format!("shadow-{view}"))
         });
     #[cfg(windows)]
     presenter.configure_scene(
@@ -969,6 +977,8 @@ pub fn run_in_mode<G: Game>(
             lod_threshold: args.lod_threshold,
             page_pool_mib: args.page_pool_mib,
             vt_cache_mib: args.vt_cache_mib,
+            shadows_library: shaders.get(fe_render::scene_gpu::SHADOWS_LIBRARY),
+            shadows: args.shadows,
         },
     )?;
     let mut services = Services {

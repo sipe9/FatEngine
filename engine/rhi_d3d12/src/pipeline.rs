@@ -536,19 +536,13 @@ impl Device {
         &self,
         desc: &GraphicsPipelineDesc<'_>,
     ) -> Result<GraphicsPipeline> {
-        // No targets at all is allowed: pixel shaders that only write UAVs (the visibility
-        // buffer's raster).
-        let targetless = desc.color_formats.is_empty() && desc.depth.is_none();
-        if (desc.color_formats.is_empty() && !targetless)
-            || desc.color_formats.len() > MAX_COLOR_TARGETS
-        {
+        // No color targets is allowed: depth-only passes (virtual shadow maps), and pixel
+        // shaders that only write UAVs (the visibility buffer's raster, no depth either).
+        if desc.color_formats.len() > MAX_COLOR_TARGETS {
             return Err(RhiError::Api {
                 call: "create_graphics_pipeline",
                 code: 0,
-                message: format!(
-                    "'{}': 1–{MAX_COLOR_TARGETS} color targets required (or none and no depth)",
-                    desc.name
-                ),
+                message: format!("'{}': at most {MAX_COLOR_TARGETS} color targets", desc.name),
             });
         }
         let mut formats = D3D12_RT_FORMAT_ARRAY {

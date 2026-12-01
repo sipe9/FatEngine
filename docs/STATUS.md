@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-01_
 
-**Current phase:** M6, lighting: M6.1–M6.3 done, M6.4 (virtual shadow maps) next ([plan](#m6-plan-lighting)). M5 done and tagged (`milestone-m5`)
+**Current phase:** M6, lighting: M6.1–M6.4 done, M6.5 (shadow caching, local light shadows) next ([plan](#m6-plan-lighting)). M5 done and tagged (`milestone-m5`)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0–M5 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
@@ -55,7 +55,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 (v1 done) · page streaming M4.6 | 🟨 |
 | Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 (v1 done, M4.1–M4.7) | 🟩 |
 | Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 (v1 done, M5.1–M5.7) · RVT M8 | 🟩 |
-| Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 (M6.1–M6.3 done) | 🟨 |
+| Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 (M6.1–M6.4 done) | 🟨 |
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
 | World streaming & large worlds | [world-streaming.md](features/world-streaming.md) | M8 | ⬜ |
 | Terrain | [terrain.md](features/terrain.md) | M8 | ⬜ |
@@ -193,7 +193,7 @@ Exit demo: `LightingLab`, a room and a courtyard of material samples (dielectric
 | M6.1 | Physical lights and the BRDF: scene lights in physical units (a directional light in lux, point and spot lights in lumens with inverse-square falloff and a range window), a physical camera with manual exposure (EV100), GGX with height-correlated Smith visibility and multiple-scattering energy compensation (a DFG lookup table), Lambert diffuse, geometric specular antialiasing; one shading function for the forward and visibility paths; direct lighting checked against the GPU reference path tracer | ✅ |
 | M6.2 | Cook-time specular antialiasing: normal maps carry a roughness companion (the GGX roughness the spread of the normals beneath each mip texel is worth), added to α² in shading (D-027; it replaced baking the variance into roughness maps, which needed roughness textures to know their normal maps) | ✅ |
 | M6.3 | Many lights: clustered (froxel) light lists built on the GPU each frame, shared by both paths; map and scene light APIs; a light-count debug view; the 1,000-light target | ✅ |
-| M6.4 | Virtual shadow maps for the directional light: a clipmap of 16K virtual maps in 128 × 128 pages, page marking from the visibility buffer's depth, allocation into a physical page pool, depth-only rendering of the marked pages through the virtual geometry culling and raster (and chunks for regular meshes), filtered sampling, debug views | ⬜ |
+| M6.4 | Virtual shadow maps for the directional light: a clipmap of 16K virtual maps in 128 × 128 pages, page marking from the visibility buffer's depth, allocation into a physical page pool, depth-only rendering of the marked pages through the virtual geometry culling and raster (and chunks for regular meshes), filtered sampling, debug views | ✅ |
 | M6.5 | VSM caching and invalidation (static pages survive frames; moved instances invalidate theirs), spot and point light VSMs | ⬜ |
 | M6.6 | Soft shadows: contact-hardening penumbrae by shadow map ray marching (SMRT), screen-space contact shadows | ⬜ |
 | M6.7 | Sky and atmosphere: precomputed atmosphere lookup tables with time of day, sky lighting replacing the constant ambient, height fog | ⬜ |
@@ -203,18 +203,19 @@ Exit demo: `LightingLab`, a room and a courtyard of material samples (dielectric
 Later milestones take the rest of the work breakdown: volumetric fog (with the froxel lights, after M6), rect area lights (LTC), IES profiles, RT shadows (with GI, M7), and reflection captures and sky lighting from GI (M7).
 
 ### Where we are and what's next
-_As of 2026-12-01, after M6.3._
+_As of 2026-12-01, after M6.4._
 - **Working now:**
   - **Virtual geometry (M4):** meshes imported with `--virtual-geometry on` cook into a cluster-LOD DAG. The visibility buffer path (the default) selects clusters per instance on the GPU through each mesh's BVH, culls instances and clusters with two-pass HZB occlusion, rasterizes small clusters in compute and the rest with mesh shaders, and streams pages into a GPU pool with LRU eviction (`--page-pool <MiB>`). `Maps/VGeoField` (about 1.26 billion source triangles) meets its targets.
   - **Virtual texturing (M5):** textures imported with `--virtual-texture on` cook into 128 × 128 tiles plus a resident mip tail. The material pass writes feedback for 1 pixel in 16, tiles stream into per-format atlases (`--vt-cache <MiB>`), stacks share a page table, and `--vt-debug mip|residency` shows what streams. `Maps/VTGallery` (8K panels) runs without holes and meets its GPU cost target.
   - **Lighting (M6.1):** a sun in lux, point and spot lights in lumens (`Scene::lights`, every light evaluated per pixel until M6.3 clusters them), a uniform sky in nits, and the camera exposure (pre-exposed scene color; the resolve pass still only encodes sRGB until M6.8's tonemapper). Shading is the reference path tracer's standard material (GGX, height-correlated Smith, Schlick, Lambert weighted by `1 − F`) with multiple-scattering energy compensation and geometric specular antialiasing, and its direct lighting matches the reference per pixel.
   - **Specular antialiasing (M6.2):** normal maps carry a roughness companion (D-027) that widens the lobe where minified normals spread, on top of M6.1's geometric antialiasing.
   - **Many lights (M6.3):** clustered light culling (32 × 32-pixel tiles × 32 log depth slices) feeds both scene paths; maps carry their lighting (sun, sky, exposure, point and spot lights, seeded light fields). `Maps/Lights1k` (1,000 lights) costs 1.09 ms at 1440p on the RTX 5060 Ti (target 1.5 ms). `--light-debug count` shows lights per froxel.
-- **Next: M6.4, virtual shadow maps for the sun** ([plan](#m6-plan-lighting)).
-  - A clipmap of 16K virtual shadow maps in 128 × 128 pages; page marking from the visibility buffer's depth (each pixel marks the page of the clipmap level its footprint needs); a physical page pool and a page table; depth-only rendering of the marked pages through the virtual geometry culling and raster (and chunks for regular meshes); filtered sampling in shading; debug views (pages, clipmap levels).
-  - Where it plugs in: the visibility path's passes (`add_visibility_passes`) for marking after `vis-raster-2`; the virtual geometry selection and raster, run per shadow view with an orthographic projection; `shade()` multiplies the sun term by the shadow factor. Reuse the M4.6/M5.4 page pool and LRU patterns.
-- **Then:**
-- **Then:** M6.4–M6.6 virtual shadow maps, M6.7 sky, M6.8 exposure, tonemapping and TAA, M6.9 the `LightingLab` demo.
+  - **Sun shadows (M6.4):** virtual shadow maps in the visibility path: a 16-level clipmap of 16K maps in 128 × 128 pages, pages marked from the visibility buffer's depth and allocated into a 1,024-page atlas each frame, casters culled per page, with virtual geometry casting through its own cluster LOD, and 3 × 3 filtered sampling. `--shadows on|off`, `--shadow-debug levels`. `VGeoField` at 1440p on the RTX 5060 Ti: 0.65 ms with every page rendered every frame (target 2.5 ms uncached; caching for the 0.5 ms static target is M6.5).
+- **Next: M6.5, shadow caching and local light shadows** ([plan](#m6-plan-lighting)).
+  - **Caching:** keep pages across frames when nothing in them changed. Pages are keyed by virtual page; a page stays valid while its level's snap does not move it and no caster that overlaps it moved (instance movement marks the pages its old and new bounds cover). Render only uncached pages. This is the 0.5 ms static-scene target.
+  - **Local lights:** spot lights as single-view virtual maps and point lights as six-face virtual cube maps, sharing the page pool and the page table, with a per-light page budget.
+  - **Where it plugs in:** `add_shadow_passes` in `scene_gpu.rs` (marking and allocation keep a persistent table instead of a transient one), `Shadows.hlsl`, and `sun_visibility` in `SceneShading.hlsli` (local lights index their maps from the cluster loop).
+- **Then:** M6.6 soft shadows (SMRT, contact shadows), M6.7 sky, M6.8 exposure, tonemapping and TAA, M6.9 the `LightingLab` demo.
 - **Open items:**
   - **Performance targets were measured on an RTX 5080**, not the RTX 3070-class reference GPU (none here): `VGeoField` culling and raster 0.45 of 3 ms, catch-up 3 of 4 frames; `VTGallery` feedback and update 0.0045 of 0.3 ms. Re-measure on reference hardware when there is one.
   - **Perf baselines are stale:** `fe perf run` has not been re-baselined since M3.10.
@@ -249,6 +250,11 @@ _As of 2026-12-01, after M6.3._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-01**: M6.4 done: virtual shadow maps for the sun.
+  - **Design:** a clipmap of 16 levels, each a 16K virtual map in 128 × 128 pages (level 0 16 m across, 1 mm texels), snapped to each level's page grid; pages marked per pixel from the visibility buffer's depth (the level matching its footprint, a 3-texel filter margin), allocated into a 1,024-page depth atlas each frame; casters culled into (instance, page) pairs, then expanded into (chunk or virtual cluster, page) items rasterized by a depth-only mesh shader with clip distances per page; 3 × 3 PCF with a normal offset and fallback to coarser levels.
+  - **Virtual geometry casters** pick clusters with the camera's LOD rule measured in shadow texels (orthographic, so the cut depends only on the level). A first version cast through each virtual mesh's proxy chunks: `VGeoField` (4,096 instances) then went from 3 to 146 s for 3 frames on WARP, overflowed the item buffer, and the coarse proxies would shadow the full-detail surfaces they cover.
+  - **Verified:** page marking matches a CPU computation exactly; a cube and a virtual geometry sphere shadow exactly the pixels whose ray to the sun they block (CPU ray casts); goldens re-recorded under LFS locks: `instances1k`, `meshes`, `vgeofield` and `vtgallery` (editor-standalone parity holds).
+  - **Measured** (RTX 5060 Ti, 2560 × 1440, no caching yet): `VGeoField` 0.65 ms (mark 0.06, cull 0.16, expand 0.07, render 0.36; render p95 0.83), `Instances1k` 0.29 ms.
 - **2026-12-01**: M6.3 done: many lights.
   - **Clustered culling:** a compute pass per frame assigns lights to froxels (32 × 32 pixels × 32 log depth slices): per tile, a frustum test into group memory, then per slice a sphere-box test, written as (offset, count) records into one index list. Shading in both paths loops over its froxel's lights only.
   - **Map lighting:** `settings.lighting` in maps: sun, sky, exposure, point and spot lights and a seeded `light_field`, validated by the cooker.

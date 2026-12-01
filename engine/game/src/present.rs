@@ -38,6 +38,9 @@ pub(crate) struct SceneOptions<'a> {
     pub lod_threshold: Option<f32>,
     pub page_pool_mib: Option<u32>,
     pub vt_cache_mib: Option<u32>,
+    /// `Engine/Shaders/Shadows` (sun shadows, M6.4) and `--shadows`.
+    pub shadows_library: Option<&'a fe_asset::shader::ShaderLibrary>,
+    pub shadows: Option<bool>,
 }
 
 /// Consecutive settled frames [`Presenter::settle_streaming`] waits for (the page requests
@@ -170,6 +173,8 @@ impl Presenter {
             lod_threshold,
             page_pool_mib,
             vt_cache_mib,
+            shadows_library,
+            shadows,
         } = options;
         #[cfg(windows)]
         if let Presenter::Gpu(p) = self {
@@ -181,6 +186,15 @@ impl Presenter {
                 && let Err(e) = p.enable_visibility(library)
             {
                 tracing::error!("visibility buffer path unavailable: {e}");
+            }
+            if let Some(library) = shadows_library
+                && let Err(e) = p.enable_shadows(library)
+            {
+                tracing::error!("sun shadows unavailable: {e}");
+            }
+            if let Some(enabled) = shadows {
+                p.set_shadows(enabled);
+                tracing::info!(enabled, "sun shadows");
             }
             let path = match requested {
                 Some(text) => text.parse::<ScenePath>().map_err(RunError::Environment)?,
@@ -236,8 +250,31 @@ impl Presenter {
             lod_threshold,
             page_pool_mib,
             vt_cache_mib,
+            shadows_library,
+            shadows,
         );
         Ok(())
+    }
+
+    /// Rebuilds the shadow pipelines after `Engine/Shaders/Shadows` was hot reloaded.
+    #[cfg_attr(not(windows), allow(dead_code, reason = "GPU presenter only"))]
+    pub(crate) fn reload_shadows(&mut self, library: &fe_asset::shader::ShaderLibrary) {
+        #[cfg(windows)]
+        if let Presenter::Gpu(p) = self {
+            match p.enable_shadows(library) {
+                Ok(true) => tracing::info!(
+                    library = fe_render::scene_gpu::SHADOWS_LIBRARY,
+                    count = 1,
+                    "pipelines rebuilt"
+                ),
+                Ok(false) => {}
+                Err(e) => tracing::error!(
+                    "shadow pipeline rebuild failed, keeping the previous pipelines: {e}"
+                ),
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = library;
     }
 
     /// Rebuilds the visibility pipelines after `Engine/Shaders/Visibility` was hot reloaded.

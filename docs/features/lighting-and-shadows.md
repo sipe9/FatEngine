@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3) |
+| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4) |
 | **Milestone** | M6 |
 | **Crates** | `fe_render` (lighting module) |
 | **Depends on** | [Renderer](renderer.md), [Virtual geometry](virtual-geometry.md) |
@@ -33,6 +33,26 @@
   - **White furnace:** a white rough metal sphere under a white sky reflects 0.9999 with energy compensation (0.41 single scattering).
   - **Local lights:** a white Lambertian surface under a point light shows `lm / 4π / d² / π` at two distances (within 2%), nothing past the range; a spot light is full on its axis and dark outside its cone.
 
+## Implemented (M6.4: virtual shadow maps for the sun)
+- **Clipmap** (`Vsm.hlsli`): 16 levels, each a 16K × 16K virtual map in 128 × 128 pages of 128 × 128 texels, in the sun's light space. Level 0 is 16 m across (1 mm texels); each level doubles, so level 15 covers 524 km. Every level is centred on the camera, snapped to its own page grid in absolute light space, so a surface keeps its page as the camera moves. Depth covers ±1,000 m along the light around the camera, reversed like the scene's depth (nearer the sun larger, cleared to 0).
+- **Passes** (`Shadows.hlsl`, in the visibility path after the raster passes, before shading):
+  - **Marking** (`vsm-mark`): each pixel with geometry rebuilds its world position from the visibility buffer's depth, picks the level whose texels match its screen footprint and marks the pages under its sample plus a 3-texel margin (the filter's reach).
+  - **Allocation** (`vsm-allocate`): every marked page gets a physical page in the depth atlas (1,024 pages of 128², 64 MiB, `set_shadow_pool`) through a page table (`valid | slot`) and a slot list of each slot's virtual page. Pages past the pool are left out, and shading falls back to a coarser level.
+  - **Culling** (`vsm-cull`): every live instance lists the allocated pages its bounding sphere meets as (instance, page) pairs. It walks its page rectangle in every level, or the slot list when that is shorter, so a large caster near the camera does not visit thousands of fine pages.
+  - **Expansion** (`vsm-expand`): one group per pair. A regular mesh gives all its 64-triangle chunks. A virtual geometry mesh walks its BVH and picks clusters with the visibility path's LOD rule, with the error measured in the page's texels (a cluster is fine enough within 1 texel). The projection is orthographic, so the cut depends only on the level and the instance's scale. Selection refines only resident groups, as the camera's does, and culls nodes and clusters to the page.
+  - **Raster** (`vsm-render`): a depth-only mesh shader, one group per (chunk or cluster, page) item, writes into the page's atlas tile. Clip distances keep triangles inside the page, and there is no face culling, so open meshes cast too.
+- **Sampling** (`sun_visibility` in `SceneShading.hlsli`): the pixel's level (the same choice as marking), a normal offset of 1.5 texels and a depth bias of 1 texel, then 3 × 3 percentage-closer filtering. If a tap's page is missing, sampling moves to the next coarser level. The sun term is multiplied by the result (the visibility path; forward shading stays unshadowed).
+- **Measured** (RTX 5060 Ti, 2560 × 1440, every page rendered every frame): `VGeoField` 0.65 ms (marking with the page clear 0.06, culling 0.16, expansion 0.07, raster 0.36 with a p95 of 0.83), `Instances1k` 0.29 ms. That meets the 2.5 ms uncached target; the 0.5 ms static target needs M6.5's caching. On WARP the 4,096-instance `VGeoField` golden takes 87 s for 60 frames.
+- **Verified** (`tools/gpu_tests/tests/shadows.rs`): page marking matches a CPU computation of each pixel's level and pages exactly. A cube and a virtual geometry sphere over a plane shadow exactly the pixels whose ray to the sun they block (CPU ray casts; 13 and 2 differing pixels away from the shadow's edge), with no acne. The sphere casts through its clusters. Goldens: `instances1k`, `meshes`, `vgeofield`, `vtgallery` re-recorded with shadows.
+- **Options:** `--shadows on|off` (default on), `--shadow-debug levels` (the clipmap level each pixel samples, darkened where shadowed). The library hot reloads.
+- **Not yet:**
+  - Caching: every page renders every frame (M6.5).
+  - Local lights' shadow maps (M6.5).
+  - Soft shadows (M6.6).
+  - Shadow casting from the forward path.
+  - Shadow page requests for virtual geometry streaming: casters use what the camera made resident.
+  - Alpha-tested casters (masked materials cast as opaque).
+
 ## Implemented (M6.3: many lights)
 - **Clustered light culling** (`light_cull` in `Scene.hlsl`, the `light-cull` pass before shading in both scene paths): the screen is cut into froxels of 32 × 32 pixels × 32 depth slices, logarithmic in view depth from the near plane to the far plane.
   - One compute group per screen tile: its threads first test every light against the tile's four side planes and the depth range (the survivors go to group memory, up to 1,024 per tile), then each thread takes one depth slice and keeps the lights whose sphere (centre and range) meets the slice's view-space box.
@@ -62,6 +82,7 @@
 - Optional later: ReSTIR DI for extreme many-light scenes using RT shadow rays.
 
 ### Virtual Shadow Maps
+_The directional light's clipmap, marking, allocation, rendering and filtering are implemented (M6.4, above); caching, local lights and soft shadows follow (M6.5–M6.6)._
 - **Directional lights:** a clipmap of 16K × 16K virtual shadow maps (one per clipmap level), split into 128 × 128 pages.
 - **Local lights:** a virtual cube map (6 × 16K virtual faces) or a single page-table view for spot lights.
 - **Page marking:** a pass over the visibility buffer/depth marks the shadow pages each screen pixel needs, at the right resolution.

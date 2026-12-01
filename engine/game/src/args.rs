@@ -50,6 +50,9 @@ Options:
                         coarser the stand-in is).
   --light-debug <VIEW>  Clustered light debug view (visibility path): count (local lights in
                         each pixel's froxel, blue few to red 512).
+  --shadows <on|off>    Sun shadows (virtual shadow maps, visibility path; default on).
+  --shadow-debug <VIEW> Sun shadow debug view: levels (the clipmap level each pixel samples,
+                        darkened where shadowed).
   --screenshot-on-exit <PNG>
                         Save the last presented frame (automation builds only).
   --gpu-capture-on-exit <DIR>
@@ -104,6 +107,10 @@ pub struct LaunchArgs {
     pub vt_debug: Option<String>,
     /// `--light-debug`: `count`.
     pub light_debug: Option<String>,
+    /// `--shadows`; `None` = on.
+    pub shadows: Option<bool>,
+    /// `--shadow-debug`: `levels`.
+    pub shadow_debug: Option<String>,
     /// `--vsync`; `None` = on for visible windows only.
     pub vsync: Option<bool>,
     pub screenshot_on_exit: Option<PathBuf>,
@@ -145,6 +152,8 @@ impl Default for LaunchArgs {
             vt_cache_mib: None,
             vt_debug: None,
             light_debug: None,
+            shadows: None,
+            shadow_debug: None,
             vsync: None,
             screenshot_on_exit: None,
             gpu_capture_on_exit: None,
@@ -358,6 +367,29 @@ where
                     });
                 }
                 parsed.light_debug = Some(value);
+            }
+            "--shadows" => {
+                let value = value_for("--shadows")?;
+                parsed.shadows = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--shadows".to_owned(),
+                            value,
+                        });
+                    }
+                });
+            }
+            "--shadow-debug" => {
+                let value = value_for("--shadow-debug")?;
+                if value != "levels" {
+                    return Err(ArgError::InvalidValue {
+                        flag: "--shadow-debug".to_owned(),
+                        value,
+                    });
+                }
+                parsed.shadow_debug = Some(value);
             }
             "--agent" => parsed.agent = true,
             "--agent-port" => {

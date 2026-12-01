@@ -54,13 +54,28 @@ use crate::types::{
     CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE, DrawArgs, GpuBvhNode, GpuChunk, GpuDraw,
     GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuVCluster, GpuVirtualTexture, InstanceUpdate,
     LIGHTING_ENERGY_COMPENSATION, MAX_HZB_LEVELS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, SceneFrame,
-    SceneParams, SceneVertex, VT_TEXTURE_FLAG, VisCluster, VisParams,
+    SceneParams, SceneVertex, ShadowParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG,
+    VisCluster, VisParams,
 };
 
 /// Shader library of the GPU scene.
 pub const SCENE_LIBRARY: &str = "Engine/Shaders/Scene";
 /// Shader library of the visibility buffer path.
 pub const VISIBILITY_LIBRARY: &str = "Engine/Shaders/Visibility";
+/// The shader library of virtual shadow maps (M6.4).
+pub const SHADOWS_LIBRARY: &str = "Engine/Shaders/Shadows";
+/// Physical pages of the sun's shadow atlas by default (64 MiB of depth).
+pub const DEFAULT_SHADOW_POOL: u32 = 1024;
+/// Pages across the shadow atlas.
+const VSM_ATLAS_ACROSS: u32 = 32;
+/// Shadow raster items (chunk or virtual cluster, page) a frame can hold.
+const VSM_ITEMS: u32 = 1 << 20;
+/// (caster, page) pairs a frame can hold.
+const VSM_PAIRS: u32 = 1 << 18;
+/// Width of the finest clipmap level, in metres (texels of 1 mm).
+const VSM_LEVEL0: f32 = 16.0;
+/// Half the depth range of the shadow map along the light, in metres around the camera.
+const VSM_DEPTH_RANGE: f32 = 1000.0;
 /// Format of the visibility buffer: 64 bits per pixel (`RWTexture2D<uint64_t>`).
 pub const VIS_FORMAT: Format = Format::Rg32Uint;
 
@@ -106,6 +121,9 @@ pub enum DebugView {
     /// Clustered lights (M6.3): local lights in each pixel's froxel, blue (few) through green,
     /// yellow and red (512) to white.
     LightCount,
+    /// Sun shadows (M6.4): the clipmap level each pixel samples (the level colours), darkened
+    /// where the sun is shadowed.
+    ShadowLevels,
 }
 
 impl std::str::FromStr for DebugView {
@@ -121,9 +139,10 @@ impl std::str::FromStr for DebugView {
             "vt-mip" => Ok(DebugView::VtMip),
             "vt-residency" => Ok(DebugView::VtResidency),
             "light-count" => Ok(DebugView::LightCount),
+            "shadow-levels" => Ok(DebugView::ShadowLevels),
             other => Err(format!(
                 "debug view is off, clusters, levels, triangles, raster, vt-mip, \
-                 vt-residency or light-count, not '{other}'"
+                 vt-residency, light-count or shadow-levels, not '{other}'"
             )),
         }
     }
@@ -191,6 +210,60 @@ fn entry<'a>(library: &'a ShaderLibrary, name: &str, stage: ShaderStage) -> Resu
         )));
     }
     Ok(&e.bytecode)
+}
+
+/// Virtual shadow maps' pipelines (`Engine/Shaders/Shadows`, M6.4).
+#[derive(Debug)]
+struct ShadowPipelines {
+    clear: ComputePipeline,
+    mark: ComputePipeline,
+    allocate: ComputePipeline,
+    cull: ComputePipeline,
+    pair_args: ComputePipeline,
+    expand: ComputePipeline,
+    args: ComputePipeline,
+    render: GraphicsPipeline,
+    digest: [u8; 32],
+}
+
+impl ShadowPipelines {
+    fn build(device: &Device, library: &ShaderLibrary) -> Result<ShadowPipelines> {
+        let compute = |name: &str| {
+            device.create_compute_pipeline(
+                &format!("{SHADOWS_LIBRARY}:{name}"),
+                entry(library, name, ShaderStage::Compute)?,
+            )
+        };
+        let render = device.create_graphics_pipeline(&GraphicsPipelineDesc {
+            name: "Engine/Shaders/Shadows:render",
+            shaders: GraphicsShaders::Mesh {
+                amplification: None,
+                mesh: entry(library, "vsm_ms", ShaderStage::Mesh)?,
+                pixel: entry(library, "vsm_ps", ShaderStage::Pixel)?,
+            },
+            color_formats: &[],
+            blend: fe_rhi::BlendMode::Opaque,
+            // Casters of either facing: open meshes cast too.
+            cull: CullMode::None,
+            depth: Some(DepthState {
+                format: Format::D32Float,
+                write: true,
+                // Reversed depth, as the scene's: nearer the sun is larger.
+                compare: CompareOp::Greater,
+            }),
+        })?;
+        Ok(ShadowPipelines {
+            clear: compute("vsm_clear")?,
+            mark: compute("vsm_mark")?,
+            allocate: compute("vsm_allocate")?,
+            cull: compute("vsm_cull")?,
+            pair_args: compute("vsm_pair_args")?,
+            expand: compute("vsm_expand")?,
+            args: compute("vsm_args")?,
+            render,
+            digest: library.digest,
+        })
+    }
 }
 
 /// The visibility buffer path's pipelines.
@@ -895,6 +968,9 @@ pub struct SceneFrameData {
     /// Ring ranges of the virtual texture tables' updates (records, page table).
     vt_records_copy: Option<(u64, u64)>,
     vt_pages_copy: Option<(u64, u64)>,
+    /// Sun shadows this frame (visibility path, pipelines, a sun) and their physical pages.
+    shadows: bool,
+    shadow_pool: u32,
     /// Ring ranges of the streaming tables' updates (page table, group residency).
     page_table_copy: Option<(u64, u64)>,
     group_resident_copy: Option<(u64, u64)>,
@@ -942,6 +1018,10 @@ pub struct SceneRenderer {
     energy_compensation: bool,
     /// Clustered light lists for the current render size.
     clusters: Option<Clusters>,
+    /// Virtual shadow maps for the sun (M6.4): pipelines, on/off, physical pages.
+    shadow_pipelines: Option<ShadowPipelines>,
+    shadows: bool,
+    shadow_pool: u32,
     scratch: Vec<InstanceUpdate>,
     draw_table: Vec<GpuDraw>,
     draws_gpu: GpuTable,
@@ -1040,6 +1120,9 @@ impl SceneRenderer {
             dfg_srv,
             energy_compensation: true,
             clusters: None,
+            shadow_pipelines: None,
+            shadows: true,
+            shadow_pool: DEFAULT_SHADOW_POOL,
             scratch: Vec::new(),
             draw_table: Vec::new(),
             draws_gpu: GpuTable::default(),
@@ -1142,6 +1225,30 @@ impl SceneRenderer {
     /// turns it off. [`DEFAULT_SOFTWARE_RASTER`] by default.
     pub fn set_software_raster(&mut self, pixels: f32) {
         self.software_raster = pixels.clamp(0.0, MAX_SOFTWARE_RASTER);
+    }
+
+    /// Adds virtual shadow maps for the sun (`Engine/Shaders/Shadows`), or rebuilds them from a
+    /// reloaded library; `Ok(false)` if unchanged. Shadows draw in the visibility path.
+    pub fn enable_shadows(&mut self, device: &Device, library: &ShaderLibrary) -> Result<bool> {
+        if self
+            .shadow_pipelines
+            .as_ref()
+            .is_some_and(|p| p.digest == library.digest)
+        {
+            return Ok(false);
+        }
+        self.shadow_pipelines = Some(ShadowPipelines::build(device, library)?);
+        Ok(true)
+    }
+
+    /// Sun shadows (on by default, once [`SceneRenderer::enable_shadows`] added them).
+    pub fn set_shadows(&mut self, enabled: bool) {
+        self.shadows = enabled;
+    }
+
+    /// Physical pages of the sun's shadow atlas (128 × 128 texels of depth each).
+    pub fn set_shadow_pool(&mut self, pages: u32) {
+        self.shadow_pool = pages.clamp(16, 8192);
     }
 
     /// Multiple-scattering energy compensation in shading (on by default).
@@ -1574,6 +1681,26 @@ impl SceneRenderer {
         let near = scene.camera.near.max(1e-4);
         let far = scene.camera.far.max(near * 1.01);
         let sun = scene.sun.direction.normalize_or_zero();
+        // The sun's light space: z the direction light travels.
+        let shadows = self.shadows
+            && self.shadow_pipelines.is_some()
+            && self.path == ScenePath::Visibility
+            && scene.sun.illuminance > 0.0
+            && sun != fe_math::Vec3::ZERO;
+        let light_z = -sun;
+        let reference = if light_z.y.abs() > 0.99 {
+            fe_math::Vec3::X
+        } else {
+            fe_math::Vec3::Y
+        };
+        let light_x = light_z.cross(reference).normalize_or(fe_math::Vec3::X);
+        let light_y = light_x.cross(light_z);
+        let eye_light = [
+            scene.camera.position.dot(light_x),
+            scene.camera.position.dot(light_y),
+            scene.camera.position.dot(light_z),
+        ];
+        let atlas_rows = self.shadow_pool.div_ceil(VSM_ATLAS_ACROSS);
         let sun_lux = scene.sun.color.map(|c| c * scene.sun.illuminance.max(0.0));
         let lights: Vec<GpuLight> = scene.lights.iter().map(|l| l.gpu()).collect();
         let first_light = if lights.is_empty() {
@@ -1653,6 +1780,16 @@ impl SceneRenderer {
             view_forward: [forward.x, forward.y, forward.z, 0.0],
             clusters: cluster_views,
             cluster_depth: [near, CLUSTER_SLICES as f32 / (far / near).ln(), far, 0.0],
+            vsm: [
+                u32::from(shadows),
+                atlas_rows * VSM_PAGE,
+                self.shadow_pool,
+                VSM_ATLAS_ACROSS,
+            ],
+            vsm_x: [light_x.x, light_x.y, light_x.z, VSM_LEVEL0],
+            vsm_y: [light_y.x, light_y.y, light_y.z, VSM_DEPTH_RANGE],
+            vsm_z: [light_z.x, light_z.y, light_z.z, 0.0],
+            vsm_camera: [eye_light[0], eye_light[1], eye_light[2], 0.0],
         };
         self.prev_view_projection = Some(view_projection);
         let bytes = bytes_of(std::slice::from_ref(&frame));
@@ -1675,6 +1812,8 @@ impl SceneRenderer {
             vt_pages_copy,
             page_table_copy,
             group_resident_copy,
+            shadows,
+            shadow_pool: self.shadow_pool,
         })
     }
 
@@ -2243,6 +2382,7 @@ impl SceneRenderer {
                 },
                 size,
                 frame,
+                self.shadow_pipelines.as_ref(),
             );
         }
         if !visibility {
@@ -2548,6 +2688,7 @@ fn add_visibility_passes<'a>(
     r: VisInputs,
     size: (u32, u32),
     frame: SceneFrameData,
+    shadows: Option<&'a ShadowPipelines>,
 ) {
     let capacity = frame.cluster_capacity;
     let l = VisLists {
@@ -2646,7 +2787,11 @@ fn add_visibility_passes<'a>(
     if let Some(hzb) = r.hzb {
         add_hzb_pass(graph, vis, l, hzb, frame, "hzb-final");
     }
-    graph
+    // Sun shadows: the shadow map this frame's pixels need, before shading.
+    let shadow = shadows
+        .filter(|_| frame.shadows)
+        .map(|pipelines| add_shadow_passes(graph, vis, pipelines, r, l, size, frame));
+    let mut shade = graph
         .add_pass("vis-shade")
         .texture(l.vis, TextureUse::Sampled)
         .texture(r.scene_color, TextureUse::Storage)
@@ -2663,32 +2808,39 @@ fn add_visibility_passes<'a>(
         .buffer(r.pages, BufferUse::ShaderRead(RAW))
         .buffer(r.page_table, BufferUse::ShaderRead(U32))
         .buffer(r.vt_stamps, BufferUse::Storage(U32))
-        .buffer(r.vt_requests, BufferUse::Storage(U32))
-        .execute(move |ctx| {
-            ctx.cmd.set_compute_pipeline(&vis.shade);
-            ctx.cmd.set_frame_constants(frame.frame_constants);
-            set_vis_constants(
-                ctx.cmd,
-                &VisParams {
-                    vis: ctx.res.srv(l.vis),
-                    scene_color: ctx.res.uav(r.scene_color),
-                    clusters: ctx.res.buffer_srv(l.clusters, CLUSTER),
-                    chunks: ctx.res.buffer_srv(r.chunks, CHUNK),
-                    instances: ctx.res.buffer_srv(r.instances, INSTANCE),
-                    vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
-                    indices: ctx.res.buffer_srv(r.indices, U32),
-                    materials: ctx.res.buffer_srv(r.materials, MATERIAL),
-                    vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
-                    pages: ctx.res.buffer_srv(r.pages, RAW),
-                    page_table: ctx.res.buffer_srv(r.page_table, U32),
-                    vt_stamps: ctx.res.buffer_uav(r.vt_stamps, U32),
-                    vt_requests: ctx.res.buffer_uav(r.vt_requests, U32),
-                    ..VisParams::default()
-                },
-            )?;
-            ctx.cmd.dispatch(tiles.0, tiles.1, 1);
-            Ok(())
-        });
+        .buffer(r.vt_requests, BufferUse::Storage(U32));
+    if let Some((atlas, table)) = shadow {
+        shade = shade
+            .texture(atlas, TextureUse::Sampled)
+            .buffer(table, BufferUse::ShaderRead(U32));
+    }
+    shade.execute(move |ctx| {
+        ctx.cmd.set_compute_pipeline(&vis.shade);
+        ctx.cmd.set_frame_constants(frame.frame_constants);
+        set_vis_constants(
+            ctx.cmd,
+            &VisParams {
+                vis: ctx.res.srv(l.vis),
+                scene_color: ctx.res.uav(r.scene_color),
+                clusters: ctx.res.buffer_srv(l.clusters, CLUSTER),
+                chunks: ctx.res.buffer_srv(r.chunks, CHUNK),
+                instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
+                indices: ctx.res.buffer_srv(r.indices, U32),
+                materials: ctx.res.buffer_srv(r.materials, MATERIAL),
+                vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
+                pages: ctx.res.buffer_srv(r.pages, RAW),
+                page_table: ctx.res.buffer_srv(r.page_table, U32),
+                vt_stamps: ctx.res.buffer_uav(r.vt_stamps, U32),
+                vt_requests: ctx.res.buffer_uav(r.vt_requests, U32),
+                shadow_atlas: shadow.map_or(NO_TEXTURE, |(a, _)| ctx.res.srv(a)),
+                shadow_pages: shadow.map_or(NO_TEXTURE, |(_, t)| ctx.res.buffer_srv(t, U32)),
+                ..VisParams::default()
+            },
+        )?;
+        ctx.cmd.dispatch(tiles.0, tiles.1, 1);
+        Ok(())
+    });
     graph
         .add_pass("vgeo-requests")
         .buffer(r.page_requests, BufferUse::CopySource)
@@ -2720,6 +2872,227 @@ fn add_visibility_passes<'a>(
                 Ok(())
             });
     }
+}
+
+const ITEM: BufferView = BufferView::Structured { stride: 16 };
+const PAIR: BufferView = BufferView::Structured { stride: 8 };
+
+fn set_shadow_constants(cmd: &mut fe_rhi_d3d12::CommandList, params: &ShadowParams) -> Result<()> {
+    cmd.set_constants(params).map_err(|e| invalid(e.0))
+}
+
+/// Virtual shadow maps for the sun (M6.4, `Shadows.hlsl`): mark the pages this frame's pixels
+/// need, allocate them in the atlas, cull casters into (instance, page) pairs, expand those
+/// into (chunk or virtual cluster, page) items and rasterize them; the atlas and the page table
+/// for shading.
+fn add_shadow_passes<'a>(
+    graph: &mut RenderGraph<'a>,
+    vis: &'a VisPipelines,
+    sp: &'a ShadowPipelines,
+    r: VisInputs,
+    l: VisLists,
+    size: (u32, u32),
+    frame: SceneFrameData,
+) -> (ResourceId, ResourceId) {
+    let virtual_pages = VSM_LEVELS * VSM_PAGES * VSM_PAGES;
+    let pool = frame.shadow_pool;
+    let rows = pool.div_ceil(VSM_ATLAS_ACROSS);
+    let marks = graph.create_buffer("vsm marks", u64::from(virtual_pages) * 4);
+    let table = graph.create_buffer("vsm page table", u64::from(virtual_pages) * 4);
+    let slots = graph.create_buffer("vsm slots", u64::from(pool + 1) * 4);
+    let pairs = graph.create_buffer("vsm pairs", u64::from(VSM_PAIRS + 1) * 8);
+    let pair_args = graph.create_buffer("vsm pair args", 16);
+    let items = graph.create_buffer("vsm items", u64::from(VSM_ITEMS) * 16);
+    let item_count = graph.create_buffer("vsm item count", 32);
+    let item_total = graph.create_buffer("vsm item total", 16);
+    let atlas = graph.create_texture(
+        "vsm atlas",
+        VSM_ATLAS_ACROSS * VSM_PAGE,
+        rows * VSM_PAGE,
+        Format::D32Float,
+        TextureUsage {
+            depth_stencil: true,
+            sampled: true,
+            ..TextureUsage::default()
+        },
+    );
+    let base = ShadowParams {
+        item_capacity: VSM_ITEMS,
+        pair_capacity: VSM_PAIRS,
+        slots_in_use: frame.slots,
+        ..ShadowParams::default()
+    };
+    let page_groups = virtual_pages.div_ceil(64);
+    let tiles = (size.0.div_ceil(8), size.1.div_ceil(8));
+    graph
+        .add_pass("vsm-mark")
+        .texture(l.vis, TextureUse::Sampled)
+        .buffer(marks, BufferUse::Storage(U32))
+        .buffer(slots, BufferUse::Storage(U32))
+        .buffer(item_count, BufferUse::Storage(U32))
+        .buffer(pairs, BufferUse::Storage(PAIR))
+        .execute(move |ctx| {
+            let params = ShadowParams {
+                vis: ctx.res.srv(l.vis),
+                marks: ctx.res.buffer_uav(marks, U32),
+                slots: ctx.res.buffer_uav(slots, U32),
+                item_count: ctx.res.buffer_uav(item_count, U32),
+                pairs: ctx.res.buffer_uav(pairs, PAIR),
+                ..base
+            };
+            ctx.cmd.set_compute_pipeline(&sp.clear);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            set_shadow_constants(ctx.cmd, &params)?;
+            ctx.cmd.dispatch(page_groups, 1, 1);
+            ctx.cmd.buffer_barrier(
+                ctx.res.buffer(marks),
+                BufferAccess::UnorderedAccess,
+                BufferAccess::UnorderedAccess,
+            );
+            ctx.cmd.set_compute_pipeline(&sp.mark);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            set_shadow_constants(ctx.cmd, &params)?;
+            ctx.cmd.dispatch(tiles.0, tiles.1, 1);
+            Ok(())
+        });
+    graph
+        .add_pass("vsm-allocate")
+        .buffer(marks, BufferUse::ShaderRead(U32))
+        .buffer(table, BufferUse::Storage(U32))
+        .buffer(slots, BufferUse::Storage(U32))
+        .execute(move |ctx| {
+            ctx.cmd.set_compute_pipeline(&sp.allocate);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            set_shadow_constants(
+                ctx.cmd,
+                &ShadowParams {
+                    marks: ctx.res.buffer_srv(marks, U32),
+                    page_table: ctx.res.buffer_uav(table, U32),
+                    slots: ctx.res.buffer_uav(slots, U32),
+                    ..base
+                },
+            )?;
+            ctx.cmd.dispatch(page_groups, 1, 1);
+            Ok(())
+        });
+    graph
+        .add_pass("vsm-cull")
+        .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+        .buffer(r.meshes, BufferUse::ShaderRead(MESH))
+        .buffer(table, BufferUse::ShaderRead(U32))
+        .buffer(slots, BufferUse::ShaderRead(U32))
+        .buffer(pairs, BufferUse::Storage(PAIR))
+        .buffer(pair_args, BufferUse::Storage(U32))
+        .execute(move |ctx| {
+            let params = ShadowParams {
+                instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                meshes: ctx.res.buffer_srv(r.meshes, MESH),
+                page_table: ctx.res.buffer_srv(table, U32),
+                slots: ctx.res.buffer_srv(slots, U32),
+                pairs: ctx.res.buffer_uav(pairs, PAIR),
+                pair_args: ctx.res.buffer_uav(pair_args, U32),
+                ..base
+            };
+            ctx.cmd.set_compute_pipeline(&sp.cull);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            set_shadow_constants(ctx.cmd, &params)?;
+            ctx.cmd.dispatch(frame.slots.div_ceil(GROUP).max(1), 1, 1);
+            ctx.cmd.buffer_barrier(
+                ctx.res.buffer(pairs),
+                BufferAccess::UnorderedAccess,
+                BufferAccess::UnorderedAccess,
+            );
+            ctx.cmd.set_compute_pipeline(&sp.pair_args);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            set_shadow_constants(ctx.cmd, &params)?;
+            ctx.cmd.dispatch(1, 1, 1);
+            Ok(())
+        });
+    graph
+        .add_pass("vsm-expand")
+        .buffer(pair_args, BufferUse::Indirect)
+        .buffer(pairs, BufferUse::ShaderRead(PAIR))
+        .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+        .buffer(r.meshes, BufferUse::ShaderRead(MESH))
+        .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
+        .buffer(r.group_resident, BufferUse::ShaderRead(U32))
+        .buffer(r.bvh_nodes, BufferUse::ShaderRead(BVH_NODE))
+        .buffer(r.bvh_clusters, BufferUse::ShaderRead(U32))
+        .buffer(items, BufferUse::Storage(ITEM))
+        .buffer(item_count, BufferUse::Storage(U32))
+        .buffer(item_total, BufferUse::Storage(U32))
+        .execute(move |ctx| {
+            let params = ShadowParams {
+                pairs: ctx.res.buffer_srv(pairs, PAIR),
+                instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                meshes: ctx.res.buffer_srv(r.meshes, MESH),
+                vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
+                group_resident: ctx.res.buffer_srv(r.group_resident, U32),
+                bvh_nodes: ctx.res.buffer_srv(r.bvh_nodes, BVH_NODE),
+                bvh_clusters: ctx.res.buffer_srv(r.bvh_clusters, U32),
+                items: ctx.res.buffer_uav(items, ITEM),
+                item_count: ctx.res.buffer_uav(item_count, U32),
+                item_total: ctx.res.buffer_uav(item_total, U32),
+                ..base
+            };
+            ctx.cmd.set_compute_pipeline(&sp.expand);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            set_shadow_constants(ctx.cmd, &params)?;
+            ctx.cmd
+                .draw_indirect(&vis.dispatch, 1, ctx.res.buffer(pair_args), 4, None);
+            ctx.cmd.buffer_barrier(
+                ctx.res.buffer(item_count),
+                BufferAccess::UnorderedAccess,
+                BufferAccess::UnorderedAccess,
+            );
+            ctx.cmd.set_compute_pipeline(&sp.args);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            set_shadow_constants(ctx.cmd, &params)?;
+            ctx.cmd.dispatch(1, 1, 1);
+            Ok(())
+        });
+    graph
+        .add_pass("vsm-render")
+        .texture(atlas, TextureUse::DepthWrite)
+        .buffer(item_count, BufferUse::Indirect)
+        .buffer(item_total, BufferUse::ShaderRead(U32))
+        .buffer(items, BufferUse::ShaderRead(ITEM))
+        .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+        .buffer(r.chunks, BufferUse::ShaderRead(CHUNK))
+        .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
+        .buffer(r.indices, BufferUse::ShaderRead(U32))
+        .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
+        .buffer(r.pages, BufferUse::ShaderRead(RAW))
+        .buffer(r.page_table, BufferUse::ShaderRead(U32))
+        .execute(move |ctx| {
+            ctx.cmd.begin_render_depth(
+                &[],
+                None,
+                Some(ctx.res.dsv(atlas)),
+                Some(fe_rhi::DEPTH_CLEAR),
+            );
+            ctx.cmd.set_graphics_pipeline(&sp.render);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            set_shadow_constants(
+                ctx.cmd,
+                &ShadowParams {
+                    item_total: ctx.res.buffer_srv(item_total, U32),
+                    items: ctx.res.buffer_srv(items, ITEM),
+                    instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                    chunks: ctx.res.buffer_srv(r.chunks, CHUNK),
+                    vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
+                    indices: ctx.res.buffer_srv(r.indices, U32),
+                    vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
+                    vgeo_pages: ctx.res.buffer_srv(r.pages, RAW),
+                    vgeo_table: ctx.res.buffer_srv(r.page_table, U32),
+                    ..base
+                },
+            )?;
+            ctx.cmd
+                .draw_indirect(&vis.signature, 1, ctx.res.buffer(item_count), 8, None);
+            Ok(())
+        });
+    (atlas, table)
 }
 
 fn pass_name(base: &str, pass: u32) -> String {

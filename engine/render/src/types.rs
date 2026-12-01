@@ -256,6 +256,10 @@ pub struct VisParams {
     pub vt_stamps: u32,
     /// The tile request list: count at element 0, then tile ids (`tile_base` + the tile's index).
     pub vt_requests: u32,
+    /// Sun shadows (M6.4): the virtual shadow map's depth atlas (SRV) and page table
+    /// (`StructuredBuffer<uint>`) the material pass samples (`frame.vsm.x` 0: none).
+    pub shadow_atlas: u32,
+    pub shadow_pages: u32,
 }
 
 /// Most HZB levels ([`SceneFrame::hzb_offsets0`] … `hzb_offsets3`).
@@ -525,7 +529,66 @@ pub struct SceneFrame {
     pub clusters: [u32; 4],
     /// Froxel depth slices: near plane, `slices / ln(far / near)`, far plane; w unused.
     pub cluster_depth: [f32; 4],
+    /// Sun shadows (M6.4, `Vsm.hlsli`): enabled (bit 0), the depth atlas's height in texels, its
+    /// physical pages, its pages across.
+    pub vsm: [u32; 4],
+    /// The sun's light space: x and y across the shadow map (w: level 0's width in metres and
+    /// the depth range's half-length in metres), z the direction light travels (w unused).
+    pub vsm_x: [f32; 4],
+    pub vsm_y: [f32; 4],
+    pub vsm_z: [f32; 4],
+    /// The camera's absolute light-space position (the clipmap snaps to it).
+    pub vsm_camera: [f32; 4],
 }
+
+/// Root constants of `Engine/Shaders/Shadows` (virtual shadow maps, M6.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct ShadowParams {
+    /// The visibility buffer (SRV).
+    pub vis: u32,
+    /// `uint` per virtual page: marked this frame.
+    pub marks: u32,
+    /// `uint` per virtual page: `0x80000000 | physical page`, or 0.
+    pub page_table: u32,
+    /// The slot list: count at element 0, then each physical page's virtual page.
+    pub slots: u32,
+    pub instances: u32,
+    pub meshes: u32,
+    pub chunks: u32,
+    pub vertices: u32,
+    pub indices: u32,
+    /// `uint4` items: instance, chunk (or `VGEO_CLUSTER |` virtual cluster), physical page,
+    /// virtual page.
+    pub items: u32,
+    /// `uint[5]`: item count, dropped items, then the mesh dispatch's group counts.
+    pub item_count: u32,
+    /// `uint[1]`: the item count, for the mesh pass.
+    pub item_total: u32,
+    pub item_capacity: u32,
+    /// Instance slots in use.
+    pub slots_in_use: u32,
+    /// `uint2` (instance, virtual page | physical page << 18) per caster and page it meets,
+    /// after a count in element 0's x.
+    pub pairs: u32,
+    /// `uint[4]`: dropped pairs, then the expand dispatch's group counts (indirect at byte 4).
+    pub pair_args: u32,
+    pub pair_capacity: u32,
+    /// Virtual geometry casters: clusters, the page buffer and its table (global page to byte
+    /// offset), group residency, and each mesh's BVH.
+    pub vclusters: u32,
+    pub vgeo_pages: u32,
+    pub vgeo_table: u32,
+    pub group_resident: u32,
+    pub bvh_nodes: u32,
+    pub bvh_clusters: u32,
+}
+
+/// Levels of the sun's shadow clipmap.
+pub const VSM_LEVELS: u32 = 16;
+/// Pages across each level, texels across each page.
+pub const VSM_PAGES: u32 = 128;
+pub const VSM_PAGE: u32 = 128;
 
 /// Pixels across a light-culling tile (M6.3).
 pub const CLUSTER_TILE: u32 = 32;
@@ -712,6 +775,7 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<SceneParams>(),
         info::<SceneFrame>(),
         info::<GpuLight>(),
+        info::<ShadowParams>(),
         info::<LayoutProbe>(),
         info::<RefPass>(),
         info::<RefFrame>(),

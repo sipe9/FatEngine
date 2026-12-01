@@ -301,6 +301,22 @@ impl GpuPresenter {
         }
     }
 
+    /// Adds virtual shadow maps for the sun (see
+    /// [`crate::scene_gpu::SceneRenderer::enable_shadows`]); `Ok(false)` if unchanged.
+    pub fn enable_shadows(&mut self, library: &ShaderLibrary) -> Result<bool> {
+        match &mut self.scene {
+            Some(scene) => scene.enable_shadows(&self.device, library),
+            None => Ok(false),
+        }
+    }
+
+    /// Sun shadows on or off (on by default once enabled).
+    pub fn set_shadows(&mut self, enabled: bool) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_shadows(enabled);
+        }
+    }
+
     /// Multiple-scattering energy compensation in shading (see
     /// [`crate::scene_gpu::SceneRenderer::set_energy_compensation`]).
     pub fn set_energy_compensation(&mut self, enabled: bool) {

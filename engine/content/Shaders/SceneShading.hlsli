@@ -4,6 +4,7 @@
 #pragma once
 
 #include "VirtualTexture.hlsli"
+#include "Vsm.hlsli"
 
 static const uint NO_TEXTURE = 0xFFFFFFFF;
 static const float PI = 3.14159265358979;
@@ -145,6 +146,69 @@ uint2 cluster_lights(uint cluster)
     return records[cluster];
 }
 
+// ---------------------------------------------------------------------------------------------
+// Sun shadows (M6.4): the virtual shadow map's atlas (`Texture2D<float>` depth) and page table
+// (`uint` per virtual page) of this frame; `atlas` NO_TEXTURE: none (the forward path).
+
+struct SunShadow
+{
+    uint atlas;
+    uint pages;
+};
+
+// Normal offset and depth bias, in texels of the sampled level.
+static const float VSM_NORMAL_OFFSET = 1.5;
+static const float VSM_DEPTH_BIAS = 1.0;
+
+// The sun's visibility at `world` (unit `normal` for the offset): a 3 × 3 percentage-closer
+// filter in the clipmap level the pixel marked, or the first coarser level whose pages it finds
+// when a tap misses (a full pool); lit when none has them.
+float sun_visibility(SunShadow shadow, float3 world, float3 normal)
+{
+    if (!vsm_enabled() || shadow.atlas == NO_TEXTURE)
+    {
+        return 1.0;
+    }
+    Texture2D<float> atlas = ResourceDescriptorHeap[shadow.atlas];
+    StructuredBuffer<uint> table = ResourceDescriptorHeap[shadow.pages];
+    for (uint level = vsm_level(world); level < VSM_LEVELS; level++)
+    {
+        float texel = vsm_texel(level);
+        float3 light = vsm_light_space(world + normal * (texel * VSM_NORMAL_OFFSET));
+        float2 t = vsm_texel_coords(light, level);
+        float depth = vsm_depth(light) + texel * VSM_DEPTH_BIAS / (2.0 * frame.vsm_y.w);
+        float lit = 0.0;
+        bool complete = true;
+        for (int dy = -1; dy <= 1 && complete; dy++)
+        {
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                float2 tap = t + float2(dx, dy);
+                int2 page = int2(floor(tap / VSM_PAGE));
+                if (any(page < 0) || any(page >= int(VSM_PAGES)))
+                {
+                    complete = false;
+                    break;
+                }
+                uint entry = table[vsm_page_index(level, uint2(page))];
+                if ((entry & VSM_VALID) == 0)
+                {
+                    complete = false;
+                    break;
+                }
+                uint2 inside = min(uint2(tap - float2(page) * VSM_PAGE), uint2(VSM_PAGE - 1, VSM_PAGE - 1));
+                float stored = atlas.Load(int3(vsm_slot_origin(entry & ~VSM_VALID) + inside, 0));
+                lit += depth >= stored ? 1.0 : 0.0;
+            }
+        }
+        if (complete)
+        {
+            return lit / 9.0;
+        }
+    }
+    return 1.0;
+}
+
 // Reflected luminance per unit of illuminance arriving from `l` (f · cos).
 float3 direct_light(ShadingSurface s, float3 l)
 {
@@ -175,11 +239,13 @@ float local_falloff(GpuLight light, float d2, float3 l)
 
 // Material shading: `normal_variance` is the screen-space variance of the interpolated world
 // normal (|dN/dx|² + |dN/dy|²) for specular antialiasing, `pixel` the pixel position (the
-// froxel). Returns pre-exposed luminance.
+// froxel), `sun_shadow` the sun's shadow map (or none). Returns pre-exposed luminance.
 template<bool GRAD>
-float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tangent, SurfaceUv uv, float normal_variance, float2 pixel)
+float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tangent, SurfaceUv uv, float normal_variance, float2 pixel, SunShadow sun_shadow)
 {
     float3 n = normalize(normal);
+    // The geometric normal offsets the shadow lookup (before the normal map).
+    float3 geometric = n;
     if (m.normal_texture != NO_TEXTURE)
     {
         // BC5: X and Y; Z is reconstructed. Maps are green-up (+Y towards the top of the image).
@@ -258,7 +324,12 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
     float3 sky_diffuse = s.diffuse * (1.0 - s.f0 - (s.f90 - s.f0) * dfg.z);
     float3 lit = frame.sky.rgb * (sky_specular + sky_diffuse) * occlusion;
 
-    lit += direct_light(s, frame.sun_direction.xyz) * frame.sun_illuminance.rgb;
+    float3 sun = direct_light(s, frame.sun_direction.xyz);
+    if (any(sun > 0.0) && dot(geometric, frame.sun_direction.xyz) > -0.1)
+    {
+        sun *= sun_visibility(sun_shadow, world, geometric);
+    }
+    lit += sun * frame.sun_illuminance.rgb;
 
     // The local lights of this pixel's froxel.
     uint2 range = frame.lights.x > 0 ? cluster_lights(cluster_index(pixel, world)) : uint2(0, 0);

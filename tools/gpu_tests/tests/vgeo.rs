@@ -17,92 +17,20 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
-use common::{assert_clean, device, presenter, scene_library, visibility_library};
+use common::{assert_clean, device, presenter, scene_library, vgeo_sphere, visibility_library};
 use fe_asset::vgeo::{LodView, VirtualGeometry, projected_error};
 use fe_math::{Affine3A, Camera, Frustum, Quat, Sphere, Vec3};
 use fe_platform::DrawList;
-use fe_render::mesh::{MaterialId, MeshData, MeshId, Submesh};
+use fe_render::mesh::MeshId;
 use fe_render::scene::{InstanceDesc, Scene};
 use fe_render::scene_gpu::{DebugView, ScenePath};
-use fe_render::types::{SceneVertex, VGEO_CLUSTER};
+use fe_render::types::VGEO_CLUSTER;
 use fe_render::{GpuPresenter, PresentTarget};
 use fe_rhi_d3d12::Device;
 
 const SIZE: (u32, u32) = (320, 180);
-
-/// A UV sphere (radius 1, `rings` × `segments` quads) with normals, tangents and UVs, and its
-/// cooked virtual geometry.
-fn sphere_mesh(rings: u32, segments: u32) -> MeshData {
-    let mut vertices = Vec::new();
-    for i in 0..=rings {
-        for j in 0..=segments {
-            // Computed naively: the seam column (φ = 2π) and the bottom pole (θ = π) are not
-            // bit-identical to their twins in f32. The cook's grid snapping welds them.
-            let theta = PI * i as f32 / rings as f32;
-            let phi = TAU * j as f32 / segments as f32;
-            let p = [
-                theta.sin() * phi.cos(),
-                theta.cos(),
-                theta.sin() * phi.sin(),
-            ];
-            vertices.push(SceneVertex {
-                position: p,
-                normal: p,
-                tangent: [-phi.sin(), 0.0, phi.cos(), 1.0],
-                uv: [j as f32 / segments as f32, i as f32 / rings as f32],
-            });
-        }
-    }
-    let v = |i: u32, j: u32| i * (segments + 1) + j;
-    let mut indices = Vec::new();
-    for i in 0..rings {
-        for j in 0..segments {
-            // Counter-clockwise seen from outside; the pole rows are one point, so their quads
-            // are single triangles (no zero-area ones).
-            if i != 0 {
-                indices.extend([v(i, j), v(i, j + 1), v(i + 1, j + 1)]);
-            }
-            if i + 1 != rings {
-                indices.extend([v(i, j), v(i + 1, j + 1), v(i + 1, j)]);
-            }
-        }
-    }
-    let positions: Vec<[f32; 3]> = vertices.iter().map(|v| v.position).collect();
-    let normals: Vec<[f32; 3]> = vertices.iter().map(|v| v.normal).collect();
-    let tangents: Vec<[f32; 4]> = vertices.iter().map(|v| v.tangent).collect();
-    let uvs: Vec<[f32; 2]> = vertices.iter().map(|v| v.uv).collect();
-    let materials = vec![0u32; indices.len() / 3];
-    let cooked = fe_vgeo_build::cook::cook(
-        &fe_vgeo_build::cook::SourceMesh {
-            positions: &positions,
-            normals: &normals,
-            tangents: Some(&tangents),
-            uv0: Some(&uvs),
-            indices: &indices,
-            materials: &materials,
-        },
-        &fe_vgeo_build::cook::CookSettings::default(),
-    )
-    .expect("cook");
-    let index_count = indices.len() as u32;
-    MeshData {
-        name: "vgeo sphere".into(),
-        vertices,
-        // The full-resolution mesh: what the forward path draws, the reference.
-        indices,
-        submeshes: vec![Submesh {
-            first_index: 0,
-            index_count,
-            material: MaterialId::DEFAULT,
-        }],
-        bounds: Sphere::new(Vec3::ZERO, 1.0),
-        virtual_geometry: Some(Arc::new(cooked.vgeo)),
-        page_source: None,
-    }
-}
 
 /// Instances of the sphere: near, mid, far and scaled, plus one off screen.
 fn instances(mesh: MeshId) -> Vec<(u64, InstanceDesc)> {
@@ -151,7 +79,7 @@ fn rig(device: &Arc<Device>, path: ScenePath) -> Rig {
     let mut scene = Scene::new();
     scene.background = [0.1, 0.1, 0.12];
     scene.camera = camera();
-    let data = sphere_mesh(96, 192);
+    let data = vgeo_sphere(96, 192);
     let vgeo = Arc::clone(data.virtual_geometry.as_ref().expect("vgeo"));
     let mesh = scene.add_mesh(data);
     let instances = instances(mesh);
@@ -675,7 +603,7 @@ fn a_small_page_pool_evicts_and_streams_again() {
         rig.scene.remove(key);
     }
     let first = rig.instances[0].1.mesh;
-    let second = rig.scene.add_mesh(sphere_mesh(64, 128));
+    let second = rig.scene.add_mesh(vgeo_sphere(64, 128));
     let at = |mesh, x: f32| InstanceDesc {
         mesh,
         transform: Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)),

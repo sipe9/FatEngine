@@ -37,13 +37,11 @@ ConstantBuffer<VisParams> params : register(b0);
 ConstantBuffer<SceneFrame> frame : register(b1);
 
 #include <Engine/Shaders/SceneShading.hlsli>
+#include <Engine/Shaders/VGeo.hlsli>
 
 static const uint INSTANCE_ALIVE = 1;
 static const uint CHUNK_TRIANGLES = 64;
 static const uint MESH_DISPATCH_WIDTH = 65535;
-static const uint VGEO_CLUSTER = 0x80000000;
-static const uint ATTR_TANGENTS = 1;
-static const uint ATTR_UV0 = 2;
 // Debug views (fe_render::scene_gpu::DebugView).
 static const uint DEBUG_CLUSTERS = 1;
 static const uint DEBUG_LEVELS = 2;
@@ -53,6 +51,7 @@ static const uint DEBUG_RASTER = 4;
 static const uint DEBUG_VT_MIP = 5;
 static const uint DEBUG_VT_RESIDENCY = 6;
 static const uint DEBUG_LIGHTS = 7;
+static const uint DEBUG_VSM_LEVELS = 8;
 // Software raster: the largest cluster on screen, in pixels (it keeps the rasterizer's edge
 // functions within 32 bits), and the subpixel precision (8 bits, as the hardware).
 static const float SOFTWARE_LIMIT = 64.0;
@@ -665,115 +664,6 @@ void cluster_args(uint3 id : SV_DispatchThreadID)
 }
 
 // ---------------------------------------------------------------------------------------------
-// Virtual geometry decoding (the layout of fe_asset::vgeo: positions bit-packed, octahedral
-// normals and tangents, 16-bit UVs, 8-bit local indices; sections 4-byte aligned).
-
-struct DecodedVertex
-{
-    float3 position;
-    float3 normal;
-    float4 tangent;
-    float2 uv;
-};
-
-uint read_bits(ByteAddressBuffer pages, uint base, uint bit, uint count)
-{
-    if (count == 0)
-    {
-        return 0;
-    }
-    uint shift = bit & 31;
-    uint2 w = pages.Load2(base + (bit >> 5) * 4);
-    uint v = w.x >> shift;
-    if (shift != 0)
-    {
-        v |= w.y << (32 - shift);
-    }
-    return count >= 32 ? v : v & ((1u << count) - 1);
-}
-
-float unsnorm(uint q, uint bits)
-{
-    int shift = 32 - bits;
-    int s = ((int)(q << shift)) >> shift;
-    return clamp((float)s / (float)((1u << (bits - 1)) - 1), -1.0, 1.0);
-}
-
-float3 oct_decode(float2 e)
-{
-    float z = 1.0 - abs(e.x) - abs(e.y);
-    float x = e.x;
-    float y = e.y;
-    if (z < 0.0)
-    {
-        x = (1.0 - abs(e.y)) * (e.x < 0.0 ? -1.0 : 1.0);
-        y = (1.0 - abs(e.x)) * (e.y < 0.0 ? -1.0 : 1.0);
-    }
-    return normalize(float3(x, y, z));
-}
-
-uint position_bits(GpuVCluster c)
-{
-    return (c.q_bits & 255) + ((c.q_bits >> 8) & 255) + ((c.q_bits >> 16) & 255);
-}
-
-uint positions_size(GpuVCluster c)
-{
-    return ((c.vertex_count * position_bits(c) + 7) / 8 + 3) & ~3u;
-}
-
-float3 vgeo_position(ByteAddressBuffer pages, GpuVCluster c, uint i)
-{
-    uint bx = c.q_bits & 255;
-    uint by = (c.q_bits >> 8) & 255;
-    uint bz = (c.q_bits >> 16) & 255;
-    uint bit = i * (bx + by + bz);
-    uint3 q = uint3(
-        read_bits(pages, c.data_offset, bit, bx),
-        read_bits(pages, c.data_offset, bit + bx, by),
-        read_bits(pages, c.data_offset, bit + bx + by, bz));
-    return c.origin + float3(c.q_min + q) * c.step;
-}
-
-DecodedVertex vgeo_vertex(ByteAddressBuffer pages, GpuVCluster c, uint i)
-{
-    DecodedVertex d;
-    d.position = vgeo_position(pages, c, i);
-    uint at = c.data_offset + positions_size(c);
-    uint n = pages.Load(at + i * 4);
-    d.normal = oct_decode(float2(unsnorm(n & 0xffff, 16), unsnorm(n >> 16, 16)));
-    at += c.vertex_count * 4;
-    d.tangent = float4(1.0, 0.0, 0.0, 1.0);
-    if ((c.attributes & ATTR_TANGENTS) != 0)
-    {
-        uint w = pages.Load(at + i * 4);
-        d.tangent = float4(oct_decode(float2(unsnorm(w & 0x7fff, 15), unsnorm((w >> 15) & 0x7fff, 15))), (w >> 31) != 0 ? -1.0 : 1.0);
-        at += c.vertex_count * 4;
-    }
-    d.uv = float2(0.0, 0.0);
-    if ((c.attributes & ATTR_UV0) != 0)
-    {
-        uint w = pages.Load(at + i * 4);
-        d.uv = c.uv_min + float2(w & 0xffff, w >> 16) * c.uv_scale;
-    }
-    return d;
-}
-
-uint3 vgeo_triangle(ByteAddressBuffer pages, GpuVCluster c, uint t)
-{
-    uint streams = 1 + ((c.attributes & ATTR_TANGENTS) != 0 ? 1 : 0) + ((c.attributes & ATTR_UV0) != 0 ? 1 : 0);
-    uint at = c.data_offset + positions_size(c) + c.vertex_count * 4 * streams;
-    uint3 tri;
-    [unroll]
-    for (uint k = 0; k < 3; k++)
-    {
-        uint b = t * 3 + k;
-        tri[k] = (pages.Load(at + (b & ~3u)) >> ((b & 3) * 8)) & 255;
-    }
-    return tri;
-}
-
-// ---------------------------------------------------------------------------------------------
 // Raster
 
 struct VisVertex
@@ -1216,6 +1106,17 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     tangent = float4(mul((float3x3)inst.transform, tangent.xyz), t[0].w);
 
     uint debug = frame.debug.x;
+    if (debug == DEBUG_VSM_LEVELS)
+    {
+        // The clipmap level the pixel samples its sun shadow from, shaded by the sun's
+        // visibility (dark where it is shadowed).
+        uint level = vsm_level(world);
+        SunShadow shadow = { params.shadow_atlas, params.shadow_pages };
+        float visible = sun_visibility(shadow, world, normalize(normal));
+        float3 color = level_color(level % 8) * (level >= 8 ? 0.6 : 1.0);
+        scene_color[id.xy] = float4(color * (0.25 + 0.75 * visible), 1.0);
+        return;
+    }
     if (debug == DEBUG_LIGHTS)
     {
         // Local lights in the pixel's froxel: black none, then blue, green, yellow, red at 8, 32,
@@ -1277,5 +1178,6 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[params.materials];
     GpuMaterial m = materials[material];
     float4 base = material_base<true>(m, inst.color.rgb, uv);
-    scene_color[id.xy] = float4(shade<true>(m, base, world, normal, tangent, uv, variance, centre), 1.0);
+    SunShadow sun_shadow = { params.shadow_atlas, params.shadow_pages };
+    scene_color[id.xy] = float4(shade<true>(m, base, world, normal, tangent, uv, variance, centre, sun_shadow), 1.0);
 }

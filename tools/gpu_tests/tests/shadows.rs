@@ -1,0 +1,437 @@
+//! Virtual shadow maps for the sun (TESTING.md → Lighting & shadows, M6.4):
+//! - A cube over a plane: every plane pixel is shadowed exactly when a ray from it towards the
+//!   sun hits the cube (CPU ray cast), up to the pixels at the shadow's edge.
+//! - Page marking: the pages allocated for a view of a plane are the pages its pixels need (CPU
+//!   computation of the clipmap level and page per pixel, with float margins).
+//! - A virtual geometry sphere casts through its cluster LOD (not its proxy chunks), and its
+//!   shadow matches the analytic sphere's the same way.
+//!
+//! WARP, validation on.
+
+#![cfg(windows)]
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use common::{
+    assert_clean, device, presenter, scene_library, shadows_library, vgeo_sphere,
+    visibility_library,
+};
+use fe_math::glam::DVec3;
+use fe_math::{Affine3A, Camera, Sphere, Vec3};
+use fe_platform::DrawList;
+use fe_render::mesh::{BuiltinMesh, MaterialId, MeshData, Submesh};
+use fe_render::scene::{InstanceDesc, Scene};
+use fe_render::scene_gpu::ScenePath;
+use fe_render::types::{SceneVertex, VGEO_CLUSTER, VSM_LEVELS, VSM_PAGE, VSM_PAGES};
+use fe_render::{GpuPresenter, PresentTarget};
+use fe_rhi_d3d12::Device;
+
+const SIZE: (u32, u32) = (320, 240);
+/// Mirrors scene_gpu's clipmap constants.
+const LEVEL0: f64 = 16.0;
+const VIRTUAL: f64 = 16384.0;
+const MARGIN: f64 = 3.0;
+
+fn shadow_presenter(device: &Arc<Device>) -> GpuPresenter {
+    let mut p = presenter(device, PresentTarget::Offscreen, SIZE);
+    p.enable_scene(&scene_library()).expect("scene");
+    p.enable_visibility(&visibility_library())
+        .expect("visibility");
+    p.enable_shadows(&shadows_library()).expect("shadows");
+    p.set_scene_path(ScenePath::Visibility).expect("path");
+    p
+}
+
+/// A 40 × 40 m plane at y = 0 with the default (white, diffuse) material.
+fn plane_scene(sun: Vec3) -> Scene {
+    let mut scene = Scene::new();
+    scene.background = [0.0; 3];
+    scene.exposure = 1.0;
+    scene.sky = [0.0; 3];
+    scene.sun.direction = sun;
+    scene.sun.illuminance = 3.0;
+    scene.camera = Camera {
+        position: Vec3::new(0.0, 6.0, 9.0),
+        target: Vec3::new(0.0, 0.0, 0.0),
+        far: 500.0,
+        ..Camera::default()
+    };
+    let corner = |x: f32, z: f32| SceneVertex {
+        position: [x, 0.0, z],
+        normal: [0.0, 1.0, 0.0],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+        uv: [0.0, 0.0],
+    };
+    let mesh = scene.add_mesh(MeshData {
+        name: "plane".into(),
+        vertices: vec![
+            corner(-20.0, -20.0),
+            corner(20.0, -20.0),
+            corner(20.0, 20.0),
+            corner(-20.0, 20.0),
+        ],
+        indices: vec![0, 2, 1, 0, 3, 2],
+        submeshes: vec![Submesh {
+            first_index: 0,
+            index_count: 6,
+            material: MaterialId::DEFAULT,
+        }],
+        bounds: Sphere::new(Vec3::ZERO, 29.0),
+        virtual_geometry: None,
+        page_source: None,
+    });
+    scene.set(
+        1,
+        &InstanceDesc {
+            mesh,
+            transform: Affine3A::IDENTITY,
+            color: [1.0; 3],
+        },
+    );
+    scene
+}
+
+/// The linear scene color's green channel per pixel, from a native capture (and the capture
+/// directory, for other resources).
+fn capture(p: &mut GpuPresenter, scene: &mut Scene) -> (Vec<f32>, tempfile::TempDir) {
+    let list = DrawList::default();
+    for _ in 0..3 {
+        p.present_scene(&list, Some(scene), SIZE).expect("present");
+    }
+    let dir = tempfile::tempdir().expect("dir");
+    p.capture_gpu_frame(&list, Some(scene), dir.path())
+        .expect("capture");
+    let image = fe_platform::exr::load(&dir.path().join("scene_color.exr")).expect("exr");
+    let g = image.channels.iter().position(|c| c == "G").expect("green");
+    let pixels = (0..SIZE.0 * SIZE.1)
+        .map(|i| image.get(i % SIZE.0, i / SIZE.0, g))
+        .collect();
+    (pixels, dir)
+}
+
+/// The camera ray through the centre of pixel `(x, y)`.
+fn pixel_ray(camera: &Camera, x: u32, y: u32) -> (DVec3, DVec3) {
+    let aspect = SIZE.0 as f32 / SIZE.1 as f32;
+    let inverse = camera.view_projection(aspect).inverse().as_dmat4();
+    let ndc_x = (f64::from(x) + 0.5) / f64::from(SIZE.0) * 2.0 - 1.0;
+    let ndc_y = 1.0 - (f64::from(y) + 0.5) / f64::from(SIZE.1) * 2.0;
+    let near = inverse.project_point3(DVec3::new(ndc_x, ndc_y, 1.0));
+    let far = inverse.project_point3(DVec3::new(ndc_x, ndc_y, 0.5));
+    (near, (far - near).normalize())
+}
+
+/// Where a ray meets an axis-aligned box (`None`: it misses).
+fn ray_box(origin: DVec3, dir: DVec3, lo: DVec3, hi: DVec3) -> Option<f64> {
+    let inv = dir.recip();
+    let a = (lo - origin) * inv;
+    let b = (hi - origin) * inv;
+    let near = a.min(b).max_element();
+    let far = a.max(b).min_element();
+    (far >= near.max(0.0)).then_some(near.max(0.0))
+}
+
+/// Every plane pixel of `image` (`plane_scene`'s view, lit by `sun`) is shadowed exactly when a
+/// ray from it towards the sun meets the occluder (`hit`: where a ray first meets it), up to the
+/// pixels at the shadow's edge; lit pixels are fully lit (no acne).
+fn assert_shadows(
+    scene: &Scene,
+    image: &[f32],
+    sun: Vec3,
+    hit: impl Fn(DVec3, DVec3) -> Option<f64>,
+    name: &str,
+) {
+    let sun = sun.as_dvec3();
+    // Expected per pixel: None off the plane (or on the cube), else shadowed or not.
+    let expected: Vec<Option<bool>> = (0..SIZE.0 * SIZE.1)
+        .map(|i| {
+            let (origin, dir) = pixel_ray(&scene.camera, i % SIZE.0, i / SIZE.0);
+            if dir.y >= 0.0 {
+                return None;
+            }
+            let t = -origin.y / dir.y;
+            if hit(origin, dir).is_some_and(|b| b < t) {
+                return None; // the occluder hides the plane here
+            }
+            let point = origin + dir * t;
+            if point.x.abs() > 20.0 || point.z.abs() > 20.0 {
+                return None; // past the plane's edge
+            }
+            Some(hit(point + sun * 1e-4, sun).is_some())
+        })
+        .collect();
+    // A lit white diffuse plane: E cos / π.
+    let lit = 3.0 * sun.y / std::f64::consts::PI;
+    let (mut checked, mut wrong, mut shadowed) = (0usize, Vec::new(), 0usize);
+    for y in 1..SIZE.1 - 1 {
+        for x in 1..SIZE.0 - 1 {
+            let i = (y * SIZE.0 + x) as usize;
+            let Some(shadow) = expected[i] else { continue };
+            // Skip the shadow's edge (any neighbour expected otherwise).
+            let w = SIZE.0 as usize;
+            if [i - 1, i + 1, i - w, i + w]
+                .iter()
+                .any(|&n| expected[n] != Some(shadow))
+            {
+                continue;
+            }
+            checked += 1;
+            shadowed += usize::from(shadow);
+            let value = f64::from(image[i]);
+            let looks_shadowed = value < lit * 0.5;
+            if looks_shadowed != shadow {
+                wrong.push((x, y, value, shadow));
+            }
+        }
+    }
+    eprintln!(
+        "shadow test ({name}): {checked} plane pixels, {shadowed} shadowed, {} wrong",
+        wrong.len()
+    );
+    assert!(
+        shadowed > 200,
+        "the {name} casts a shadow on screen: {shadowed}"
+    );
+    assert!(
+        wrong.len() * 200 <= checked,
+        "{} of {checked} pixels wrong, e.g. {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
+    );
+    // Lit pixels are fully lit (no acne).
+    let lit_pixels: Vec<f64> = (0..image.len())
+        .filter(|&i| expected[i] == Some(false))
+        .map(|i| f64::from(image[i]))
+        .collect();
+    let dim = lit_pixels.iter().filter(|v| **v < lit * 0.97).count();
+    assert!(
+        dim * 200 <= lit_pixels.len(),
+        "{dim} of {} lit pixels darkened (acne)",
+        lit_pixels.len()
+    );
+}
+
+#[test]
+fn a_cube_shadows_exactly_where_rays_to_the_sun_are_blocked() {
+    let device = Arc::new(device());
+    let mut p = shadow_presenter(&device);
+    let sun = Vec3::new(0.9, 1.0, 0.6).normalize();
+    let mut scene = plane_scene(sun);
+    let (centre, half) = (DVec3::new(0.0, 1.5, 0.0), 0.75);
+    scene.set(
+        2,
+        &InstanceDesc {
+            mesh: BuiltinMesh::Cube.id(),
+            transform: Affine3A::from_scale_rotation_translation(
+                Vec3::splat(1.5),
+                fe_math::Quat::IDENTITY,
+                centre.as_vec3(),
+            ),
+            color: [1.0; 3],
+        },
+    );
+    let (image, _dir) = capture(&mut p, &mut scene);
+    let (lo, hi) = (centre - half, centre + half);
+    assert_shadows(
+        &scene,
+        &image,
+        sun,
+        |origin, dir| ray_box(origin, dir, lo, hi),
+        "cube",
+    );
+    drop(p);
+    assert_clean(&device);
+}
+
+/// Where a ray meets a sphere (`None`: it misses).
+fn ray_sphere(origin: DVec3, dir: DVec3, centre: DVec3, radius: f64) -> Option<f64> {
+    let oc = origin - centre;
+    let b = oc.dot(dir);
+    let c = oc.length_squared() - radius * radius;
+    let disc = b * b - c;
+    if disc < 0.0 {
+        return None;
+    }
+    let far = -b + disc.sqrt();
+    (far >= 0.0).then_some((-b - disc.sqrt()).max(0.0))
+}
+
+#[test]
+fn virtual_geometry_casts_through_its_cluster_lod() {
+    let device = Arc::new(device());
+    let mut p = shadow_presenter(&device);
+    let sun = Vec3::new(-0.5, 1.0, 0.3).normalize();
+    let mut scene = plane_scene(sun);
+    let centre = DVec3::new(0.5, 1.4, -0.5);
+    let sphere = scene.add_mesh(vgeo_sphere(96, 192));
+    scene.set(
+        2,
+        &InstanceDesc {
+            mesh: sphere,
+            transform: Affine3A::from_translation(centre.as_vec3()),
+            color: [1.0; 3],
+        },
+    );
+    // Pages stream in over the first frames (from memory): let them settle.
+    let list = DrawList::default();
+    for _ in 0..24 {
+        p.present_scene(&list, Some(&mut scene), SIZE)
+            .expect("present");
+    }
+    let (image, dir) = capture(&mut p, &mut scene);
+    if let Ok(keep) = std::env::var("FE_TEST_DUMP_DIR") {
+        std::fs::copy(
+            dir.path().join("frame.png"),
+            std::path::Path::new(&keep).join("shadow-sphere.png"),
+        )
+        .ok();
+    }
+    assert_shadows(
+        &scene,
+        &image,
+        sun,
+        |origin, dir| ray_sphere(origin, dir, centre, 1.0),
+        "virtual sphere",
+    );
+    // The sphere casts through virtual clusters; the plane's single chunk is the only chunk.
+    let words = |name: &str| -> Vec<u32> {
+        std::fs::read(dir.path().join(name))
+            .expect(name)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|w| u32::from_le_bytes(*w))
+            .collect()
+    };
+    let count = words("vsm_item_count.bin")[0] as usize;
+    let items = words("vsm_items.bin");
+    let chunks: BTreeSet<u32> = (0..count)
+        .map(|i| items[i * 4 + 1])
+        .filter(|c| c & VGEO_CLUSTER == 0)
+        .collect();
+    let clusters = (0..count)
+        .filter(|i| items[i * 4 + 1] & VGEO_CLUSTER != 0)
+        .count();
+    eprintln!("virtual caster: {count} items, {clusters} virtual clusters, chunks {chunks:?}");
+    assert!(clusters > 0, "the sphere casts through its clusters");
+    assert_eq!(
+        chunks.len(),
+        1,
+        "only the plane casts through chunks: {chunks:?}"
+    );
+    drop(p);
+    assert_clean(&device);
+}
+
+/// The clipmap page per pixel of the plane (CPU), with `margin` texels around the sample, as
+/// the shader marks them; `None` for pixels whose level is too close to a boundary to tell.
+fn plane_pages(scene: &Scene, margin: f64) -> (BTreeSet<u32>, BTreeSet<u32>) {
+    let camera = &scene.camera;
+    let sun = scene.sun.direction.as_dvec3().normalize();
+    let light_z = -sun;
+    let reference = if light_z.y.abs() > 0.99 {
+        DVec3::X
+    } else {
+        DVec3::Y
+    };
+    let light_x = light_z.cross(reference).normalize();
+    let light_y = light_x.cross(light_z);
+    let eye = camera.position.as_dvec3();
+    let eye_light = (eye.dot(light_x), eye.dot(light_y));
+    let forward = (camera.target.as_dvec3() - eye).normalize();
+    let tan_y = (f64::from(camera.fov_y) * 0.5).tan();
+    let texel0 = LEVEL0 / VIRTUAL;
+    let (mut certain, mut possible) = (BTreeSet::new(), BTreeSet::new());
+    for i in 0..SIZE.0 * SIZE.1 {
+        let (origin, dir) = pixel_ray(camera, i % SIZE.0, i / SIZE.0);
+        if dir.y >= 0.0 {
+            continue;
+        }
+        let world = origin + dir * (-origin.y / dir.y);
+        if world.x.abs() > 20.0 || world.z.abs() > 20.0 {
+            continue;
+        }
+        let depth = (world - eye).dot(forward).max(f64::from(camera.near));
+        let footprint = depth * 2.0 * tan_y / f64::from(SIZE.1);
+        let raw = (footprint / texel0).log2();
+        let ambiguous = (raw - raw.round()).abs() < 1e-3;
+        let levels: Vec<u32> = if ambiguous {
+            vec![raw.floor().max(0.0) as u32, raw.ceil().max(0.0) as u32]
+        } else {
+            vec![raw.ceil().clamp(0.0, f64::from(VSM_LEVELS - 1)) as u32]
+        };
+        for &level in &levels {
+            let texel = texel0 * 2f64.powi(level as i32);
+            let page = texel * f64::from(VSM_PAGE);
+            let rel = world - eye;
+            let light = (rel.dot(light_x), rel.dot(light_y));
+            let offset = (
+                eye_light.0 - (eye_light.0 / page).floor() * page,
+                eye_light.1 - (eye_light.1 / page).floor() * page,
+            );
+            let t = (
+                (light.0 + offset.0) / texel + VIRTUAL * 0.5,
+                (light.1 + offset.1) / texel + VIRTUAL * 0.5,
+            );
+            for k in 0..4 {
+                let cx = t.0 + if k & 1 == 1 { margin } else { -margin };
+                let cy = t.1 + if k & 2 == 2 { margin } else { -margin };
+                let (px, py) = (
+                    (cx / f64::from(VSM_PAGE)).floor(),
+                    (cy / f64::from(VSM_PAGE)).floor(),
+                );
+                if px < 0.0 || py < 0.0 || px >= f64::from(VSM_PAGES) || py >= f64::from(VSM_PAGES)
+                {
+                    continue;
+                }
+                let index = (level * VSM_PAGES + py as u32) * VSM_PAGES + px as u32;
+                possible.insert(index);
+                if !ambiguous {
+                    certain.insert(index);
+                }
+            }
+        }
+    }
+    (certain, possible)
+}
+
+#[test]
+fn page_marking_allocates_the_pages_the_view_needs() {
+    let device = Arc::new(device());
+    let mut p = shadow_presenter(&device);
+    let mut scene = plane_scene(Vec3::new(-0.3, 1.0, 0.45).normalize());
+    let (_, dir) = capture(&mut p, &mut scene);
+    let words: Vec<u32> = std::fs::read(dir.path().join("vsm_slots.bin"))
+        .expect("slots")
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
+        .collect();
+    let count = words[0] as usize;
+    let gpu: BTreeSet<u32> = words[1..=count].iter().copied().collect();
+    assert_eq!(gpu.len(), count, "each page once");
+    // Float rounding moves samples by a hair: compare with slightly smaller and larger margins.
+    let (certain, _) = plane_pages(&scene, MARGIN - 0.05);
+    let (_, possible) = plane_pages(&scene, MARGIN + 0.05);
+    let missing: Vec<_> = certain.difference(&gpu).collect();
+    let extra: Vec<_> = gpu.difference(&possible).collect();
+    eprintln!(
+        "page marking: {count} pages (CPU {} to {}); missing {}, extra {}",
+        certain.len(),
+        possible.len(),
+        missing.len(),
+        extra.len()
+    );
+    assert!(count > 10, "a view of a plane needs pages: {count}");
+    // Depth reconstruction from the visibility buffer differs from the analytic plane by a hair
+    // too: allow a few pages at the margins.
+    assert!(
+        missing.len() * 50 <= certain.len() && extra.len() * 50 <= count,
+        "missing {missing:?}, extra {extra:?}"
+    );
+    drop(p);
+    assert_clean(&device);
+}

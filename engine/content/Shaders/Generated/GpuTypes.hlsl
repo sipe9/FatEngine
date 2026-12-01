@@ -108,7 +108,7 @@ struct VisCluster
     uint chunk; // offset 4
 };
 
-// 120 bytes
+// 128 bytes
 struct VisParams
 {
     uint instances; // offset 0
@@ -141,6 +141,8 @@ struct VisParams
     uint page_requests; // offset 108
     uint vt_stamps; // offset 112
     uint vt_requests; // offset 116
+    uint shadow_atlas; // offset 120
+    uint shadow_pages; // offset 124
 };
 
 // 144 bytes
@@ -274,7 +276,7 @@ struct SceneParams
     uint light_capacity; // offset 84
 };
 
-// 640 bytes
+// 720 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -309,6 +311,11 @@ struct SceneFrame
     float4 view_forward; // offset 592
     uint4 clusters; // offset 608
     float4 cluster_depth; // offset 624
+    uint4 vsm; // offset 640
+    float4 vsm_x; // offset 656
+    float4 vsm_y; // offset 672
+    float4 vsm_z; // offset 688
+    float4 vsm_camera; // offset 704
 };
 
 // 64 bytes
@@ -322,6 +329,34 @@ struct GpuLight
     float spot_scale; // offset 44
     float spot_offset; // offset 48
     uint3 reserved; // offset 52
+};
+
+// 92 bytes
+struct ShadowParams
+{
+    uint vis; // offset 0
+    uint marks; // offset 4
+    uint page_table; // offset 8
+    uint slots; // offset 12
+    uint instances; // offset 16
+    uint meshes; // offset 20
+    uint chunks; // offset 24
+    uint vertices; // offset 28
+    uint indices; // offset 32
+    uint items; // offset 36
+    uint item_count; // offset 40
+    uint item_total; // offset 44
+    uint item_capacity; // offset 48
+    uint slots_in_use; // offset 52
+    uint pairs; // offset 56
+    uint pair_args; // offset 60
+    uint pair_capacity; // offset 64
+    uint vclusters; // offset 68
+    uint vgeo_pages; // offset 72
+    uint vgeo_table; // offset 76
+    uint group_resident; // offset 80
+    uint bvh_nodes; // offset 84
+    uint bvh_clusters; // offset 88
 };
 
 // 104 bytes

@@ -196,6 +196,25 @@ pub fn shader_library(
     }
 }
 
+/// `Engine/Shaders/Shadows` compiled from source (virtual shadow maps, M6.4).
+pub fn shadows_library() -> ShaderLibrary {
+    shader_library(
+        "Engine/Shaders/Shadows.hlsl",
+        "Shadows",
+        &[
+            ("vsm_clear", Stage::Compute, ShaderStage::Compute),
+            ("vsm_mark", Stage::Compute, ShaderStage::Compute),
+            ("vsm_allocate", Stage::Compute, ShaderStage::Compute),
+            ("vsm_cull", Stage::Compute, ShaderStage::Compute),
+            ("vsm_pair_args", Stage::Compute, ShaderStage::Compute),
+            ("vsm_expand", Stage::Compute, ShaderStage::Compute),
+            ("vsm_args", Stage::Compute, ShaderStage::Compute),
+            ("vsm_ms", Stage::Mesh, ShaderStage::Mesh),
+            ("vsm_ps", Stage::Pixel, ShaderStage::Pixel),
+        ],
+    )
+}
+
 /// `Engine/Shaders/Scene` compiled from source.
 pub fn visibility_library() -> ShaderLibrary {
     shader_library(
@@ -236,4 +255,75 @@ pub fn scene_library() -> ShaderLibrary {
             ("resolve_ps", Stage::Pixel, ShaderStage::Pixel),
         ],
     )
+}
+
+/// A UV sphere (radius 1, `rings` × `segments` quads) with normals, tangents and UVs, and its
+/// cooked virtual geometry.
+pub fn vgeo_sphere(rings: u32, segments: u32) -> fe_render::mesh::MeshData {
+    let mut vertices = Vec::new();
+    for i in 0..=rings {
+        for j in 0..=segments {
+            // Computed naively: the seam column (φ = 2π) and the bottom pole (θ = π) are not
+            // bit-identical to their twins in f32. The cook's grid snapping welds them.
+            let theta = std::f32::consts::PI * i as f32 / rings as f32;
+            let phi = std::f32::consts::TAU * j as f32 / segments as f32;
+            let p = [
+                theta.sin() * phi.cos(),
+                theta.cos(),
+                theta.sin() * phi.sin(),
+            ];
+            vertices.push(fe_render::types::SceneVertex {
+                position: p,
+                normal: p,
+                tangent: [-phi.sin(), 0.0, phi.cos(), 1.0],
+                uv: [j as f32 / segments as f32, i as f32 / rings as f32],
+            });
+        }
+    }
+    let v = |i: u32, j: u32| i * (segments + 1) + j;
+    let mut indices = Vec::new();
+    for i in 0..rings {
+        for j in 0..segments {
+            // Counter-clockwise seen from outside; the pole rows are one point, so their quads
+            // are single triangles (no zero-area ones).
+            if i != 0 {
+                indices.extend([v(i, j), v(i, j + 1), v(i + 1, j + 1)]);
+            }
+            if i + 1 != rings {
+                indices.extend([v(i, j), v(i + 1, j + 1), v(i + 1, j)]);
+            }
+        }
+    }
+    let positions: Vec<[f32; 3]> = vertices.iter().map(|v| v.position).collect();
+    let normals: Vec<[f32; 3]> = vertices.iter().map(|v| v.normal).collect();
+    let tangents: Vec<[f32; 4]> = vertices.iter().map(|v| v.tangent).collect();
+    let uvs: Vec<[f32; 2]> = vertices.iter().map(|v| v.uv).collect();
+    let materials = vec![0u32; indices.len() / 3];
+    let cooked = fe_vgeo_build::cook::cook(
+        &fe_vgeo_build::cook::SourceMesh {
+            positions: &positions,
+            normals: &normals,
+            tangents: Some(&tangents),
+            uv0: Some(&uvs),
+            indices: &indices,
+            materials: &materials,
+        },
+        &fe_vgeo_build::cook::CookSettings::default(),
+    )
+    .expect("cook");
+    let index_count = indices.len() as u32;
+    fe_render::mesh::MeshData {
+        name: "vgeo sphere".into(),
+        vertices,
+        // The full-resolution mesh: what the forward path draws, the reference.
+        indices,
+        submeshes: vec![fe_render::mesh::Submesh {
+            first_index: 0,
+            index_count,
+            material: fe_render::mesh::MaterialId::DEFAULT,
+        }],
+        bounds: fe_math::Sphere::new(fe_math::Vec3::ZERO, 1.0),
+        virtual_geometry: Some(Arc::new(cooked.vgeo)),
+        page_source: None,
+    }
 }
