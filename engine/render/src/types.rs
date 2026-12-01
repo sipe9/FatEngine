@@ -459,6 +459,9 @@ pub struct SceneParams {
     pub light_indices: u32,
     pub light_counter: u32,
     pub light_capacity: u32,
+    /// Shadow caching (M6.5): if set, `scatter` writes each update's old and new bounding
+    /// spheres here (`float4` pairs; radius < 0: not alive, or unchanged).
+    pub moved: u32,
 }
 
 /// Per-frame constants of `Engine/Shaders/Scene` (root CBV `b1`).
@@ -533,7 +536,8 @@ pub struct SceneFrame {
     /// physical pages, its pages across.
     pub vsm: [u32; 4],
     /// The sun's light space: x and y across the shadow map (w: level 0's width in metres and
-    /// the depth range's half-length in metres), z the direction light travels (w unused).
+    /// the depth range's half-length in metres), z the direction light travels (w: the camera's
+    /// light-space depth relative to the shadow cache's depth origin).
     pub vsm_x: [f32; 4],
     pub vsm_y: [f32; 4],
     pub vsm_z: [f32; 4],
@@ -549,10 +553,11 @@ pub struct ShadowParams {
     pub vis: u32,
     /// `uint` per virtual page: marked this frame.
     pub marks: u32,
-    /// `uint` per virtual page: `0x80000000 | physical page`, or 0.
+    /// `uint` per page (absolute coordinates wrapped per level, kept across frames):
+    /// `0x80000000 | 0x40000000 (rendered this frame) | physical page`, or 0.
     pub page_table: u32,
-    /// The slot list: count at element 0, then each physical page's virtual page.
-    pub slots: u32,
+    /// The pages to render this frame: count at element 0, then `page | physical page << 18`.
+    pub render_list: u32,
     pub instances: u32,
     pub meshes: u32,
     pub chunks: u32,
@@ -582,6 +587,23 @@ pub struct ShadowParams {
     pub group_resident: u32,
     pub bvh_nodes: u32,
     pub bvh_clusters: u32,
+    /// Caching (M6.5): `uint4` per physical page (its table index and state, its absolute page
+    /// coordinates, the frame it was last needed), kept across frames.
+    pub slot_info: u32,
+    /// Marked pages not cached: count, then pages.
+    pub need: u32,
+    /// Physical pages not needed this frame: three counts (free, old, recent), then three lists
+    /// of `pool` entries.
+    pub avail: u32,
+    /// The clear pass's mesh dispatch (one group per page to render).
+    pub render_args: u32,
+    /// `float4` bounding spheres of instances that changed this frame (old and new; radius < 0:
+    /// none), from the scene's scatter upload; `moved_count` of them.
+    pub moved: u32,
+    pub moved_count: u32,
+    /// `SHADOW_RESET | SHADOW_PROVISIONAL | SHADOW_REFRESH` (scene_gpu).
+    pub flags: u32,
+    pub frame_index: u32,
 }
 
 /// Levels of the sun's shadow clipmap.

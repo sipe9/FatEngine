@@ -317,6 +317,14 @@ impl GpuPresenter {
         }
     }
 
+    /// Shadow page caching on or off (see
+    /// [`crate::scene_gpu::SceneRenderer::set_shadow_cache`]).
+    pub fn set_shadow_cache(&mut self, enabled: bool) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_shadow_cache(enabled);
+        }
+    }
+
     /// Multiple-scattering energy compensation in shading (see
     /// [`crate::scene_gpu::SceneRenderer::set_energy_compensation`]).
     pub fn set_energy_compensation(&mut self, enabled: bool) {

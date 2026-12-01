@@ -31,6 +31,18 @@ void scatter(uint3 id : SV_DispatchThreadID)
     i.mesh = u.mesh;
     i.flags = u.flags;
     i.reserved = uint2(0, 0);
+    if (params.moved != 0)
+    {
+        // Shadow caching: the old and new bounds of what changed (radius < 0: nothing there).
+        GpuInstance before = instances[u.index];
+        bool was = (before.flags & INSTANCE_ALIVE) != 0;
+        bool is = (i.flags & INSTANCE_ALIVE) != 0;
+        // The transform, not the bounds: a mesh spinning in place keeps its bounding sphere.
+        bool same = was && is && all(before.transform == i.transform) && before.mesh == i.mesh;
+        RWStructuredBuffer<float4> moved = ResourceDescriptorHeap[params.moved];
+        moved[id.x * 2] = was && !same ? before.bounds : float4(0, 0, 0, -1);
+        moved[id.x * 2 + 1] = is && !same ? i.bounds : float4(0, 0, 0, -1);
+    }
     instances[u.index] = i;
 }
 

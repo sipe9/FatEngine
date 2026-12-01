@@ -979,6 +979,7 @@ pub fn run_in_mode<G: Game>(
             vt_cache_mib: args.vt_cache_mib,
             shadows_library: shaders.get(fe_render::scene_gpu::SHADOWS_LIBRARY),
             shadows: args.shadows,
+            shadow_cache: args.shadow_cache,
         },
     )?;
     let mut services = Services {

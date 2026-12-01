@@ -5,6 +5,9 @@
 //!   computation of the clipmap level and page per pixel, with float margins).
 //! - A virtual geometry sphere casts through its cluster LOD (not its proxy chunks), and its
 //!   shadow matches the analytic sphere's the same way.
+//! - Caching (M6.5): a static view renders no pages; moving the cube renders only pages its old
+//!   and new bounds cover; moving the camera renders only pages new to the clipmap; turning the
+//!   sun renders every page again. The shadow stays exact through all of it.
 //!
 //! WARP, validation on.
 
@@ -101,6 +104,12 @@ fn capture(p: &mut GpuPresenter, scene: &mut Scene) -> (Vec<f32>, tempfile::Temp
     for _ in 0..3 {
         p.present_scene(&list, Some(scene), SIZE).expect("present");
     }
+    capture_now(p, scene)
+}
+
+/// [`capture`] of the very next frame (the one that sees the scene's latest changes).
+fn capture_now(p: &mut GpuPresenter, scene: &mut Scene) -> (Vec<f32>, tempfile::TempDir) {
+    let list = DrawList::default();
     let dir = tempfile::tempdir().expect("dir");
     p.capture_gpu_frame(&list, Some(scene), dir.path())
         .expect("capture");
@@ -110,6 +119,36 @@ fn capture(p: &mut GpuPresenter, scene: &mut Scene) -> (Vec<f32>, tempfile::Temp
         .map(|i| image.get(i % SIZE.0, i / SIZE.0, g))
         .collect();
     (pixels, dir)
+}
+
+/// A captured buffer as words.
+fn words(dir: &tempfile::TempDir, name: &str) -> Vec<u32> {
+    std::fs::read(dir.path().join(name))
+        .expect(name)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
+        .collect()
+}
+
+/// The clipmap pages the captured frame marked (needed by its pixels).
+fn marked_pages(dir: &tempfile::TempDir) -> BTreeSet<u32> {
+    words(dir, "vsm_marks.bin")
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| **m != 0)
+        .map(|(i, _)| i as u32)
+        .collect()
+}
+
+/// The clipmap pages the captured frame rendered (the rest came from the cache).
+fn rendered_pages(dir: &tempfile::TempDir) -> BTreeSet<u32> {
+    let list = words(dir, "vsm_render_list.bin");
+    list[1..=list[0] as usize]
+        .iter()
+        .map(|e| e & ((1 << 18) - 1))
+        .collect()
 }
 
 /// The camera ray through the centre of pixel `(x, y)`.
@@ -280,6 +319,8 @@ fn virtual_geometry_casts_through_its_cluster_lod() {
         p.present_scene(&list, Some(&mut scene), SIZE)
             .expect("present");
     }
+    // The captured frame's items are inspected: render every page in it, not from the cache.
+    p.set_shadow_cache(false);
     let (image, dir) = capture(&mut p, &mut scene);
     if let Ok(keep) = std::env::var("FE_TEST_DUMP_DIR") {
         std::fs::copy(
@@ -296,17 +337,8 @@ fn virtual_geometry_casts_through_its_cluster_lod() {
         "virtual sphere",
     );
     // The sphere casts through virtual clusters; the plane's single chunk is the only chunk.
-    let words = |name: &str| -> Vec<u32> {
-        std::fs::read(dir.path().join(name))
-            .expect(name)
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|w| u32::from_le_bytes(*w))
-            .collect()
-    };
-    let count = words("vsm_item_count.bin")[0] as usize;
-    let items = words("vsm_items.bin");
+    let count = words(&dir, "vsm_item_count.bin")[0] as usize;
+    let items = words(&dir, "vsm_items.bin");
     let chunks: BTreeSet<u32> = (0..count)
         .map(|i| items[i * 4 + 1])
         .filter(|c| c & VGEO_CLUSTER == 0)
@@ -403,16 +435,20 @@ fn page_marking_allocates_the_pages_the_view_needs() {
     let mut p = shadow_presenter(&device);
     let mut scene = plane_scene(Vec3::new(-0.3, 1.0, 0.45).normalize());
     let (_, dir) = capture(&mut p, &mut scene);
-    let words: Vec<u32> = std::fs::read(dir.path().join("vsm_slots.bin"))
-        .expect("slots")
+    let gpu = marked_pages(&dir);
+    let count = gpu.len();
+    // Every marked page holds a physical page (the pool is far from full).
+    let slots = words(&dir, "vsm_slots.bin");
+    let held = slots
         .as_chunks::<4>()
         .0
         .iter()
-        .map(|w| u32::from_le_bytes(*w))
-        .collect();
-    let count = words[0] as usize;
-    let gpu: BTreeSet<u32> = words[1..=count].iter().copied().collect();
-    assert_eq!(gpu.len(), count, "each page once");
+        .filter(|r| r[0] & 0x3FFF_FFFF != 0x3FFF_FFFF)
+        .count();
+    assert!(
+        held >= count,
+        "{held} physical pages hold the {count} marked pages"
+    );
     // Float rounding moves samples by a hair: compare with slightly smaller and larger margins.
     let (certain, _) = plane_pages(&scene, MARGIN - 0.05);
     let (_, possible) = plane_pages(&scene, MARGIN + 0.05);
@@ -432,6 +468,153 @@ fn page_marking_allocates_the_pages_the_view_needs() {
         missing.len() * 50 <= certain.len() && extra.len() * 50 <= count,
         "missing {missing:?}, extra {extra:?}"
     );
+    drop(p);
+    assert_clean(&device);
+}
+
+/// The clipmap pages (per level) a world-space sphere's light-space rectangle covers, with
+/// `margin` texels of slack: the CPU side of the shader's `sphere_pages`.
+fn sphere_pages(scene: &Scene, centre: DVec3, radius: f64, margin: f64) -> BTreeSet<u32> {
+    let sun = scene.sun.direction.as_dvec3().normalize();
+    let light_z = -sun;
+    let reference = if light_z.y.abs() > 0.99 {
+        DVec3::X
+    } else {
+        DVec3::Y
+    };
+    let light_x = light_z.cross(reference).normalize();
+    let light_y = light_x.cross(light_z);
+    let eye = scene.camera.position.as_dvec3();
+    let eye_light = (eye.dot(light_x), eye.dot(light_y));
+    let rel = centre - eye;
+    let light = (rel.dot(light_x), rel.dot(light_y));
+    let mut pages = BTreeSet::new();
+    for level in 0..VSM_LEVELS {
+        let texel = LEVEL0 / VIRTUAL * 2f64.powi(level as i32);
+        let page = texel * f64::from(VSM_PAGE);
+        let offset = (
+            eye_light.0 - (eye_light.0 / page).floor() * page,
+            eye_light.1 - (eye_light.1 / page).floor() * page,
+        );
+        let t = (
+            (light.0 + offset.0) / texel + VIRTUAL * 0.5,
+            (light.1 + offset.1) / texel + VIRTUAL * 0.5,
+        );
+        let r = radius / texel + margin;
+        let range = |c: f64| {
+            let lo = ((c - r) / f64::from(VSM_PAGE)).floor().max(0.0) as u32;
+            let hi = ((c + r) / f64::from(VSM_PAGE))
+                .floor()
+                .min(f64::from(VSM_PAGES - 1)) as u32;
+            lo..=hi
+        };
+        for y in range(t.1) {
+            for x in range(t.0) {
+                pages.insert((level * VSM_PAGES + y) * VSM_PAGES + x);
+            }
+        }
+    }
+    pages
+}
+
+fn cube(scene: &mut Scene, centre: DVec3, half: f64) {
+    scene.set(
+        2,
+        &InstanceDesc {
+            mesh: BuiltinMesh::Cube.id(),
+            transform: Affine3A::from_scale_rotation_translation(
+                Vec3::splat(half as f32 * 2.0),
+                fe_math::Quat::IDENTITY,
+                centre.as_vec3(),
+            ),
+            color: [1.0; 3],
+        },
+    );
+}
+
+#[test]
+fn cached_pages_survive_and_only_what_changed_renders() {
+    let device = Arc::new(device());
+    let mut p = shadow_presenter(&device);
+    let sun = Vec3::new(0.9, 1.0, 0.6).normalize();
+    let mut scene = plane_scene(sun);
+    let half = 0.75;
+    let (a, b) = (DVec3::new(0.0, 1.5, 0.0), DVec3::new(2.5, 1.2, -1.5));
+    cube(&mut scene, a, half);
+    let hit = |c: DVec3| move |o: DVec3, d: DVec3| ray_box(o, d, c - half, c + half);
+    let list = DrawList::default();
+    for _ in 0..4 {
+        p.present_scene(&list, Some(&mut scene), SIZE)
+            .expect("present");
+    }
+
+    // A static view: every page needed is cached.
+    let (image, dir) = capture_now(&mut p, &mut scene);
+    let marked = marked_pages(&dir);
+    eprintln!(
+        "static: {} pages needed, {} rendered",
+        marked.len(),
+        rendered_pages(&dir).len()
+    );
+    assert!(marked.len() > 10);
+    assert!(
+        rendered_pages(&dir).is_empty(),
+        "a static view renders nothing"
+    );
+    assert_shadows(&scene, &image, sun, hit(a), "cached cube");
+
+    // The cube moves: only pages its old or new bounds cover render, and the shadow follows.
+    cube(&mut scene, b, half);
+    let (image, dir) = capture_now(&mut p, &mut scene);
+    let (marked, rendered) = (marked_pages(&dir), rendered_pages(&dir));
+    let radius = half * 3f64.sqrt();
+    let covered: BTreeSet<u32> = sphere_pages(&scene, a, radius, 1.0)
+        .union(&sphere_pages(&scene, b, radius, 1.0))
+        .copied()
+        .collect();
+    eprintln!(
+        "moved: {} pages needed, {} rendered",
+        marked.len(),
+        rendered.len()
+    );
+    assert!(!rendered.is_empty(), "the moved cube's pages render");
+    assert!(rendered.len() < marked.len(), "the other pages stay cached");
+    let stray: Vec<_> = rendered.difference(&covered).collect();
+    assert!(
+        stray.is_empty(),
+        "pages outside the cube's bounds rendered: {stray:?}"
+    );
+    assert_shadows(&scene, &image, sun, hit(b), "moved cube");
+
+    // The camera moves: only pages new to the clipmap render.
+    // Far enough that new pages enter the clipmap (the coarse levels have pages metres wide).
+    let step = Vec3::new(5.0, 0.0, 0.0);
+    scene.camera.position += step;
+    scene.camera.target += step;
+    let (image, dir) = capture_now(&mut p, &mut scene);
+    let (marked, rendered) = (marked_pages(&dir), rendered_pages(&dir));
+    eprintln!(
+        "camera moved: {} pages needed, {} rendered",
+        marked.len(),
+        rendered.len()
+    );
+    assert!(!rendered.is_empty() && rendered.len() < marked.len());
+    assert!(rendered.is_subset(&marked));
+    assert_shadows(&scene, &image, sun, hit(b), "after a camera move");
+
+    // The sun turns: every page renders again.
+    // Towards +x, where the moved camera looks.
+    let sun = Vec3::new(-0.6, 1.0, 0.7).normalize();
+    scene.sun.direction = sun;
+    let (image, dir) = capture_now(&mut p, &mut scene);
+    let (marked, rendered) = (marked_pages(&dir), rendered_pages(&dir));
+    eprintln!(
+        "sun turned: {} pages needed, {} rendered",
+        marked.len(),
+        rendered.len()
+    );
+    assert_eq!(rendered, marked, "a new light direction renders every page");
+    assert_shadows(&scene, &image, sun, hit(b), "after the sun turned");
     drop(p);
     assert_clean(&device);
 }

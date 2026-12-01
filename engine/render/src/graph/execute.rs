@@ -26,6 +26,7 @@ pub enum External<'a> {
     Texture {
         texture: &'a Texture,
         rtv: Option<&'a RenderTargetView>,
+        dsv: Option<&'a DepthStencilView>,
     },
     Buffer(&'a Buffer),
 }
@@ -71,7 +72,30 @@ impl<'a> RenderGraph<'a> {
             State::Texture(initial),
             State::Texture(final_layout),
         );
-        self.externals[id.index()] = Some(External::Texture { texture, rtv });
+        self.externals[id.index()] = Some(External::Texture {
+            texture,
+            rtv,
+            dsv: None,
+        });
+        id
+    }
+
+    /// Imports a depth texture (kept across frames, e.g. a shadow map cache) with the view
+    /// passes that declare it `DepthWrite` render to.
+    pub fn import_depth_texture(
+        &mut self,
+        name: &str,
+        texture: &'a Texture,
+        dsv: &'a DepthStencilView,
+        initial: TextureLayout,
+        final_layout: TextureLayout,
+    ) -> ResourceId {
+        let id = self.import_texture(name, texture, None, initial, final_layout);
+        self.externals[id.index()] = Some(External::Texture {
+            texture,
+            rtv: None,
+            dsv: Some(dsv),
+        });
         id
     }
 
@@ -418,6 +442,15 @@ fn bind_views(
                             )));
                         }
                     }
+                    (Some(External::Texture { dsv, .. }), Use::Texture(TextureUse::DepthWrite)) => {
+                        if dsv.is_none() {
+                            return Err(RhiError::InvalidUsage(format!(
+                                "pass '{}' writes depth to imported '{}' without a depth view",
+                                pass.name,
+                                graph.resource_name(id)
+                            )));
+                        }
+                    }
                     (Some(External::Texture { texture, .. }), Use::Texture(t)) => {
                         let descriptor = match t {
                             TextureUse::Sampled => Some(device.create_texture_srv(texture)?),
@@ -573,12 +606,17 @@ impl Resources<'_> {
         }
     }
 
-    /// The depth-stencil view of a transient texture this pass declared as `DepthWrite`.
+    /// The depth-stencil view of a texture this pass declared as `DepthWrite` (a transient, or
+    /// one imported with [`RenderGraph::import_depth_texture`]).
     pub fn dsv(&self, id: ResourceId) -> &DepthStencilView {
-        self.pool
-            .entry(id)
-            .and_then(|e| e.dsv.as_ref())
-            .expect("a transient declared as DepthWrite")
+        match self.graph.externals[id.index()] {
+            Some(External::Texture { dsv: Some(dsv), .. }) => dsv,
+            _ => self
+                .pool
+                .entry(id)
+                .and_then(|e| e.dsv.as_ref())
+                .expect("declared as DepthWrite"),
+        }
     }
 
     fn descriptor(&self, id: ResourceId, use_: Use) -> u32 {

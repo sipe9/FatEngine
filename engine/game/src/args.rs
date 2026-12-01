@@ -51,6 +51,9 @@ Options:
   --light-debug <VIEW>  Clustered light debug view (visibility path): count (local lights in
                         each pixel's froxel, blue few to red 512).
   --shadows <on|off>    Sun shadows (virtual shadow maps, visibility path; default on).
+  --shadow-cache <on|off>
+                        Keep shadow pages across frames, rendering only new or invalidated
+                        ones (default on; off renders every page needed every frame).
   --shadow-debug <VIEW> Sun shadow debug view: levels (the clipmap level each pixel samples,
                         darkened where shadowed).
   --screenshot-on-exit <PNG>
@@ -109,6 +112,8 @@ pub struct LaunchArgs {
     pub light_debug: Option<String>,
     /// `--shadows`; `None` = on.
     pub shadows: Option<bool>,
+    /// `--shadow-cache`; `None` = on.
+    pub shadow_cache: Option<bool>,
     /// `--shadow-debug`: `levels`.
     pub shadow_debug: Option<String>,
     /// `--vsync`; `None` = on for visible windows only.
@@ -153,6 +158,7 @@ impl Default for LaunchArgs {
             vt_debug: None,
             light_debug: None,
             shadows: None,
+            shadow_cache: None,
             shadow_debug: None,
             vsync: None,
             screenshot_on_exit: None,
@@ -376,6 +382,19 @@ where
                     _ => {
                         return Err(ArgError::InvalidValue {
                             flag: "--shadows".to_owned(),
+                            value,
+                        });
+                    }
+                });
+            }
+            "--shadow-cache" => {
+                let value = value_for("--shadow-cache")?;
+                parsed.shadow_cache = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--shadow-cache".to_owned(),
                             value,
                         });
                     }

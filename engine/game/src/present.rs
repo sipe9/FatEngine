@@ -41,6 +41,8 @@ pub(crate) struct SceneOptions<'a> {
     /// `Engine/Shaders/Shadows` (sun shadows, M6.4) and `--shadows`.
     pub shadows_library: Option<&'a fe_asset::shader::ShaderLibrary>,
     pub shadows: Option<bool>,
+    /// `--shadow-cache` (M6.5).
+    pub shadow_cache: Option<bool>,
 }
 
 /// Consecutive settled frames [`Presenter::settle_streaming`] waits for (the page requests
@@ -175,6 +177,7 @@ impl Presenter {
             vt_cache_mib,
             shadows_library,
             shadows,
+            shadow_cache,
         } = options;
         #[cfg(windows)]
         if let Presenter::Gpu(p) = self {
@@ -195,6 +198,10 @@ impl Presenter {
             if let Some(enabled) = shadows {
                 p.set_shadows(enabled);
                 tracing::info!(enabled, "sun shadows");
+            }
+            if let Some(enabled) = shadow_cache {
+                p.set_shadow_cache(enabled);
+                tracing::info!(enabled, "shadow page cache");
             }
             let path = match requested {
                 Some(text) => text.parse::<ScenePath>().map_err(RunError::Environment)?,
@@ -252,6 +259,7 @@ impl Presenter {
             vt_cache_mib,
             shadows_library,
             shadows,
+            shadow_cache,
         );
         Ok(())
     }

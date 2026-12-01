@@ -249,7 +249,7 @@ struct DrawArgs
     uint start_instance; // offset 20
 };
 
-// 88 bytes
+// 92 bytes
 struct SceneParams
 {
     uint instances; // offset 0
@@ -274,6 +274,7 @@ struct SceneParams
     uint light_indices; // offset 76
     uint light_counter; // offset 80
     uint light_capacity; // offset 84
+    uint moved; // offset 88
 };
 
 // 720 bytes
@@ -331,13 +332,13 @@ struct GpuLight
     uint3 reserved; // offset 52
 };
 
-// 92 bytes
+// 124 bytes
 struct ShadowParams
 {
     uint vis; // offset 0
     uint marks; // offset 4
     uint page_table; // offset 8
-    uint slots; // offset 12
+    uint render_list; // offset 12
     uint instances; // offset 16
     uint meshes; // offset 20
     uint chunks; // offset 24
@@ -357,6 +358,14 @@ struct ShadowParams
     uint group_resident; // offset 80
     uint bvh_nodes; // offset 84
     uint bvh_clusters; // offset 88
+    uint slot_info; // offset 92
+    uint need; // offset 96
+    uint avail; // offset 100
+    uint render_args; // offset 104
+    uint moved; // offset 108
+    uint moved_count; // offset 112
+    uint flags; // offset 116
+    uint frame_index; // offset 120
 };
 
 // 104 bytes

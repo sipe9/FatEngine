@@ -190,14 +190,14 @@ float sun_visibility(SunShadow shadow, float3 world, float3 normal)
                     complete = false;
                     break;
                 }
-                uint entry = table[vsm_page_index(level, uint2(page))];
+                uint entry = table[vsm_table_index(level, uint2(page))];
                 if ((entry & VSM_VALID) == 0)
                 {
                     complete = false;
                     break;
                 }
                 uint2 inside = min(uint2(tap - float2(page) * VSM_PAGE), uint2(VSM_PAGE - 1, VSM_PAGE - 1));
-                float stored = atlas.Load(int3(vsm_slot_origin(entry & ~VSM_VALID) + inside, 0));
+                float stored = atlas.Load(int3(vsm_slot_origin(entry & VSM_SLOT_MASK) + inside, 0));
                 lit += depth >= stored ? 1.0 : 0.0;
             }
         }

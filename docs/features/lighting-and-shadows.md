@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4) |
+| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching (M6.5) |
 | **Milestone** | M6 |
 | **Crates** | `fe_render` (lighting module) |
 | **Depends on** | [Renderer](renderer.md), [Virtual geometry](virtual-geometry.md) |
@@ -33,6 +33,20 @@
   - **White furnace:** a white rough metal sphere under a white sky reflects 0.9999 with energy compensation (0.41 single scattering).
   - **Local lights:** a white Lambertian surface under a point light shows `lm / 4π / d² / π` at two distances (within 2%), nothing past the range; a spot light is full on its axis and dark outside its cone.
 
+## Implemented (M6.5: shadow page caching)
+- **Pages persist:** the page table, a record per physical page and the depth atlas live across frames (`ShadowCache` in `scene_gpu.rs`). A page's contents depend only on its absolute position: page coordinates in light space, and depth measured from an origin that follows the camera in 250 m steps along the light. The page table is therefore indexed by absolute page coordinates wrapped into each level's 128 × 128 (`vsm_table_index`). As the camera moves, pages that stay in the clipmap keep their entries; a wrapped entry that now stands for a different absolute page is freed (`vsm_update`).
+- **Allocation keeps what it can:** a needed page that is cached is used as it is, and rendered again only if dirty. Pages not yet cached take physical pages in this order: free ones, ones unused for 8 frames, then recently used ones (what they held is evicted). Only the pages on this frame's render list are cleared (a quad each, depth test off) and rasterized; culling and expansion see only those pages.
+- **Invalidation:**
+  - **Moved instances:** the scatter upload writes every changed instance's old and new bounding spheres (unchanged transforms are skipped, so colour changes cost nothing). `vsm_invalidate` marks dirty the cached pages each sphere covers in every level.
+  - **Everything resets** when the light direction or the depth origin changes, when the instance buffer is recreated, after a frame without shadows (changes may have gone unseen), or with caching off (`--shadow-cache off`, which renders every needed page every frame).
+  - **Virtual geometry streaming:** pages rendered while streaming has not settled may hold coarser stand-in clusters. They are marked provisional and rendered again once streaming settles, or every 8 frames while pages keep arriving.
+- **Measured** (RTX 5060 Ti, 2560 × 1440, medians, p95 in brackets):
+  - `VGeoField` (a camera flying over 4,096 virtual geometry instances): 0.12 ms (0.20) cached, against 0.69 ms (1.33) with `--shadow-cache off`. Marking is 0.06 ms of that; the raster drops from 0.36 to 0.01 ms.
+  - `Instances1k` (some instances move every frame): 0.12 ms against 0.33 ms.
+  - Both meet the 0.5 ms target for a static scene, with the camera moving. On WARP the `VGeoField` golden went from 87 to 25 s.
+- **Verified** (`tools/gpu_tests/tests/shadows.rs`): a static view renders no pages; moving a cube renders only pages its old or new bounds cover (10 of 16 here), and the shadow follows exactly; moving the camera 5 m renders only pages new to the clipmap (2 of 16); turning the sun renders every page (20 of 20). Every step's image passes the ray-cast shadow check. Goldens are unchanged.
+- **Not yet:** a caster whose mesh data changes in place (a hot-reloaded mesh, with the same instance transform and mesh slot) keeps its old shadow until something else invalidates those pages. Animated (skinned) casters arrive with the animation milestone and will invalidate their bounds every frame.
+
 ## Implemented (M6.4: virtual shadow maps for the sun)
 - **Clipmap** (`Vsm.hlsli`): 16 levels, each a 16K × 16K virtual map in 128 × 128 pages of 128 × 128 texels, in the sun's light space. Level 0 is 16 m across (1 mm texels); each level doubles, so level 15 covers 524 km. Every level is centred on the camera, snapped to its own page grid in absolute light space, so a surface keeps its page as the camera moves. Depth covers ±1,000 m along the light around the camera, reversed like the scene's depth (nearer the sun larger, cleared to 0).
 - **Passes** (`Shadows.hlsl`, in the visibility path after the raster passes, before shading):
@@ -46,7 +60,6 @@
 - **Verified** (`tools/gpu_tests/tests/shadows.rs`): page marking matches a CPU computation of each pixel's level and pages exactly. A cube and a virtual geometry sphere over a plane shadow exactly the pixels whose ray to the sun they block (CPU ray casts; 13 and 2 differing pixels away from the shadow's edge), with no acne. The sphere casts through its clusters. Goldens: `instances1k`, `meshes`, `vgeofield`, `vtgallery` re-recorded with shadows.
 - **Options:** `--shadows on|off` (default on), `--shadow-debug levels` (the clipmap level each pixel samples, darkened where shadowed). The library hot reloads.
 - **Not yet:**
-  - Caching: every page renders every frame (M6.5).
   - Local lights' shadow maps (M6.5).
   - Soft shadows (M6.6).
   - Shadow casting from the forward path.

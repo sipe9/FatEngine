@@ -1,18 +1,26 @@
-// Virtual shadow maps for the sun (M6.4; Vsm.hlsli, fe_render::scene_gpu). Every frame, in the
-// visibility path after the raster passes:
-// 1. `vsm_clear` and `vsm_mark`: each pixel with geometry marks the pages of the clipmap level
-//    its footprint needs (with a margin of VSM_MARGIN texels for filtering).
-// 2. `vsm_allocate`: every marked page gets a physical page (a slot in the depth atlas) in the
-//    page table, until the pool is full; the slot list records each slot's virtual page.
-// 3. `vsm_cull`: every live instance lists the allocated pages its bounds meet, as
+// Virtual shadow maps for the sun (M6.4, caching M6.5; Vsm.hlsli, fe_render::scene_gpu). Every
+// frame, in the visibility path after the raster passes:
+// 1. `vsm_update`: forgets pages whose slot in the wrapped page table now stands for another
+//    absolute page (the camera moved), clears last frame's marks and render flags; with
+//    FLAG_RESET, forgets everything (the light turned, the depth origin moved). `vsm_invalidate`
+//    marks dirty the cached pages that instances which moved or changed cover (their old and new
+//    bounds, written by the scene's scatter upload).
+// 2. `vsm_mark`: each pixel with geometry marks the pages of the clipmap level its footprint
+//    needs (with a margin of VSM_MARGIN texels for filtering).
+// 3. `vsm_allocate_a`: a marked page that is cached is kept (rendered again only if dirty); one
+//    that is not goes on the need list. `vsm_allocate_b` lists the physical pages not needed this
+//    frame: free ones, then old ones, then recent ones. `vsm_allocate_c` gives each needed page
+//    one of those, in that order (evicting what it held). Pages to render go on the render list.
+// 4. `vsm_cull`: every live instance lists the pages to render its bounds meet, as
 //    (instance, page) pairs; `vsm_pair_args` sizes the next dispatch.
-// 4. `vsm_expand`: one group per pair turns it into items (chunk or cluster, page). A regular
+// 5. `vsm_expand`: one group per pair turns it into items (chunk or cluster, page). A regular
 //    mesh gives all its chunks; a virtual geometry mesh walks its BVH and picks clusters with
 //    the LOD rule of the visibility path in the page's texels (the projection is orthographic,
 //    so the cut depends only on the level), among resident pages only, culled to the page.
 //    `vsm_args` sizes the mesh dispatch.
-// 5. `vsm_ms`: one group per item rasterizes its chunk or cluster into its page's atlas tile,
-//    clipped to the page by SV_ClipDistance, depth-tested in hardware (reversed: nearer the sun larger).
+// 6. `vsm_clear_ms` clears the pages to render; `vsm_ms`: one group per item rasterizes its
+//    chunk or cluster into its page's atlas tile, clipped to the page by SV_ClipDistance,
+//    depth-tested in hardware (reversed: nearer the sun larger).
 #include <Engine/Shaders/Generated/GpuTypes.hlsl>
 
 ConstantBuffer<ShadowParams> params : register(b0);
@@ -33,27 +41,199 @@ static const float LOD_TEXELS = 1.0;
 // Pairs pack the physical page above the virtual page's 18 bits.
 static const uint PAIR_SLOT_SHIFT = 18;
 static const uint PAIR_PAGE_MASK = (1u << PAIR_SLOT_SHIFT) - 1;
+// Slot records (`uint4` per physical page): x = its page table index | SLOT_DIRTY |
+// SLOT_PROVISIONAL (SLOT_FREE: holds nothing), y and z = the page's absolute coordinates, w = the
+// frame it was last needed.
+static const uint SLOT_DIRTY = 0x80000000;
+static const uint SLOT_PROVISIONAL = 0x40000000;
+static const uint SLOT_INDEX = 0x3FFFFFFF;
+static const uint SLOT_FREE = SLOT_INDEX;
+// ShadowParams::flags (fe_render::scene_gpu::SHADOW_*).
+static const uint FLAG_RESET = 1;
+// Geometry streaming has not settled: pages rendered now may draw coarser stand-ins.
+static const uint FLAG_PROVISIONAL = 2;
+// Render provisional pages again.
+static const uint FLAG_REFRESH = 4;
+// Physical pages not needed for this many frames are evicted before more recent ones.
+static const uint OLD_FRAMES = 8;
 
 uint virtual_pages() { return VSM_LEVELS * VSM_PAGES * VSM_PAGES; }
+uint pool() { return frame.vsm.z; }
 
-// One thread per virtual page: no marks.
-[numthreads(64, 1, 1)]
-void vsm_clear(uint3 id : SV_DispatchThreadID)
+void page_of(uint vpage, out uint level, out uint2 page)
 {
-    RWStructuredBuffer<uint> marks = ResourceDescriptorHeap[params.marks];
-    if (id.x < virtual_pages())
+    level = vpage / (VSM_PAGES * VSM_PAGES);
+    page = uint2(vpage % VSM_PAGES, (vpage / VSM_PAGES) % VSM_PAGES);
+}
+
+// The page rectangle a light-space sphere covers in `level`, clamped to the map (lo > hi when it
+// misses the map).
+void sphere_pages(float3 light, float radius, uint level, out uint2 lo, out uint2 hi)
+{
+    float2 t = vsm_texel_coords(light, level);
+    float r = radius / vsm_texel(level);
+    int2 a = int2(floor((t - r) / VSM_PAGE));
+    int2 b = int2(floor((t + r) / VSM_PAGE));
+    lo = uint2(clamp(a, 0, int(VSM_PAGES) - 1));
+    hi = uint2(clamp(b, 0, int(VSM_PAGES) - 1));
+    if (any(b < 0) || any(a >= int(VSM_PAGES)))
     {
-        marks[id.x] = 0;
+        lo = uint2(1, 1);
+        hi = uint2(0, 0); // empty
     }
-    if (id.x == 0)
+}
+
+void append_render(uint vpage, uint slot)
+{
+    RWStructuredBuffer<uint> list = ResourceDescriptorHeap[params.render_list];
+    uint at;
+    InterlockedAdd(list[0], 1, at);
+    if (at < pool())
     {
-        RWStructuredBuffer<uint> slots = ResourceDescriptorHeap[params.slots];
-        slots[0] = 0;
+        list[at + 1] = vpage | (slot << PAIR_SLOT_SHIFT);
+    }
+}
+
+// One thread per page table entry (and per physical page): see the file comment, step 1. The
+// table side owns its slot's record (so slot records see one writer).
+[numthreads(64, 1, 1)]
+void vsm_update(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    RWStructuredBuffer<uint4> slots = ResourceDescriptorHeap[params.slot_info];
+    if (i < pool() && (params.flags & FLAG_RESET) != 0)
+    {
+        slots[i] = uint4(SLOT_FREE, 0, 0, 0);
+    }
+    if (i < virtual_pages())
+    {
+        RWStructuredBuffer<uint> marks = ResourceDescriptorHeap[params.marks];
+        marks[i] = 0;
+        RWStructuredBuffer<uint> table = ResourceDescriptorHeap[params.page_table];
+        uint e = table[i];
+        if ((params.flags & FLAG_RESET) != 0)
+        {
+            e = 0;
+        }
+        else if ((e & VSM_VALID) != 0)
+        {
+            uint slot = e & VSM_SLOT_MASK;
+            uint level;
+            uint2 wrapped;
+            page_of(i, level, wrapped);
+            // The absolute page this entry stands for in this frame's clipmap.
+            int2 origin = vsm_origin(level);
+            int2 a = origin + ((int2(wrapped) - origin) & int(VSM_PAGES - 1));
+            uint4 info = slots[slot];
+            if (int(info.y) != a.x || int(info.z) != a.y)
+            {
+                e = 0;
+                slots[slot].x = SLOT_FREE;
+            }
+            else
+            {
+                e &= ~VSM_RENDER;
+                if ((params.flags & FLAG_REFRESH) != 0 && (info.x & SLOT_PROVISIONAL) != 0)
+                {
+                    slots[slot].x = (info.x & SLOT_INDEX) | SLOT_DIRTY;
+                }
+            }
+        }
+        table[i] = e;
+    }
+    if (i == 0)
+    {
+        RWStructuredBuffer<uint> render = ResourceDescriptorHeap[params.render_list];
+        render[0] = 0;
+        RWStructuredBuffer<uint> need = ResourceDescriptorHeap[params.need];
+        need[0] = 0;
+        RWStructuredBuffer<uint> avail = ResourceDescriptorHeap[params.avail];
+        avail[0] = 0;
+        avail[1] = 0;
+        avail[2] = 0;
         RWStructuredBuffer<uint> count = ResourceDescriptorHeap[params.item_count];
         count[0] = 0;
         count[1] = 0;
         RWStructuredBuffer<uint2> pairs = ResourceDescriptorHeap[params.pairs];
         pairs[0] = uint2(0, 0);
+    }
+}
+
+// Marks a cached page dirty if it is there.
+void dirty_page(uint level, uint2 page)
+{
+    StructuredBuffer<uint> table = ResourceDescriptorHeap[params.page_table];
+    uint e = table[vsm_table_index(level, page)];
+    if ((e & VSM_VALID) != 0)
+    {
+        RWStructuredBuffer<uint4> slots = ResourceDescriptorHeap[params.slot_info];
+        InterlockedOr(slots[e & VSM_SLOT_MASK].x, SLOT_DIRTY);
+    }
+}
+
+// One thread per bounding sphere of a moved instance (old and new; radius < 0: none): every
+// cached page it covers is rendered again when next needed. Large spheres near the camera
+// cover thousands of fine pages: they walk the physical pages instead.
+[numthreads(64, 1, 1)]
+void vsm_invalidate(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= params.moved_count)
+    {
+        return;
+    }
+    StructuredBuffer<float4> moved = ResourceDescriptorHeap[params.moved];
+    float4 sphere = moved[id.x];
+    if (sphere.w < 0.0)
+    {
+        return;
+    }
+    float3 light = vsm_light_space(sphere.xyz);
+    if (!vsm_in_depth(light, sphere.w))
+    {
+        return;
+    }
+    uint area = 0;
+    for (uint level = 0; level < VSM_LEVELS; level++)
+    {
+        uint2 lo, hi;
+        sphere_pages(light, sphere.w, level, lo, hi);
+        if (all(lo <= hi))
+        {
+            area += (hi.x - lo.x + 1) * (hi.y - lo.y + 1);
+        }
+    }
+    if (area > pool())
+    {
+        RWStructuredBuffer<uint4> slots = ResourceDescriptorHeap[params.slot_info];
+        for (uint s = 0; s < pool(); s++)
+        {
+            uint4 info = slots[s];
+            if ((info.x & SLOT_INDEX) == SLOT_FREE)
+            {
+                continue;
+            }
+            uint level2 = (info.x & SLOT_INDEX) / (VSM_PAGES * VSM_PAGES);
+            int2 page = int2(info.y, info.z) - vsm_origin(level2);
+            uint2 lo, hi;
+            sphere_pages(light, sphere.w, level2, lo, hi);
+            if (all(page >= int2(lo)) && all(page <= int2(hi)))
+            {
+                InterlockedOr(slots[s].x, SLOT_DIRTY);
+            }
+        }
+        return;
+    }
+    for (uint level3 = 0; level3 < VSM_LEVELS; level3++)
+    {
+        uint2 lo, hi;
+        sphere_pages(light, sphere.w, level3, lo, hi);
+        for (uint y = lo.y; y <= hi.y; y++)
+        {
+            for (uint x = lo.x; x <= hi.x; x++)
+            {
+                dirty_page(level3, uint2(x, y));
+            }
+        }
     }
 }
 
@@ -91,53 +271,139 @@ void vsm_mark(uint3 id : SV_DispatchThreadID)
     }
 }
 
-// One thread per virtual page: marked pages get a physical page while the pool lasts.
+// One thread per clipmap page: a marked page that is cached is kept (and goes on the render list
+// if dirty); one that is not goes on the need list.
 [numthreads(64, 1, 1)]
-void vsm_allocate(uint3 id : SV_DispatchThreadID)
+void vsm_allocate_a(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= virtual_pages())
     {
         return;
     }
     StructuredBuffer<uint> marks = ResourceDescriptorHeap[params.marks];
-    RWStructuredBuffer<uint> table = ResourceDescriptorHeap[params.page_table];
-    uint entry = 0;
-    if (marks[id.x] != 0)
+    if (marks[id.x] == 0)
     {
-        RWStructuredBuffer<uint> slots = ResourceDescriptorHeap[params.slots];
-        uint slot;
-        InterlockedAdd(slots[0], 1, slot);
-        if (slot < frame.vsm.z)
-        {
-            entry = VSM_VALID | slot;
-            slots[slot + 1] = id.x;
-        }
+        return;
     }
-    table[id.x] = entry;
+    uint level;
+    uint2 page;
+    page_of(id.x, level, page);
+    uint t = vsm_table_index(level, page);
+    RWStructuredBuffer<uint> table = ResourceDescriptorHeap[params.page_table];
+    uint e = table[t];
+    if ((e & VSM_VALID) != 0)
+    {
+        uint slot = e & VSM_SLOT_MASK;
+        RWStructuredBuffer<uint4> slots = ResourceDescriptorHeap[params.slot_info];
+        uint4 info = slots[slot];
+        info.w = params.frame_index;
+        if ((info.x & SLOT_DIRTY) != 0)
+        {
+            info.x = (info.x & SLOT_INDEX) | ((params.flags & FLAG_PROVISIONAL) != 0 ? SLOT_PROVISIONAL : 0);
+            table[t] = e | VSM_RENDER;
+            append_render(id.x, slot);
+        }
+        slots[slot] = info;
+        return;
+    }
+    RWStructuredBuffer<uint> need = ResourceDescriptorHeap[params.need];
+    uint at;
+    InterlockedAdd(need[0], 1, at);
+    if (at < pool())
+    {
+        need[at + 1] = id.x;
+    }
 }
 
-// The page rectangle a light-space sphere covers in `level`, clamped to the map (lo > hi when it
-// misses the map).
-void sphere_pages(float3 light, float radius, uint level, out uint2 lo, out uint2 hi)
+// One thread per physical page: the ones not needed this frame, in three lists (free, not needed
+// for OLD_FRAMES frames, recent) that `vsm_allocate_c` takes from in that order.
+[numthreads(64, 1, 1)]
+void vsm_allocate_b(uint3 id : SV_DispatchThreadID)
 {
-    float2 t = vsm_texel_coords(light, level);
-    float r = radius / vsm_texel(level);
-    int2 a = int2(floor((t - r) / VSM_PAGE));
-    int2 b = int2(floor((t + r) / VSM_PAGE));
-    lo = uint2(clamp(a, 0, int(VSM_PAGES) - 1));
-    hi = uint2(clamp(b, 0, int(VSM_PAGES) - 1));
-    if (any(b < 0) || any(a >= int(VSM_PAGES)))
+    if (id.x >= pool())
     {
-        lo = uint2(1, 1);
-        hi = uint2(0, 0); // empty
+        return;
     }
+    // The allocate pass binds its lists for writing.
+    RWStructuredBuffer<uint4> slots = ResourceDescriptorHeap[params.slot_info];
+    uint4 info = slots[id.x];
+    bool free = (info.x & SLOT_INDEX) == SLOT_FREE;
+    if (!free && info.w == params.frame_index)
+    {
+        return; // needed this frame
+    }
+    uint list = free ? 0 : (params.frame_index - info.w >= OLD_FRAMES ? 1 : 2);
+    RWStructuredBuffer<uint> avail = ResourceDescriptorHeap[params.avail];
+    uint at;
+    InterlockedAdd(avail[list], 1, at);
+    avail[3 + list * pool() + at] = id.x;
+}
+
+// One thread per needed page (up to the pool): the next available physical page; what it held
+// leaves the page table.
+[numthreads(64, 1, 1)]
+void vsm_allocate_c(uint3 id : SV_DispatchThreadID)
+{
+    // The allocate pass binds its lists for writing.
+    RWStructuredBuffer<uint> need = ResourceDescriptorHeap[params.need];
+    uint j = id.x;
+    if (j >= min(need[0], pool()))
+    {
+        return;
+    }
+    RWStructuredBuffer<uint> avail = ResourceDescriptorHeap[params.avail];
+    uint k = j;
+    uint list = 0;
+    while (list < 3 && k >= avail[list])
+    {
+        k -= avail[list];
+        list++;
+    }
+    if (list == 3)
+    {
+        return; // the pool is full: sampling falls back to a coarser level
+    }
+    uint slot = avail[3 + list * pool() + k];
+    RWStructuredBuffer<uint4> slots = ResourceDescriptorHeap[params.slot_info];
+    RWStructuredBuffer<uint> table = ResourceDescriptorHeap[params.page_table];
+    uint4 info = slots[slot];
+    uint old = info.x & SLOT_INDEX;
+    if (old != SLOT_FREE)
+    {
+        uint e = table[old];
+        if ((e & VSM_VALID) != 0 && (e & VSM_SLOT_MASK) == slot)
+        {
+            table[old] = 0;
+        }
+    }
+    uint vpage = need[j + 1];
+    uint level;
+    uint2 page;
+    page_of(vpage, level, page);
+    uint t = vsm_table_index(level, page);
+    int2 a = vsm_origin(level) + int2(page);
+    table[t] = VSM_VALID | VSM_RENDER | slot;
+    slots[slot] = uint4(t | ((params.flags & FLAG_PROVISIONAL) != 0 ? SLOT_PROVISIONAL : 0), asuint(a.x), asuint(a.y), params.frame_index);
+    append_render(vpage, slot);
+}
+
+// One thread: the clear pass's mesh dispatch, one group per page to render (2D past 65,535).
+[numthreads(1, 1, 1)]
+void vsm_render_args(uint3 id : SV_DispatchThreadID)
+{
+    RWStructuredBuffer<uint> render = ResourceDescriptorHeap[params.render_list];
+    RWStructuredBuffer<uint> args = ResourceDescriptorHeap[params.render_args];
+    uint n = min(render[0], pool());
+    args[0] = min(n, MESH_DISPATCH_WIDTH);
+    args[1] = max((n + MESH_DISPATCH_WIDTH - 1) / MESH_DISPATCH_WIDTH, 1);
+    args[2] = 1;
 }
 
 // Whether a world-space sphere meets virtual page `page` of `level` (and the depth range).
 bool sphere_meets_page(float3 world, float radius, uint level, uint2 page)
 {
     float3 light = vsm_light_space(world);
-    if (abs(light.z) > frame.vsm_y.w + radius)
+    if (!vsm_in_depth(light, radius))
     {
         return false;
     }
@@ -147,15 +413,15 @@ bool sphere_meets_page(float3 world, float radius, uint level, uint2 page)
     return all(t + r >= lo) && all(t - r <= lo + VSM_PAGE);
 }
 
-// The allocated pages an instance's bounds meet: counted (`write` false) or appended as pairs
-// from `at`. Walks the bounds' page rectangle in every level, or the slot list when that is
-// shorter (large casters near the camera cover thousands of pages of the fine levels).
+// The pages to render this frame that an instance's bounds meet: counted (`write` false) or
+// appended as pairs from `at`. Walks the bounds' page rectangle in every level, or the render
+// list when that is shorter (large casters near the camera cover thousands of fine pages).
 uint instance_pages(uint instance, float3 light, float radius, bool write, uint at)
 {
     StructuredBuffer<uint> table = ResourceDescriptorHeap[params.page_table];
-    StructuredBuffer<uint> slots = ResourceDescriptorHeap[params.slots];
+    StructuredBuffer<uint> render = ResourceDescriptorHeap[params.render_list];
     RWStructuredBuffer<uint2> pairs = ResourceDescriptorHeap[params.pairs];
-    uint used = min(slots[0], frame.vsm.z);
+    uint used = min(render[0], pool());
     uint area = 0;
     for (uint level = 0; level < VSM_LEVELS; level++)
     {
@@ -171,16 +437,17 @@ uint instance_pages(uint instance, float3 light, float radius, bool write, uint 
     {
         for (uint s = 0; s < used; s++)
         {
-            uint vpage = slots[s + 1];
-            uint level = vpage / (VSM_PAGES * VSM_PAGES);
-            uint2 page = uint2(vpage % VSM_PAGES, (vpage / VSM_PAGES) % VSM_PAGES);
+            uint entry = render[s + 1];
+            uint level;
+            uint2 page;
+            page_of(entry & PAIR_PAGE_MASK, level, page);
             uint2 lo, hi;
             sphere_pages(light, radius, level, lo, hi);
             if (all(page >= lo) && all(page <= hi))
             {
                 if (write && at + found < params.pair_capacity)
                 {
-                    pairs[at + found + 1] = uint2(instance, vpage | (s << PAIR_SLOT_SHIFT));
+                    pairs[at + found + 1] = uint2(instance, entry);
                 }
                 found++;
             }
@@ -195,13 +462,13 @@ uint instance_pages(uint instance, float3 light, float radius, bool write, uint 
         {
             for (uint x = lo.x; x <= hi.x; x++)
             {
-                uint vpage = vsm_page_index(level2, uint2(x, y));
-                uint entry = table[vpage];
-                if ((entry & VSM_VALID) != 0)
+                uint entry = table[vsm_table_index(level2, uint2(x, y))];
+                if ((entry & (VSM_VALID | VSM_RENDER)) == (VSM_VALID | VSM_RENDER))
                 {
                     if (write && at + found < params.pair_capacity)
                     {
-                        pairs[at + found + 1] = uint2(instance, vpage | ((entry & ~VSM_VALID) << PAIR_SLOT_SHIFT));
+                        uint vpage = vsm_page_index(level2, uint2(x, y));
+                        pairs[at + found + 1] = uint2(instance, vpage | ((entry & VSM_SLOT_MASK) << PAIR_SLOT_SHIFT));
                     }
                     found++;
                 }
@@ -232,9 +499,14 @@ void vsm_cull(uint3 id : SV_DispatchThreadID)
     {
         return;
     }
+    StructuredBuffer<uint> render = ResourceDescriptorHeap[params.render_list];
+    if (render[0] == 0)
+    {
+        return; // every page needed is cached
+    }
     float3 light = vsm_light_space(inst.bounds.xyz);
     float radius = inst.bounds.w;
-    if (abs(light.z) > frame.vsm_y.w + radius)
+    if (!vsm_in_depth(light, radius))
     {
         return; // outside the depth range
     }
@@ -536,6 +808,33 @@ void vsm_ms(
     if (thread < triangle_count)
     {
         tris[thread] = tri;
+    }
+}
+
+// One group per page to render: a quad over its atlas tile at the far depth (0), drawn with the
+// depth test off before the casters.
+[outputtopology("triangle")]
+[numthreads(1, 1, 1)]
+void vsm_clear_ms(uint3 group : SV_GroupID, out vertices ShadowVertex verts[4], out indices uint3 tris[2])
+{
+    StructuredBuffer<uint> render = ResourceDescriptorHeap[params.render_list];
+    uint index = group.y * MESH_DISPATCH_WIDTH + group.x;
+    bool valid = index < min(render[0], pool());
+    uint entry = render[valid ? index + 1 : 0];
+    float2 tile = float2(vsm_slot_origin(entry >> PAIR_SLOT_SHIFT));
+    float2 atlas = float2(vsm_atlas_pages_across() * VSM_PAGE, frame.vsm.y);
+    SetMeshOutputCounts(valid ? 4 : 0, valid ? 2 : 0);
+    if (valid)
+    {
+        [unroll]
+        for (uint k = 0; k < 4; k++)
+        {
+            float2 p = tile + float2(k & 1, k >> 1) * VSM_PAGE;
+            verts[k].position = float4(p.x / atlas.x * 2.0 - 1.0, 1.0 - p.y / atlas.y * 2.0, 0.0, 1.0);
+            verts[k].clip = float4(1.0, 1.0, 1.0, 1.0);
+        }
+        tris[0] = uint3(0, 1, 2);
+        tris[1] = uint3(1, 3, 2);
     }
 }
 
