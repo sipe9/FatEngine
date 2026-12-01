@@ -162,6 +162,8 @@ float4 ps(VsOut input) : SV_Target
     StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[params.materials];
     GpuMaterial m = materials[input.material];
     SurfaceUv uv = { input.uv, ddx(input.uv), ddy(input.uv) };
+    // The geometric normal's derivatives (specular antialiasing), before any discard.
+    float variance = normal_variance(ddx(input.normal), ddy(input.normal));
     // Virtual texture feedback for this pixel, if it is on this frame's pattern.
     vt_feedback_begin(uint2(input.position.xy), frame.vt.z, params.vt_stamps, params.vt_requests);
     float4 base = material_base<false>(m, input.color, uv);
@@ -170,7 +172,7 @@ float4 ps(VsOut input) : SV_Target
         discard;
     }
     // Linear HDR scene color; the resolve pass encodes it for the frame.
-    return float4(shade<false>(m, base, input.world, input.normal, input.tangent, uv), 1.0);
+    return float4(shade<false>(m, base, input.world, input.normal, input.tangent, uv, variance), 1.0);
 }
 
 // Full-screen background (depth untouched).

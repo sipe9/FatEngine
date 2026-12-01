@@ -301,6 +301,14 @@ impl GpuPresenter {
         }
     }
 
+    /// Multiple-scattering energy compensation in shading (see
+    /// [`crate::scene_gpu::SceneRenderer::set_energy_compensation`]).
+    pub fn set_energy_compensation(&mut self, enabled: bool) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_energy_compensation(enabled);
+        }
+    }
+
     /// The visibility path's software raster threshold in pixels (0: off; see
     /// [`crate::scene_gpu::SceneRenderer::set_software_raster`]).
     pub fn set_software_raster(&mut self, pixels: f32) {

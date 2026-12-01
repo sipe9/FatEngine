@@ -407,7 +407,8 @@ Reproducible by construction: every input that affects timing is fixed and recor
 - RVT: tile invalidation after a terrain edit regenerates exactly the overlapping tiles. [M8]
 
 ## Lighting & shadows
-- Unit: light unit conversions, BRDF energy conservation (white furnace test, CPU and GPU). [M6]
+- ✅ Unit and GPU (M6.1, `fe_render::lighting`, `tools/gpu_tests/tests/lighting.rs`): light units (a point light's `lm / 4π` cd over distance, its range, spot cones), the BRDF lookup table against quadrature of the reference formulas, the defaults that keep the M3 look, and energy conservation (a white rough metal sphere vanishes in a white furnace with multiple-scattering compensation). [M6]
+- ✅ GPU (M6.1): direct lighting (sun, point light, uniform sky) of four standard materials matches the GPU reference path tracer: per-pixel χ² ≈ 1 against its variance, image means within 1%. Note for such tests: EXR keeps channels in name order (A, B, G, R), so look channels up by name; and use one renderer per `Scene` (a renderer follows one scene's material table). [M6]
 - GPU functional: clustered light lists match a brute-force CPU assignment for random light sets. [M6]
 - GPU functional: VSM page marking requests the expected pages for fixed views. Cached pages are invalidated exactly when overlapping instances move. [M6]
 - Golden: shadow test scenes (thin geometry, contact shadows, large view distance), compared to the reference path tracer's direct lighting (looser FLIP threshold). [M6]

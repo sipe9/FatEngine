@@ -268,7 +268,7 @@ struct SceneParams
     uint vt_requests; // offset 68
 };
 
-// 496 bytes
+// 560 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -278,7 +278,7 @@ struct SceneFrame
     float4 plane3; // offset 112
     float4 plane4; // offset 128
     float4 plane5; // offset 144
-    float4 light; // offset 160
+    float4 sun_direction; // offset 160
     float4 background; // offset 176
     float4 camera; // offset 192
     uint sampler; // offset 208
@@ -294,6 +294,23 @@ struct SceneFrame
     uint4 hzb_offsets1; // offset 448
     uint4 hzb_offsets2; // offset 464
     uint4 hzb_offsets3; // offset 480
+    float4 sun_illuminance; // offset 496
+    float4 sky; // offset 512
+    uint4 lights; // offset 528
+    uint4 dfg; // offset 544
+};
+
+// 64 bytes
+struct GpuLight
+{
+    float3 position; // offset 0
+    float range; // offset 12
+    float3 intensity; // offset 16
+    uint kind; // offset 28
+    float3 direction; // offset 32
+    float spot_scale; // offset 44
+    float spot_offset; // offset 48
+    uint3 reserved; // offset 52
 };
 
 // 104 bytes

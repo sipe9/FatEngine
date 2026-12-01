@@ -153,6 +153,7 @@ Published reference data (for example the measured Cornell box) is used where it
   - **Bit-identical repeat renders.**
   - **The CPU↔GPU agreement test (Cornell box, independent seeds):** χ² per pixel is 0.965 for the full image and 0.961 for direct light only (~1 when the two estimate the same image; any bias raises it), and the image averages agree within 1σ.
 - Not yet: textures, smooth shading normals, sphere and area-light primitives, reading the engine's GPU scene, the reference cache, and `fe golden reference`.
+- **The rasterizer adopted the reference BSDF in M6.1** (lighting-and-shadows.md): its direct lighting of the standard material matches this tracer per pixel (χ² ≈ 1), with multiple-scattering energy compensation as the one deliberate addition (off for the comparison).
 
 ## Platform notes
 - The GPU path tracer depends on D-003 (inline ray queries), so it is available on every supported GPU. WARP supports DXR, but slowly, so CI without a GPU runs only levels 1–2.

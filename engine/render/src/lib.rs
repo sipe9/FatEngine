@@ -14,6 +14,7 @@
 //! The GPU scene arrives in M2.7.
 
 pub mod graph;
+pub mod lighting;
 pub mod mesh;
 pub mod scene;
 pub mod types;

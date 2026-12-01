@@ -1205,6 +1205,11 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     float3 world = p[0] * w.x + p[1] * w.y + p[2] * w.z;
     float3 normal = n[0] * w.x + n[1] * w.y + n[2] * w.z;
     float4 tangent = t[0] * w.x + t[1] * w.y + t[2] * w.z;
+    // The normal one pixel right and down (specular antialiasing), normalized like the centre's.
+    float3 normal_x = n[0] * wx.x + n[1] * wx.y + n[2] * wx.z;
+    float3 normal_y = n[0] * wy.x + n[1] * wy.y + n[2] * wy.z;
+    float3 unit = normalize(normal);
+    float variance = normal_variance(normalize(normal_x) - unit, normalize(normal_y) - unit);
     // Uniform scale: the linear part keeps normals' and tangents' directions.
     normal = mul((float3x3)inst.transform, normal);
     tangent = float4(mul((float3x3)inst.transform, tangent.xyz), t[0].w);
@@ -1237,7 +1242,7 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
                 }
             }
         }
-        float ndl = saturate(dot(normalize(normal), frame.light.xyz));
+        float ndl = saturate(dot(normalize(normal), frame.sun_direction.xyz));
         scene_color[id.xy] = float4(color * (0.35 + 0.65 * ndl), 1.0);
         return;
     }
@@ -1249,12 +1254,12 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
             : debug == DEBUG_TRIANGLES ? hash_color(key * 131u + tri)
             : debug == DEBUG_RASTER ? (cluster >= software_base() ? float3(0.95, 0.55, 0.15) : float3(0.25, 0.45, 0.95))
             : hash_color(key);
-        float ndl = saturate(dot(normalize(normal), frame.light.xyz));
+        float ndl = saturate(dot(normalize(normal), frame.sun_direction.xyz));
         scene_color[id.xy] = float4(color * (0.35 + 0.65 * ndl), 1.0);
         return;
     }
     StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[params.materials];
     GpuMaterial m = materials[material];
     float4 base = material_base<true>(m, inst.color.rgb, uv);
-    scene_color[id.xy] = float4(shade<true>(m, base, world, normal, tangent, uv), 1.0);
+    scene_color[id.xy] = float4(shade<true>(m, base, world, normal, tangent, uv, variance), 1.0);
 }

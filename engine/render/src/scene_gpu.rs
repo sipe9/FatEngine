@@ -51,9 +51,10 @@ use crate::graph::{BufferUse, RenderGraph, ResourceId, TextureUse};
 use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
-    CHUNK_TRIANGLES, DrawArgs, GpuBvhNode, GpuChunk, GpuDraw, GpuInstance, GpuMaterial, GpuMesh,
-    GpuVCluster, GpuVirtualTexture, InstanceUpdate, MAX_HZB_LEVELS, MAX_VISIBLE_CLUSTERS,
-    NO_TEXTURE, SceneFrame, SceneParams, SceneVertex, VT_TEXTURE_FLAG, VisCluster, VisParams,
+    CHUNK_TRIANGLES, DrawArgs, GpuBvhNode, GpuChunk, GpuDraw, GpuInstance, GpuLight, GpuMaterial,
+    GpuMesh, GpuVCluster, GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION,
+    MAX_HZB_LEVELS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, SceneFrame, SceneParams, SceneVertex,
+    VT_TEXTURE_FLAG, VisCluster, VisParams,
 };
 
 /// Shader library of the GPU scene.
@@ -824,6 +825,15 @@ pub struct SceneRenderer {
     ring: UploadRing,
     /// The ring viewed as structured buffers of instance updates.
     updates_srv: Descriptor,
+    /// The ring viewed as structured buffers of local lights (M6.1).
+    lights_srv: Descriptor,
+    /// The BRDF lookup table and its view.
+    #[allow(dead_code, reason = "kept alive while the view is used")]
+    dfg: Buffer,
+    dfg_srv: Descriptor,
+    /// Multiple-scattering energy compensation (on by default; tests compare single scattering
+    /// with the reference path tracer).
+    energy_compensation: bool,
     scratch: Vec<InstanceUpdate>,
     draw_table: Vec<GpuDraw>,
     draws_gpu: GpuTable,
@@ -875,6 +885,19 @@ impl SceneRenderer {
             "fe.scene.draw_signature",
         )?;
         let ring = UploadRing::new(device, RING_BYTES, "fe.scene.upload")?;
+        let lights_srv = device.create_buffer_srv(
+            ring.buffer(),
+            BufferView::Structured {
+                stride: GpuLight::SIZE as u32,
+            },
+        )?;
+        let dfg_bytes: Vec<u8> = crate::lighting::dfg_table()
+            .iter()
+            .flatten()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let dfg = upload_static(device, &dfg_bytes, "fe.scene.dfg")?;
+        let dfg_srv = device.create_buffer_srv(&dfg, BufferView::Structured { stride: 16 })?;
         let updates_srv = device.create_buffer_srv(
             ring.buffer(),
             BufferView::Structured {
@@ -904,6 +927,10 @@ impl SceneRenderer {
             capacity: 0,
             ring,
             updates_srv,
+            lights_srv,
+            dfg,
+            dfg_srv,
+            energy_compensation: true,
             scratch: Vec::new(),
             draw_table: Vec::new(),
             draws_gpu: GpuTable::default(),
@@ -1006,6 +1033,11 @@ impl SceneRenderer {
     /// turns it off. [`DEFAULT_SOFTWARE_RASTER`] by default.
     pub fn set_software_raster(&mut self, pixels: f32) {
         self.software_raster = pixels.clamp(0.0, MAX_SOFTWARE_RASTER);
+    }
+
+    /// Multiple-scattering energy compensation in shading (on by default).
+    pub fn set_energy_compensation(&mut self, enabled: bool) {
+        self.energy_compensation = enabled;
     }
 
     pub fn set_debug_view(&mut self, view: DebugView) {
@@ -1407,7 +1439,14 @@ impl SceneRenderer {
             });
         }
         let planes = Frustum::from_view_projection(&view_projection).to_arrays();
-        let light = scene.light.normalize_or_zero();
+        let sun = scene.sun.direction.normalize_or_zero();
+        let sun_lux = scene.sun.color.map(|c| c * scene.sun.illuminance.max(0.0));
+        let lights: Vec<GpuLight> = scene.lights.iter().map(|l| l.gpu()).collect();
+        let first_light = if lights.is_empty() {
+            0
+        } else {
+            self.ring_elements(device, bytes_of(&lights), GpuLight::SIZE)?
+        };
         let eye = scene.camera.position;
         let frame = SceneFrame {
             view_projection: view_projection.transpose().to_cols_array_2d(),
@@ -1417,7 +1456,7 @@ impl SceneRenderer {
             plane3: planes[3],
             plane4: planes[4],
             plane5: planes[5],
-            light: [light.x, light.y, light.z, 0.25],
+            sun_direction: [sun.x, sun.y, sun.z, scene.exposure.max(0.0)],
             background: [
                 scene.background[0],
                 scene.background[1],
@@ -1462,6 +1501,19 @@ impl SceneRenderer {
             hzb_offsets1: hzb_offsets[1],
             hzb_offsets2: hzb_offsets[2],
             hzb_offsets3: hzb_offsets[3],
+            sun_illuminance: [sun_lux[0], sun_lux[1], sun_lux[2], 0.0],
+            sky: [scene.sky[0], scene.sky[1], scene.sky[2], 0.0],
+            lights: [
+                lights.len() as u32,
+                self.lights_srv.index(),
+                first_light,
+                if self.energy_compensation {
+                    LIGHTING_ENERGY_COMPENSATION
+                } else {
+                    0
+                },
+            ],
+            dfg: [self.dfg_srv.index(), crate::lighting::DFG_SIZE as u32, 0, 0],
         };
         self.prev_view_projection = Some(view_projection);
         let bytes = bytes_of(std::slice::from_ref(&frame));

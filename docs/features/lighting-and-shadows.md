@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M6): planned in [STATUS.md](../STATUS.md#m6-plan-lighting), M6.1 (physical lights and the BRDF) next |
+| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1) |
 | **Milestone** | M6 |
 | **Crates** | `fe_render` (lighting module) |
 | **Depends on** | [Renderer](renderer.md), [Virtual geometry](virtual-geometry.md) |
@@ -13,6 +13,25 @@
 - **Virtual Shadow Maps (VSM):** very high resolution shadows with consistent texel density, cached between frames and rendered with virtual geometry.
 - **Many lights:** clustered light culling, so thousands of lights cost only what each pixel's local lights cost.
 - A physically based **sky and atmosphere**, **volumetric fog** and **auto exposure**.
+
+## Implemented (M6.1: physical lights and the BRDF)
+- **Lights in photometric units** (`fe_render::lighting`, on `Scene`):
+  - `Scene::sun`: a directional light, illuminance in lux and a tint.
+  - `Scene::lights`: point and spot lights (`LocalLight`), luminous power in lumens. A point light's intensity is `lm / 4π` cd; a spot light is a point light masked by its cone (`saturate(cos · scale + offset)²` between the inner and outer half-angles), so changing the cone does not change its brightness. Illuminance falls off with the inverse square of the distance, times a smooth window `saturate(1 − (d/r)⁴)²` that reaches 0 at the light's range (0: unlimited).
+  - `Scene::sky`: a uniform sky luminance in nits that lights every surface from the whole hemisphere (no occlusion yet; GI brings it). It is the reference path tracer's uniform sky, so the two compare directly.
+  - In M6.1 every local light is evaluated for every pixel, uploaded each frame through the upload ring; clustered culling comes with M6.3.
+- **Exposure:** `Scene::exposure` multiplies shading, which writes pre-exposed luminance into the half-float scene color (`exposure_from_ev100`: `1 / (1.2 · 2^EV100)`). Emissive and the background stay display-referred until materials carry luminance and the sky arrives (M6.7). The resolve pass still only encodes sRGB; M6.8 brings the tonemapper.
+- **Defaults keep the M3 look:** EV100 15, a sun of `0.75 π / exposure` lux (about 92,650 lux) and a sky of `0.25 / exposure` nits (about 9,830 nits) give the default material exactly the old `color · (0.25 + 0.75 N·L)`. The `boot` and `instances1k` goldens did not change.
+- **The BRDF** (`shade()` in `SceneShading.hlsli`, both scene paths) is the reference path tracer's standard material:
+  - GGX with height-correlated Smith visibility and Schlick Fresnel, over a Lambertian diffuse weighted by `1 − F` (per light direction, as the reference).
+  - glTF's specular factor scales the dielectric Fresnel: `f0 = lerp(0.04 · specular, base, metallic)`, `f90 = lerp(specular, 1, metallic)`. With specular 1 this is exactly the reference; with specular 0 (the default material) a dielectric has no specular lobe.
+  - **The sky** is integrated exactly with a 32 × 32 lookup table over view angle and roughness (`lighting::dfg_table`, computed once on the CPU by stratified VNDF sampling, 128 × 128 strata per entry): the GGX albedo split by Fresnel (`f0 · x + f90 · y`) and the share of a uniform sky a `1 − F`-weighted Lambertian lobe loses (`z`, independent of roughness). A unit test checks it against (θ, φ) quadrature of the reference formulas to 2e-3.
+  - **Multiple-scattering energy compensation** (Fdez-Agüera 2019): the specular lobe is scaled by `1 + f0 (1 / E − 1)` with `E` the white single-scattering albedo from the table. On by default (`SceneRenderer::set_energy_compensation`).
+  - **Geometric specular antialiasing** (Tokuyoshi & Kaplanyan 2019, Filament's constants): the screen-space variance of the interpolated normal widens the lobe (`α² += min(2 · 0.15 · variance, 0.2)`). The forward path takes the normal's `ddx`/`ddy`; the visibility path interpolates the normal one pixel right and down, as it does for UV derivatives.
+- **Verified** (`tools/gpu_tests/tests/lighting.rs`, WARP):
+  - **Against the GPU reference path tracer:** spheres of four materials (rough and glossy dielectric, rough and glossy metal) lit by a sun, a point light and the sky, the same tessellation with flat normals, direct lighting only, energy compensation off. Per-pixel χ² against the reference's variance is 0.97–1.07 and the image means agree within 0.3%.
+  - **White furnace:** a white rough metal sphere under a white sky reflects 0.9999 with energy compensation (0.41 single scattering).
+  - **Local lights:** a white Lambertian surface under a point light shows `lm / 4π / d² / π` at two distances (within 2%), nothing past the range; a spot light is full on its axis and dark outside its cone.
 
 ## Design
 

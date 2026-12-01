@@ -250,7 +250,7 @@ fn instances_render_with_depth_over_the_background() {
         target: Vec3::ZERO,
         ..Camera::default()
     };
-    scene.light = Vec3::Z; // facing the camera: full diffuse on the front faces
+    scene.sun.direction = Vec3::Z; // facing the camera: full diffuse on the front faces
     let green = InstanceDesc {
         mesh: BuiltinMesh::Cube.id(),
         transform: Affine3A::from_translation(Vec3::new(0.0, 0.0, 1.0)),
@@ -393,7 +393,7 @@ fn the_visibility_path_matches_the_forward_path() {
         target: Vec3::ZERO,
         ..Camera::default()
     };
-    depth.light = Vec3::new(0.3, 0.5, 1.0).normalize();
+    depth.sun.direction = Vec3::new(0.3, 0.5, 1.0).normalize();
     depth.set(1, &cube_at(0.0, [0.0, 1.0, 0.0]));
     depth.set(
         2,

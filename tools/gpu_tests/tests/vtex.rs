@@ -115,7 +115,7 @@ fn render(
     p.set_scene_path(path).expect("path");
     let mut scene = Scene::new();
     scene.background = [0.0; 3];
-    scene.light = Vec3::Y;
+    scene.sun.direction = Vec3::Y;
     let source = fe_io::vgeo_pages::SectionPages::for_texture(&texture).filter(|_| tiles);
     let id: TextureId = match source {
         Some(source) => scene.add_virtual_texture(texture, PageSourceRef(Arc::new(source))),
@@ -496,7 +496,7 @@ fn floor_rig(
     }
     let mut scene = Scene::new();
     scene.background = [0.0; 3];
-    scene.light = Vec3::Y;
+    scene.sun.direction = Vec3::Y;
     let id = match fe_io::vgeo_pages::SectionPages::for_texture(&texture) {
         Some(tiles) => scene.add_virtual_texture(texture, PageSourceRef(Arc::new(tiles))),
         None => scene.add_texture(texture),
@@ -669,7 +669,7 @@ fn layered_rig(
     }
     let mut scene = Scene::new();
     scene.background = [0.0; 3];
-    scene.light = Vec3::Y;
+    scene.sun.direction = Vec3::Y;
     let source = |t: &TextureAsset| {
         fe_io::vgeo_pages::SectionPages::for_texture(t).map(|s| PageSourceRef(Arc::new(s)))
     };

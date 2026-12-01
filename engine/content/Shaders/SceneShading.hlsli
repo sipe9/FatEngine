@@ -1,4 +1,4 @@
-// Material evaluation and simple shading shared by the forward scene path (Scene.hlsl) and the
+// Material evaluation and physical shading shared by the forward scene path (Scene.hlsl) and the
 // visibility buffer's material pass (Visibility.hlsl). Needs `frame` (SceneFrame, b1) and the
 // generated GPU types.
 #pragma once
@@ -47,11 +47,100 @@ float4 material_base(GpuMaterial m, float3 tint, SurfaceUv uv)
     return base;
 }
 
-// Simple shading until the lighting milestone (M6): one directional light plus a constant
-// ambient, Lambert diffuse and GGX specular. With no textures, no metal and `specular` 0 (the
-// built-in meshes' default material) it is exactly `color * (ambient + (1 - ambient) * N.L)`.
+// ---------------------------------------------------------------------------------------------
+// Physical lighting (M6.1, lighting-and-shadows.md; fe_render::lighting): the sun (lux), local
+// lights (candela, from lumens), a uniform sky (nits), shaded with the reference path tracer's
+// standard material (ReferenceBsdf.hlsl) and written pre-exposed.
+
+static const float INV_PI = 0.318309886183791;
+static const float SHADE_MIN_ROUGHNESS = 0.02;
+static const uint LIGHTING_ENERGY_COMPENSATION = 1;
+// Geometric specular antialiasing (Tokuyoshi & Kaplanyan 2019, as Filament): the screen-space
+// variance of the normal widens the lobe, up to this much α².
+static const float SPECULAR_AA_VARIANCE = 0.15;
+static const float SPECULAR_AA_THRESHOLD = 0.2;
+
+// Schlick with the glTF specular factor: F = f0 + (f90 - f0) (1 - c)^5.
+float3 schlick_f(float3 f0, float3 f90, float c)
+{
+    float m = saturate(1.0 - c);
+    float m2 = m * m;
+    return f0 + (f90 - f0) * (m2 * m2 * m);
+}
+
+float ggx_distribution(float n_dot_h, float a2)
+{
+    float d = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
+    return a2 / (PI * d * d);
+}
+
+// Height-correlated Smith G2 / (4 N.V N.L).
+float smith_visibility(float n_dot_v, float n_dot_l, float a2)
+{
+    float gv = n_dot_l * sqrt(n_dot_v * n_dot_v * (1.0 - a2) + a2);
+    float gl = n_dot_v * sqrt(n_dot_l * n_dot_l * (1.0 - a2) + a2);
+    return 0.5 / (gv + gl);
+}
+
+// The BRDF lookup table (fe_render::lighting::dfg_table), bilinear: x, y the GGX albedo split by
+// Fresnel (f0 x + f90 y), z the Fresnel share a Lambertian lobe loses to a uniform sky.
+float3 dfg_lookup(float n_dot_v, float roughness)
+{
+    StructuredBuffer<float4> table = ResourceDescriptorHeap[frame.dfg.x];
+    uint n = frame.dfg.y;
+    float2 at = float2(saturate(n_dot_v), saturate(roughness)) * float(n - 1);
+    uint2 lo = min(uint2(at), uint2(n - 2, n - 2));
+    float2 f = at - float2(lo);
+    float3 a = lerp(table[lo.y * n + lo.x].xyz, table[lo.y * n + lo.x + 1].xyz, f.x);
+    float3 b = lerp(table[(lo.y + 1) * n + lo.x].xyz, table[(lo.y + 1) * n + lo.x + 1].xyz, f.x);
+    return lerp(a, b, f.y);
+}
+
+struct ShadingSurface
+{
+    float3 n;
+    float3 v;
+    float n_dot_v;
+    float3 diffuse;
+    float3 f0;
+    float3 f90;
+    float a2;
+    // Multiple-scattering energy compensation of the specular lobe.
+    float3 compensation;
+};
+
+// Reflected luminance per unit of illuminance arriving from `l` (f · cos).
+float3 direct_light(ShadingSurface s, float3 l)
+{
+    float n_dot_l = dot(s.n, l);
+    if (n_dot_l <= 0.0)
+    {
+        return 0.0;
+    }
+    float3 h = normalize(l + s.v);
+    float3 f = schlick_f(s.f0, s.f90, saturate(dot(s.v, h)));
+    float specular = ggx_distribution(saturate(dot(s.n, h)), s.a2) * smith_visibility(s.n_dot_v, n_dot_l, s.a2);
+    return (f * specular * s.compensation + (1.0 - f) * s.diffuse * INV_PI) * n_dot_l;
+}
+
+// Distance and cone falloff of a local light at squared distance `d2`, direction `l` towards it.
+float local_falloff(GpuLight light, float d2, float3 l)
+{
+    float window = 1.0;
+    if (light.range > 0.0)
+    {
+        float r = d2 / (light.range * light.range);
+        window = saturate(1.0 - r * r);
+        window *= window;
+    }
+    float cone = saturate(dot(light.direction, -l) * light.spot_scale + light.spot_offset);
+    return window * cone * cone / max(d2, 1e-4);
+}
+
+// Material shading: `normal_variance` is the screen-space variance of the interpolated world
+// normal (|dN/dx|² + |dN/dy|²) for specular antialiasing. Returns pre-exposed luminance.
 template<bool GRAD>
-float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tangent, SurfaceUv uv)
+float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tangent, SurfaceUv uv, float normal_variance)
 {
     float3 n = normalize(normal);
     if (m.normal_texture != NO_TEXTURE)
@@ -92,32 +181,53 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
     {
         emissive *= sample_material<GRAD>(m.emissive_texture, uv).rgb;
     }
+    metallic = saturate(metallic);
 
-    float3 l = frame.light.xyz;
-    float ambient = frame.light.w;
-    float ndl = saturate(dot(n, l));
-    float3 diffuse = base.rgb * (1.0 - metallic);
-    float3 lit = diffuse * (ambient * occlusion + (1.0 - ambient) * ndl);
-
-    float3 f0 = lerp(0.04 * m.specular, base.rgb, metallic);
-    if (any(f0 > 0.0))
+    ShadingSurface s;
+    s.n = n;
+    s.v = normalize(frame.camera.xyz - world);
+    // Normals facing away from the view (normal maps, interpolation) still shade.
+    s.n_dot_v = max(dot(n, s.v), 1e-4);
+    s.diffuse = base.rgb * (1.0 - metallic);
+    s.f0 = lerp(0.04 * m.specular, base.rgb, metallic);
+    s.f90 = lerp(m.specular, 1.0, metallic);
+    float alpha = pow(clamp(roughness, SHADE_MIN_ROUGHNESS, 1.0), 2.0);
+    s.a2 = saturate(alpha * alpha + min(2.0 * SPECULAR_AA_VARIANCE * normal_variance, SPECULAR_AA_THRESHOLD));
+    // The roughness the widened lobe corresponds to (the table's axis).
+    float lobe_roughness = sqrt(sqrt(s.a2));
+    float3 dfg = dfg_lookup(s.n_dot_v, lobe_roughness);
+    s.compensation = 1.0;
+    if ((frame.lights.w & LIGHTING_ENERGY_COMPENSATION) != 0)
     {
-        float3 v = normalize(frame.camera.xyz - world);
-        float3 h = normalize(l + v);
-        float ndv = max(dot(n, v), 1e-4);
-        float ndh = saturate(dot(n, h));
-        float vdh = saturate(dot(v, h));
-        float a = max(roughness * roughness, 2e-3);
-        float a2 = a * a;
-        float d = ndh * ndh * (a2 - 1.0) + 1.0;
-        float distribution = a2 / (PI * d * d);
-        float k = a * 0.5;
-        float visibility = 0.25 / ((ndv * (1.0 - k) + k) * (ndl * (1.0 - k) + k));
-        float3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
-        // The light's irradiance is normalized like the diffuse term's (N.L = 1 gives the base
-        // color), hence the factor PI; the ambient adds a crude specular share.
-        lit += PI * distribution * visibility * fresnel * ndl * (1.0 - ambient);
-        lit += f0 * ambient * occlusion;
+        s.compensation = 1.0 + s.f0 * (1.0 / max(dfg.x + dfg.y, 1e-3) - 1.0);
     }
-    return lit + emissive;
+
+    // The sky: the lookup table integrates the BRDF over the hemisphere exactly.
+    float3 sky_specular = (s.f0 * dfg.x + s.f90 * dfg.y) * s.compensation;
+    float3 sky_diffuse = s.diffuse * (1.0 - s.f0 - (s.f90 - s.f0) * dfg.z);
+    float3 lit = frame.sky.rgb * (sky_specular + sky_diffuse) * occlusion;
+
+    lit += direct_light(s, frame.sun_direction.xyz) * frame.sun_illuminance.rgb;
+
+    uint count = frame.lights.x;
+    if (count > 0)
+    {
+        StructuredBuffer<GpuLight> lights = ResourceDescriptorHeap[frame.lights.y];
+        for (uint i = 0; i < count; i++)
+        {
+            GpuLight light = lights[frame.lights.z + i];
+            float3 to = light.position - world;
+            float d2 = dot(to, to);
+            float3 l = to * rsqrt(max(d2, 1e-8));
+            lit += direct_light(s, l) * light.intensity * local_falloff(light, d2, l);
+        }
+    }
+    // Emissive stays display-referred (not exposed) until materials carry luminance.
+    return lit * frame.sun_direction.w + emissive;
+}
+
+// |dN/dx|² + |dN/dy|² of an interpolated normal from its screen derivatives.
+float normal_variance(float3 dndx, float3 dndy)
+{
+    return dot(dndx, dndx) + dot(dndy, dndy);
 }

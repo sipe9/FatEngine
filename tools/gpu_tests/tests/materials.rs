@@ -117,7 +117,7 @@ impl Rig {
 
     /// The centre pixel's red channel (sRGB-encoded frame) with the light coming from `light`.
     fn centre(&mut self, light: Vec3) -> u8 {
-        self.scene.light = light.normalize();
+        self.scene.sun.direction = light.normalize();
         self.presenter
             .present_scene(&DrawList::default(), Some(&mut self.scene), SIZE)
             .expect("present");

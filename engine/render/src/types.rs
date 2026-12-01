@@ -457,8 +457,9 @@ pub struct SceneFrame {
     pub plane3: [f32; 4],
     pub plane4: [f32; 4],
     pub plane5: [f32; 4],
-    /// World-space direction towards the light (xyz), ambient (w).
-    pub light: [f32; 4],
+    /// Sun (M6.1): world-space direction towards it (xyz), the exposure multiplier (w; shading
+    /// writes pre-exposed luminance).
+    pub sun_direction: [f32; 4],
     /// Linear RGB background.
     pub background: [f32; 4],
     /// World-space camera position (w unused).
@@ -493,6 +494,38 @@ pub struct SceneFrame {
     pub hzb_offsets1: [u32; 4],
     pub hzb_offsets2: [u32; 4],
     pub hzb_offsets3: [u32; 4],
+    /// Sun illuminance in lux, per channel (rgb); w unused.
+    pub sun_illuminance: [f32; 4],
+    /// Uniform sky luminance in nits, per channel (rgb); w unused.
+    pub sky: [f32; 4],
+    /// Local lights: count, bindless SRV of the [`GpuLight`] view of the upload ring, the first
+    /// light's element in it; flags (bit 0: multiple-scattering energy compensation).
+    pub lights: [u32; 4],
+    /// The BRDF lookup table: bindless SRV (`float4` entries), entries per axis; z, w unused.
+    pub dfg: [u32; 4],
+}
+
+/// `SceneFrame::lights` flag: multiple-scattering energy compensation.
+pub const LIGHTING_ENERGY_COMPENSATION: u32 = 1;
+
+/// A point or spot light on the GPU (M6.1; [`crate::lighting::LocalLight`]).
+#[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
+#[repr(C)]
+pub struct GpuLight {
+    /// World-space position.
+    pub position: [f32; 3],
+    /// Distance where the light fades to nothing; 0: unlimited.
+    pub range: f32,
+    /// Luminous intensity in candela, per channel.
+    pub intensity: [f32; 3],
+    /// 0: point, 1: spot.
+    pub kind: u32,
+    /// A spot light's axis (where it points).
+    pub direction: [f32; 3],
+    /// Cone falloff: `saturate(cos · scale + offset)²` (a point light: scale 0, offset 1).
+    pub spot_scale: f32,
+    pub spot_offset: f32,
+    pub reserved: [u32; 3],
 }
 
 /// Root constants of `Engine/Shaders/Reference` (GPU reference path tracer, D-024): samples
@@ -651,6 +684,7 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<DrawArgs>(),
         info::<SceneParams>(),
         info::<SceneFrame>(),
+        info::<GpuLight>(),
         info::<LayoutProbe>(),
         info::<RefPass>(),
         info::<RefFrame>(),

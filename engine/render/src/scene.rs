@@ -5,6 +5,7 @@
 //! slots (delta upload), new meshes and textures, and the material table when it changed. So
 //! per-frame CPU cost follows the number of changes, not the size of the scene.
 
+use crate::lighting::{LocalLight, Sun};
 use std::collections::HashMap;
 
 use fe_math::{Affine3A, Camera, Quat, Sphere, SplitMix64, Vec3};
@@ -52,10 +53,17 @@ pub struct Scene {
     /// Bumped on every material change (the GPU scene re-uploads the table).
     materials_version: u64,
     pub camera: Camera,
-    /// Linear RGB behind everything.
+    /// Linear RGB behind everything, as displayed (not exposed; the sky comes with M6.7).
     pub background: [f32; 3],
-    /// Direction towards the light.
-    pub light: Vec3,
+    /// The directional light (M6.1, [`crate::lighting`]).
+    pub sun: Sun,
+    /// Uniform sky luminance in nits (lights every surface from the whole hemisphere, without
+    /// occlusion until GI).
+    pub sky: [f32; 3],
+    /// Point and spot lights.
+    pub lights: Vec<LocalLight>,
+    /// The camera exposure multiplier ([`crate::lighting::exposure_from_ev100`]).
+    pub exposure: f32,
     active: bool,
 }
 
@@ -96,7 +104,10 @@ impl Scene {
             materials_version: 1,
             camera: Camera::default(),
             background: [0.0; 3],
-            light: Vec3::new(0.4, 1.0, 0.3).normalize(),
+            sun: Sun::default(),
+            sky: [crate::lighting::default_sky_nits(); 3],
+            lights: Vec::new(),
+            exposure: crate::lighting::default_exposure(),
             active: false,
         };
         for mesh in builtin_meshes() {
