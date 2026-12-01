@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -559,17 +560,48 @@ class Context:
         return staged_root(self.root)
 
 
+# `cfg(feature = ...)`, `cfg!(not(feature = ...))`, `cfg_attr(any(test, feature = ...), ...)`.
+_FEATURE_CFG = re.compile(r"cfg(?:_attr)?!?\([^\]\n]*\bfeature\s*=")
+_PACKAGE_NAME = re.compile(r'^name\s*=\s*"([^"]+)"', re.MULTILINE)
+
+
+def feature_gated_packages(root: Path) -> list[str]:
+    """Workspace crates whose Rust sources test a Cargo feature (`cfg(feature = ...)`): the
+    only ones whose behaviour changes with `--all-features`."""
+    packages: set[str] = set()
+    for manifest in sorted([*root.glob("engine/*/Cargo.toml"), *root.glob("tools/*/Cargo.toml")]):
+        crate = manifest.parent
+        sources = [*crate.glob("src/**/*.rs"), *crate.glob("tests/**/*.rs")]
+        if any(_FEATURE_CFG.search(s.read_text(encoding="utf-8")) for s in sources):
+            name = _PACKAGE_NAME.search(manifest.read_text(encoding="utf-8"))
+            if name:
+                packages.add(name.group(1))
+    return sorted(packages)
+
+
 def unit(ctx: Context, report: Report) -> None:
-    """Rust unit tests (engine with/without editor code paths, game project) and Python tests."""
+    """Rust unit tests (engine with/without editor code paths, game project) and Python tests.
+
+    The whole workspace runs once with default features (packaged code paths). Only crates with
+    feature-gated code run again with every feature (editor code paths): the rest behave the
+    same, and the GPU tests among them are the slowest part of CI."""
     engine = ctx.root / "Cargo.toml"
     report.check(
         "rust: engine workspace (packaged code paths)",
         proc.run(["cargo", "test", "--workspace", "--manifest-path", str(engine)]),
     )
+    gated = feature_gated_packages(ctx.root)
     report.check(
-        "rust: engine workspace (all features, editor code paths)",
+        f"rust: feature-gated crates, all features (editor code paths: {', '.join(gated)})",
         proc.run(
-            ["cargo", "test", "--workspace", "--all-features", "--manifest-path", str(engine)]
+            [
+                "cargo",
+                "test",
+                "--all-features",
+                "--manifest-path",
+                str(engine),
+                *(arg for p in gated for arg in ("-p", p)),
+            ]
         ),
     )
     spec = BuildSpec(Target.EDITOR, Config.DEBUG)

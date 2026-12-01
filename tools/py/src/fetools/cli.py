@@ -178,7 +178,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_project(lint_p)
 
-    ci = sub.add_parser("ci", help="everything CI runs: lint + all tests")
+    ci = sub.add_parser(
+        "ci",
+        help="everything CI runs: lint + all tests (the milestone sweep; --quick between commits)",
+    )
+    ci.add_argument(
+        "--quick",
+        action="store_true",
+        help="lint, unit tests (GPU tests included), firewall, cook and editor-standalone smoke "
+        "tests: no packaged builds, goldens, broker or replays",
+    )
     _add_project(ci)
 
     mcp_p = sub.add_parser(
@@ -194,6 +203,30 @@ def _spec(args: argparse.Namespace) -> BuildSpec:
 
 def _game_args(raw: list[str]) -> list[str]:
     return raw[1:] if raw[:1] == ["--"] else raw
+
+
+# `fe ci --quick`: what catches most regressions in a few minutes. The packaged builds, golden
+# images, the broker and replays run in the full sweep (`fe ci`, before milestone tags).
+QUICK_SUITES = ("unit", "firewall", "cook", "smoke")
+
+
+def _ci(root: Path, args: argparse.Namespace) -> int:
+    """`fe ci`: the full sweep, or `--quick` between commits."""
+    report = Report()
+    lint.lint(root, project.load(root, args.project), report)
+    if args.quick:
+        args.mode = suites.Mode.EDITOR_STANDALONE.value
+        for suite in QUICK_SUITES:
+            args.suite = suite
+            _test(root, args, report)
+        return report.finish("fe ci --quick")
+    args.suite, args.mode = "all", "all"
+    _test(root, args, report)
+    from fetools import dashboard  # noqa: PLC0415
+
+    # The status dashboard shows the full sweep only.
+    report.save(root / "test-results" / "fe-ci.json", dashboard.commit_of(root))
+    return report.finish("fe ci")
 
 
 def _test(root: Path, args: argparse.Namespace, report: Report) -> None:
@@ -354,14 +387,7 @@ def dispatch(args: argparse.Namespace) -> int:
 
         return broker.main(root, project.load(root, args.project))
     if command == "ci":
-        report = Report()
-        lint.lint(root, project.load(root, args.project), report)
-        args.suite, args.mode = "all", "all"
-        _test(root, args, report)
-        from fetools import dashboard  # noqa: PLC0415
-
-        report.save(root / "test-results" / "fe-ci.json", dashboard.commit_of(root))
-        return report.finish("fe ci")
+        return _ci(root, args)
     raise FeError(f"unknown command '{command}'")
 
 

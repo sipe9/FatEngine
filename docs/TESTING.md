@@ -70,7 +70,13 @@ All runtime-facing tests run against **[SampleGame](../projects/SampleGame/READM
 
 ## CI pipeline
 
-**Current trigger policy (temporary):** GitHub Actions runs on `milestone-*` tags (pushed at each major milestone) and on manual dispatch, not on every push. Developers run `fe ci` locally before pushing; it executes the same steps. Per-push and per-PR triggers come back once runner capacity allows.
+**Current trigger policy (temporary):** GitHub Actions runs on `milestone-*` tags (pushed at each major milestone) and on manual dispatch, not on every push. Per-push and per-PR triggers come back once runner capacity allows.
+
+**Local tiers:**
+- **`fe ci --quick`** (between commits, about 3 minutes): lint, Rust and Python unit tests (the WARP GPU tests included), the dependency firewall, the cook suite and the editor-standalone smoke tests (window, MCP agent, shader and asset hot reload, crash reports).
+- **`fe ci`** (the full sweep, about 4 minutes; before milestone tags, and the same steps GitHub CI runs): all of the above, plus packaged builds and their smoke tests, golden images, editor-standalone/packaged parity, the MCP broker and replays. It also writes `test-results/fe-ci.json` for the status dashboard.
+- **Feature-gated tests:** the whole Rust workspace runs once with default features (packaged code paths). Only crates whose sources test a Cargo feature (`cfg(feature = ...)`, found automatically; now `fe_core` and `fe_game`) run again with every feature (editor code paths). Before 2026-12-01 the whole workspace ran twice, and the WARP GPU tests made that second pass cost about 2 minutes.
+- **Timing:** every check reports its duration, and each run ends with its slowest checks. The single workspace test pass dominates (about 130 s): `fe_gpu_tests`' path-parity test on the 80,000-instance field takes about 60 s on WARP, and the `fe_cook` unit tests 30 s.
 
 ```
 pre-merge:  static checks → unit (Rust + Python + UI) → build all configs (dev/release/test/shipping)

@@ -207,6 +207,7 @@ _As of 2026-12-01, after M4.5._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-01**: Faster local CI. `fe ci` went from 6.2 to 3.8 minutes: only the crates with feature-gated code (`fe_core`, `fe_game`) run a second, all-features test pass, instead of the whole workspace (which ran the WARP GPU tests twice). The new `fe ci --quick` (2.9 minutes) is for between commits; the full `fe ci` stays the milestone sweep. Every check now reports how long it took ([TESTING.md](TESTING.md#ci-pipeline)).
 - **2026-12-01**: M4.5 done: software raster.
   - **Binning:** a cluster (or a regular mesh's chunk, by its instance) whose screen rectangle is at most 32 pixels goes to a second region of the visible cluster list, in both occlusion passes; alpha-tested materials stay on the hardware path.
   - **Software raster:** a compute group per cluster projects and snaps its vertices (8-bit subpixels), then a thread per triangle walks its pixel box with integer edge functions, the top-left fill rule and back-face culling, writing the same 64-bit `InterlockedMax` as the mesh shader. Shading is unchanged.
