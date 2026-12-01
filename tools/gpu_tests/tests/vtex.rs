@@ -790,3 +790,52 @@ fn stacks_stream_their_layers_together() {
     drop(p);
     assert_clean(&device);
 }
+
+/// Share of the frame's pixels the residency view paints green (resident) and dark red (only
+/// the tail), among pixels that are not background.
+fn residency_shares(image: &fe_platform::Image) -> (f64, f64) {
+    let (mut green, mut tail, mut covered) = (0u32, 0u32, 0u32);
+    for y in 0..image.height {
+        for x in 0..image.width {
+            let [r, g, b, _] = image.pixel(x, y);
+            if [r, g, b] == [0, 0, 0] {
+                continue;
+            }
+            covered += 1;
+            // The frame is sRGB: green (0.2, 0.85, 0.3) is about (124, 238, 149), the tail's
+            // dark red (0.45, 0.08, 0.08) about (177, 79, 79).
+            if g > r + 40 && g > b + 40 {
+                green += 1;
+            } else if r > g + 60 && r > b + 60 && r < 210 && g < 120 {
+                tail += 1;
+            }
+        }
+    }
+    let covered = f64::from(covered.max(1));
+    (f64::from(green) / covered, f64::from(tail) / covered)
+}
+
+#[test]
+fn the_residency_view_shows_stand_ins_until_tiles_stream_in() {
+    let device = Arc::new(device());
+    let (mut p, mut scene) = floor_rig(&device, cook(&image(1024), true), None);
+    p.set_debug_view(fe_render::scene_gpu::DebugView::VtResidency);
+    scene.camera = close_view(1.33, 1.33);
+    p.present_scene(&DrawList::default(), Some(&mut scene), SIZE)
+        .expect("present");
+    let first = p.capture().expect("capture").expect("frame");
+    let (green, tail) = residency_shares(&first);
+    // Nothing has streamed yet: the tail stands in everywhere.
+    assert!(
+        tail > 0.9 && green < 0.05,
+        "first frame: green {green:.2}, tail {tail:.2}"
+    );
+    let settled = settled_frame(&mut p, &mut scene);
+    let (green, tail) = residency_shares(&settled);
+    assert!(
+        green > 0.95 && tail < 0.01,
+        "settled: green {green:.2}, tail {tail:.2}"
+    );
+    drop(p);
+    assert_clean(&device);
+}

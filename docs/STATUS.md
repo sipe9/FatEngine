@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-01_
 
-**Current phase:** M5, virtual texturing v1: M5.1–M5.5 done (cooked virtual textures, runtime, feedback, streaming, stacks), M5.6 (debug views, counters) next ([plan](#m5-plan-virtual-texturing-v1)). M4 done and tagged (`milestone-m4`)
+**Current phase:** M5, virtual texturing v1: M5.1–M5.6 done (cooked virtual textures, runtime, feedback, streaming, stacks, debug views), M5.7 (the `VTGallery` exit demo) next ([plan](#m5-plan-virtual-texturing-v1)). M4 done and tagged (`milestone-m4`)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0–M3 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
@@ -54,7 +54,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Asset pipeline (import, intermediate, DDC, cook) | [asset-pipeline.md](features/asset-pipeline.md) | M3 (v1 done) · virtual geometry cook M4 | 🟨 |
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 (v1 done) · page streaming M4.6 | 🟨 |
 | Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 (v1 done, M4.1–M4.7) | 🟩 |
-| Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 (M5.1–M5.5 done) | 🟨 |
+| Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 (M5.1–M5.6 done) | 🟨 |
 | Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 | ⬜ |
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
 | World streaming & large worlds | [world-streaming.md](features/world-streaming.md) | M8 | ⬜ |
@@ -179,7 +179,7 @@ Exit demo: `VTGallery`, a gallery of surfaces carrying very large textures (seve
 | M5.3 | Feedback: the material pass writes the tiles it samples for a rotating 1-in-16 pixel pattern, deduplicated per frame by a tile stamp (as M4.6's page requests), read back; GPU test against CPU-computed requests for fixed views | ✅ |
 | M5.4 | Streaming: tile requests through the I/O scheduler (in place, GDeflate) or from the tile section in memory, LRU eviction under a cache budget (`--vt-cache <MiB>`), per-frame upload budgets, page table updates with parent fallback; GPU test: a small cache never shows holes and converges | ✅ |
 | M5.5 | Stacks: a material's virtual textures of the same size share one page table and one feedback request (one slot per stack across the format atlases) | ✅ |
-| M5.6 | Debug views (`--vt-debug residency|mip|requests`), streaming counters in `engine_stats` and perf reports | ⬜ |
+| M5.6 | Debug views (`--vt-debug residency|mip`), streaming counters in `engine_stats` and perf reports | ✅ |
 | M5.7 | `VTGallery` exit demo: generated very large textures through the asset pipeline, editor-standalone and packaged parity, golden images (also against non-virtual textures), performance against the targets | ⬜ |
 
 Later: runtime virtual texturing for terrain and decals (M8, with [terrain.md](features/terrain.md)), non-square and non-power-of-two virtual textures, trilinear across tiles by quality tier.
@@ -224,6 +224,7 @@ _As of 2026-12-01, after M4.7._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-01**: M5.6 done: virtual texture debug views and counters. `--vt-debug mip` (the level samples want) and `--vt-debug residency` (green when resident, warmer the coarser the stand-in, dark red for the tail); `engine_stats.vt_streaming` and `vt_streaming` in perf reports. A requests view was dropped: residency shows the same thing more usefully.
 - **2026-12-01**: M5.5 done: virtual texture stacks.
   - A material's virtual textures of one size, placed together, stream as a stack: one tile id space and page table (one feedback request per tile), one slot per tile in every layer's atlas (all atlases now share their slots), a tile installs once all its layers have arrived.
   - **Verified:** a BC7 base color and a BC4 occlusion map stacked in two atlases sharing 16 slots count their tiles once and converge after hard cuts without frames worse than the tails.

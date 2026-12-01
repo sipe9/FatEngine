@@ -28,6 +28,25 @@ static uint g_vt_stamps = 0;
 static uint g_vt_requests = 0;
 static uint g_vt_frame = 0;
 
+// Debug views (M5.6): the first virtual texture a thread samples records the level it wants
+// and the level it used (the same, a resident ancestor's, or the tail's).
+static bool g_vt_debug_valid = false;
+static uint g_vt_wanted = 0;
+static uint g_vt_used = 0;
+// The tail stood in for a tiled level (nothing resident in the chain).
+static bool g_vt_tail_fallback = false;
+
+void vt_debug_record(uint wanted, uint used, bool tail_fallback)
+{
+    if (!g_vt_debug_valid)
+    {
+        g_vt_debug_valid = true;
+        g_vt_wanted = wanted;
+        g_vt_used = used;
+        g_vt_tail_fallback = tail_fallback;
+    }
+}
+
 // Turns feedback on for pixel `pixel` of frame `frame` if it is on this frame's 1-in-16
 // pattern (every pixel is once in 16 frames).
 void vt_feedback_begin(uint2 pixel, uint frame, uint stamps, uint requests)
@@ -73,11 +92,13 @@ float4 vt_sample_level(GpuVirtualTexture vt, uint level, float2 uv, float2 dx, f
     if (entry == VT_ENTRY_TAIL)
     {
         // Nothing resident in the chain: the tail's largest level.
+        vt_debug_record(level, vt.tail_level, true);
         Texture2D<float4> tail = ResourceDescriptorHeap[vt.tail_texture];
         return tail.SampleLevel(s, uv, 0.0);
     }
     uint slot = entry & ((1u << VT_ENTRY_SLOT_BITS) - 1);
     uint e = entry >> VT_ENTRY_SLOT_BITS;
+    vt_debug_record(level, e, false);
     // The resident tile is at level e (the requested one or an ancestor).
     float level_size = (float)(vt.size >> e);
     uint2 tile_e = tile >> (e - level);
@@ -134,6 +155,7 @@ float4 vt_sample(uint index, float2 uv, float2 dx, float2 dy)
     {
         // The tail is a regular texture whose mip 0 is level tail_level: the hardware's own
         // trilinear and anisotropic filtering, as for a regular texture.
+        vt_debug_record(vt.tail_level, vt.tail_level, false);
         return tail.SampleGrad(s, uv, dx, dy);
     }
     lod = max(lod, 0.0);

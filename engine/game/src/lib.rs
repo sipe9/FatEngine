@@ -89,6 +89,24 @@ const MAX_TICKS_PER_FRAME: u32 = 8;
 /// and renders slowly).
 const SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// Virtual texture streaming counters as JSON (`engine_stats.vt_streaming`).
+#[cfg(feature = "automation")]
+fn vt_report(s: &fe_render::vtex_stream::VtStats) -> serde_json::Value {
+    serde_json::json!({
+        "tiles": s.tiles,
+        "resident": s.resident,
+        "slots": s.slots,
+        "queued": s.queued,
+        "in_flight": s.in_flight,
+        "missing": s.missing,
+        "settled": s.settled(),
+        "loads": s.loads,
+        "evictions": s.evictions,
+        "failures": s.failures,
+        "dropped": s.dropped,
+    })
+}
+
 /// Virtual geometry streaming counters as JSON (`engine_stats.streaming`).
 #[cfg(feature = "automation")]
 fn streaming_report(s: &fe_render::vgeo_stream::StreamStats) -> serde_json::Value {
@@ -766,6 +784,7 @@ impl<G: Game> fe_automation::FrameAccess for LoopAccess<'_, G> {
             "counters": counters,
             "gpu_pass_ms": self.presenter.gpu_timings(),
             "streaming": self.presenter.streaming().map(|s| streaming_report(&s)),
+            "vt_streaming": self.presenter.vt_streaming().map(|s| vt_report(&s)),
             "profiling": fe_core::profile::ENABLED,
         })
     }
@@ -926,12 +945,15 @@ pub fn run_in_mode<G: Game>(
         shaders.get(fe_render::scene_gpu::SCENE_LIBRARY),
         scene.is_active(),
     );
+    // `--vt-debug mip` is the debug view `vt-mip` (and so on).
+    #[cfg(windows)]
+    let vt_debug_view = args.vt_debug.as_ref().map(|view| format!("vt-{view}"));
     #[cfg(windows)]
     presenter.configure_scene(
         shaders.get(fe_render::scene_gpu::VISIBILITY_LIBRARY),
         present::SceneOptions {
             path: args.scene_path.as_deref(),
-            debug_view: args.vgeo_debug.as_deref(),
+            debug_view: vt_debug_view.as_deref().or(args.vgeo_debug.as_deref()),
             occlusion: args.occlusion,
             software_raster: args.software_raster,
             lod_threshold: args.lod_threshold,
@@ -1331,6 +1353,9 @@ fn main_loop<G: Game>(
                 perf.record(frame_start, now);
                 if let Some(stats) = services.presenter.streaming() {
                     perf.record_streaming(&stats, now);
+                }
+                if let Some(stats) = services.presenter.vt_streaming() {
+                    perf.record_vt_streaming(&stats, now);
                 }
             }
             fe_core::stat_set!("frame.cpu_us", (now - frame_start).as_micros() as i64);

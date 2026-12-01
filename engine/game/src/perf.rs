@@ -20,6 +20,19 @@ pub(crate) struct PerfRecorder {
     cpu_ms: Vec<f64>,
     interval_ms: Vec<f64>,
     streaming: Option<StreamingSamples>,
+    vt_streaming: Option<VtSamples>,
+}
+
+/// Virtual texture streaming over a run (after warm-up, M5.6): runs of frames whose read-back
+/// feedback found requested tiles missing (judged when read back, so a frame whose tiles
+/// landed before its readback counts as caught up), and the counters.
+#[derive(Debug, Default)]
+struct VtSamples {
+    catchups: Vec<(u32, f64)>,
+    open: Option<(u32, Instant)>,
+    behind_frames: u64,
+    last: fe_render::vtex_stream::VtStats,
+    start: Option<fe_render::vtex_stream::VtStats>,
 }
 
 /// Virtual geometry streaming over a run (after warm-up): how long it stays behind the camera.
@@ -101,6 +114,33 @@ impl PerfRecorder {
         }
     }
 
+    /// Records the virtual texture streaming counters after a presented frame (scenes without
+    /// virtual textures record nothing).
+    pub(crate) fn record_vt_streaming(
+        &mut self,
+        stats: &fe_render::vtex_stream::VtStats,
+        presented: Instant,
+    ) {
+        if stats.tiles == 0 || self.frames <= WARMUP_FRAMES {
+            return;
+        }
+        let s = self.vt_streaming.get_or_insert_with(VtSamples::default);
+        s.start.get_or_insert(*stats);
+        s.last = *stats;
+        if stats.missing == 0 {
+            if let Some((frames, since)) = s.open.take() {
+                s.catchups
+                    .push((frames, (presented - since).as_secs_f64() * 1000.0));
+            }
+        } else {
+            s.behind_frames += 1;
+            match &mut s.open {
+                Some((frames, _)) => *frames += 1,
+                None => s.open = Some((1, presented)),
+            }
+        }
+    }
+
     /// The report. GPU samples lag the CPU by the frames in flight; their warm-up share is
     /// dropped the same way.
     pub(crate) fn report(
@@ -127,6 +167,29 @@ impl PerfRecorder {
             "frame_interval_ms": summarize(&self.interval_ms),
             "gpu_pass_ms": passes,
             "streaming": self.streaming.as_ref().map(StreamingSamples::report),
+            "vt_streaming": self.vt_streaming.as_ref().map(VtSamples::report),
+        })
+    }
+}
+
+impl VtSamples {
+    fn report(&self) -> serde_json::Value {
+        let frames: Vec<f64> = self.catchups.iter().map(|c| f64::from(c.0)).collect();
+        let ms: Vec<f64> = self.catchups.iter().map(|c| c.1).collect();
+        let start = self.start.unwrap_or_default();
+        serde_json::json!({
+            "catchups": self.catchups.len(),
+            "catchup_frames": summarize(&frames),
+            "catchup_ms": summarize(&ms),
+            "behind_frames": self.behind_frames,
+            "open_catchup_frames": self.open.map(|o| o.0),
+            "tiles": self.last.tiles,
+            "slots": self.last.slots,
+            "resident": self.last.resident,
+            "loads": self.last.loads - start.loads,
+            "evictions": self.last.evictions - start.evictions,
+            "failures": self.last.failures,
+            "dropped": self.last.dropped - start.dropped,
         })
     }
 }

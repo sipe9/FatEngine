@@ -402,6 +402,7 @@ Reproducible by construction: every input that affects timing is fixed and recor
 - ✅ GPU functional (M5.2, `tools/gpu_tests/tests/vtex.rs`): with every tile resident, a 1024² virtual texture renders like the same image cooked regular on the visibility and forward paths: up close (fine levels across tile edges and a texture edge) within a mean of 0.2 and 8 codes, at grazing angles within 1.5 and 64 (the 8:1 anisotropy cap). Control: the mip tail alone differs by more than 4. Unit: page table entries point at the tile or its nearest resident ancestor, else the tail; atlas sizes follow the budget and the 16,320-texel limit. [M5]
 - Golden: VT scene vs the same scene rendered with fully resident non-virtual textures, within the FLIP threshold. This catches border and filtering seams. [M5]
 - ✅ Streaming (M5.4, `vtex.rs`): a 16-slot cache against 84 tiles, four close views with hard cuts: no frame is further from the regular-texture reference than the tail-only stand-in (no holes or wrong tiles), every view converges to the reference within 3 frames of its cut, resident tiles stay within the slots and the views evict each other. [M5]
+- ✅ GPU functional (M5.6, `vtex.rs`): the residency debug view shows the tail's stand-in on the first frame after a cut and resident tiles everywhere once streaming settles. [M5]
 - Perf: feedback + update GPU cost, tiles streamed per second, and upload budget compliance per frame. [M5]
 - RVT: tile invalidation after a terrain edit regenerates exactly the overlapping tiles. [M8]
 

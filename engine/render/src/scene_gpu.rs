@@ -96,6 +96,12 @@ pub enum DebugView {
     /// Which rasterizer drew each pixel: blue for the hardware (mesh shader), orange for the
     /// software one (compute).
     Raster,
+    /// Virtual textures (M5.6): the level the first virtual texture a pixel samples wants
+    /// (the level colours; white: the tail; gray: no virtual texture).
+    VtMip,
+    /// Virtual textures: whether that level is resident (green), or how many levels coarser
+    /// the stand-in is (yellow 1, orange 2, red 3+; dark red: only the tail).
+    VtResidency,
 }
 
 impl std::str::FromStr for DebugView {
@@ -108,8 +114,11 @@ impl std::str::FromStr for DebugView {
             "levels" => Ok(DebugView::Levels),
             "triangles" => Ok(DebugView::Triangles),
             "raster" => Ok(DebugView::Raster),
+            "vt-mip" => Ok(DebugView::VtMip),
+            "vt-residency" => Ok(DebugView::VtResidency),
             other => Err(format!(
-                "debug view is off, clusters, levels, triangles or raster, not '{other}'"
+                "debug view is off, clusters, levels, triangles, raster, vt-mip or \
+                 vt-residency, not '{other}'"
             )),
         }
     }

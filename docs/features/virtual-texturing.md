@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M5): cooked virtual textures, tiles in a streamed tile section (M5.1); the runtime with every tile resident: atlases, page tables, `vt_sample` in material shading (M5.2); feedback of the tiles each frame samples (M5.3); streaming under a cache budget with LRU eviction and parent fallback (M5.4); stacks: a material's virtual textures stream as one (M5.5) |
+| **Status** | In progress (M5): cooked virtual textures, tiles in a streamed tile section (M5.1); the runtime with every tile resident: atlases, page tables, `vt_sample` in material shading (M5.2); feedback of the tiles each frame samples (M5.3); streaming under a cache budget with LRU eviction and parent fallback (M5.4); stacks: a material's virtual textures stream as one (M5.5); debug views and counters (M5.6) |
 | **Milestone** | M5 (streaming VT) · M8 (runtime VT for terrain/decals) |
 | **Crates** | `fe_vtex` (runtime), texture processor in `fe_cook` |
 | **Depends on** | [Renderer](renderer.md) (visibility buffer, material shading), [Runtime I/O](runtime-io-and-packaging.md) |
@@ -88,6 +88,13 @@
 - **Loading:** a tile reads every layer (through each layer's source) and installs once all have arrived; if any fails the tile stays absent. A stack streams only if every layer has a source; otherwise it draws its tails.
 - **Verified** (`vtex.rs`, WARP): a material with a BC7 sRGB base color and a BC4 occlusion map, 1024² each, stacked, in two atlases sharing 16 slots: the stack counts its 84 tiles once, feedback stays in its one id range, and through four views with hard cuts no frame is worse than the tail stand-ins and each converges to the regular-texture reference (40 loads, 24 evictions). Unit: stacks of layers in different atlases keep valid entries through random request sequences.
 - **Hot reload** adds a reloaded texture on its own (its old stack keeps streaming the other layers).
+
+### Implemented (M5.6: debug views, counters)
+- **Debug views** (visibility path, `--vt-debug mip|residency`, `DebugView::VtMip` / `VtResidency`): the first virtual texture a pixel samples records the level it wants and the level it used.
+  - `mip`: the wanted level in the level colours (red for mip 0 … white beyond), gray without a virtual texture.
+  - `residency`: green when the wanted level is resident; yellow, orange, red when the stand-in is 1, 2, 3+ levels coarser; dark red when only the tail stands in.
+- **Counters:** `engine_stats.vt_streaming` (tiles, resident, slots, queued, in flight, missing, settled, loads, evictions, failures, drops) and `render.vt_*` stats; perf reports gain `vt_streaming` (catch-ups as runs of frames whose read-back feedback found tiles missing, and the counters over the run).
+- **Verified** (`vtex.rs`): after a cut the residency view is the tail's dark red on over 90% of the floor; once streaming settles over 95% is green.
 
 ### Runtime VT (RVT)
 - Tiles are rendered on demand by compute or raster passes (terrain layer blend, decals, splines) into an RVT cache, using the same page table and feedback machinery.

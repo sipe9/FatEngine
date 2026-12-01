@@ -49,6 +49,9 @@ static const uint DEBUG_CLUSTERS = 1;
 static const uint DEBUG_LEVELS = 2;
 static const uint DEBUG_TRIANGLES = 3;
 static const uint DEBUG_RASTER = 4;
+// Virtual texture views (M5.6): the level samples want; how far below it they had to fall back.
+static const uint DEBUG_VT_MIP = 5;
+static const uint DEBUG_VT_RESIDENCY = 6;
 // Software raster: the largest cluster on screen, in pixels (it keeps the rasterizer's edge
 // functions within 32 bits), and the subpixel precision (8 bits, as the hardware).
 static const float SOFTWARE_LIMIT = 64.0;
@@ -1207,6 +1210,37 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     tangent = float4(mul((float3x3)inst.transform, tangent.xyz), t[0].w);
 
     uint debug = frame.debug.x;
+    if (debug == DEBUG_VT_MIP || debug == DEBUG_VT_RESIDENCY)
+    {
+        // Sample the material for what its first virtual texture records; gray without one.
+        StructuredBuffer<GpuMaterial> debug_materials = ResourceDescriptorHeap[params.materials];
+        material_base<true>(debug_materials[material], inst.color.rgb, uv);
+        float3 color = float3(0.5, 0.5, 0.5);
+        if (g_vt_debug_valid)
+        {
+            if (debug == DEBUG_VT_MIP)
+            {
+                color = level_color(g_vt_wanted);
+            }
+            else
+            {
+                // Green: the wanted level is resident; yellow, orange, red: 1, 2, 3+ levels
+                // coarser; dark red: only the tail.
+                uint below = g_vt_used - g_vt_wanted;
+                color = below == 0 ? float3(0.2, 0.85, 0.3)
+                    : below == 1 ? float3(0.9, 0.9, 0.2)
+                    : below == 2 ? float3(0.95, 0.55, 0.15)
+                    : float3(0.9, 0.2, 0.2);
+                if (g_vt_tail_fallback)
+                {
+                    color = float3(0.45, 0.08, 0.08);
+                }
+            }
+        }
+        float ndl = saturate(dot(normalize(normal), frame.light.xyz));
+        scene_color[id.xy] = float4(color * (0.35 + 0.65 * ndl), 1.0);
+        return;
+    }
     if (debug != 0)
     {
         // Stable per object and cluster (the list order changes every frame).
