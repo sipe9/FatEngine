@@ -19,12 +19,11 @@ import json
 import re
 import shutil
 import tempfile
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from fetools import proc, runner
+from fetools import proc, runner, scenarios
 from fetools.errors import FeError
 
 STATUS_WORDS = {"✅": "done", "🟨": "in progress", "⬜": "planned", "⏸": "deferred"}
@@ -207,58 +206,8 @@ def checks(root: Path) -> list[dict[str, Any]]:
     return out
 
 
-@dataclass(frozen=True)
-class Showcase:
-    id: str
-    title: str
-    map: str
-    frames: int
-    # Extra game arguments (debug views).
-    args: tuple[str, ...] = ()
-
-
-SHOWCASE = (
-    Showcase(
-        "lights1k", "Lights1k: 1,000 point lights, clustered culling (M6.3)", "Maps/Lights1k", 120
-    ),
-    Showcase(
-        "lights1k-count",
-        "Lights1k: lights per froxel (--light-debug count)",
-        "Maps/Lights1k",
-        120,
-        ("--light-debug", "count"),
-    ),
-    Showcase(
-        "vgeofield",
-        "VGeoField: 1.26 billion source triangles of virtual geometry (M4)",
-        "Maps/VGeoField",
-        300,
-    ),
-    Showcase(
-        "vgeofield-clusters",
-        "VGeoField: virtual geometry clusters (--vgeo-debug clusters)",
-        "Maps/VGeoField",
-        300,
-        ("--vgeo-debug", "clusters"),
-    ),
-    Showcase("vtgallery", "VTGallery: streamed 8K virtual textures (M5)", "Maps/VTGallery", 60),
-    Showcase(
-        "vtgallery-mip",
-        "VTGallery: the texture level each pixel samples (--vt-debug mip)",
-        "Maps/VTGallery",
-        60,
-        ("--vt-debug", "mip"),
-    ),
-    Showcase(
-        "importedscene",
-        "ImportedScene: glTF through the asset pipeline (M3)",
-        "Maps/ImportedScene",
-        120,
-    ),
-    Showcase("instances100k", "100,000 GPU-culled instances (M2)", "Maps/Instances100k", 300),
-    Showcase("instances1m", "1,000,000 instances (stretch scene)", "Maps/Instances1M", 300),
-    Showcase("boot", "Boot map: input echo overlay (M1)", "Maps/Boot", 60),
-)
+# Showcase renders: the curated scenarios with a frame count (fetools.scenarios).
+SHOWCASE = scenarios.showcase()
 
 _ADAPTER = re.compile(r"gpu ready adapter=(.+?) kind=")
 

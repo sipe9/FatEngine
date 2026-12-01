@@ -166,6 +166,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_project(dash_p)
 
+    launcher_p = sub.add_parser(
+        "launcher",
+        help="a window to launch maps with feature toggles and debug views, and to run tests",
+    )
+    _add_project(launcher_p)
+
     golden_p = sub.add_parser(
         "golden", help="golden image tests: run (compare + HTML report) or update references"
     )
@@ -376,6 +382,10 @@ def dispatch(args: argparse.Namespace) -> int:
         return report.finish("fe test")
     if command == "dashboard":
         return _dashboard(root, args)
+    if command == "launcher":
+        from fetools import launcher_gui  # noqa: PLC0415
+
+        return launcher_gui.main(root, project.load(root, args.project).dir)
     if command == "golden":
         return _golden(root, args)
     if command == "lint":

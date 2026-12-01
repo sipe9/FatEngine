@@ -7,6 +7,7 @@ dependencies = [
     "flip-evaluator>=1.7",
     "mcp>=2.3.0",
     "numpy>=2.2",
+    "sv-ttk>=2.6",
 ]
 
 [project.scripts]

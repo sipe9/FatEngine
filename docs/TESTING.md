@@ -154,6 +154,7 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 ## Python tooling
 - pytest: every `fe` subcommand has tests using a temp workspace (argument parsing, command construction, error paths). [M0]
 - ✅ pytest: golden comparison (FLIP wrapper) with synthetic images of known differences; thresholds, report, spec parsing, vendor classes. [M2.8]
+- ✅ pytest: `fe launcher` logic (`tests/test_launcher.py`): options to game arguments, scenarios to toggles and back exactly, every scenario's flags known to the game's parser and its map present, test discovery, settings round trip, perf summaries. The window itself is checked by hand. [M6]
 - pytest: perf compare with synthetic time series (regression detection, noise tolerance). [M1]
 - Integration: `fe_py` bindings smoke test (open asset DB, query, edit, save, cook one asset). [M3]
 - Blender add-on: headless Blender export of a test scene, imported and validated. [M3+]
