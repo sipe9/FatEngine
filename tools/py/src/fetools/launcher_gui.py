@@ -190,6 +190,10 @@ class LauncherApp:
         _dpi_aware()
         self.win = tk.Tk()
         self.win.title(f"FatEngine launcher: {project_dir.name}")
+        # The engine's window icon (docs/brand); `default` also applies it to dialogs.
+        with contextlib.suppress(tk.TclError):
+            icon = root_dir / "engine/platform/assets/fatengine.ico"
+            self.win.iconbitmap(default=str(icon))  # pyright: ignore[reportUnknownMemberType]
         # Pixel sizes below are at 96 DPI, scaled to the display's.
         self.scale = max(float(self.win.winfo_fpixels("1i")) / 96.0, 1.0)
         self.win.geometry(f"{self.px(1180)}x{self.px(820)}")
