@@ -80,7 +80,7 @@ Published reference data (for example the measured Cornell box) is used where it
 
 ## Implemented (M2.8: compare harness)
 - **Linear HDR output to compare:**
-  - the scene renders into a linear `Rgba16Float` **scene color**, which `scene-resolve` turns into the sRGB frame (the tonemapper's place, M6);
+  - the scene renders into a linear `Rgba16Float` **scene color**, which `scene-resolve` tonemaps into the frame (M6.8);
   - the native GPU capture exports float textures as EXR (exact `HALF` for 16-bit floats, `FLOAT` for 32-bit; depth and `R32Float` as one channel);
   - `--gpu-capture-on-exit <dir>` writes the capture of the last frame (automation builds).
 - **EXR** (`fe_platform::exr`): writes and reads uncompressed scanline files with `HALF`/`FLOAT` channels.

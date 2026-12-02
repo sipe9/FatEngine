@@ -116,7 +116,7 @@ Not applicable: the RHI is presentation-only. A dedicated server runs with `--gp
 - **Consoles:** private backends implementing the same traits (D-015).
 
 ## Work breakdown
-1. ✅ Device/adapter selection, feature checks against D-003 (M2.1); ✅ swapchain, flip model, SDR (M2.2); HDR10 / scRGB later (M6, with tonemapping)
+1. ✅ Device/adapter selection, feature checks against D-003 (M2.1); ✅ swapchain, flip model, SDR (M2.2); ✅ HDR10 / scRGB swapchains and colour spaces (M6.8)
 2. ✅ Command lists, queues, fences, deferred destruction (M2.1–M2.2)
 3. ✅ Buffers, textures, upload/readback (M2.2); views, bindless heaps, upload rings (M2.4)
 4. ✅ Compute + graphics + mesh pipelines (M2.4); on-disk PSO cache with pre-warming (M6)

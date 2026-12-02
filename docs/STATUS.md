@@ -2,9 +2,9 @@
 
 _Last updated: 2026-12-02_
 
-**Current phase:** M6 (lighting v1) done: M6.1–M6.9, the `LightingLab` exit demo meets its targets; the `milestone-m6` tag waits for a push ([plan](#m6-plan-lighting)). M7 (global illumination v1) is next and needs its plan. M5 done and tagged (`milestone-m5`)
+**Current phase:** M6 (lighting v1) done: M6.1–M6.9, the `LightingLab` exit demo meets its targets; tagged `milestone-m6` ([plan](#m6-plan-lighting)). M7 (global illumination v1) is next and needs its plan.
 **Primary platform:** Win64 (D3D12)
-**Overall health:** 🟢 On track. M0–M5 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
+**Overall health:** 🟢 On track. M0–M6 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
 Legend: ⬜ Not started · 🟨 In progress · ✅ Done · ⏸ Blocked/deferred
 
@@ -259,7 +259,7 @@ _As of 2026-12-02, after M6.9 (M6 done)._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
-- **2026-12-02**: M6.9 done: the `LightingLab` exit demo; M6 (lighting v1) complete.
+- **2026-12-02**: M6.9 done: the `LightingLab` exit demo; M6 (lighting v1) complete and tagged `milestone-m6`.
   - **Content:** `make_lab.py` generates a hall (normal-mapped brick wall) and two sphere rows (dielectric and metal across roughness), a 4096² virtual texture floor and a 120k-triangle virtual geometry sculpture, imported in three parts (`--forward -z`: the importer otherwise turns glTF's +Z forward into the engine's −Z, rotating the layout half a turn).
   - **Map and script:** the atmosphere, an afternoon sun at 45° north, auto exposure, 1,000 point lights; SampleGame's `lab_shot` plays still, pan, spin and dusk shots, moving the sun by the time of day.
   - **Frame labels:** `Scene::frame_label` tags frames; the profiler keeps their samples per label, perf reports give `gpu_pass_ms_by_label`, and `fe perf` computes the M6 targets from the shots (per-frame costs, weighting passes that run only some frames).

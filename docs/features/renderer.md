@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6), GPU scene with GPU culling and indirect draws (M2.7), linear HDR scene color (M2.8), meshes from assets with bindless material textures and simple shading (M3.4), the visibility buffer with mesh-shader raster and compute material shading (M4.2), virtual geometry clusters in it (M4.3), two-pass HZB occlusion (M4.4), software raster for small clusters (M4.5); physical lights, exposure and the reference BRDF in shading (M6.1, [lighting-and-shadows.md](lighting-and-shadows.md)), clustered light culling (M6.3) |
+| **Status** | In progress: presentation (M2.2), pipeline cache, GPU profiler and self-test (M2.4), GPU 2D overlay + text (M2.5), render graph + native GPU capture (M2.6), GPU scene with GPU culling and indirect draws (M2.7), linear HDR scene color (M2.8), meshes from assets with bindless material textures and simple shading (M3.4), the visibility buffer with mesh-shader raster and compute material shading (M4.2), virtual geometry clusters in it (M4.3), two-pass HZB occlusion (M4.4), software raster for small clusters (M4.5); physical lights, exposure and the reference BRDF in shading (M6.1, [lighting-and-shadows.md](lighting-and-shadows.md)), clustered light culling (M6.3), virtual shadow maps (M6.4–M6.6), sky and atmosphere (M6.7), auto exposure, AgX/ACES tonemapping, TAA with temporal upscaling and HDR10/scRGB output (M6.8) |
 | **Milestone** | M2 (graph, GPU scene) · M6 (materials, post, upscaling) |
 | **Crates** | `fe_render` |
 | **Depends on** | [RHI](rhi.md), [Shader pipeline](shader-pipeline.md) |
@@ -69,7 +69,7 @@
 
 ## Implemented (M2.8: linear scene color)
 - The scene draws into a transient linear **`Rgba16Float` scene color**. The pass `scene-resolve` converts it into the sRGB frame texture, and the overlay draws on top.
-- The resolve is where tonemapping and exposure go (M6). Golden tests and later the reference path tracer compare the linear scene color, before tonemapping (D-024; [reference-validation.md](reference-validation.md)).
+- The resolve tonemaps (AgX or ACES; HDR outputs map to nits instead) after TAA, with auto exposure measured from the scene color (M6.8). Golden tests and the reference path tracer compare the linear scene color, before tonemapping (D-024; [reference-validation.md](reference-validation.md)).
 
 ## Implemented (M2.7: GPU scene, GPU culling, indirect draws)
 - **`fe_render::scene::Scene`** (CPU side, backend-neutral) is the scene the frame draws:
@@ -102,7 +102,7 @@
 - **Not yet:**
   - **HZB occlusion culling** (two-pass) in this forward path: none (frustum only). The visibility path has it since M4.4.
   - Mesh assets, materials and LODs (M3/M4/M6). Positions are `f32` (D-014 later).
-  - Previous-frame transforms (motion vectors, M6).
+  - Previous-frame transforms (motion vectors): the scatter upload records moved instances' previous transforms per frame (M6.8).
 
 ## Implemented (M2.6: render graph)
 - **`fe_render::graph::RenderGraph`** describes one frame:
