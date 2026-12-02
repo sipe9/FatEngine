@@ -68,7 +68,7 @@
   - **scRGB** copies the frame to the swapchain.
   - **HDR10** adds an `hdr-encode` pass (`hdr10_ps` in `Overlay.hlsl`): nits to Rec. 2020, then PQ.
   - **Screenshots** of HDR frames come back as SDR, paper white to white.
-- **Display mapping** (`resolve_ps`; CPU reference `fe_render::exposure::display_nits`): pre-exposed light times paper white (200 nits by default). Luminance above paper white rolls off smoothly towards the peak (1,000 by default): `paper + (peak − paper)(1 − e^{−(L − paper)/(peak − paper)})`, colours scaled with it. The SDR tonemappers do not apply in HDR; an HDR AgX is later.
+- **Display mapping** (`resolve_ps`; CPU reference `fe_render::exposure::display_nits`): pre-exposed light times paper white (200 nits by default). Luminance above paper white rolls off smoothly towards the peak (1,000 by default): `paper + (peak − paper)(1 − e^{−(L − paper)/(peak − paper)})`, colours scaled with it. Without a tone curve; since M6.12 AgX and ACES have HDR forms that reach the peak.
 - **Game:** `--hdr off|scrgb|hdr10`, `--paper-white <nits>`, `--peak-nits <nits>`. If the display cannot show the mode, the game logs it and stays SDR. Both modes start in a window on this machine (whose display does not report HDR, so Windows converts); the picture itself was not checked on an HDR display.
 - **Verified** (`tools/gpu_tests/tests/hdr.rs`, offscreen on WARP):
   - **scRGB:** the frame is the CPU display mapping of the captured scene color over 80 nits, within 0.09% (448 pixels above paper white), and the overlay's white is paper white.
@@ -92,7 +92,7 @@
   - **Motion vectors** of a floor under a moving, turning camera, and of a tile that moved that frame, match a CPU reprojection within 6e-5 uv (2,928 floor and 59 tile pixels).
   - **Edges:** against a 4 × 4 supersampled reference of a slanted bright quad, TAA's mean error is 0.0047, against 0.0086 aliased; from a half-size render (a quarter of the samples) it is 0.0084.
   - **No ghosting:** a bright tile moving about a pixel a frame leaves no trail (at most 0.000 where it was 4 to 19 frames before) and shows at full value where it is.
-- **Not yet:** the forward path has no TAA; there is no sharpening; no depth-based dilation of motion vectors at object edges; and no reactive mask for transparent or emissive animation. Shadow map ray tracing (D-028) can now build on TAA.
+- **Not yet:** the forward path had no TAA until M6.12; there is no sharpening; no depth-based dilation of motion vectors at object edges; and no reactive mask for transparent or emissive animation. Shadow map ray tracing (D-028) can now build on TAA.
 
 ## Implemented (M6.8, part 1: auto exposure and tonemapping)
 - **Tonemapping** (`fe_render::exposure::Tonemapper`, the resolve pass): AgX (Sobotka's: inset into the AgX working space, a log2 encoding over [−12.47, 4.03] EV around middle grey, the polynomial fit of its contrast curve that Blender and three.js use, outset, then the display's 2.2 power) or ACES (Hill's fit of the RRT and sRGB ODT), then sRGB encoding. `fe_render::exposure::tonemap` is the CPU reference.
@@ -139,6 +139,25 @@
   - A black wall in fog shows exactly `1 − T` of a uniform sky, as does the background over 100 km.
   - The white furnace and every earlier lighting test and golden image are unchanged.
 - **Not yet:** volumetric fog and shadowed in-scattering (with froxel lights), clouds, the moon and stars, sky lighting occluded by anything but material occlusion (GI, M7), a camera above the atmosphere (it is held inside), and exposure that follows the sky (auto exposure, M6.8).
+
+## Implemented (M6.12: HDR tone curves and TAA in the forward path)
+- **HDR tone curves** (`fe_render::exposure::hdr_tonemap`, the resolve pass in scRGB and HDR10):
+  - **The curve:** AgX and ACES keep their shape but reach the display's peak instead of paper white: `peak · T(c / s)`. The scale `s` (`hdr_curve_scale`, solved on the CPU each frame and passed in `SceneFrame::display.w`) puts middle grey at the SDR curve's nits.
+  - **In log-log:** the curve moves up and to the right, and the headroom holds `log2 s` more stops of highlights. At a 1,000-nit peak with 200-nit paper white that is 2.3 stops for AgX and 1.5 for ACES (3.7 and 2.7 at 4,000 nits).
+  - **Middle grey** stays at 43 and 21 nits. A pre-exposed value of 8 shows at 704 and 867 nits, where the SDR curves flatten near 190.
+  - **Identical to SDR** with the peak at paper white.
+  - `none` and debug views keep the plain display mapping (M6.8).
+  - The game's default AgX now applies with `--hdr`.
+- **TAA in the forward path:**
+  - **Vertex shader:** `vs` also passes where each vertex was last frame. That is the instance's previous transform from the same `GpuMotion` records `vis_shade` reads, when it moved this frame.
+  - **Pixel shaders:** with TAA the draw and the background use `ps_motion` and `background_motion_ps`, which write the velocity as a second render target. Depth testing therefore keeps the visible surface's velocity.
+  - **Shared formula:** the velocity formula is `screen_velocity` in `SceneShading.hlsli`, shared with `vis_shade`.
+  - **Render target only when needed:** the velocity texture is a render target only for the forward path, because D3D12 wants a render target cleared before it is written as a UAV.
+  - **Same as the visibility path from there on:** jitter, resolve and upscaling.
+- **Verified:**
+  - **Unit tests:** the HDR curves keep middle grey within 0.1%, are monotonic, stay at or below the peak and reach it, still separate highlights the SDR curve has flattened, and equal the SDR curve with no headroom.
+  - **GPU, HDR curves** (`hdr.rs`): the scRGB frame equals `hdr_tonemap` of the captured scene color within 0.1% for AgX and ACES. 524 pixels are well above what the SDR curve shows, and the brightest reach 997 and 1,000 nits.
+  - **GPU, TAA** (`taa.rs`): each test runs on both paths with the same results. Motion vectors match a CPU reprojection within 6e-5 uv. The edge error is 0.0047 against 0.0086 aliased, and 0.0084 upscaled from half size. A moving tile leaves no trail.
 
 ## Implemented (M6.11: local light shadow priorities and cube face edges)
 - **Priorities** (`shadow_views.rs`, `ShadowViews::assign` from `SceneRenderer::prepare`): each frame the shadowed lights are ranked, and the 64 views go to the highest that fit (a point light needs six, a spot light one). A light whose range does not reach the view frustum gets none. The rest rank by the screen their range covers, `(range / distance)²` (capped within a quarter of the range), times the square root of their lumens. Before M6.11 the views went to the first shadowed lights in the scene's order.
@@ -280,7 +299,7 @@ Averaging normals into a mip loses how spread out they were, so detailed normal 
 - **Later (M11): evaluate MIPNet** (Gauthier et al., *MIPNet: Neural Normal-to-Anisotropic-Roughness MIP Mapping*, SIGGRAPH Asia 2022; code: github.com/AlbanGauthier/mipnet_neural_mipmap). It learns normal + anisotropic roughness mips that preserve appearance better than the analytic methods, but needs anisotropic GGX, extra roughness channels and neural inference in the cooker that stays byte-deterministic for the shared DDC (D-026).
 
 ### Exposure and tonemapping
-_Auto exposure, AgX/ACES tonemapping and HDR10/scRGB output are implemented (M6.8, above); physical camera settings beyond EV100 and an HDR tone curve follow._
+_Auto exposure, AgX/ACES tonemapping and HDR10/scRGB output are implemented (M6.8, above); the HDR tone curve followed in M6.12; physical camera settings beyond EV100 follow._
 - Histogram-based auto exposure with physical camera settings (EV100, aperture, shutter, ISO).
 - AgX or ACES tonemapping (selectable), HDR10/scRGB output with display-mapping (paper white, peak nits).
 

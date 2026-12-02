@@ -45,7 +45,7 @@ use fe_rhi::{
 };
 use fe_rhi_d3d12::{
     Buffer, CommandSignature, ComputePipeline, Descriptor, Device, FOOTPRINT_ALIGNMENT,
-    GraphicsPipeline, GraphicsPipelineDesc, GraphicsShaders, Texture, UploadRing,
+    GraphicsPipeline, GraphicsPipelineDesc, GraphicsShaders, RenderTargetView, Texture, UploadRing,
 };
 use std::sync::Arc;
 
@@ -470,6 +470,9 @@ struct Pipelines {
     atmosphere_irradiance: ComputePipeline,
     draw: GraphicsPipeline,
     background: GraphicsPipeline,
+    /// The forward path with TAA (M6.12): the same, also writing the velocity.
+    draw_motion: GraphicsPipeline,
+    background_motion: GraphicsPipeline,
     resolve: GraphicsPipeline,
     digest: [u8; 32],
 }
@@ -482,32 +485,53 @@ impl Pipelines {
                 entry(library, name, ShaderStage::Compute)?,
             )
         };
-        let draw = device.create_graphics_pipeline(&GraphicsPipelineDesc {
-            name: "Engine/Shaders/Scene:draw",
-            shaders: GraphicsShaders::Vertex {
-                vertex: entry(library, "vs", ShaderStage::Vertex)?,
-                pixel: entry(library, "ps", ShaderStage::Pixel)?,
-            },
-            color_formats: &[SCENE_COLOR_FORMAT],
-            blend: fe_rhi::BlendMode::Opaque,
-            cull: CullMode::Back,
-            depth: Some(DepthState::REVERSED),
-        })?;
-        let background = device.create_graphics_pipeline(&GraphicsPipelineDesc {
-            name: "Engine/Shaders/Scene:background",
-            shaders: GraphicsShaders::Vertex {
-                vertex: entry(library, "background_vs", ShaderStage::Vertex)?,
-                pixel: entry(library, "background_ps", ShaderStage::Pixel)?,
-            },
-            color_formats: &[SCENE_COLOR_FORMAT],
-            blend: fe_rhi::BlendMode::Opaque,
-            cull: CullMode::None,
-            depth: Some(DepthState {
-                format: Format::D32Float,
-                write: false,
-                compare: CompareOp::Always,
-            }),
-        })?;
+        let draw_pipeline = |name: &str, pixel: &str, color_formats: &[Format]| {
+            device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                name,
+                shaders: GraphicsShaders::Vertex {
+                    vertex: entry(library, "vs", ShaderStage::Vertex)?,
+                    pixel: entry(library, pixel, ShaderStage::Pixel)?,
+                },
+                color_formats,
+                blend: fe_rhi::BlendMode::Opaque,
+                cull: CullMode::Back,
+                depth: Some(DepthState::REVERSED),
+            })
+        };
+        let background_pipeline = |name: &str, pixel: &str, color_formats: &[Format]| {
+            device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                name,
+                shaders: GraphicsShaders::Vertex {
+                    vertex: entry(library, "background_vs", ShaderStage::Vertex)?,
+                    pixel: entry(library, pixel, ShaderStage::Pixel)?,
+                },
+                color_formats,
+                blend: fe_rhi::BlendMode::Opaque,
+                cull: CullMode::None,
+                depth: Some(DepthState {
+                    format: Format::D32Float,
+                    write: false,
+                    compare: CompareOp::Always,
+                }),
+            })
+        };
+        let with_velocity = [SCENE_COLOR_FORMAT, Format::Rgba16Float];
+        let draw = draw_pipeline("Engine/Shaders/Scene:draw", "ps", &[SCENE_COLOR_FORMAT])?;
+        let draw_motion = draw_pipeline(
+            "Engine/Shaders/Scene:draw_motion",
+            "ps_motion",
+            &with_velocity,
+        )?;
+        let background = background_pipeline(
+            "Engine/Shaders/Scene:background",
+            "background_ps",
+            &[SCENE_COLOR_FORMAT],
+        )?;
+        let background_motion = background_pipeline(
+            "Engine/Shaders/Scene:background_motion",
+            "background_motion_ps",
+            &with_velocity,
+        )?;
         let resolve = device.create_graphics_pipeline(&GraphicsPipelineDesc {
             name: "Engine/Shaders/Scene:resolve",
             shaders: GraphicsShaders::Vertex {
@@ -538,6 +562,8 @@ impl Pipelines {
             atmosphere_irradiance: compute("atmosphere_irradiance")?,
             draw,
             background,
+            draw_motion,
+            background_motion,
             digest: library.digest,
         })
     }
@@ -619,8 +645,12 @@ const TAA_SAMPLES: u32 = 8;
 struct Taa {
     render: (u32, u32),
     output: (u32, u32),
+    /// Made for the forward path (its velocity a render target).
+    forward: bool,
     velocity: Texture,
     velocity_uav: Descriptor,
+    /// The forward path writes the velocity as a render target (M6.12).
+    velocity_rtv: Option<RenderTargetView>,
     velocity_layout: TextureLayout,
     history: [Texture; 2],
     history_layout: [TextureLayout; 2],
@@ -636,17 +666,22 @@ struct Taa {
 }
 
 impl Taa {
-    fn new(device: &Device, render: (u32, u32), output: (u32, u32)) -> Result<Taa> {
+    fn new(device: &Device, render: (u32, u32), output: (u32, u32), forward: bool) -> Result<Taa> {
         let storage = TextureUsage {
             storage: true,
             sampled: true,
             ..TextureUsage::default()
         };
+        // Written by vis_shade (storage) or as the forward path's second render target (M6.12;
+        // only then a render target, which D3D12 wants cleared before any other use).
         let velocity = device.create_texture(
             render.0,
             render.1,
             Format::Rgba16Float,
-            storage,
+            TextureUsage {
+                render_target: forward,
+                ..storage
+            },
             "fe.scene.velocity",
         )?;
         let history = [0, 1].map(|i| {
@@ -662,7 +697,13 @@ impl Taa {
         Ok(Taa {
             render,
             output,
+            forward,
             velocity_uav: device.create_texture_uav(&velocity)?,
+            velocity_rtv: if forward {
+                Some(device.create_render_target_view(&velocity)?)
+            } else {
+                None
+            },
             velocity_layout: TextureLayout::Undefined,
             velocity,
             history: [a?, b?],
@@ -1523,8 +1564,8 @@ impl SceneRenderer {
         self.display = display;
     }
 
-    /// Temporal antialiasing (off by default; visibility path): jittered frames accumulated
-    /// through motion vectors.
+    /// Temporal antialiasing (off by default; both scene paths since M6.12): jittered frames
+    /// accumulated through motion vectors.
     pub fn set_taa(&mut self, enabled: bool) {
         self.taa_enabled = enabled;
     }
@@ -1543,7 +1584,7 @@ impl SceneRenderer {
 
     /// The size the scene renders at for an output of `output` pixels.
     pub fn render_size(&self, output: (u32, u32)) -> (u32, u32) {
-        if self.taa_enabled && self.path == ScenePath::Visibility && self.render_scale < 1.0 {
+        if self.taa_enabled && self.render_scale < 1.0 {
             (
                 ((output.0 as f32 * self.render_scale).round() as u32).max(1),
                 ((output.1 as f32 * self.render_scale).round() as u32).max(1),
@@ -2105,15 +2146,18 @@ impl SceneRenderer {
         let auto_exposure = self.update_exposure(scene, slot);
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         // TAA (M6.8): a sub-pixel jitter of the projection each frame.
-        let taa_on = self.taa_enabled && self.path == ScenePath::Visibility;
+        let taa_on = self.taa_enabled;
         if !taa_on {
             self.taa = None;
-        } else if self
-            .taa
-            .as_ref()
-            .is_none_or(|t| t.render != size || t.output != output)
-        {
-            self.taa = Some(Taa::new(device, size, output)?);
+        } else if self.taa.as_ref().is_none_or(|t| {
+            t.render != size || t.output != output || t.forward != (self.path == ScenePath::Forward)
+        }) {
+            self.taa = Some(Taa::new(
+                device,
+                size,
+                output,
+                self.path == ScenePath::Forward,
+            )?);
         }
         let (jitter, previous_jitter, history_valid, exposure_ratio) = match self.taa.as_mut() {
             Some(t) => {
@@ -2433,7 +2477,11 @@ impl SceneRenderer {
                 )),
                 self.display.paper_white,
                 self.display.peak,
-                0.0,
+                if self.display.mode == crate::exposure::HdrOutput::Off {
+                    1.0
+                } else {
+                    crate::exposure::hdr_curve_scale(self.tonemapper, &self.display)
+                },
             ],
         };
         self.prev_view_projection = Some(view_projection);
@@ -2901,7 +2949,7 @@ impl SceneRenderer {
                 let velocity = graph.import_texture(
                     "velocity",
                     &t.velocity,
-                    None,
+                    t.velocity_rtv.as_ref(),
                     from,
                     TextureLayout::ShaderResource,
                 );
@@ -3254,6 +3302,19 @@ impl SceneRenderer {
             if let Some(atmosphere) = atmosphere {
                 scene_pass = scene_pass.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
             }
+            // With TAA (M6.12): the velocity as a second render target, from the previous
+            // transforms.
+            let motion_targets = motion.zip(velocity);
+            if let Some((motion, velocity)) = motion_targets {
+                scene_pass = scene_pass
+                    .buffer(motion, BufferUse::ShaderRead(MOTION))
+                    .texture(velocity, TextureUse::RenderTarget);
+            }
+            let (draw_pipeline, background_pipeline) = if motion_targets.is_some() {
+                (&pipelines.draw_motion, &pipelines.background_motion)
+            } else {
+                (&pipelines.draw, &pipelines.background)
+            };
             scene_pass
                 .texture(scene_color, TextureUse::RenderTarget)
                 .texture(depth, TextureUse::DepthWrite)
@@ -3270,16 +3331,21 @@ impl SceneRenderer {
                 .buffer(visible, BufferUse::ShaderRead(INDEX))
                 .buffer(args, BufferUse::Indirect)
                 .execute(move |ctx| {
+                    // The background covers every pixel of both targets: no clear.
+                    let mut targets = vec![ctx.res.rtv(scene_color)];
+                    if let Some((_, velocity)) = motion_targets {
+                        targets.push(ctx.res.rtv(velocity));
+                    }
                     ctx.cmd.begin_render_depth(
-                        &[ctx.res.rtv(scene_color)],
+                        &targets,
                         None,
                         Some(ctx.res.dsv(depth)),
                         Some(fe_rhi::DEPTH_CLEAR),
                     );
-                    ctx.cmd.set_graphics_pipeline(&pipelines.background);
+                    ctx.cmd.set_graphics_pipeline(background_pipeline);
                     ctx.cmd.set_frame_constants(frame.frame_constants);
                     ctx.cmd.draw(3, 1);
-                    ctx.cmd.set_graphics_pipeline(&pipelines.draw);
+                    ctx.cmd.set_graphics_pipeline(draw_pipeline);
                     ctx.cmd.set_frame_constants(frame.frame_constants);
                     ctx.cmd.set_index_buffer(
                         ctx.res.buffer(indices),

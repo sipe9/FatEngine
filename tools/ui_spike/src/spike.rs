@@ -555,8 +555,14 @@ impl App {
                 ("cull", Stage::Compute, ShaderStage::Compute),
                 ("vs", Stage::Vertex, ShaderStage::Vertex),
                 ("ps", Stage::Pixel, ShaderStage::Pixel),
+                ("ps_motion", Stage::Pixel, ShaderStage::Pixel),
                 ("background_vs", Stage::Vertex, ShaderStage::Vertex),
                 ("background_ps", Stage::Pixel, ShaderStage::Pixel),
+                (
+                    "background_motion_ps",
+                    Stage::Pixel,
+                    ShaderStage::Pixel,
+                ),
                 ("resolve_ps", Stage::Pixel, ShaderStage::Pixel),
             ],
         )?;

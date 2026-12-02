@@ -609,7 +609,8 @@ pub struct SceneFrame {
     /// texture (0: none), the frame number motion records are valid for; w unused.
     pub motion: [u32; 4],
     /// The display (M6.8): 1 for HDR (the resolve pass writes scRGB nits / 80), 0 for SDR;
-    /// paper white and peak in nits; w unused.
+    /// paper white and peak in nits; the HDR tone curve's input scale (M6.12,
+    /// `exposure::hdr_curve_scale`).
     pub display: [f32; 4],
 }
 

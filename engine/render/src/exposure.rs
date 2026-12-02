@@ -14,6 +14,13 @@
 //! encoding's contrast curve used by Blender and three.js) or ACES (Hill's fit of the RRT and
 //! sRGB ODT), then sRGB encoding, in the resolve pass. [`tonemap`] is the CPU reference of the
 //! shader. `None` clamps (the renderer's default, which GPU tests read colours through).
+//!
+//! **HDR tone curves** (M6.12, [`hdr_tonemap`]): on an HDR display AgX and ACES keep their shape
+//! but reach the display's peak instead of paper white: `peak · T(c / s)`, the curve's white
+//! raised to the peak and its input scaled by `s` ([`hdr_curve_scale`]) so that middle grey lands
+//! where the SDR curve puts it, at the same nits. In log-log the curve moves up and right, and the
+//! extra headroom holds `log2 s` more stops of highlights. With the peak at paper white it is the
+//! SDR curve. `None` keeps the plain display mapping ([`display_nits`]).
 
 use crate::lighting::exposure_from_ev100;
 
@@ -201,6 +208,41 @@ pub fn display_nits(c: [f32; 3], output: &DisplayOutput) -> [f32; 3] {
     let range = peak - paper;
     let mapped = paper + range * (1.0 - (-(l - paper) / range).exp());
     nits.map(|v| v * mapped / l)
+}
+
+/// The input scale `s` of the HDR tone curve `peak · T(c / s)` (M6.12): the one that keeps middle
+/// grey's luminance where the SDR curve puts it, `peak · T(g / s) = paper · T(g)`. 1 without a
+/// tone curve or headroom. Found by bisection on `log2 s` (the curves increase with their input).
+pub fn hdr_curve_scale(kind: Tonemapper, output: &DisplayOutput) -> f32 {
+    let ratio = output.peak / output.paper_white;
+    if kind == Tonemapper::None || ratio.is_nan() || ratio <= 1.0 + 1e-4 {
+        return 1.0;
+    }
+    let luminance = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let target = luminance(tonemap(kind, [MIDDLE_GREY; 3])) / ratio;
+    let (mut lo, mut hi) = (0.0f32, 24.0f32);
+    for _ in 0..48 {
+        let mid = 0.5 * (lo + hi);
+        let grey = luminance(tonemap(kind, [MIDDLE_GREY / mid.exp2(); 3]));
+        if grey > target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (0.5 * (lo + hi)).exp2()
+}
+
+/// What an HDR display gets for pre-exposed linear `c`, in nits (M6.12; the CPU reference of the
+/// resolve pass in HDR modes): the tone curve shaped to the peak, `peak · T(c / s)` with `s` from
+/// [`hdr_curve_scale`], or the plain display mapping ([`display_nits`]) without a tone curve.
+pub fn hdr_tonemap(kind: Tonemapper, c: [f32; 3], output: &DisplayOutput) -> [f32; 3] {
+    if kind == Tonemapper::None {
+        return display_nits(c, output);
+    }
+    let scale = hdr_curve_scale(kind, output);
+    let peak = output.peak.max(output.paper_white);
+    tonemap(kind, c.map(|v| v / scale)).map(|v| v * peak)
 }
 
 /// Rows of the Rec. 709 to Rec. 2020 primaries conversion (linear).
@@ -416,6 +458,54 @@ mod tests {
         for row in REC709_TO_REC2020 {
             assert!((row.iter().sum::<f32>() - 1.0).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn hdr_tone_curves_keep_middle_grey_and_reach_the_peak() {
+        let out = DisplayOutput {
+            mode: HdrOutput::ScRgb,
+            paper_white: 200.0,
+            peak: 1000.0,
+        };
+        let sdr = DisplayOutput { peak: 200.0, ..out };
+        let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for kind in [Tonemapper::Agx, Tonemapper::Aces] {
+            let s = hdr_curve_scale(kind, &out);
+            // Two to three stops of extra highlights for five times the headroom.
+            assert!((2.0..10.0).contains(&s), "{kind:?}: scale {s}");
+            // Middle grey at the SDR curve's nits.
+            let grey = lum(hdr_tonemap(kind, [MIDDLE_GREY; 3], &out));
+            let grey_sdr = lum(tonemap(kind, [MIDDLE_GREY; 3])) * out.paper_white;
+            assert!(
+                (grey / grey_sdr - 1.0).abs() < 1e-3,
+                "{kind:?}: {grey} vs {grey_sdr}"
+            );
+            // Monotonic, bounded by the peak, and reaching it.
+            let mut last = -1.0f32;
+            for i in 0..250 {
+                let y = hdr_tonemap(kind, [1e-4 * 1.1f32.powi(i); 3], &out)[1];
+                assert!(
+                    y >= last - 1e-3 && y <= out.peak,
+                    "{kind:?}: {y} after {last}"
+                );
+                last = y;
+            }
+            assert!(last > 0.95 * out.peak, "{kind:?}: highlights reach {last}");
+            // Highlights the SDR curve has all but flattened still differ.
+            let a = hdr_tonemap(kind, [4.0; 3], &out)[1];
+            let b = hdr_tonemap(kind, [16.0; 3], &out)[1];
+            assert!(b > a * 1.15, "{kind:?}: {a} and {b}");
+            // No headroom: the SDR curve at paper white.
+            assert_eq!(hdr_curve_scale(kind, &sdr), 1.0);
+            let c = [0.7, 0.3, 0.1];
+            let expected = tonemap(kind, c).map(|v| v * 200.0);
+            assert_eq!(hdr_tonemap(kind, c, &sdr), expected);
+        }
+        // No tone curve: the display mapping.
+        assert_eq!(
+            hdr_tonemap(Tonemapper::None, [3.0, 1.0, 0.2], &out),
+            display_nits([3.0, 1.0, 0.2], &out)
+        );
     }
 
     #[test]

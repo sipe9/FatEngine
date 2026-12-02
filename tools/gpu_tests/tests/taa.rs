@@ -6,6 +6,9 @@
 //! - No ghosting: where a bright quad moving across a dark background was, the background shows
 //!   again.
 //!
+//! Each runs on both scene paths: the visibility buffer (M6.8) and the forward path (M6.12, its
+//! velocity a second render target of the draw).
+//!
 //! WARP, validation on.
 
 #![cfg(windows)]
@@ -26,12 +29,17 @@ use fe_rhi_d3d12::Device;
 
 const SIZE: (u32, u32) = (64, 48);
 
-fn taa_presenter(device: &Arc<Device>, size: (u32, u32), taa: bool) -> GpuPresenter {
+fn taa_presenter(
+    device: &Arc<Device>,
+    size: (u32, u32),
+    taa: bool,
+    path: ScenePath,
+) -> GpuPresenter {
     let mut p = presenter(device, PresentTarget::Offscreen, size);
     p.enable_scene(&scene_library()).expect("scene");
     p.enable_visibility(&visibility_library())
         .expect("visibility");
-    p.set_scene_path(ScenePath::Visibility).expect("path");
+    p.set_scene_path(path).expect("path");
     p.set_taa(taa);
     p
 }
@@ -153,8 +161,17 @@ fn uv_of(camera: &Camera, size: (u32, u32), p: Vec3) -> (f32, f32) {
 
 #[test]
 fn motion_vectors_follow_the_camera_and_moving_instances() {
+    motion_vectors(ScenePath::Visibility);
+}
+
+#[test]
+fn forward_motion_vectors_follow_the_camera_and_moving_instances() {
+    motion_vectors(ScenePath::Forward);
+}
+
+fn motion_vectors(path: ScenePath) {
     let device = Arc::new(device());
-    let mut p = taa_presenter(&device, SIZE, true);
+    let mut p = taa_presenter(&device, SIZE, true, path);
     let mut scene = lit_scene();
     let floor = quad(&mut scene, 50.0, 0.5);
     let tile = quad(&mut scene, 0.6, 1.0);
@@ -229,7 +246,7 @@ fn motion_vectors_follow_the_camera_and_moving_instances() {
         }
     }
     eprintln!(
-        "motion vectors: {floor_checked} floor and {tile_checked} tile pixels, worst {worst}"
+        "motion vectors ({path:?}): {floor_checked} floor and {tile_checked} tile pixels, worst {worst}"
     );
     assert!(floor_checked > 1000 && tile_checked > 50);
     drop(p);
@@ -274,22 +291,31 @@ fn error_against(reference: &[[f32; 4]], image: &[[f32; 4]], size: (u32, u32)) -
 
 #[test]
 fn taa_antialiases_edges_and_upscales() {
+    antialiased_edges(ScenePath::Visibility);
+}
+
+#[test]
+fn forward_taa_antialiases_edges_and_upscales() {
+    antialiased_edges(ScenePath::Forward);
+}
+
+fn antialiased_edges(path: ScenePath) {
     let device = Arc::new(device());
     // The reference: 4× the resolution, no TAA, box-filtered down.
-    let mut reference = taa_presenter(&device, (SIZE.0 * 4, SIZE.1 * 4), false);
+    let mut reference = taa_presenter(&device, (SIZE.0 * 4, SIZE.1 * 4), false, path);
     let mut scene = edge_scene();
     run(&mut reference, &mut scene, 2);
     let (_, _, high) = capture(&mut reference, &mut scene, "scene_color");
     drop(reference);
 
-    let mut aliased = taa_presenter(&device, SIZE, false);
+    let mut aliased = taa_presenter(&device, SIZE, false, path);
     let mut scene = edge_scene();
     run(&mut aliased, &mut scene, 2);
     let (_, _, raw) = capture(&mut aliased, &mut scene, "scene_color");
     drop(aliased);
     let raw_error = error_against(&high, &raw, SIZE);
 
-    let mut taa = taa_presenter(&device, SIZE, true);
+    let mut taa = taa_presenter(&device, SIZE, true, path);
     let mut scene = edge_scene();
     run(&mut taa, &mut scene, 40);
     let (w, h, resolved) = capture(&mut taa, &mut scene, "taa_color");
@@ -298,7 +324,7 @@ fn taa_antialiases_edges_and_upscales() {
     drop(taa);
 
     // Half the resolution in each direction, upscaled by TAA.
-    let mut upscaled = taa_presenter(&device, SIZE, true);
+    let mut upscaled = taa_presenter(&device, SIZE, true, path);
     upscaled.set_render_scale(0.5);
     let mut scene = edge_scene();
     run(&mut upscaled, &mut scene, 60);
@@ -313,7 +339,7 @@ fn taa_antialiases_edges_and_upscales() {
     let up_error = error_against(&high, &up, SIZE);
     drop(upscaled);
     eprintln!(
-        "edge error: aliased {raw_error:.4}, taa {taa_error:.4}, taa from half size {up_error:.4}"
+        "edge error ({path:?}): aliased {raw_error:.4}, taa {taa_error:.4}, taa from half size {up_error:.4}"
     );
     assert!(taa_error < raw_error * 0.6, "{taa_error} vs {raw_error}");
     assert!(up_error < raw_error, "{up_error} vs {raw_error}");
@@ -322,8 +348,17 @@ fn taa_antialiases_edges_and_upscales() {
 
 #[test]
 fn taa_does_not_ghost_moving_objects() {
+    no_ghosting(ScenePath::Visibility);
+}
+
+#[test]
+fn forward_taa_does_not_ghost_moving_objects() {
+    no_ghosting(ScenePath::Forward);
+}
+
+fn no_ghosting(path: ScenePath) {
     let device = Arc::new(device());
-    let mut p = taa_presenter(&device, SIZE, true);
+    let mut p = taa_presenter(&device, SIZE, true, path);
     let mut scene = lit_scene();
     let tile = quad(&mut scene, 0.25, 1.0);
     scene.camera = Camera {
@@ -363,7 +398,7 @@ fn taa_does_not_ghost_moving_objects() {
     }
     let inside = inside / inside_pixels.max(1) as f32;
     eprintln!(
-        "moving tile: {inside_pixels} pixels average {inside:.3}; trail of {trail_pixels} at most {trail:.3}"
+        "moving tile ({path:?}): {inside_pixels} pixels average {inside:.3}; trail of {trail_pixels} at most {trail:.3}"
     );
     assert!(inside_pixels > 4 && trail_pixels > 10);
     assert!(inside > 0.9, "the tile shows where it is: {inside}");

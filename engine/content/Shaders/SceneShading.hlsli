@@ -816,3 +816,29 @@ float normal_variance(float3 dndx, float3 dndy)
 {
     return dot(dndx, dndx) + dot(dndy, dndy);
 }
+
+// The ray through pixel position `pixel`, from the camera.
+float3 pixel_ray(float2 pixel)
+{
+    float2 ndc = float2(pixel.x * frame.viewport.z * 2.0 - 1.0, 1.0 - pixel.y * frame.viewport.w * 2.0);
+    // Reversed depth: 1 is the near plane.
+    float4 near = mul(frame.inverse_view_projection, float4(ndc, 1.0, 1.0));
+    return normalize(near.xyz / near.w - frame.camera.xyz);
+}
+
+// The screen position (uv) of a clip-space point, without this or last frame's jitter.
+float2 unjittered_uv(float4 clip, float2 jitter)
+{
+    float2 ndc = clip.xy / clip.w;
+    return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) - jitter * frame.viewport.zw;
+}
+
+// Velocity (M6.8; both scene paths since M6.12): a point's screen movement since last frame in
+// uv, from where it is now and where it was (w = 0: a direction, which moves with the camera's
+// rotation only), with both frames' jitter taken out.
+float2 screen_velocity(float4 now, float4 before)
+{
+    float2 a = unjittered_uv(mul(frame.view_projection, now), frame.jitter.xy);
+    float2 b = unjittered_uv(mul(frame.prev_view_projection, before), frame.jitter.zw);
+    return a - b;
+}

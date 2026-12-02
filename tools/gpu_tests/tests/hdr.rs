@@ -3,6 +3,8 @@
 //!   to the peak; `fe_render::exposure::display_nits`) over 80 nits, and the overlay's white is
 //!   paper white.
 //! - HDR10: the encoded output is that, in Rec. 2020, PQ-encoded to 10 bits.
+//! - HDR tone curves (M6.12): with AgX or ACES the scRGB frame is the curve shaped to the peak
+//!   (`fe_render::exposure::hdr_tonemap`), middle grey at the SDR curve's nits.
 //! - Screenshots of HDR frames come back as SDR (paper white is white).
 
 #![cfg(windows)]
@@ -15,7 +17,8 @@ use common::{assert_clean, device, overlay_library, presenter, scene_library, vi
 use fe_math::{Affine3A, Camera, Sphere, Vec3};
 use fe_platform::DrawList;
 use fe_render::exposure::{
-    DisplayOutput, HdrOutput, REC709_TO_REC2020, SCRGB_NITS, display_nits, pq_encode,
+    DisplayOutput, HdrOutput, REC709_TO_REC2020, SCRGB_NITS, Tonemapper, display_nits, hdr_tonemap,
+    pq_encode, tonemap,
 };
 use fe_render::lighting::LocalLight;
 use fe_render::mesh::{MaterialData, MeshData, Submesh};
@@ -168,6 +171,47 @@ fn scrgb_frames_are_the_display_mapping_in_nits() {
     // Screenshots map paper white to white.
     let shot = p.capture().expect("capture").expect("frame");
     assert_eq!(&shot.rgba[..3], &[255, 255, 255]);
+    drop(p);
+    assert_clean(&device);
+}
+
+#[test]
+fn hdr_tone_curves_reach_the_peak_and_keep_middle_grey() {
+    let device = Arc::new(device());
+    let (mut p, output) = hdr_presenter(&device, HdrOutput::ScRgb);
+    for kind in [Tonemapper::Agx, Tonemapper::Aces] {
+        p.set_tonemapper(kind);
+        let mut scene = scene();
+        let dir = capture(&mut p, &mut scene);
+        let linear = exr_rgb(dir.path(), "scene_color");
+        let frame = exr_rgb(dir.path(), "frame");
+        let (mut above, mut brightest, mut worst) = (0, 0.0f32, 0.0f32);
+        for (i, (c, f)) in linear.iter().zip(&frame).enumerate() {
+            if in_rect(i) {
+                continue;
+            }
+            let expected = hdr_tonemap(kind, *c, &output).map(|n| n / SCRGB_NITS);
+            // Above what the SDR curve can show at paper white.
+            let sdr = tonemap(kind, *c)[1] * output.paper_white / SCRGB_NITS;
+            above += usize::from(f[1] > sdr * 1.5 && f[1] > output.paper_white / SCRGB_NITS);
+            brightest = brightest.max(f[1] * SCRGB_NITS);
+            for k in 0..3 {
+                let err = (f[k] - expected[k]).abs() / expected[k].max(1e-2);
+                worst = worst.max(err);
+                assert!(
+                    err < 3e-3,
+                    "{kind:?} pixel {i} channel {k}: {} vs {}",
+                    f[k],
+                    expected[k]
+                );
+            }
+        }
+        eprintln!(
+            "{kind:?}: {above} pixels well above the SDR curve, brightest {brightest:.0} nits, worst relative error {worst}"
+        );
+        assert!(above > 50, "{kind:?}: highlights use the headroom");
+        assert!(brightest > 0.8 * output.peak && brightest <= output.peak * 1.001);
+    }
     drop(p);
     assert_clean(&device);
 }

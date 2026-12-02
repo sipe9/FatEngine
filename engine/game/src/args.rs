@@ -74,13 +74,14 @@ Options:
   --exposure <auto|EV100>
                         Auto exposure, or a fixed camera exposure value (default: the map's).
   --tonemap <agx|aces|none>
-                        The tone curve from scene light to the display (default agx).
+                        The tone curve from scene light to the display (default agx; with
+                        HDR on it reaches the display's peak).
   --hdr <off|scrgb|hdr10>
                         HDR output through the Windows compositor: scRGB (half floats) or
                         HDR10 (PQ, Rec. 2020); needs a display with HDR on (default off).
   --paper-white <NITS>  HDR: the luminance of SDR white (default 200).
   --peak-nits <NITS>    HDR: the display's peak luminance highlights roll off to (default 1000).
-  --taa <on|off>        Temporal antialiasing (visibility path; default on).
+  --taa <on|off>        Temporal antialiasing (default on).
   --render-scale <S>    Render at this fraction of the window, 0.5 to 1, and let TAA upscale
                         (default 1).
   --screenshot-on-exit <PNG>

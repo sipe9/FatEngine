@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-02_
 
-**Current phase:** M6 (lighting v1) done: M6.1–M6.9, the `LightingLab` exit demo meets its targets; tagged `milestone-m6` ([plan](#m6-plan-lighting)). Next: the M6 follow-ups ([M6.10 and M6.11](#m6-follow-ups-before-m7) done, the optional M6.12 to go), then M7, global illumination v1 ([plan](#m7-plan-global-illumination)).
+**Current phase:** M6 (lighting v1) done: M6.1–M6.9, the `LightingLab` exit demo meets its targets; tagged `milestone-m6` ([plan](#m6-plan-lighting)). The M6 follow-ups ([M6.10–M6.12](#m6-follow-ups-before-m7)) are done. Next: M7, global illumination v1 ([plan](#m7-plan-global-illumination)).
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0–M6 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
@@ -210,7 +210,7 @@ M6 is done and tagged; these finish what it left open that does not need GI (sky
 |---|---|---|
 | M6.10 | Soft shadows on TAA (D-028 revisited): the Poisson disc rotates per frame and TAA accumulates it, so the blocker search and filter take fewer taps; shadow map ray tracing (SMRT) tried against it on the same tests (penumbra widths within 15% of a disc light's, the hard-shadow checks) and the faster of equal quality kept. Targets at 1440p: the material pass of `VGeoField` at most 0.9 ms with soft and contact shadows (1.26 ms now), and the `instances1k` golden back under 40 s on WARP | ✅ |
 | M6.11 | Local light shadow priorities: the 64 shadow views go to the lights that matter most (screen coverage of the light's range, distance, intensity), steadily (hysteresis, so views do not flicker between lights); no seam at a point light's cube face edges (each face reaches 10% past its edge, a guard band; reading the neighbouring face per tap was built and cost 15% of all shading) | ✅ |
-| M6.12 | Image follow-ups (optional): an HDR tone curve (AgX and ACES shaped to the display's peak in scRGB and HDR10, instead of display mapping alone); motion vectors and TAA in the forward path | ⬜ |
+| M6.12 | Image follow-ups (optional): an HDR tone curve (AgX and ACES shaped to the display's peak in scRGB and HDR10, instead of display mapping alone); motion vectors and TAA in the forward path | ✅ |
 
 ## M7 plan (Global illumination)
 
@@ -233,7 +233,7 @@ Exit demos: `GICornell` (a Cornell box lit by an emissive panel, against the ref
 Later milestones take the rest: screen probes, ReSTIR GI and the High and Epic tiers (M11), RT shadows for area lights, translucency lit by the probes (with the material domains).
 
 ### Where we are and what's next
-_As of 2026-12-02, after M6.11._
+_As of 2026-12-02, after M6.12 (the M6 follow-ups done)._
 - **Working now:**
   - **Virtual geometry (M4):** meshes imported with `--virtual-geometry on` cook into a cluster-LOD DAG. The visibility buffer path (the default) selects clusters per instance on the GPU through each mesh's BVH, culls instances and clusters with two-pass HZB occlusion, rasterizes small clusters in compute and the rest with mesh shaders, and streams pages into a GPU pool with LRU eviction (`--page-pool <MiB>`). `Maps/VGeoField` (about 1.26 billion source triangles) meets its targets.
   - **Virtual texturing (M5):** textures imported with `--virtual-texture on` cook into 128 × 128 tiles plus a resident mip tail. The material pass writes feedback for 1 pixel in 16, tiles stream into per-format atlases (`--vt-cache <MiB>`), stacks share a page table, and `--vt-debug mip|residency` shows what streams. `Maps/VTGallery` (8K panels) runs without holes and meets its GPU cost target.
@@ -251,7 +251,8 @@ _As of 2026-12-02, after M6.11._
   - **Exposure and tonemapping (M6.8, part 1):** histogram auto exposure (`auto_exposure` in maps, `--exposure auto|<EV100>`; exact mean between percentiles, middle grey, an EV range, frame-based adaptation) and AgX or ACES tonemapping in the resolve pass (`--tonemap`; the game defaults to AgX, the renderer to a clamp; debug views skip it). `Maps/Sky` uses auto exposure.
   - **Soft shadows on TAA (M6.10):** with TAA on the filters take half their taps with noise moving every frame, and lights mark only the coarser levels their penumbrae can need: the `VGeoField` material pass 0.85 ms at 1440p (1.26 before), the `instances1k` golden 34 s on WARP again.
   - **Local shadow priorities (M6.11):** the 64 local shadow views go to the shadowed lights in view that cover the most screen, weighted by brightness. Hysteresis keeps them from trading views as the camera moves, and lights keep their view indices (and cached pages) while they hold views. A point light's cube faces reach 10% past their edges, so soft shadows have no seam where faces meet. Shading costs the same as before.
-- **Next: M6.12 (optional), image follow-ups** ([follow-ups](#m6-follow-ups-before-m7)): an HDR tone curve (AgX and ACES shaped to the display's peak in scRGB and HDR10), and motion vectors and TAA in the forward path. Otherwise M7 ([plan](#m7-plan-global-illumination)) from M7.1, ray tracing the scene.
+  - **Image follow-ups (M6.12):** on HDR displays AgX and ACES reach the display's peak with middle grey where SDR puts it (2.3 and 1.5 more stops of highlights at 1,000 nits). TAA and motion vectors work in the forward path too.
+- **Next: M7, global illumination v1** ([plan](#m7-plan-global-illumination)), from M7.1, ray tracing the scene: a BLAS per mesh within a memory budget, a TLAS of the instances near the camera each frame, and an RT debug view against the raster.
 - **Open items:**
   - **Performance targets were measured on an RTX 5080**, not the RTX 3070-class reference GPU (none here): `VGeoField` culling and raster 0.45 of 3 ms, catch-up 3 of 4 frames; `VTGallery` feedback and update 0.0045 of 0.3 ms. Re-measure on reference hardware when there is one.
   - **Perf baselines are stale:** `fe perf run` has not been re-baselined since M3.10.
@@ -287,6 +288,9 @@ _As of 2026-12-02, after M6.11._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-02**: M6.12 done: HDR tone curves and TAA in the forward path; the M6 follow-ups are complete.
+  - **HDR tone curves:** in scRGB and HDR10, AgX and ACES become `peak · T(c / s)`, with `s` solved on the CPU so middle grey keeps the SDR curve's nits (`exposure::hdr_tonemap`). That is 2.3 and 1.5 more stops of highlights at a 1,000-nit peak, and the SDR curve when the peak is paper white. `none` keeps the display mapping.
+  - **Forward TAA:** the forward draw writes velocity as a second render target from the vertices' previous positions (the same `GpuMotion` records as the visibility path). Jitter, resolve and upscaling are shared, and the TAA tests run on both paths with the same results.
 - **2026-12-02**: M6.11 done: local light shadow priorities and cube face edges.
   - **Priorities** (`shadow_views.rs`): shadowed lights whose range reaches the view rank by `(range / distance)²` times the square root of their lumens, and the 64 views go to the highest that fit. A holder ranks 1.5 times higher, and a light that drops out keeps its views for 30 frames while they are free. Indices are stable, and held lights are packed only when a point light finds no run of six.
   - **Cube face edges:** faces are 10% wider than 90° (`CUBE_FACE_TAN_HALF`), so filters near an edge read real depths. A seam test compares a soft point light's penumbra across an edge with a spot light's: mean difference 0.06, against 0.12 with 90° faces.

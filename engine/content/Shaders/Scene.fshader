@@ -93,6 +93,16 @@
       "stage": "pixel"
     },
     {
+      "name": "ps_motion",
+      "function": "ps_motion",
+      "stage": "pixel"
+    },
+    {
+      "name": "background_motion_ps",
+      "function": "background_motion_ps",
+      "stage": "pixel"
+    },
+    {
       "name": "background_vs",
       "function": "background_vs",
       "stage": "vertex"

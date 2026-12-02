@@ -154,6 +154,8 @@ struct VsOut
     float2 uv : TEXCOORD0;
     nointerpolation float3 color : COLOR0;
     nointerpolation uint material : MATERIAL;
+    // Where the point was last frame (motion vectors, with TAA; M6.12).
+    float3 before : POSITION1;
 };
 
 VsOut vs(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
@@ -162,12 +164,24 @@ VsOut vs(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
     StructuredBuffer<uint> visible = ResourceDescriptorHeap[params.visible];
     StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
     GpuDraw d = load_draw(params.draw);
-    GpuInstance inst = instances[visible[d.visible_offset + instance]];
+    uint slot = visible[d.visible_offset + instance];
+    GpuInstance inst = instances[slot];
     SceneVertex v = vertices[d.base_vertex + vertex];
     float3 world = mul(inst.transform, float4(v.position, 1.0));
     VsOut o;
     o.position = mul(frame.view_projection, float4(world, 1.0));
     o.world = world;
+    o.before = world;
+    if (frame.motion.x != 0)
+    {
+        // With TAA: the instance's previous transform if it moved this frame (as vis_shade).
+        StructuredBuffer<GpuMotion> motion = ResourceDescriptorHeap[frame.motion.x];
+        GpuMotion moved = motion[slot];
+        if (moved.frame == frame.motion.z)
+        {
+            o.before = mul(moved.transform, float4(v.position, 1.0));
+        }
+    }
     // Uniform scale (fields, imported scenes) or near enough: the linear part keeps normals'
     // and tangents' directions.
     o.normal = mul((float3x3)inst.transform, v.normal);
@@ -185,7 +199,7 @@ float3 linear_to_srgb(float3 c)
 }
 
 // The forward path's material shading (SceneShading.hlsli, implicit derivatives).
-float4 ps(VsOut input) : SV_Target
+float4 forward_shade(VsOut input)
 {
     StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[params.materials];
     GpuMaterial m = materials[input.material];
@@ -205,6 +219,26 @@ float4 ps(VsOut input) : SV_Target
     return float4(shade<false>(m, base, input.world, input.normal, input.tangent, uv, variance, input.position.xy, none), 1.0);
 }
 
+float4 ps(VsOut input) : SV_Target
+{
+    return forward_shade(input);
+}
+
+// With TAA (M6.12): the scene color and the velocity, as the visibility path's vis_shade writes.
+struct MotionOut
+{
+    float4 color : SV_Target0;
+    float4 velocity : SV_Target1;
+};
+
+MotionOut ps_motion(VsOut input)
+{
+    MotionOut o;
+    o.color = forward_shade(input);
+    o.velocity = float4(screen_velocity(float4(input.world, 1.0), float4(input.before, 1.0)), 0.0, 0.0);
+    return o;
+}
+
 // Full-screen background (depth untouched).
 float4 background_vs(uint vertex : SV_VertexID) : SV_Position
 {
@@ -215,6 +249,16 @@ float4 background_vs(uint vertex : SV_VertexID) : SV_Position
 float4 background_ps(float4 position : SV_Position) : SV_Target
 {
     return float4(sky_background(position.xy), 1.0);
+}
+
+// With TAA (M6.12): the background moves with the camera's rotation only (a direction).
+MotionOut background_motion_ps(float4 position : SV_Position)
+{
+    MotionOut o;
+    o.color = float4(sky_background(position.xy), 1.0);
+    float4 dir = float4(pixel_ray(position.xy), 0.0);
+    o.velocity = float4(screen_velocity(dir, dir), 0.0, 0.0);
+    return o;
 }
 
 // Tonemappers (M6.8; fe_render::exposure::tonemap is the CPU reference): `params.tonemap` 0
@@ -280,8 +324,24 @@ float4 resolve_ps(float4 position : SV_Position) : SV_Target
     float3 c = scene_color.Load(int3(position.xy, 0)).rgb;
     if (frame.display.x > 0.0)
     {
-        // HDR: scRGB (1.0 = 80 nits) into the half-float frame.
-        return float4(display_nits(c) / 80.0, 1.0);
+        // HDR: scRGB (1.0 = 80 nits) into the half-float frame. A tone curve keeps its shape but
+        // reaches the display's peak, its input scaled so middle grey keeps its nits (M6.12;
+        // fe_render::exposure::hdr_tonemap); without one, the display mapping.
+        float peak = max(frame.display.z, frame.display.y);
+        float3 nits;
+        if (params.tonemap == 1)
+        {
+            nits = tonemap_agx(c / frame.display.w) * peak;
+        }
+        else if (params.tonemap == 2)
+        {
+            nits = tonemap_aces(c / frame.display.w) * peak;
+        }
+        else
+        {
+            nits = display_nits(c);
+        }
+        return float4(nits / 80.0, 1.0);
     }
     if (params.tonemap == 1)
     {

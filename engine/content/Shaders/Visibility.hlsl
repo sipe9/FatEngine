@@ -966,15 +966,6 @@ void vis_sw(uint thread : SV_GroupThreadID, uint3 group : SV_GroupID)
 // ---------------------------------------------------------------------------------------------
 // Material pass
 
-// The ray through pixel position `pixel`, from the camera.
-float3 pixel_ray(float2 pixel)
-{
-    float2 ndc = float2(pixel.x * frame.viewport.z * 2.0 - 1.0, 1.0 - pixel.y * frame.viewport.w * 2.0);
-    // Reversed depth: 1 is the near plane.
-    float4 near = mul(frame.inverse_view_projection, float4(ndc, 1.0, 1.0));
-    return normalize(near.xyz / near.w - frame.camera.xyz);
-}
-
 // Barycentrics (u for p1, v for p2) where `dir` from `origin` meets the triangle's plane
 // (Möller–Trumbore, valid outside the triangle too: neighbouring pixels' derivatives).
 float2 barycentrics(float3 origin, float3 dir, float3 p0, float3 p1, float3 p2)
@@ -1009,21 +1000,11 @@ float3 level_color(uint level)
     return colors[min(level, 7u)];
 }
 
-// The screen position (uv) of a clip-space point, without this or last frame's jitter.
-float2 unjittered_uv(float4 clip, float2 jitter)
-{
-    float2 ndc = clip.xy / clip.w;
-    return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) - jitter * frame.viewport.zw;
-}
-
-// Velocity (M6.8): this pixel's screen movement since last frame in uv, from a point now and
-// where it was (w = 0: a direction).
+// Velocity (M6.8): this pixel's screen movement since last frame (`screen_velocity`).
 void write_velocity(uint2 pixel, float4 now, float4 before)
 {
     RWTexture2D<float4> velocity = ResourceDescriptorHeap[frame.motion.y];
-    float2 a = unjittered_uv(mul(frame.view_projection, now), frame.jitter.xy);
-    float2 b = unjittered_uv(mul(frame.prev_view_projection, before), frame.jitter.zw);
-    velocity[pixel] = float4(a - b, 0.0, 0.0);
+    velocity[pixel] = float4(screen_velocity(now, before), 0.0, 0.0);
 }
 
 // One thread per pixel: background, or the visible triangle's material shaded (or a debug view).
