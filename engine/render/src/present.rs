@@ -347,6 +347,14 @@ impl GpuPresenter {
         }
     }
 
+    /// The resolve pass's tone curve (see
+    /// [`crate::scene_gpu::SceneRenderer::set_tonemapper`]).
+    pub fn set_tonemapper(&mut self, tonemapper: crate::exposure::Tonemapper) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_tonemapper(tonemapper);
+        }
+    }
+
     /// Multiple-scattering energy compensation in shading (see
     /// [`crate::scene_gpu::SceneRenderer::set_energy_compensation`]).
     pub fn set_energy_compensation(&mut self, enabled: bool) {

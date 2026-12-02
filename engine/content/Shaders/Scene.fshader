@@ -8,6 +8,16 @@
   "max_permutations": 1,
   "entries": [
     {
+      "name": "exposure_clear",
+      "function": "exposure_clear",
+      "stage": "compute"
+    },
+    {
+      "name": "exposure_histogram",
+      "function": "exposure_histogram",
+      "stage": "compute"
+    },
+    {
       "name": "atmosphere_transmittance",
       "function": "atmosphere_transmittance",
       "stage": "compute"

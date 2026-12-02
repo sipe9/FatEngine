@@ -202,13 +202,111 @@ float4 background_ps(float4 position : SV_Position) : SV_Target
     return float4(sky_background(position.xy), 1.0);
 }
 
-// Scene color (linear) → frame texture (sRGB-encoded, like the overlay drawn over it). The
-// tonemapper goes here (M6); golden tests compare the linear input (D-024).
+// Tonemappers (M6.8; fe_render::exposure::tonemap is the CPU reference): `params.tonemap` 0
+// clamps, 1 AgX, 2 ACES. In: pre-exposed linear Rec. 709; out: linear display values in [0, 1].
+float3 tonemap_agx(float3 c)
+{
+    // Rows of AgX's inset and outset matrices.
+    static const float3x3 inset = float3x3(
+        0.842479062253094, 0.0784336, 0.0792237451477643,
+        0.0423282422610123, 0.878468636469772, 0.0791661274605434,
+        0.0423756549057051, 0.0784336, 0.879142973793104);
+    static const float3x3 outset = float3x3(
+        1.19687900512017, -0.0980208811401368, -0.0990297440797205,
+        -0.0528968517574562, 1.15190312990417, -0.0989611768448433,
+        -0.0529716355144438, -0.0980434501171241, 1.15107367264116);
+    static const float min_ev = -12.47393;
+    static const float max_ev = 4.026069;
+    float3 v = mul(inset, max(c, 0.0));
+    v = (clamp(log2(max(v, 1e-10)), min_ev, max_ev) - min_ev) / (max_ev - min_ev);
+    float3 v2 = v * v;
+    float3 v4 = v2 * v2;
+    v = 15.5 * v4 * v2 - 40.14 * v4 * v + 31.96 * v4 - 6.868 * v2 * v + 0.4298 * v2 + 0.1191 * v - 0.00232;
+    return saturate(pow(max(mul(outset, v), 0.0), 2.2));
+}
+
+float3 tonemap_aces(float3 c)
+{
+    static const float3x3 input = float3x3(
+        0.59719, 0.35458, 0.04823,
+        0.07600, 0.90834, 0.01566,
+        0.02840, 0.13383, 0.83777);
+    static const float3x3 output = float3x3(
+        1.60475, -0.53108, -0.07367,
+        -0.10208, 1.10813, -0.00605,
+        -0.00327, -0.07276, 1.07602);
+    float3 v = mul(input, max(c, 0.0));
+    v = (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.4329510) + 0.238081);
+    return saturate(mul(output, v));
+}
+
+// Scene color (pre-exposed linear) → frame texture: tone curve, then sRGB encoding (like the
+// overlay drawn over it). Golden tests compare the linear input too (D-024).
 float4 resolve_ps(float4 position : SV_Position) : SV_Target
 {
     Texture2D<float4> scene_color = ResourceDescriptorHeap[params.scene_color];
     float3 c = scene_color.Load(int3(position.xy, 0)).rgb;
+    if (params.tonemap == 1)
+    {
+        c = tonemap_agx(c);
+    }
+    else if (params.tonemap == 2)
+    {
+        c = tonemap_aces(c);
+    }
     return float4(linear_to_srgb(c), 1.0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Auto exposure (M6.8; fe_render::exposure): a histogram of the scene color's luminance (divided
+// by the exposure it was written with) in log2 nits, with each bin's sum of in-bin positions.
+
+static const uint EXPOSURE_BINS = 128;
+static const float EXPOSURE_MIN_LOG2 = -12.0;
+static const float EXPOSURE_MAX_LOG2 = 20.0;
+static const float EXPOSURE_FRACTION = 1024.0;
+
+groupshared uint gs_exposure_count[EXPOSURE_BINS];
+groupshared uint gs_exposure_sum[EXPOSURE_BINS];
+
+// Zeroes the histogram (`uint[2 · bins]`: counts, then sums).
+[numthreads(256, 1, 1)]
+void exposure_clear(uint3 id : SV_DispatchThreadID)
+{
+    RWStructuredBuffer<uint> histogram = ResourceDescriptorHeap[params.histogram];
+    if (id.x < 2 * EXPOSURE_BINS)
+    {
+        histogram[id.x] = 0;
+    }
+}
+
+[numthreads(16, 16, 1)]
+void exposure_histogram(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
+{
+    if (index < EXPOSURE_BINS)
+    {
+        gs_exposure_count[index] = 0;
+        gs_exposure_sum[index] = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (id.x < (uint)frame.viewport.x && id.y < (uint)frame.viewport.y)
+    {
+        Texture2D<float4> scene_color = ResourceDescriptorHeap[params.scene_color];
+        float3 c = scene_color.Load(int3(id.xy, 0)).rgb;
+        float l = dot(c, float3(0.2126, 0.7152, 0.0722)) / max(frame.sun_direction.w, 1e-30);
+        float t = (log2(max(l, 1e-30)) - EXPOSURE_MIN_LOG2) / (EXPOSURE_MAX_LOG2 - EXPOSURE_MIN_LOG2) * float(EXPOSURE_BINS);
+        uint bin = (uint)clamp(floor(t), 0.0, float(EXPOSURE_BINS - 1));
+        uint position = (uint)(saturate(t - float(bin)) * EXPOSURE_FRACTION);
+        InterlockedAdd(gs_exposure_count[bin], 1);
+        InterlockedAdd(gs_exposure_sum[bin], position);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (index < EXPOSURE_BINS && gs_exposure_count[index] > 0)
+    {
+        RWStructuredBuffer<uint> histogram = ResourceDescriptorHeap[params.histogram];
+        InterlockedAdd(histogram[index], gs_exposure_count[index]);
+        InterlockedAdd(histogram[EXPOSURE_BINS + index], gs_exposure_sum[index]);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -984,6 +984,7 @@ pub fn run_in_mode<G: Game>(
             shadow_cache: args.shadow_cache,
             soft_shadows: args.soft_shadows,
             contact_shadows: args.contact_shadows,
+            tonemap: args.tonemap.as_deref(),
         },
     )?;
     let mut services = Services {
@@ -1442,6 +1443,14 @@ fn apply_lighting(scene: &mut Scene, lighting: &fe_asset::map::MapLighting) {
     if let Some(ev) = lighting.ev100 {
         scene.exposure = exposure_from_ev100(ev);
     }
+    scene.auto_exposure = lighting
+        .auto_exposure
+        .map(|a| fe_render::exposure::AutoExposure {
+            min_ev100: a.min_ev100,
+            max_ev100: a.max_ev100,
+            compensation: a.compensation,
+            ..fe_render::exposure::AutoExposure::default()
+        });
     scene.lights = lighting
         .lights
         .iter()
@@ -1536,6 +1545,17 @@ fn apply_sky_args(scene: &mut Scene, lighting: &fe_asset::map::MapLighting, args
             scene.fog = Some(fe_render::atmosphere::HeightFog::default());
         }
         Some(false) => scene.fog = None,
+        _ => {}
+    }
+    use crate::args::ExposureArg;
+    match args.exposure {
+        Some(ExposureArg::Auto) if scene.auto_exposure.is_none() => {
+            scene.auto_exposure = Some(fe_render::exposure::AutoExposure::default());
+        }
+        Some(ExposureArg::Manual(ev)) => {
+            scene.auto_exposure = None;
+            scene.exposure = fe_render::lighting::exposure_from_ev100(ev);
+        }
         _ => {}
     }
     if let Some(hour) = args.time_of_day {

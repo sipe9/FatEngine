@@ -465,6 +465,10 @@ pub struct SceneParams {
     /// The atmosphere's lookup tables (M6.7), `RWStructuredBuffer<float4>` for the passes that
     /// write them.
     pub atmosphere: u32,
+    /// The resolve pass's tone curve (M6.8, `Tonemapper::shader_value`).
+    pub tonemap: u32,
+    /// The exposure histogram (M6.8): `RWStructuredBuffer<uint>`, counts then sums.
+    pub histogram: u32,
 }
 
 /// Per-frame constants of `Engine/Shaders/Scene` (root CBV `b1`).

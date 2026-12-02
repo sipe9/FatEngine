@@ -10,7 +10,7 @@ pub const COOKED_EXTENSION: &str = "cmap";
 /// Cooked map magic.
 pub const MAGIC: Magic = *b"FEMAP\0\0\0";
 /// Cooked map format version. Bump on any change to [`MapAsset`]'s layout.
-pub const COOKED_VERSION: u32 = 7;
+pub const COOKED_VERSION: u32 = 8;
 
 /// A map as the runtime sees it, identical in every run mode.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61,6 +61,17 @@ pub struct MapLighting {
     pub time_of_day: Option<MapTimeOfDay>,
     /// Exponential height fog.
     pub fog: Option<MapFog>,
+    /// Auto exposure (M6.8), starting from `ev100` (or the default).
+    pub auto_exposure: Option<MapAutoExposure>,
+}
+
+/// Auto exposure (`fe_render::exposure::AutoExposure`): the EV100 range it stays in and the
+/// compensation in EV.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MapAutoExposure {
+    pub min_ev100: f32,
+    pub max_ev100: f32,
+    pub compensation: f32,
 }
 
 /// A map's atmosphere: the Earth's (`fe_render::atmosphere::Atmosphere`), with the ground's
@@ -224,6 +235,11 @@ mod tests {
                         falloff: 0.1,
                         color: [1.0; 3],
                         anisotropy: 0.5,
+                    }),
+                    auto_exposure: Some(MapAutoExposure {
+                        min_ev100: 2.0,
+                        max_ev100: 16.0,
+                        compensation: 0.5,
                     }),
                     ..MapLighting::default()
                 },

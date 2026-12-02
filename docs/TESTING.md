@@ -423,6 +423,7 @@ Reproducible by construction: every input that affects timing is fixed and recor
   - A white floor shows the reference sky's irradiance plus the sun through the atmosphere (within 0.4%).
   - A black wall in height fog shows exactly the fog's `1 − T` of the sky.
   - The `sky` golden image (the stage on an evening at 60° north, with fog) covers it end to end. [M6]
+- ✅ GPU functional (M6.8, `tools/gpu_tests/tests/image.rs`): the frame is exactly the CPU tone curve (AgX, ACES, clamp) of the captured linear scene color, sRGB-encoded; auto exposure exposes a uniform view to middle grey within 1%, adapts monotonically after a change and settles within 2%, and holds its EV range. [M6]
 - Golden: volumetric fog with shadowed lights. [M6]
 - Perf: VSM static cached, VSM fast rotation, and 1,000 local lights, against the targets in the feature doc. [M6]
 

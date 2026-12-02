@@ -119,6 +119,20 @@ SCENARIOS: tuple[Scenario, ...] = (
         group=LIGHTING,
     ),
     Scenario(
+        "sky-aces",
+        "Sky: the ACES tonemapper instead of AgX (--tonemap aces, M6.8)",
+        "Maps/Sky",
+        ("--tonemap", "aces"),
+        group=LIGHTING,
+    ),
+    Scenario(
+        "sky-fixed-exposure",
+        "Sky: a fixed exposure instead of auto exposure (--exposure 15)",
+        "Maps/Sky",
+        ("--exposure", "15"),
+        group=LIGHTING,
+    ),
+    Scenario(
         "sky-off",
         "Sky: the uniform sky instead (--atmosphere off --fog off; compare)",
         "Maps/Sky",

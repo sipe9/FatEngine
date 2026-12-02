@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching and local light shadows (M6.5); soft and contact shadows (M6.6); sky, atmosphere and height fog (M6.7) |
+| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching and local light shadows (M6.5); soft and contact shadows (M6.6); sky, atmosphere and height fog (M6.7); auto exposure and tonemapping (M6.8, part 1) |
 | **Milestone** | M6 |
 | **Crates** | `fe_render` (lighting module) |
 | **Depends on** | [Renderer](renderer.md), [Virtual geometry](virtual-geometry.md) |
@@ -32,6 +32,28 @@
   - **Against the GPU reference path tracer:** spheres of four materials (rough and glossy dielectric, rough and glossy metal) lit by a sun, a point light and the sky, the same tessellation with flat normals, direct lighting only, energy compensation off. Per-pixel χ² against the reference's variance is 0.97–1.07 and the image means agree within 0.3%.
   - **White furnace:** a white rough metal sphere under a white sky reflects 0.9999 with energy compensation (0.41 single scattering).
   - **Local lights:** a white Lambertian surface under a point light shows `lm / 4π / d² / π` at two distances (within 2%), nothing past the range; a spot light is full on its axis and dark outside its cone.
+
+## Implemented (M6.8, part 1: auto exposure and tonemapping)
+- **Tonemapping** (`fe_render::exposure::Tonemapper`, the resolve pass): AgX (Sobotka's: inset into the AgX working space, a log2 encoding over [−12.47, 4.03] EV around middle grey, the polynomial fit of its contrast curve that Blender and three.js use, outset, then the display's 2.2 power) or ACES (Hill's fit of the RRT and sRGB ODT), then sRGB encoding. `fe_render::exposure::tonemap` is the CPU reference.
+  - **Defaults:** the renderer's default is a plain clamp (the old resolve, which GPU tests read colours through). The game's default is AgX (`--tonemap agx|aces|none`).
+  - **Debug views skip the tone curve** (they are colours, not light).
+  - Golden tests keep comparing the linear scene color (D-024); every scene golden's LDR frame was recorded again for AgX.
+- **Auto exposure** (`fe_render::exposure::AutoExposure`, `Scene::auto_exposure`; off unless a map or `--exposure auto` asks for it):
+  - **Histogram:** the `exposure` pass bins every pixel's luminance into 128 bins over log2 nits from −12 to 20. Pixels are divided by the exposure they were written with, since shading writes pre-exposed scene color. Each bin also sums its pixels' positions inside the bin, so the average is exact rather than quantized to a bin.
+  - **Readback:** a readback per frame slot, as for the streaming feedback.
+  - **Target:** the CPU takes the mean log luminance of the pixels between the 50th and 95th percentiles and exposes it to middle grey (0.18, times `2^compensation`), within an EV100 range (−4 to 20 by default).
+  - **Adaptation:** a fixed fraction of the remaining EV per rendered frame: 5% brightening, 2.5% darkening, about 1.5 s and 3 s at 60 frames per second. The first measurement is taken as it is.
+  - **Frame-based, not time-based:** adaptation counts rendered frames, so golden images stay deterministic.
+  - **Reported:** `render.exposure_ev100_x100`; `SceneRenderer::exposure`.
+- **Maps** (cooked map version 8): `auto_exposure` (`{}` for the defaults; `min_ev100`, `max_ev100`, `compensation`), starting from `ev100`. `--exposure auto|<EV100>` overrides. `Maps/Sky` uses auto exposure.
+- **Without an atmosphere** the background is display-referred (not exposed), so auto exposure over a bare background measures it as light of `background / exposure` nits. Auto exposure is meant for scenes whose every pixel is light (an atmosphere or geometry).
+- **Measured** (RTX 5080, 2560 × 1440, `Maps/Sky`): the `exposure` pass 0.023 ms, its readback copy 0.005 ms; `scene-resolve` with AgX 0.025 ms.
+- **Verified** (`tools/gpu_tests/tests/image.rs`):
+  - For each tonemapper the frame equals the CPU tone curve of the captured scene color, sRGB-encoded, to the 8-bit value (0 of 255 apart).
+  - A uniformly lit floor is exposed to 0.18 within 1%.
+  - After a tenfold brightening the exposure darkens monotonically and settles within 2%.
+  - A dark scene stops at the range's minimum EV.
+  - Unit tests: percentiles ignore extremes, the uniform case is exact, adaptation rates, and the curves are monotonic and bounded.
 
 ## Implemented (M6.7: sky, atmosphere and height fog)
 - **The atmosphere** (`fe_render::atmosphere::Atmosphere`, `Scene::atmosphere`): Hillaire's model (EGSR 2020) with the Earth of the paper by default. A planet 6,360 km in radius under a 100 km shell holds Rayleigh scattering, Mie scattering and absorption (Cornette-Shanks phase, g = 0.8) and an ozone layer, plus a ground albedo (0.3). The planet's up is +Y; the world's origin sits `origin_altitude` metres above the ground.
@@ -173,6 +195,7 @@ Averaging normals into a mip loses how spread out they were, so detailed normal 
 - **Later (M11): evaluate MIPNet** (Gauthier et al., *MIPNet: Neural Normal-to-Anisotropic-Roughness MIP Mapping*, SIGGRAPH Asia 2022; code: github.com/AlbanGauthier/mipnet_neural_mipmap). It learns normal + anisotropic roughness mips that preserve appearance better than the analytic methods, but needs anisotropic GGX, extra roughness channels and neural inference in the cooker that stays byte-deterministic for the shared DDC (D-026).
 
 ### Exposure and tonemapping
+_Auto exposure and AgX/ACES tonemapping are implemented (M6.8 part 1, above); physical camera settings beyond EV100 and HDR output follow._
 - Histogram-based auto exposure with physical camera settings (EV100, aperture, shutter, ISO).
 - AgX or ACES tonemapping (selectable), HDR10/scRGB output with display-mapping (paper white, peak nits).
 

@@ -456,6 +456,9 @@ struct Pipelines {
     cull: ComputePipeline,
     light_cull_reset: ComputePipeline,
     light_cull: ComputePipeline,
+    /// The exposure histogram (M6.8).
+    exposure_clear: ComputePipeline,
+    exposure_histogram: ComputePipeline,
     /// The atmosphere's lookup tables (M6.7).
     atmosphere_transmittance: ComputePipeline,
     atmosphere_multiscatter: ComputePipeline,
@@ -522,6 +525,8 @@ impl Pipelines {
             cull: compute("cull")?,
             light_cull_reset: compute("light_cull_reset")?,
             light_cull: compute("light_cull")?,
+            exposure_clear: compute("exposure_clear")?,
+            exposure_histogram: compute("exposure_histogram")?,
             atmosphere_transmittance: compute("atmosphere_transmittance")?,
             atmosphere_multiscatter: compute("atmosphere_multiscatter")?,
             atmosphere_sky_view: compute("atmosphere_sky_view")?,
@@ -1144,6 +1149,8 @@ pub struct SceneFrameData {
     /// tables are made again.
     atmosphere: bool,
     atmosphere_tables: bool,
+    /// Auto exposure measures this frame (M6.8).
+    auto_exposure: bool,
 }
 
 /// Draws a [`Scene`] through the render graph.
@@ -1245,6 +1252,13 @@ pub struct SceneRenderer {
     vt_zero: Buffer,
     /// The atmosphere's lookup tables, once a scene has an atmosphere (M6.7).
     atmosphere: Option<AtmosphereLuts>,
+    /// The resolve pass's tone curve (M6.8).
+    tonemapper: crate::exposure::Tonemapper,
+    /// Auto exposure: per frame slot the histogram readback and whether a frame wrote it; the
+    /// adapted exposure (none before the first measurement); this frame's exposure.
+    exposure_readback: Vec<(Buffer, bool)>,
+    adapted_exposure: Option<f32>,
+    exposure: f32,
 }
 
 impl SceneRenderer {
@@ -1377,6 +1391,21 @@ impl SceneRenderer {
                 })
                 .collect::<Result<Vec<_>>>()?,
             atmosphere: None,
+            tonemapper: crate::exposure::Tonemapper::None,
+            exposure_readback: (0..frames_in_flight.max(1))
+                .map(|_| {
+                    Ok((
+                        device.create_buffer(
+                            u64::from(crate::exposure::HISTOGRAM_BINS) * 8,
+                            MemoryKind::Readback,
+                            "fe.scene.exposure_histogram",
+                        )?,
+                        false,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?,
+            adapted_exposure: None,
+            exposure: crate::lighting::default_exposure(),
         })
     }
 
@@ -1477,6 +1506,59 @@ impl SceneRenderer {
     }
 
     /// Multiple-scattering energy compensation in shading (on by default).
+    /// The resolve pass's tone curve ([`Tonemapper::None`](crate::exposure::Tonemapper) by
+    /// default; debug views always skip it).
+    pub fn set_tonemapper(&mut self, tonemapper: crate::exposure::Tonemapper) {
+        self.tonemapper = tonemapper;
+    }
+
+    /// The exposure multiplier the last prepared frame used (the scene's, or auto exposure's).
+    pub fn exposure(&self) -> f32 {
+        self.exposure
+    }
+
+    /// The frame's exposure: the scene's, or with auto exposure, adapted towards what frame slot
+    /// `slot`'s histogram (written a few frames ago) asks for.
+    fn update_exposure(&mut self, scene: &Scene, slot: usize) -> bool {
+        let auto = scene
+            .auto_exposure
+            .filter(crate::exposure::AutoExposure::is_valid);
+        let readback = slot % self.exposure_readback.len();
+        let measured = std::mem::take(&mut self.exposure_readback[readback].1);
+        let Some(auto) = auto else {
+            self.adapted_exposure = None;
+            self.exposure = scene.exposure.max(0.0);
+            return false;
+        };
+        if measured {
+            let bytes = self.exposure_readback[readback].0.readback();
+            let words: Vec<u32> = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|w| u32::from_le_bytes(*w))
+                .collect();
+            // Luminance: the shader divides by the exposure each frame was written with.
+            let bins = crate::exposure::HISTOGRAM_BINS as usize;
+            if let Some(average) = auto.average_luminance(&words[..bins], &words[bins..2 * bins]) {
+                let target = auto.target(average);
+                self.adapted_exposure = Some(match self.adapted_exposure {
+                    Some(current) => auto.adapt(current, target),
+                    // The first measurement is taken as it is.
+                    None => target,
+                });
+            }
+        }
+        self.exposure = self
+            .adapted_exposure
+            .unwrap_or_else(|| scene.exposure.max(0.0));
+        fe_core::stat_set!(
+            "render.exposure_ev100_x100",
+            (crate::exposure::ev100_from_exposure(self.exposure) * 100.0) as i64
+        );
+        true
+    }
+
     pub fn set_energy_compensation(&mut self, enabled: bool) {
         self.energy_compensation = enabled;
     }
@@ -1858,6 +1940,7 @@ impl SceneRenderer {
             (None, None)
         };
 
+        let auto_exposure = self.update_exposure(scene, slot);
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let view_projection = scene.camera.view_projection(aspect);
         let inverse_view_projection = view_projection.inverse();
@@ -2005,7 +2088,7 @@ impl SceneRenderer {
             plane3: planes[3],
             plane4: planes[4],
             plane5: planes[5],
-            sun_direction: [sun.x, sun.y, sun.z, scene.exposure.max(0.0)],
+            sun_direction: [sun.x, sun.y, sun.z, self.exposure],
             background: [
                 scene.background[0],
                 scene.background[1],
@@ -2164,6 +2247,7 @@ impl SceneRenderer {
             shadow_frame: self.frame_index,
             atmosphere: atmosphere.is_some(),
             atmosphere_tables,
+            auto_exposure,
         })
     }
 
@@ -2944,6 +3028,58 @@ impl SceneRenderer {
                     Ok(())
                 });
         }
+        // Auto exposure (M6.8): the scene color's luminance histogram, read back when this frame
+        // slot comes around again.
+        if frame.auto_exposure {
+            let histogram = graph.create_buffer(
+                "exposure histogram",
+                u64::from(crate::exposure::HISTOGRAM_BINS) * 8,
+            );
+            let exposure_slot = slot % self.exposure_readback.len();
+            self.exposure_readback[exposure_slot].1 = true;
+            let readback = graph.import_buffer(
+                "exposure readback",
+                &self.exposure_readback[exposure_slot].0,
+                BufferAccess::CopyDest,
+                BufferAccess::CopyDest,
+            );
+            graph
+                .add_pass("exposure")
+                .texture(scene_color, TextureUse::Sampled)
+                .buffer(histogram, BufferUse::Storage(U32))
+                .execute(move |ctx| {
+                    let params = SceneParams {
+                        scene_color: ctx.res.srv(scene_color),
+                        histogram: ctx.res.buffer_uav(histogram, U32),
+                        ..base
+                    };
+                    ctx.cmd.set_compute_pipeline(&pipelines.exposure_clear);
+                    ctx.cmd.set_frame_constants(frame.frame_constants);
+                    constants(ctx.cmd, &params)?;
+                    ctx.cmd.dispatch(1, 1, 1);
+                    ctx.cmd.buffer_barrier(
+                        ctx.res.buffer(histogram),
+                        BufferAccess::UnorderedAccess,
+                        BufferAccess::UnorderedAccess,
+                    );
+                    ctx.cmd.set_compute_pipeline(&pipelines.exposure_histogram);
+                    ctx.cmd.set_frame_constants(frame.frame_constants);
+                    constants(ctx.cmd, &params)?;
+                    ctx.cmd
+                        .dispatch(size.0.div_ceil(16), size.1.div_ceil(16), 1);
+                    Ok(())
+                });
+            graph
+                .add_pass("exposure-readback")
+                .buffer(histogram, BufferUse::CopySource)
+                .buffer(readback, BufferUse::CopyDest)
+                .execute(move |ctx| {
+                    let dest = ctx.res.buffer(readback);
+                    ctx.cmd
+                        .copy_buffer_region(dest, 0, ctx.res.buffer(histogram), 0, dest.size());
+                    Ok(())
+                });
+        }
         graph
             .add_pass("vt-feedback")
             .buffer(vt_feedback.requests, BufferUse::CopySource)
@@ -2959,6 +3095,12 @@ impl SceneRenderer {
                 );
                 Ok(())
             });
+        // Debug views are colours, not light: no tone curve.
+        let tonemap = if self.debug_view == DebugView::Off {
+            self.tonemapper.shader_value()
+        } else {
+            0
+        };
         graph
             .add_pass("scene-resolve")
             .texture(scene_color, TextureUse::Sampled)
@@ -2970,6 +3112,7 @@ impl SceneRenderer {
                     ctx.cmd,
                     &SceneParams {
                         scene_color: ctx.res.srv(scene_color),
+                        tonemap,
                         ..base
                     },
                 )?;

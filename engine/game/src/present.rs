@@ -48,6 +48,8 @@ pub(crate) struct SceneOptions<'a> {
     /// `--soft-shadows`, `--contact-shadows` (M6.6).
     pub soft_shadows: Option<bool>,
     pub contact_shadows: Option<bool>,
+    /// `--tonemap` (M6.8): the game's default is AgX.
+    pub tonemap: Option<&'a str>,
 }
 
 /// Consecutive settled frames [`Presenter::settle_streaming`] waits for (the page requests
@@ -186,6 +188,7 @@ impl Presenter {
             shadow_cache,
             soft_shadows,
             contact_shadows,
+            tonemap,
         } = options;
         #[cfg(windows)]
         if let Presenter::Gpu(p) = self {
@@ -219,6 +222,12 @@ impl Presenter {
                 p.set_contact_shadows(enabled);
                 tracing::info!(enabled, "contact shadows");
             }
+            let tonemapper = tonemap
+                .unwrap_or("agx")
+                .parse::<fe_render::exposure::Tonemapper>()
+                .map_err(RunError::Environment)?;
+            p.set_tonemapper(tonemapper);
+            tracing::info!(tonemapper = tonemapper.as_str(), "tonemapper");
             let path = match requested {
                 Some(text) => text.parse::<ScenePath>().map_err(RunError::Environment)?,
                 None if visibility.is_some() => ScenePath::Visibility,

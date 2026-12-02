@@ -71,6 +71,10 @@ Options:
                         one).
   --time-of-day <HOURS> The sun's local solar time, 0 to 24 (the map's place and date, or 45°
                         north at midsummer).
+  --exposure <auto|EV100>
+                        Auto exposure, or a fixed camera exposure value (default: the map's).
+  --tonemap <agx|aces|none>
+                        The tone curve from scene light to the display (default agx).
   --screenshot-on-exit <PNG>
                         Save the last presented frame (automation builds only).
   --gpu-capture-on-exit <DIR>
@@ -92,6 +96,13 @@ Options:
   --crash-test <KIND>   Crash on purpose after the first frame: panic, access-violation or
                         stack-overflow (dev/automation builds only; tests the crash handler).
   -h, --help            Show this help.";
+
+/// `--exposure`: auto exposure, or a fixed EV100.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ExposureArg {
+    Auto,
+    Manual(f32),
+}
 
 /// Parsed command line.
 #[derive(Debug, Clone, PartialEq)]
@@ -141,6 +152,10 @@ pub struct LaunchArgs {
     pub fog: Option<bool>,
     /// `--time-of-day` in hours.
     pub time_of_day: Option<f32>,
+    /// `--exposure`; `None` = the map's.
+    pub exposure: Option<ExposureArg>,
+    /// `--tonemap`: `agx`, `aces` or `none`; `None` = agx.
+    pub tonemap: Option<String>,
     /// `--vsync`; `None` = on for visible windows only.
     pub vsync: Option<bool>,
     pub screenshot_on_exit: Option<PathBuf>,
@@ -191,6 +206,8 @@ impl Default for LaunchArgs {
             atmosphere: None,
             fog: None,
             time_of_day: None,
+            exposure: None,
+            tonemap: None,
             vsync: None,
             screenshot_on_exit: None,
             gpu_capture_on_exit: None,
@@ -491,6 +508,33 @@ where
                         })?,
                 );
             }
+            "--exposure" => {
+                let value = value_for("--exposure")?;
+                parsed.exposure = Some(if value == "auto" {
+                    ExposureArg::Auto
+                } else {
+                    ExposureArg::Manual(
+                        value
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|ev| (-10.0..=25.0).contains(ev))
+                            .ok_or(ArgError::InvalidValue {
+                                flag: "--exposure".to_owned(),
+                                value,
+                            })?,
+                    )
+                });
+            }
+            "--tonemap" => {
+                let value = value_for("--tonemap")?;
+                if !matches!(value.as_str(), "agx" | "aces" | "none") {
+                    return Err(ArgError::InvalidValue {
+                        flag: "--tonemap".to_owned(),
+                        value,
+                    });
+                }
+                parsed.tonemap = Some(value);
+            }
             "--shadow-debug" => {
                 let value = value_for("--shadow-debug")?;
                 if value != "levels" {
@@ -619,8 +663,18 @@ mod tests {
             "off",
             "--time-of-day",
             "17.5",
+            "--exposure",
+            "auto",
+            "--tonemap",
+            "aces",
         ])
         .expect("valid");
+        assert_eq!(args.exposure, Some(ExposureArg::Auto));
+        assert_eq!(args.tonemap.as_deref(), Some("aces"));
+        assert_eq!(
+            parse_strs(&["--exposure", "12.5"]).expect("valid").exposure,
+            Some(ExposureArg::Manual(12.5))
+        );
         assert_eq!(
             (args.atmosphere, args.fog, args.time_of_day),
             (Some(true), Some(false), Some(17.5))
@@ -643,6 +697,8 @@ mod tests {
             ["--vgeo-debug", "pages"],
             ["--atmosphere", "yes"],
             ["--time-of-day", "25"],
+            ["--exposure", "bright"],
+            ["--tonemap", "filmic"],
         ] {
             assert!(
                 matches!(parse_strs(&bad), Err(ArgError::InvalidValue { .. })),

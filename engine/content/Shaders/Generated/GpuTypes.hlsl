@@ -249,7 +249,7 @@ struct DrawArgs
     uint start_instance; // offset 20
 };
 
-// 96 bytes
+// 104 bytes
 struct SceneParams
 {
     uint instances; // offset 0
@@ -276,6 +276,8 @@ struct SceneParams
     uint light_capacity; // offset 84
     uint moved; // offset 88
     uint atmosphere; // offset 92
+    uint tonemap; // offset 96
+    uint histogram; // offset 100
 };
 
 // 912 bytes

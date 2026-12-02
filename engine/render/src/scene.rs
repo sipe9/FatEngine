@@ -66,6 +66,9 @@ pub struct Scene {
     pub atmosphere: Option<crate::atmosphere::Atmosphere>,
     /// Exponential height fog (M6.7), with or without an atmosphere.
     pub fog: Option<crate::atmosphere::HeightFog>,
+    /// Auto exposure (M6.8): the renderer measures the scene and adapts its exposure, starting
+    /// from `exposure`, which it otherwise uses as it is.
+    pub auto_exposure: Option<crate::exposure::AutoExposure>,
     /// Point and spot lights.
     pub lights: Vec<LocalLight>,
     /// The camera exposure multiplier ([`crate::lighting::exposure_from_ev100`]).
@@ -114,6 +117,7 @@ impl Scene {
             sky: [crate::lighting::default_sky_nits(); 3],
             atmosphere: None,
             fog: None,
+            auto_exposure: None,
             lights: Vec::new(),
             exposure: crate::lighting::default_exposure(),
             active: false,

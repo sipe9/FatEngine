@@ -4,8 +4,8 @@ use std::path::Path;
 
 use fe_asset::Guid;
 use fe_asset::map::{
-    InstanceFieldSettings, LightFieldSettings, MapAsset, MapAtmosphere, MapFog, MapLight,
-    MapLighting, MapSettings, MapSpot, MapTimeOfDay, ScenePlacement,
+    InstanceFieldSettings, LightFieldSettings, MapAsset, MapAtmosphere, MapAutoExposure, MapFog,
+    MapLight, MapLighting, MapSettings, MapSpot, MapTimeOfDay, ScenePlacement,
 };
 use serde::{Deserialize, Serialize};
 
@@ -84,6 +84,23 @@ pub struct LightingSource {
     /// Exponential height fog.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fog: Option<FogSource>,
+    /// Auto exposure (M6.8; `{}` for the defaults), starting from `ev100`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_exposure: Option<AutoExposureSource>,
+}
+
+/// Auto exposure; unset fields keep the engine's defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoExposureSource {
+    /// The EV100 range the exposure stays in (-10 to 25; -4 and 20 when unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_ev100: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ev100: Option<f32>,
+    /// EV added to the exposure, -10 to 10 (positive: brighter; 0 when unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compensation: Option<f32>,
 }
 
 /// The Earth's atmosphere with a few changes; unset fields keep the Earth's.
@@ -355,6 +372,29 @@ impl LightingSource {
             }
             None => None,
         };
+        let auto_exposure = match self.auto_exposure {
+            Some(a) => {
+                let min_ev100 = a.min_ev100.unwrap_or(-4.0);
+                let max_ev100 = a.max_ev100.unwrap_or(20.0);
+                let compensation = a.compensation.unwrap_or(0.0);
+                if !(-10.0..=25.0).contains(&min_ev100)
+                    || !(min_ev100..=25.0).contains(&max_ev100)
+                    || !(-10.0..=10.0).contains(&compensation)
+                {
+                    return Err(
+                        "auto_exposure: min_ev100 and max_ev100 must be -10 to 25, min \
+                                no more than max, and compensation -10 to 10"
+                            .into(),
+                    );
+                }
+                Some(MapAutoExposure {
+                    min_ev100,
+                    max_ev100,
+                    compensation,
+                })
+            }
+            None => None,
+        };
         Ok(MapLighting {
             sun_direction: self.sun_direction,
             sun_lux: self.sun_lux,
@@ -367,6 +407,7 @@ impl LightingSource {
             atmosphere,
             time_of_day,
             fog,
+            auto_exposure,
         })
     }
 }
@@ -742,7 +783,8 @@ mod tests {
     "lighting": {
       "atmosphere": { "haze": 2.0 },
       "time_of_day": { "latitude": 60.0, "day": 172, "hour": 15.5 },
-      "fog": { "density": 0.01, "falloff": 0.1 }
+      "fog": { "density": 0.01, "falloff": 0.1 },
+      "auto_exposure": { "compensation": 0.5 }
     }
   }
 }"#;
@@ -791,6 +833,19 @@ mod tests {
         refuse(|l| l.atmosphere.as_mut().expect("atmosphere").ground_albedo = Some([2.0; 3]));
         refuse(|l| l.fog.as_mut().expect("fog").density = 2.0);
         refuse(|l| l.fog.as_mut().expect("fog").anisotropy = 1.0);
+        let a = l.auto_exposure.expect("auto exposure");
+        assert_eq!(
+            (a.min_ev100, a.max_ev100, a.compensation),
+            (-4.0, 20.0, 0.5),
+            "defaults where unset"
+        );
+        refuse(|l| {
+            l.auto_exposure = Some(AutoExposureSource {
+                min_ev100: Some(10.0),
+                max_ev100: Some(5.0),
+                compensation: None,
+            });
+        });
     }
 
     #[test]
