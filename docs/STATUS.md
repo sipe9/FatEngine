@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-02_
 
-**Current phase:** M6 (lighting v1) done: M6.1–M6.9, the `LightingLab` exit demo meets its targets; tagged `milestone-m6` ([plan](#m6-plan-lighting)). M7 (global illumination v1) is next and needs its plan.
+**Current phase:** M6 (lighting v1) done: M6.1–M6.9, the `LightingLab` exit demo meets its targets; tagged `milestone-m6` ([plan](#m6-plan-lighting)). Next: three M6 follow-ups ([M6.10–M6.12](#m6-follow-ups-before-m7)), then M7, global illumination v1 ([plan](#m7-plan-global-illumination)).
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0–M6 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
@@ -202,6 +202,36 @@ Exit demo: `LightingLab`, a room and a courtyard of material samples (dielectric
 
 Later milestones take the rest of the work breakdown: volumetric fog (with the froxel lights, after M6), rect area lights (LTC), IES profiles, RT shadows (with GI, M7), and reflection captures and sky lighting from GI (M7).
 
+## M6 follow-ups (before M7)
+
+M6 is done and tagged; these finish what it left open that does not need GI (sky occlusion and volumetric fog move into M7, where the probes make them right). Small steps, each with its own tests and commit.
+
+| Step | Work | Status |
+|---|---|---|
+| M6.10 | Soft shadows on TAA (D-028 revisited): the Poisson disc rotates per frame and TAA accumulates it, so the blocker search and filter take fewer taps; shadow map ray tracing (SMRT) tried against it on the same tests (penumbra widths within 15% of a disc light's, the hard-shadow checks) and the faster of equal quality kept. Targets at 1440p: the material pass of `VGeoField` at most 0.9 ms with soft and contact shadows (1.26 ms now), and the `instances1k` golden back under 40 s on WARP | ⬜ |
+| M6.11 | Local light shadow priorities: the 64 shadow views go to the lights that matter most (screen coverage of the light's range, distance, intensity), steadily (hysteresis, so views do not flicker between lights); filtering across a point light's cube face edges (taps that leave a face read the neighbouring face) | ⬜ |
+| M6.12 | Image follow-ups (optional): an HDR tone curve (AgX and ACES shaped to the display's peak in scRGB and HDR10, instead of display mapping alone); motion vectors and TAA in the forward path | ⬜ |
+
+## M7 plan (Global illumination)
+
+Exit demos: `GICornell` (a Cornell box lit by an emissive panel, against the reference path tracer), `GIInterior` (a room lit by the sun and sky through a small window, a door that opens and a light that switches: leaks, sky occlusion and convergence after changes) and `GIOutdoor` (a courtyard of the LightingLab hall over a day: sky occlusion under overhangs, bounce light, stability). v1 of [global-illumination.md](features/global-illumination.md) (D-009): an RT probe clipmap with RT reflections and GTAO, the Low and Medium quality tiers; screen probes and ReSTIR (High, Epic) are v2 (M11).
+
+| Step | Work | Status |
+|---|---|---|
+| M7.1 | Ray tracing the scene: a BLAS per mesh (regular meshes, and virtual geometry's proxy meshes), built when meshes arrive, compacted, within a BLAS memory budget; the TLAS rebuilt each frame from the instances near the camera within an instance budget (moved instances update theirs); RHI BLAS compaction and TLAS refit; an RT debug view (primary rays through the TLAS, instance colours, against the raster) | ⬜ |
+| M7.2 | Hit shading and the reference on real scenes: one material evaluation for ray hits (the scene's materials at a low mip, virtual textures from their mip tail, emissive), direct light at hits (the sun through the atmosphere with a shadow ray, local lights with shadow rays within a budget, the sky); the reference path tracer reads the scene's TLAS, materials and lights instead of its own scene description, so every GI check compares against ground truth on real maps | ⬜ |
+| M7.3 | One probe cascade: a grid around the camera; each probe traces rays with inline ray queries, stores irradiance (octahedral, 8 × 8) and visibility (mean and mean squared distance, 16 × 16) with temporal hysteresis; shading interpolates probes with visibility (Chebyshev) and normal-bias weights; misses see the sky, so the sky term gets occlusion. Checks: a uniform sky with no geometry gives the expected irradiance, a closed white box converges as the white furnace predicts, the Cornell box against the reference | ⬜ |
+| M7.4 | Bounces and emissive light: hits add the previous frame's probe irradiance (infinite bounces converging over frames), emissive surfaces light the scene through probe rays, hysteresis that adapts when lighting changes; dynamic response (a light switched off converges to the new reference within a frame budget) | ⬜ |
+| M7.5 | The clipmap: 4–6 cascades with spacing doubling per level, scrolling with the camera (probe indices stay put), a per-frame ray budget spent first near the camera and where lighting changed, probe relocation out of geometry and inactive probes inside walls. Checks: the thin-wall leak test, temporal stability (frame-to-frame FLIP of a static view), an outdoor scale | ⬜ |
+| M7.6 | GTAO: ground-truth ambient occlusion from the visibility buffer's depth and normals at half resolution, accumulated by TAA, with a multi-bounce fit; small-scale occlusion the probes cannot resolve, applied to the probe and sky terms | ⬜ |
+| M7.7 | RT reflections: half-resolution rays for surfaces smoother than a roughness threshold, hit-shaded with probe GI for their indirect light, a spatio-temporal denoiser; rougher surfaces use the probes and the prefiltered sky, occluded (specular occlusion from probe visibility and GTAO). Checks against the reference on glossy and metal samples | ⬜ |
+| M7.8 | Volumetric fog: a froxel volume aligned with the clustered lights, lit by the sun through its virtual shadow maps, shadowed local lights and the probes' irradiance, integrated front to back and applied in shading; replaces height fog where it is on | ⬜ |
+| M7.9 | Exit demos `GICornell`, `GIInterior`, `GIOutdoor`: content through the asset pipeline, editor-standalone and packaged parity, golden images, the converged result against the reference per demo, performance against the Low and Medium tier targets (1.5 and 3 ms at 1440p) | ⬜ |
+
+**Order and why:** ground truth first (M7.1–M7.2), so every GI step is checked against the reference on the same scene; one cascade before the clipmap, to get the probe maths and leak handling right on a small grid; reflections after the probes, which give their hits indirect light. **Decisions to take on the way:** octahedral irradiance or spherical harmonics for probes (M7.3; the feature doc's open question), how hits read virtual geometry's full detail versus proxies near the camera (M7.1–M7.2; proxies with a self-intersection bias at first), and whether hit shading should become a surface cache in v2 (decided from M7.2's measured cost).
+
+Later milestones take the rest: screen probes, ReSTIR GI and the High and Epic tiers (M11), RT shadows for area lights, translucency lit by the probes (with the material domains).
+
 ### Where we are and what's next
 _As of 2026-12-02, after M6.9 (M6 done)._
 - **Working now:**
@@ -219,8 +249,11 @@ _As of 2026-12-02, after M6.9 (M6 done)._
   - **HDR output (M6.8, part 3):** scRGB and HDR10 swapchains (`--hdr`), a display mapping from paper white rolling off to the peak, the overlay blended in linear light, HDR10 PQ-encoded in Rec. 2020.
   - **TAA (M6.8, part 2):** Halton jitter, motion vectors from the visibility buffer (moved instances' previous transforms stamped by the scatter upload), history reprojection with variance clipping, and temporal upscaling (`--render-scale`). On by default in the game (`--taa`), visibility path.
   - **Exposure and tonemapping (M6.8, part 1):** histogram auto exposure (`auto_exposure` in maps, `--exposure auto|<EV100>`; exact mean between percentiles, middle grey, an EV range, frame-based adaptation) and AgX or ACES tonemapping in the resolve pass (`--tonemap`; the game defaults to AgX, the renderer to a clamp; debug views skip it). `Maps/Sky` uses auto exposure.
-- **Next: M7, global illumination v1** ([global-illumination.md](features/global-illumination.md)): an RT probe clipmap with RT reflections, exit demos `GICornell`, `GIInterior` and `GIOutdoor`. Its step plan is still to be written (as the M4–M6 plans were, before starting).
-- **Open from M6:** shadow map ray tracing on TAA (D-028), an HDR tone curve, TAA in the forward path, sky occlusion (GI), volumetric fog, local light shadows' priorities.
+- **Next: M6.10, soft shadows on TAA** ([follow-ups](#m6-follow-ups-before-m7)).
+  - Rotate the Poisson disc per frame (the interleaved gradient noise offset by the frame) so TAA averages the dither, then cut the taps (blocker search and filter) until the penumbra test and the hard-shadow tests move; try SMRT against it on the same tests and keep the faster of equal quality; update D-028.
+  - Targets at 1440p: the `VGeoField` material pass at most 0.9 ms with soft and contact shadows; the `instances1k` golden under 40 s on WARP. Without TAA (the renderer's default, the forward path) the filter keeps its full tap count.
+  - Where it plugs in: `sun_soft_visibility` and `local_soft_visibility` in `SceneShading.hlsli`; the frame index and TAA state in `SceneFrame`.
+- **Then:** M6.11 local shadow priorities and cube face edges, M6.12 (optional) the HDR tone curve and forward-path TAA, then M7 ([plan](#m7-plan-global-illumination)) from M7.1, ray tracing the scene.
 - **Open items:**
   - **Performance targets were measured on an RTX 5080**, not the RTX 3070-class reference GPU (none here): `VGeoField` culling and raster 0.45 of 3 ms, catch-up 3 of 4 frames; `VTGallery` feedback and update 0.0045 of 0.3 ms. Re-measure on reference hardware when there is one.
   - **Perf baselines are stale:** `fe perf run` has not been re-baselined since M3.10.
@@ -259,6 +292,7 @@ _As of 2026-12-02, after M6.9 (M6 done)._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-02**: M7 plan added (M7.1–M7.9, global illumination v1; exit demos `GICornell`, `GIInterior`, `GIOutdoor`), and three M6 follow-ups before it (M6.10 soft shadows on TAA, M6.11 local shadow priorities, M6.12 image follow-ups). Sky occlusion and volumetric fog move into M7.
 - **2026-12-02**: M6.9 done: the `LightingLab` exit demo; M6 (lighting v1) complete and tagged `milestone-m6`.
   - **Content:** `make_lab.py` generates a hall (normal-mapped brick wall) and two sphere rows (dielectric and metal across roughness), a 4096² virtual texture floor and a 120k-triangle virtual geometry sculpture, imported in three parts (`--forward -z`: the importer otherwise turns glTF's +Z forward into the engine's −Z, rotating the layout half a turn).
   - **Map and script:** the atmosphere, an afternoon sun at 45° north, auto exposure, 1,000 point lights; SampleGame's `lab_shot` plays still, pan, spin and dusk shots, moving the sun by the time of day.

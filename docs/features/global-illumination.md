@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Not started |
+| **Status** | Planned: [M7 plan](../STATUS.md#m7-plan-global-illumination) (M7.1–M7.9) |
 | **Milestone** | M7 (v1: probe clipmap + reflections) · M11 (v2: final gather, ReSTIR) |
 | **Crates** | `fe_gi` |
 | **Depends on** | [Renderer](renderer.md), [RHI](rhi.md) (ray queries, AS), [Virtual geometry](virtual-geometry.md) (proxy meshes), [Virtual texturing](virtual-texturing.md) (low mips for hit shading), [Lighting & shadows](lighting-and-shadows.md) |
@@ -59,6 +59,8 @@ GI is built in two stages. Each stage ships something usable, and v2 reuses ever
 | Epic | v2 + ReSTIR GI, more rays | RT full-res | ≤ 8.0 ms |
 
 ## Work breakdown
+_The M7 plan in [STATUS.md](../STATUS.md#m7-plan-global-illumination) orders v1 into steps M7.1–M7.9: the scene's TLAS (1), hit shading and the reference path tracer on real scenes (2, item 9 here), one cascade (3), bounces and emissive light (4), the clipmap (5), GTAO (6), reflections (7), volumetric fog (8), the exit demos (9)._
+
 1. TLAS management (instance selection, BLAS lifecycle, budgets) and an RT debug view
 2. Single-cascade probe grid: trace, hit shading, irradiance + visibility update, sampling
 3. Clipmap cascades + camera scrolling + probe relocation/states
