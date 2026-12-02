@@ -219,7 +219,7 @@ Exit demos: `GICornell` (a Cornell box lit by an emissive panel, against the ref
 | Step | Work | Status |
 |---|---|---|
 | M7.1 | Ray tracing the scene: a BLAS per mesh (regular meshes, and virtual geometry's proxy meshes), built when meshes arrive, compacted, within a BLAS memory budget; the TLAS rebuilt each frame from the instances near the camera within an instance budget (moved instances update theirs); RHI BLAS compaction and TLAS refit; an RT debug view (primary rays through the TLAS, instance colours, against the raster) | ✅ |
-| M7.2 | Hit shading and the reference on real scenes: one material evaluation for ray hits (the scene's materials at a low mip, virtual textures from their mip tail, emissive), direct light at hits (the sun through the atmosphere with a shadow ray, local lights with shadow rays within a budget, the sky); the reference path tracer reads the scene's TLAS, materials and lights instead of its own scene description, so every GI check compares against ground truth on real maps | ⬜ |
+| M7.2 | Hit shading and the reference on real scenes: one material evaluation for ray hits (the scene's materials at a low mip, virtual textures from their mip tail, emissive), direct light at hits (the sun through the atmosphere with a shadow ray, local lights with shadow rays within a budget, the sky); the reference path tracer reads the scene's TLAS, materials and lights instead of its own scene description, so every GI check compares against ground truth on real maps | ✅ |
 | M7.3 | One probe cascade: a grid around the camera; each probe traces rays with inline ray queries, stores irradiance (octahedral, 8 × 8) and visibility (mean and mean squared distance, 16 × 16) with temporal hysteresis; shading interpolates probes with visibility (Chebyshev) and normal-bias weights; misses see the sky, so the sky term gets occlusion. Checks: a uniform sky with no geometry gives the expected irradiance, a closed white box converges as the white furnace predicts, the Cornell box against the reference | ⬜ |
 | M7.4 | Bounces and emissive light: hits add the previous frame's probe irradiance (infinite bounces converging over frames), emissive surfaces light the scene through probe rays, hysteresis that adapts when lighting changes; dynamic response (a light switched off converges to the new reference within a frame budget) | ⬜ |
 | M7.5 | The clipmap: 4–6 cascades with spacing doubling per level, scrolling with the camera (probe indices stay put), a per-frame ray budget spent first near the camera and where lighting changed, probe relocation out of geometry and inactive probes inside walls. Checks: the thin-wall leak test, temporal stability (frame-to-frame FLIP of a static view), an outdoor scale | ⬜ |
@@ -233,7 +233,7 @@ Exit demos: `GICornell` (a Cornell box lit by an emissive panel, against the ref
 Later milestones take the rest: screen probes, ReSTIR GI and the High and Epic tiers (M11), RT shadows for area lights, translucency lit by the probes (with the material domains).
 
 ### Where we are and what's next
-_As of 2026-12-02, after M7.1._
+_As of 2026-12-02, after M7.2._
 - **Working now:**
   - **Virtual geometry (M4):** meshes imported with `--virtual-geometry on` cook into a cluster-LOD DAG. The visibility buffer path (the default) selects clusters per instance on the GPU through each mesh's BVH, culls instances and clusters with two-pass HZB occlusion, rasterizes small clusters in compute and the rest with mesh shaders, and streams pages into a GPU pool with LRU eviction (`--page-pool <MiB>`). `Maps/VGeoField` (about 1.26 billion source triangles) meets its targets.
   - **Virtual texturing (M5):** textures imported with `--virtual-texture on` cook into 128 × 128 tiles plus a resident mip tail. The material pass writes feedback for 1 pixel in 16, tiles stream into per-format atlases (`--vt-cache <MiB>`), stacks share a page table, and `--vt-debug mip|residency` shows what streams. `Maps/VTGallery` (8K panels) runs without holes and meets its GPU cost target.
@@ -257,7 +257,11 @@ _As of 2026-12-02, after M7.1._
     - **BLASes:** one per mesh (virtual geometry: its proxy), built when an instance needs it, compacted (2.8× smaller on the RTX 5060 Ti), within a BLAS memory budget that evicts the BLASes unused for longest.
     - **TLAS:** the 65,536 instances nearest the camera, kept, refitted or built each frame from the scene's instance updates. On `Instances1M` that costs 1.3 ms of CPU a frame, and a 65,536-instance build 0.50 ms of GPU.
     - **Debug view:** `--ray-tracing on` turns ray tracing on and `--rt-debug instances` shows it, its hits matching CPU ray casts and the raster.
-- **Next: M7.2, hit shading and the reference path tracer on real scenes** ([plan](#m7-plan-global-illumination)).
+  - **Hit shading and the reference on real scenes (M7.2):**
+    - **Hit shading:** ray hits are shaded with the raster's own material evaluation (virtual textures from their mip tail) and direct light with shadow rays: the sun, the strongest local lights within a budget plus one picked from the rest, the sky. A world-space light grid gives each hit the lights near it. Primary rays shaded this way match the raster within 1 %.
+    - **The reference on the scene:** `--rt-debug reference` path traces the real map with its own TLAS, materials and lights, and agrees with the GPU reference path tracer (χ² ≈ 1).
+    - **Cost:** hit shading of 2.1 M primary rays takes 0.2–0.5 ms on most maps and 2.0 ms under `LightingLab`'s 1,000 lights, so v1 keeps hit shading rather than a surface cache.
+- **Next: M7.3, one probe cascade** ([plan](#m7-plan-global-illumination)).
 - **Open items:**
   - **Performance targets were measured on an RTX 5080**, not the RTX 3070-class reference GPU (none here): `VGeoField` culling and raster 0.45 of 3 ms, catch-up 3 of 4 frames; `VTGallery` feedback and update 0.0045 of 0.3 ms. Re-measure on reference hardware when there is one.
   - **Perf baselines are stale:** `fe perf run` has not been re-baselined since M3.10.
@@ -265,6 +269,7 @@ _As of 2026-12-02, after M7.1._
   - **Streaming catch-up:** virtual textures take about 16 frames at best after a cut (feedback covers each pixel once in 16 frames) and up to 36 in the packaged demo with a 32 MiB cache. Options: full-rate feedback for a frame or two after a cut, request priorities by screen area, more installs per frame. Virtual geometry requests have no priorities either (its target was met without them).
   - **Loading reads whole files:** the loader reads a virtual mesh's or texture's whole cooked file once (page or tile section included) before keeping only the resident part.
   - **Occluded objects request no pages**, so they draw coarser stand-ins for a few frames once revealed.
+  - **The reference on the scene finds emissive surfaces only by BSDF rays** (no light sampling of emitters), so small bright emitters converge slowly. An emissive triangle list for next event estimation would fix it when GI checks need emissive maps (M7.4).
   - **WARP quirk:** WARP hangs on the selection shader when a buffer load sits in a short-circuited `||`/`&&` there, so the residency test loads first and combines with `and()`/`or()` (see `test_cluster` in `Visibility.hlsl`). Keep that shape.
   - **Local CI on the RTX 5080 workstation:** endpoint protection (Elisa) once blocked a freshly linked `fe-shader.exe`; excluding `target\` from scanning fixed it.
   - **One renderer per scene:** `SceneRenderer` follows one `Scene`'s material table by version number; giving it a different `Scene` object can leave the old materials on the GPU (tests make a renderer per scene). The game has one scene, so this only bites tests and tools.
@@ -293,6 +298,13 @@ _As of 2026-12-02, after M7.1._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-02**: M7.2 done: hit shading and the reference on real scenes.
+  - **Hit shading (`RtHit.hlsli`):** a hit's triangle, material and tint from the scene's buffers; alpha-tested materials are non-opaque BLAS geometry tested at candidate hits. The raster's `shade` split into `surface_material`, `shading_surface` and `sky_light`, which hits share (materials at the ray cone's footprint, virtual textures from their mip tail).
+  - **Direct light at hits:** the sun over its disc through the atmosphere, local lights with shadow rays for the strongest within a budget (4) and one picked from the rest (unbiased), the sky. Lights that cast no shadows get no ray (`GpuLight::flags`).
+  - **Light grid (`fe_render::rt_lights`):** the lights whose range reaches each of 16 × 8 × 16 cells around the ranged lights, made on the CPU each frame. `LightingLab`'s hit shading dropped from 15.9 to 2.0 ms with it.
+  - **The reference on the scene:** `DebugView::Reference` (`--rt-debug reference`) accumulates path traced samples of the real map while nothing changes, with NEE for the sun and the local lights. It matches `ReferenceTracer` (χ² 1.03–1.07 on spheres, 1.007 in a Cornell box).
+  - **`--rt-debug shading`** shows hit shading; the raster now keeps shading under ray traced views, so auto exposure measures the scene.
+  - **Measured on the RTX 5060 Ti, 1080p:** hit shading of primary rays 0.17–0.51 ms (2.0 ms under 1,000 lights); a reference sample per pixel 0.26–2.0 ms (11.6 ms under 1,000 lights).
 - **2026-12-02**: M7.1 done: ray tracing the scene.
   - **Scene acceleration structures (`fe_render::rt_scene`):**
     - **BLASes:** one per mesh (a geometry per submesh; virtual geometry's proxy), built when an instance needs it, nearest first within 2M triangles a frame, compacted from the read-back size, and evicted unused-longest-first past a BLAS memory budget (512 MiB, counted in 64 KiB granules).

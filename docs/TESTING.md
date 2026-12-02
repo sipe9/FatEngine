@@ -441,6 +441,11 @@ Reproducible by construction: every input that affects timing is fixed and recor
 - **Leak test:** a thin-wall scene with bright exterior and dark interior. Interior luminance must stay below the threshold. [M7]
 - **Temporal stability:** a static scene with a static camera → frame-to-frame FLIP variance below the threshold (no flicker or crawling). [M7]
 - ✅ TLAS management (M7.1, `rt_scene.rs` and `fe_render::rt_scene` unit tests): the RT debug view hits the instance a CPU ray cast through the same triangles hits at every pixel away from silhouettes, and covers what the raster covers, on both scene paths (boxes, a ground quad, a virtual geometry proxy; compacted BLASes). The instance budget keeps the nearest instances (gathered over frames past the budget), the BLAS memory budget evicts the BLASes unused for longest, and the TLAS is kept, refitted and built as instances stay, move and come. Meshes get a BLAS the frame an instance of theirs is selected (within 2M triangles a frame). [M7]
+- ✅ Hit shading and the reference on the scene (M7.2, `rt_hit.rs` and `fe_render::rt_lights` unit tests):
+  - Hit shading of primary rays matches the forward raster's shading of the same frame within 1 % + 0.001 away from edges: textures with mips, glossy metal, emissive, an alpha-tested hole, a uniform sky, point and spot lights.
+  - With a sun and shadowed point lights, hit shading equals the reference's direct light when the budget covers every light, and converges to it over frames with a budget of one.
+  - The reference on the scene matches the GPU reference path tracer per pixel: direct light on spheres, and every bounce in a Cornell box (χ² ≈ 1).
+  - Every point the light grid covers lists every light that reaches it. [M7]
 - Perf: each quality tier against the GPU cost targets in the feature doc. [M7/M11]
 - v2: ReSTIR and screen probes have the same ground truth and stability tests, with tighter thresholds. [M11]
 

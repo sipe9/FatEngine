@@ -155,6 +155,10 @@ Published reference data (for example the measured Cornell box) is used where it
 - Not yet: textures, smooth shading normals, sphere and area-light primitives, reading the engine's GPU scene, the reference cache, and `fe golden reference`.
 - **The rasterizer adopted the reference BSDF in M6.1** (lighting-and-shadows.md): its direct lighting of the standard material matches this tracer per pixel (χ² ≈ 1), with multiple-scattering energy compensation as the one deliberate addition (off for the comparison).
 
+## Implemented (M7.2: the reference on the scene)
+- **The reference path tracer on real maps** (`DebugView::Reference`, `--rt-debug reference`; global-illumination.md): it traces the scene renderer's own TLAS, geometry and materials, and lights them with the scene's sun, local lights, sky and atmosphere. Every GI check from M7.3 on compares against it on the same scene.
+- **Agreement with `ReferenceTracer`** (`rt_hit.rs`): on the same triangles it matches this tracer per pixel. Direct light on spheres gives χ² 1.03 and 1.07, and every bounce in a Cornell box lit by a point light gives χ² 1.007 with mean ratio 1.0004.
+
 ## Platform notes
 - The GPU path tracer depends on D-003 (inline ray queries), so it is available on every supported GPU. WARP supports DXR, but slowly, so CI without a GPU runs only levels 1–2.
 - Vulkan (`VK_KHR_ray_query`) and Metal ray tracing come with M12. The CPU reference is platform-independent.

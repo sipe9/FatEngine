@@ -287,7 +287,7 @@ struct SceneParams
     uint rt_output; // offset 124
 };
 
-// 992 bytes
+// 1072 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -344,6 +344,11 @@ struct SceneFrame
     uint4 motion; // offset 944
     float4 display; // offset 960
     uint4 rt; // offset 976
+    uint4 rt_reference; // offset 992
+    uint4 rt_settings; // offset 1008
+    float4 rt_light_origin; // offset 1024
+    float4 rt_light_cell; // offset 1040
+    uint4 rt_light_grid; // offset 1056
 };
 
 // 64 bytes
@@ -358,7 +363,7 @@ struct GpuLight
     float spot_offset; // offset 48
     uint shadow; // offset 52
     float radius; // offset 56
-    uint reserved; // offset 60
+    uint flags; // offset 60
 };
 
 // 112 bytes

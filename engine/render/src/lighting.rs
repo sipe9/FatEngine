@@ -162,7 +162,11 @@ impl LocalLight {
             spot_offset: offset,
             shadow: crate::types::NO_SHADOW,
             radius: self.radius.max(0.0),
-            reserved: 0,
+            flags: if self.shadows {
+                crate::types::LIGHT_CASTS_SHADOWS
+            } else {
+                0
+            },
         }
     }
 

@@ -671,15 +671,29 @@ float local_falloff(GpuLight light, float d2, float3 l)
     return window * cone * cone / max(d2, 1e-4);
 }
 
-// Material shading: `normal_variance` is the screen-space variance of the interpolated world
-// normal (|dN/dx|² + |dN/dy|²) for specular antialiasing, `pixel` the pixel position (the
-// froxel), `sun_shadow` the sun's shadow map (or none). Returns pre-exposed luminance.
-template<bool GRAD>
-float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tangent, SurfaceUv uv, float normal_variance, float2 pixel, SunShadow sun_shadow)
+// A material's inputs at a surface point: the shading normal (normal mapped) and the geometric
+// one, base colour, metallic, roughness, occlusion, emissive, the specular factor, and the
+// normal map's roughness companion (`spread`: α² it adds).
+struct SurfaceMaterial
 {
+    float3 n;
+    float3 geometric;
+    float3 base;
+    float metallic;
+    float roughness;
+    float occlusion;
+    float3 emissive;
+    float spread;
+    float specular;
+};
+
+template<bool GRAD>
+SurfaceMaterial surface_material(GpuMaterial m, float4 base, float3 normal, float4 tangent, SurfaceUv uv)
+{
+    SurfaceMaterial sm;
     float3 n = normalize(normal);
     // The geometric normal offsets the shadow lookup (before the normal map).
-    float3 geometric = n;
+    sm.geometric = n;
     if (m.normal_texture != NO_TEXTURE)
     {
         // BC5: X and Y; Z is reconstructed. Maps are green-up (+Y towards the top of the image).
@@ -691,6 +705,7 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
         float3 b = cross(n, t) * tangent.w;
         n = normalize(t * xy.x - b * xy.y + n * z);
     }
+    sm.n = n;
 
     float roughness = m.roughness;
     float metallic = m.metallic;
@@ -708,31 +723,24 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
         roughness *= mr.g;
         metallic *= mr.b;
     }
-    float occlusion = 1.0;
+    sm.occlusion = 1.0;
     if (m.occlusion_texture != NO_TEXTURE)
     {
-        occlusion = sample_material<GRAD>(m.occlusion_texture, uv).r;
+        sm.occlusion = sample_material<GRAD>(m.occlusion_texture, uv).r;
     }
-    float3 emissive = m.emissive.rgb;
+    sm.emissive = m.emissive.rgb;
     if (m.emissive_texture != NO_TEXTURE)
     {
-        emissive *= sample_material<GRAD>(m.emissive_texture, uv).rgb;
+        sm.emissive *= sample_material<GRAD>(m.emissive_texture, uv).rgb;
     }
-    metallic = saturate(metallic);
-
-    ShadingSurface s;
-    s.n = n;
-    s.v = normalize(frame.camera.xyz - world);
-    // Normals facing away from the view (normal maps, interpolation) still shade.
-    s.n_dot_v = max(dot(n, s.v), 1e-4);
-    s.diffuse = base.rgb * (1.0 - metallic);
-    s.f0 = lerp(0.04 * m.specular, base.rgb, metallic);
-    s.f90 = lerp(m.specular, 1.0, metallic);
-    float alpha = pow(clamp(roughness, SHADE_MIN_ROUGHNESS, 1.0), 2.0);
+    sm.metallic = saturate(metallic);
+    sm.roughness = roughness;
+    sm.base = base.rgb;
+    sm.specular = m.specular;
     // Cook-time specular antialiasing (M6.2): the roughness the normal map's minified normals
     // are worth, from its companion. The companion starts at the normal map's level 1, so its
     // level follows from the same coordinates; below level 1 it fades in (level 0 adds none).
-    float spread = 0.0;
+    sm.spread = 0.0;
     if (m.normal_roughness_texture != NO_TEXTURE)
     {
         float2 dx = uv.dx * m.normal_size;
@@ -740,22 +748,44 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
         float level = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-12));
         float v = sample_material<GRAD>(m.normal_roughness_texture, uv).r;
         float v2 = v * v;
-        spread = v2 * v2 * saturate(level);
+        sm.spread = v2 * v2 * saturate(level);
     }
-    s.a2 = saturate(alpha * alpha + spread
+    return sm;
+}
+
+// The shading surface of material inputs `sm` seen from direction `v` (unit, towards the
+// viewer), with `normal_variance` for specular antialiasing (0 for rays); also the roughness of
+// the widened lobe and the BRDF table's entry for it.
+ShadingSurface shading_surface(SurfaceMaterial sm, float3 v, float normal_variance, out float lobe_roughness, out float3 dfg)
+{
+    ShadingSurface s;
+    s.n = sm.n;
+    s.v = v;
+    // Normals facing away from the view (normal maps, interpolation) still shade.
+    s.n_dot_v = max(dot(sm.n, s.v), 1e-4);
+    s.diffuse = sm.base * (1.0 - sm.metallic);
+    s.f0 = lerp(0.04 * sm.specular, sm.base, sm.metallic);
+    s.f90 = lerp(sm.specular, 1.0, sm.metallic);
+    float alpha = pow(clamp(sm.roughness, SHADE_MIN_ROUGHNESS, 1.0), 2.0);
+    s.a2 = saturate(alpha * alpha + sm.spread
         + min(2.0 * SPECULAR_AA_VARIANCE * normal_variance, SPECULAR_AA_THRESHOLD));
     // The roughness the widened lobe corresponds to (the table's axis).
-    float lobe_roughness = sqrt(sqrt(s.a2));
-    float3 dfg = dfg_lookup(s.n_dot_v, lobe_roughness);
+    lobe_roughness = sqrt(sqrt(s.a2));
+    dfg = dfg_lookup(s.n_dot_v, lobe_roughness);
     s.compensation = 1.0;
     if ((frame.lights.w & LIGHTING_ENERGY_COMPENSATION) != 0)
     {
         s.compensation = 1.0 + s.f0 * (1.0 / max(dfg.x + dfg.y, 1e-3) - 1.0);
     }
+    return s;
+}
 
-    // The sky: the lookup table integrates the BRDF over the hemisphere exactly for a uniform
-    // sky; an atmosphere's sky (M6.7) is prefiltered around the reflection for the specular
-    // lobe (split sum) and projected to irradiance for the diffuse one.
+// The sky's light reflected by surface `s`, unoccluded: the lookup table integrates the BRDF
+// over the hemisphere exactly for a uniform sky; an atmosphere's sky (M6.7) is prefiltered
+// around the reflection for the specular lobe (split sum) and projected to irradiance for the
+// diffuse one.
+float3 sky_light(ShadingSurface s, float lobe_roughness, float3 dfg)
+{
     float3 sky_specular_weight = (s.f0 * dfg.x + s.f90 * dfg.y) * s.compensation;
     float3 sky_diffuse_weight = s.diffuse * (1.0 - s.f0 - (s.f90 - s.f0) * dfg.z);
     float3 sky_specular_l = frame.sky.rgb;
@@ -766,7 +796,21 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
         sky_specular_l = sky_specular(reflect(-s.v, s.n), lobe_roughness) * sun_top;
         sky_diffuse_l = sky_irradiance(s.n) * sun_top * INV_PI;
     }
-    float3 lit = (sky_specular_l * sky_specular_weight + sky_diffuse_l * sky_diffuse_weight) * occlusion;
+    return sky_specular_l * sky_specular_weight + sky_diffuse_l * sky_diffuse_weight;
+}
+
+// Material shading: `normal_variance` is the screen-space variance of the interpolated world
+// normal (|dN/dx|² + |dN/dy|²) for specular antialiasing, `pixel` the pixel position (the
+// froxel), `sun_shadow` the sun's shadow map (or none). Returns pre-exposed luminance.
+template<bool GRAD>
+float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tangent, SurfaceUv uv, float normal_variance, float2 pixel, SunShadow sun_shadow)
+{
+    SurfaceMaterial sm = surface_material<GRAD>(m, base, normal, tangent, uv);
+    float3 geometric = sm.geometric;
+    float lobe_roughness;
+    float3 dfg;
+    ShadingSurface s = shading_surface(sm, normalize(frame.camera.xyz - world), normal_variance, lobe_roughness, dfg);
+    float3 lit = sky_light(s, lobe_roughness, dfg) * sm.occlusion;
 
     float3 sun = direct_light(s, frame.sun_direction.xyz);
     if (any(sun > 0.0) && dot(geometric, frame.sun_direction.xyz) > -0.1)
@@ -808,7 +852,7 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
     }
     // Emissive stays display-referred (not exposed) until materials carry luminance. Then the
     // atmosphere between the camera and the surface, and the fog (M6.7).
-    return apply_atmosphere(lit * frame.sun_direction.w + emissive, world);
+    return apply_atmosphere(lit * frame.sun_direction.w + sm.emissive, world);
 }
 
 // |dN/dx|² + |dN/dy|² of an interpolated normal from its screen derivatives.

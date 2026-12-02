@@ -61,12 +61,15 @@ const NONE: u32 = u32::MAX;
 
 /// One mesh as the BLAS builds see it: its vertices in the scene's vertex buffer, and per
 /// submesh its indices in the index buffer (absolute first index, count; index values are
-/// relative to `base_vertex`).
+/// relative to `base_vertex`), its material, and whether it is opaque (M7.2: alpha-tested
+/// materials are not, so ray queries test their candidate hits; none decided yet: opaque).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RtMesh {
     pub base_vertex: u32,
     pub vertex_count: u32,
     pub submeshes: Vec<(u32, u32)>,
+    pub materials: Vec<u32>,
+    pub opaque: Vec<bool>,
 }
 
 impl RtMesh {
@@ -77,15 +80,16 @@ impl RtMesh {
     fn geometry<'a>(&self, vertices: &'a Buffer, indices: &'a Buffer) -> Vec<BlasTriangles<'a>> {
         self.submeshes
             .iter()
-            .filter(|s| s.1 >= 3)
-            .map(|&(first_index, count)| BlasTriangles {
+            .enumerate()
+            .filter(|(_, s)| s.1 >= 3)
+            .map(|(i, &(first_index, count))| BlasTriangles {
                 vertices,
                 vertex_offset: u64::from(self.base_vertex) * SceneVertex::SIZE as u64,
                 vertex_count: self.vertex_count,
                 vertex_stride: SceneVertex::SIZE as u32,
                 indices: Some((indices, count - count % 3)),
                 index_offset: u64::from(first_index) * 4,
-                opaque: true,
+                opaque: self.opaque.get(i).copied().unwrap_or(true),
             })
             .collect()
     }
@@ -375,6 +379,8 @@ pub struct RtScene {
     ring: Option<UploadRing>,
     plan: Plan,
     stats: RtStats,
+    /// A BLAS was dropped outside a build (`invalidate`): build the TLAS.
+    dirty: bool,
 }
 
 impl RtScene {
@@ -411,6 +417,7 @@ impl RtScene {
             ring: None,
             plan: Plan::default(),
             stats: RtStats::default(),
+            dirty: false,
         })
     }
 
@@ -425,6 +432,20 @@ impl RtScene {
 
     pub fn stats(&self) -> RtStats {
         self.stats
+    }
+
+    /// Drops mesh `mesh`'s BLAS (its geometry flags changed): built again when wanted, and the
+    /// TLAS built at the next `prepare` (which no longer finds the old BLAS).
+    pub(crate) fn invalidate(&mut self, mesh: u32) {
+        if let Some(m) = self.blas.get_mut(mesh as usize)
+            && let Some(buffer) = m.buffer.take()
+        {
+            drop(buffer);
+            self.used_bytes -= granules(m.size);
+            m.generation = m.generation.wrapping_add(1);
+            m.compacted = false;
+            self.dirty = true;
+        }
     }
 
     /// A frame without ray tracing: instance updates go unseen, so the mirror is filled from
@@ -636,7 +657,10 @@ impl RtScene {
         // The TLAS: the selected instances whose mesh has a BLAS. A changed BLAS may sit at a
         // freed one's address: refits and keeping need the same BLASes, so any BLAS change
         // builds.
-        set_changed |= evicted || !self.plan.builds.is_empty() || !self.plan.copies.is_empty();
+        set_changed |= evicted
+            || std::mem::take(&mut self.dirty)
+            || !self.plan.builds.is_empty()
+            || !self.plan.copies.is_empty();
         if set_changed {
             for instance in &self.instances {
                 self.tlas_slot[instance.id as usize] = NONE;

@@ -615,9 +615,32 @@ pub struct SceneFrame {
     /// `exposure::hdr_curve_scale`).
     pub display: [f32; 4],
     /// Ray tracing (M7.1): the TLAS view (`RaytracingAccelerationStructure`; `u32::MAX`: none),
-    /// its instance count; z, w unused.
+    /// its instance count, the scene index buffer's view (`StructuredBuffer<uint>`, M7.2), hit
+    /// shading's local light budget (shadow rays for the strongest lights, bits 0–7).
     pub rt: [u32; 4],
+    /// The reference path tracer on the scene (M7.2): UAVs of its running mean (rgb, w: valid
+    /// samples) and Welford sum of squared deviations (rgb, w: invalid samples), the samples
+    /// already accumulated (0: start over), the samples to add this frame.
+    pub rt_reference: [u32; 4],
+    /// The reference's path vertices at most (1: direct light only), the bounce from which
+    /// Russian roulette runs, the seed, flags ([`RT_REFERENCE_PIXEL_CENTER`]).
+    pub rt_settings: [u32; 4],
+    /// Local lights for ray hits (M7.2, `fe_render::rt_lights`): the light grid's minimum
+    /// corner (w unused) and cell size (w unused); the `StructuredBuffer<uint>` view of its
+    /// words, their first element, the global lights' count, flags
+    /// ([`RT_LIGHT_GRID_CELLS`], [`RT_LIGHT_GRID_CLAMPED`]).
+    pub rt_light_origin: [f32; 4],
+    pub rt_light_cell: [f32; 4],
+    pub rt_light_grid: [u32; 4],
 }
+
+/// `SceneFrame::rt_light_grid` flags: the grid has cells (some light has a range); some ranged
+/// light reaches past it.
+pub const RT_LIGHT_GRID_CELLS: u32 = 1;
+pub const RT_LIGHT_GRID_CLAMPED: u32 = 2;
+
+/// `SceneFrame::rt_settings` flag: primary rays through pixel centres (no box filter).
+pub const RT_REFERENCE_PIXEL_CENTER: u32 = 1;
 
 /// `SceneFrame::atmosphere` flags: an atmosphere (the sky lights the scene and is the
 /// background), height fog.
@@ -746,8 +769,13 @@ pub struct GpuLight {
     pub shadow: u32,
     /// Radius of the emitting sphere in metres: penumbra size (M6.6; 0: hard shadows).
     pub radius: f32,
-    pub reserved: u32,
+    /// [`LIGHT_CASTS_SHADOWS`] (M7.2: ray traced shadows follow it; `shadow` is only whether
+    /// the light got shadow map views).
+    pub flags: u32,
 }
+
+/// [`GpuLight::flags`]: the light casts shadows.
+pub const LIGHT_CASTS_SHADOWS: u32 = 1;
 
 /// Root constants of `Engine/Shaders/Reference` (GPU reference path tracer, D-024): samples
 /// `first_sample .. first_sample + sample_count` of every pixel, descriptor indices of the

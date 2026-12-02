@@ -18,6 +18,16 @@
       "stage": "compute"
     },
     {
+      "name": "rt_shading",
+      "function": "rt_shading",
+      "stage": "compute"
+    },
+    {
+      "name": "rt_reference",
+      "function": "rt_reference",
+      "stage": "compute"
+    },
+    {
       "name": "exposure_clear",
       "function": "exposure_clear",
       "stage": "compute"

@@ -11,6 +11,7 @@ ConstantBuffer<SceneFrame> frame : register(b1);
 
 #include <Engine/Shaders/SceneShading.hlsli>
 #include <Engine/Shaders/AtmosphereLuts.hlsli>
+#include <Engine/Shaders/RtHit.hlsli>
 
 static const uint INSTANCE_ALIVE = 1;
 
@@ -659,23 +660,83 @@ void rt_debug(uint3 id : SV_DispatchThreadID)
         output[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
-    RaytracingAccelerationStructure scene = ResourceDescriptorHeap[frame.rt.x];
-    RayDesc ray;
-    ray.Origin = frame.camera.xyz;
-    ray.Direction = pixel_ray(float2(id.xy) + 0.5);
-    ray.TMin = 0.0;
-    ray.TMax = 1e30;
-    RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
-    query.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
-    query.Proceed();
-    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+    // Alpha tested (M7.2) at the pixel's footprint.
+    RtHit h = rt_trace(frame.camera.xyz, pixel_ray(float2(id.xy) + 0.5), 1e30, 0.0,
+        2.0 * frame.view_up.w * frame.viewport.w);
+    if (!h.hit)
     {
         output[id.xy] = float4(frame.background.rgb * 0.25, 0.0);
         return;
     }
-    uint slot = query.CommittedInstanceID();
-    float2 b = query.CommittedTriangleBarycentrics();
+    uint slot = h.slot;
+    float2 b = h.barycentrics;
     float edge = min(min(b.x, b.y), 1.0 - b.x - b.y);
     float shade = lerp(0.6, 1.0, smoothstep(0.0, 0.02, edge));
     output[id.xy] = float4(hash_color(slot) * shade, float(slot + 1));
+}
+
+// The hit shading view (M7.2, `DebugView::RtShading`): a primary ray per pixel, shaded as ray
+// hits are (RtHit.hlsli: materials at the pixel's footprint with virtual textures from their
+// tail, shadow rays for the sun and the local lights within the budget, the sky unoccluded),
+// then the atmosphere as the raster; alpha the instance slot + 1 (0: the background).
+[numthreads(8, 8, 1)]
+void rt_shading(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)frame.viewport.xy))
+        return;
+    RWTexture2D<float4> output = ResourceDescriptorHeap[params.rt_output];
+    float2 at = float2(id.xy) + 0.5;
+    if (!rt_on())
+    {
+        output[id.xy] = float4(sky_background(at), 0.0);
+        return;
+    }
+    float3 direction = pixel_ray(at);
+    float spread = 2.0 * frame.view_up.w * frame.viewport.w;
+    RtHit h = rt_trace(frame.camera.xyz, direction, 1e30, 0.0, spread);
+    if (!h.hit)
+    {
+        output[id.xy] = float4(sky_background(at), 0.0);
+        return;
+    }
+    RtRng rng = rt_rng(id.xy, frame.vt.z, 0x52545348u);
+    RtShaded o = rt_shade_hit(h, direction, h.t * spread, 0.0, frame.rt.w & 0xFF, true, rt_light_random(rng));
+    float3 color = apply_atmosphere(o.lit * frame.sun_direction.w + o.emissive, o.position);
+    output[id.xy] = float4(color, float(h.slot + 1));
+}
+
+// The reference path tracer on the scene (M7.2, `DebugView::Reference`; RtHit.hlsli): adds
+// `frame.rt_reference.w` samples per pixel to the running mean and Welford sums (starting over
+// when `.z` is 0), and shows the mean (pre-exposed; alpha the valid samples).
+[numthreads(8, 8, 1)]
+void rt_reference(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)frame.viewport.xy))
+        return;
+    RWTexture2D<float4> mean = ResourceDescriptorHeap[frame.rt_reference.x];
+    RWTexture2D<float4> m2 = ResourceDescriptorHeap[frame.rt_reference.y];
+    RWTexture2D<float4> output = ResourceDescriptorHeap[params.rt_output];
+    bool restart = frame.rt_reference.z == 0;
+    float4 m = restart ? float4(0.0, 0.0, 0.0, 0.0) : mean[id.xy];
+    float4 q = restart ? float4(0.0, 0.0, 0.0, 0.0) : m2[id.xy];
+    if (rt_on())
+    {
+        for (uint i = 0; i < frame.rt_reference.w; i++)
+        {
+            RtRng rng = rt_rng(id.xy, frame.rt_reference.z + i, frame.rt_settings.z);
+            float3 v = rt_reference_sample(id.xy, rng);
+            if (any(isnan(v)) || any(isinf(v)))
+            {
+                q.w += 1.0;
+                continue;
+            }
+            m.w += 1.0;
+            float3 d = v - m.rgb;
+            m.rgb += d / m.w;
+            q.rgb += d * (v - m.rgb);
+        }
+    }
+    mean[id.xy] = m;
+    m2[id.xy] = q;
+    output[id.xy] = float4(m.rgb * frame.sun_direction.w, m.w);
 }

@@ -56,9 +56,10 @@ use crate::types::{
     ATMOSPHERE_FOG, ATMOSPHERE_ON, CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE, DrawArgs,
     GpuBvhNode, GpuChunk, GpuDraw, GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuMotion,
     GpuShadowView, GpuVCluster, GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION,
-    MAX_HZB_LEVELS, MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, SHADOW_VIEW_RESET,
-    SceneFrame, SceneParams, SceneVertex, ShadowParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES,
-    VT_TEXTURE_FLAG, VisCluster, VisParams,
+    MAX_HZB_LEVELS, MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS,
+    RT_LIGHT_GRID_CLAMPED, RT_REFERENCE_PIXEL_CENTER, SHADOW_VIEW_RESET, SceneFrame, SceneParams,
+    SceneVertex, ShadowParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster,
+    VisParams,
 };
 
 /// Shader library of the GPU scene.
@@ -158,7 +159,59 @@ pub enum DebugView {
     /// Ray tracing (M7.1): a primary ray per pixel through the scene's TLAS, a colour per
     /// instance, triangle edges darker; both scene paths. Turns ray tracing on.
     RayTraced,
+    /// Hit shading (M7.2): a primary ray per pixel shaded as ray hits are (materials at the
+    /// pixel's footprint, virtual textures from their mip tail, shadow rays for the sun and the
+    /// local lights within the light budget, the sky). Turns ray tracing on.
+    RtShading,
+    /// The reference path tracer on the scene (M7.2, [`SceneReference`]): samples accumulate
+    /// while nothing changes. Turns ray tracing on.
+    Reference,
 }
+
+impl DebugView {
+    /// The views that trace rays instead of showing the raster (no TAA).
+    pub fn ray_traced(self) -> bool {
+        matches!(
+            self,
+            DebugView::RayTraced | DebugView::RtShading | DebugView::Reference
+        )
+    }
+}
+
+/// Settings of the reference path tracer on the scene (M7.2, [`DebugView::Reference`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SceneReference {
+    /// Samples per pixel added each frame.
+    pub samples_per_frame: u32,
+    /// Stop adding samples at this many (0: never).
+    pub max_samples: u32,
+    /// Path vertices at most (1: direct light only).
+    pub max_depth: u32,
+    /// Russian roulette from this bounce on.
+    pub roulette_depth: u32,
+    pub seed: u32,
+    /// Primary rays through pixel centres (to compare with the raster), not over the pixel.
+    pub pixel_center: bool,
+}
+
+impl Default for SceneReference {
+    fn default() -> Self {
+        SceneReference {
+            samples_per_frame: 1,
+            max_samples: 0,
+            max_depth: 32,
+            roulette_depth: 5,
+            seed: 0,
+            pixel_center: false,
+        }
+    }
+}
+
+/// The default local light budget of hit shading: shadow rays for the strongest lights at a
+/// hit (one more stands for the rest).
+pub const DEFAULT_RT_LIGHT_BUDGET: u32 = 4;
+/// The largest local light budget (RtHit.hlsli's `RT_MAX_LIGHT_BUDGET`).
+pub const MAX_RT_LIGHT_BUDGET: u32 = 8;
 
 impl std::str::FromStr for DebugView {
     type Err = String;
@@ -175,9 +228,12 @@ impl std::str::FromStr for DebugView {
             "light-count" => Ok(DebugView::LightCount),
             "shadow-levels" => Ok(DebugView::ShadowLevels),
             "rt" => Ok(DebugView::RayTraced),
+            "rt-shading" => Ok(DebugView::RtShading),
+            "reference" => Ok(DebugView::Reference),
             other => Err(format!(
                 "debug view is off, clusters, levels, triangles, raster, vt-mip, \
-                 vt-residency, light-count, shadow-levels or rt, not '{other}'"
+                 vt-residency, light-count, shadow-levels, rt, rt-shading or reference, not \
+                 '{other}'"
             )),
         }
     }
@@ -462,8 +518,10 @@ struct Pipelines {
     light_cull: ComputePipeline,
     /// Temporal antialiasing (M6.8).
     taa_resolve: ComputePipeline,
-    /// The RT debug view (M7.1).
+    /// The RT debug view (M7.1), hit shading's view and the reference on the scene (M7.2).
     rt_debug: ComputePipeline,
+    rt_shading: ComputePipeline,
+    rt_reference: ComputePipeline,
     /// The exposure histogram (M6.8).
     exposure_clear: ComputePipeline,
     exposure_histogram: ComputePipeline,
@@ -559,6 +617,8 @@ impl Pipelines {
             light_cull: compute("light_cull")?,
             taa_resolve: compute("taa_resolve")?,
             rt_debug: compute("rt_debug")?,
+            rt_shading: compute("rt_shading")?,
+            rt_reference: compute("rt_reference")?,
             exposure_clear: compute("exposure_clear")?,
             exposure_histogram: compute("exposure_histogram")?,
             atmosphere_transmittance: compute("atmosphere_transmittance")?,
@@ -785,6 +845,8 @@ struct Geometry {
     rt_meshes: Vec<crate::rt_scene::RtMesh>,
     vertex_buffer: Option<Buffer>,
     index_buffer: Option<Buffer>,
+    /// The index buffer as `StructuredBuffer<uint>` (ray hits fetch their triangles, M7.2).
+    index_srv: Option<Descriptor>,
     mesh_buffer: Option<Buffer>,
     chunk_buffer: Option<Buffer>,
     vcluster_buffer: Option<Buffer>,
@@ -947,6 +1009,8 @@ impl Geometry {
                     .iter()
                     .map(|s| (first_index + s.first_index, s.index_count))
                     .collect(),
+                materials: mesh.submeshes.iter().map(|s| s.material.0).collect(),
+                opaque: Vec::new(),
             });
             for s in &mesh.submeshes {
                 self.draws.push(GpuDraw {
@@ -969,7 +1033,10 @@ impl Geometry {
             "fe.scene.vertices",
         )?);
         let index_bytes: Vec<u8> = self.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        self.index_buffer = Some(upload_static(device, &index_bytes, "fe.scene.indices")?);
+        let index_buffer = upload_static(device, &index_bytes, "fe.scene.indices")?;
+        self.index_srv =
+            Some(device.create_buffer_srv(&index_buffer, BufferView::Structured { stride: 4 })?);
+        self.index_buffer = Some(index_buffer);
         self.mesh_buffer = Some(upload_static(
             device,
             bytes_of(&self.meshes),
@@ -1342,6 +1409,8 @@ pub struct SceneRenderer {
     lights_srv: Descriptor,
     /// Local shadow views (M6.5) over the upload ring.
     views_srv: Descriptor,
+    /// The ring as `uint` words (the light grid for ray hits, M7.2).
+    words_srv: Descriptor,
     /// The BRDF lookup table and its view.
     #[allow(dead_code, reason = "kept alive while the view is used")]
     dfg: Buffer,
@@ -1427,6 +1496,122 @@ pub struct SceneRenderer {
     /// structures.
     ray_tracing: bool,
     rt: crate::rt_scene::RtScene,
+    /// Hit shading's local light budget (M7.2).
+    rt_light_budget: u32,
+    /// The reference path tracer on the scene (M7.2): its settings and accumulation.
+    reference_settings: SceneReference,
+    reference: Option<ReferenceAccumulation>,
+}
+
+/// The reference path tracer's accumulation (M7.2): running mean and Welford sums per pixel at
+/// the render size, what they hold (a hash of the view, lights and settings), and the sample
+/// count. Samples are stored divided by the exposure they were taken at, so the mean survives
+/// exposure changes but for the primary hits' display-referred emissive, which follows the
+/// exposure of its samples.
+#[derive(Debug)]
+struct ReferenceAccumulation {
+    size: (u32, u32),
+    mean: Texture,
+    m2: Texture,
+    mean_uav: Descriptor,
+    m2_uav: Descriptor,
+    layouts: [TextureLayout; 2],
+    key: u64,
+    samples: u32,
+    /// Samples this frame adds (the pass runs only with a TLAS).
+    adding: u32,
+}
+
+impl ReferenceAccumulation {
+    fn new(device: &Device, size: (u32, u32)) -> Result<ReferenceAccumulation> {
+        let usage = TextureUsage {
+            storage: true,
+            sampled: true,
+            ..TextureUsage::default()
+        };
+        let mean = device.create_texture(
+            size.0,
+            size.1,
+            Format::Rgba32Float,
+            usage,
+            "fe.scene.reference_mean",
+        )?;
+        let m2 = device.create_texture(
+            size.0,
+            size.1,
+            Format::Rgba32Float,
+            usage,
+            "fe.scene.reference_m2",
+        )?;
+        Ok(ReferenceAccumulation {
+            size,
+            mean_uav: device.create_texture_uav(&mean)?,
+            m2_uav: device.create_texture_uav(&m2)?,
+            mean,
+            m2,
+            layouts: [TextureLayout::Undefined; 2],
+            key: 0,
+            samples: 0,
+            adding: 0,
+        })
+    }
+}
+
+/// What the reference's accumulation depends on (M7.2): the view, the sun, sky, atmosphere and
+/// fog, the local lights (not which shadow views they got), the materials, the TLAS (its
+/// instances and builds) and the settings (not the sample counts).
+fn reference_key(
+    frame: &SceneFrame,
+    lights: &[GpuLight],
+    settings: &SceneReference,
+    materials_version: u64,
+    rt: crate::rt_scene::RtStats,
+) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut floats = |values: &[f32]| values.iter().for_each(|v| h.write_u32(v.to_bits()));
+    for row in &frame.view_projection {
+        floats(row);
+    }
+    for v in [
+        &frame.viewport,
+        &frame.background,
+        &frame.sun_illuminance,
+        &frame.sky,
+        &frame.soft,
+        &frame.atmosphere_rayleigh,
+        &frame.atmosphere_mie,
+        &frame.atmosphere_ozone,
+        &frame.atmosphere_planet,
+        &frame.atmosphere_ground,
+        &frame.atmosphere_camera,
+        &frame.atmosphere_sun,
+        &frame.fog,
+        &frame.fog_albedo,
+    ] {
+        floats(v);
+    }
+    floats(&frame.sun_direction[..3]);
+    h.write_u32(frame.atmosphere[1]);
+    for light in lights {
+        let light = GpuLight {
+            shadow: 0,
+            ..*light
+        };
+        h.write(bytes_of(std::slice::from_ref(&light)));
+    }
+    for v in [
+        settings.max_depth,
+        settings.roulette_depth,
+        settings.seed,
+        u32::from(settings.pixel_center),
+        frame.rt[1],
+    ] {
+        h.write_u32(v);
+    }
+    h.write_u64(materials_version);
+    h.write_u64(rt.tlas_builds);
+    h.finish()
 }
 
 impl SceneRenderer {
@@ -1463,6 +1648,8 @@ impl SceneRenderer {
             .collect();
         let dfg = upload_static(device, &dfg_bytes, "fe.scene.dfg")?;
         let dfg_srv = device.create_buffer_srv(&dfg, BufferView::Structured { stride: 16 })?;
+        let words_srv =
+            device.create_buffer_srv(ring.buffer(), BufferView::Structured { stride: 4 })?;
         let updates_srv = device.create_buffer_srv(
             ring.buffer(),
             BufferView::Structured {
@@ -1492,6 +1679,7 @@ impl SceneRenderer {
             capacity: 0,
             ring,
             updates_srv,
+            words_srv,
             lights_srv,
             views_srv,
             dfg,
@@ -1582,6 +1770,9 @@ impl SceneRenderer {
             display: crate::exposure::DisplayOutput::default(),
             ray_tracing: false,
             rt: crate::rt_scene::RtScene::new(device, frames_in_flight)?,
+            rt_light_budget: DEFAULT_RT_LIGHT_BUDGET,
+            reference_settings: SceneReference::default(),
+            reference: None,
         })
     }
 
@@ -1799,8 +1990,29 @@ impl SceneRenderer {
         self.rt.stats()
     }
 
+    /// Hit shading's local light budget (M7.2; [`DEFAULT_RT_LIGHT_BUDGET`], at most
+    /// [`MAX_RT_LIGHT_BUDGET`]): shadow rays for the strongest shadowed lights at a hit, and one
+    /// more for a light picked from the rest in proportion to its light.
+    pub fn set_rt_light_budget(&mut self, lights: u32) {
+        self.rt_light_budget = lights.min(MAX_RT_LIGHT_BUDGET);
+    }
+
+    /// The reference path tracer's settings (M7.2, [`DebugView::Reference`]); a change starts
+    /// the accumulation over.
+    pub fn set_scene_reference(&mut self, settings: SceneReference) {
+        self.reference_settings = settings;
+    }
+
+    /// Samples per pixel the reference has accumulated (M7.2; 0 outside its view).
+    pub fn reference_samples(&self) -> u32 {
+        match &self.reference {
+            Some(r) if self.debug_view == DebugView::Reference => r.samples,
+            _ => 0,
+        }
+    }
+
     fn ray_tracing_on(&self) -> bool {
-        self.ray_tracing || self.debug_view == DebugView::RayTraced
+        self.ray_tracing || self.debug_view.ray_traced()
     }
 
     /// The GPU page pool budget for streamed virtual geometry pages, in bytes
@@ -2032,12 +2244,35 @@ impl SceneRenderer {
         self.read_vt_feedback(slot);
         self.vtex.update(device)?;
         let (materials, version) = scene.materials();
-        if version != self.materials_version {
+        let materials_changed = version != self.materials_version;
+        if materials_changed {
             self.materials = materials
                 .iter()
                 .map(|m| gpu_material(m, &self.textures))
                 .collect();
             self.materials_version = version;
+        }
+        // Ray tracing (M7.2): submeshes of alpha-tested materials are not opaque in their BLAS;
+        // a mesh whose flags change builds its BLAS again.
+        if materials_changed || self.geometry.draws.len() != draws_before {
+            for (mesh, rt_mesh) in self.geometry.rt_meshes.iter_mut().enumerate() {
+                let opaque: Vec<bool> = rt_mesh
+                    .materials
+                    .iter()
+                    .map(|&m| {
+                        self.materials
+                            .get(m as usize)
+                            .is_none_or(|m| m.alpha_cutoff <= 0.0)
+                    })
+                    .collect();
+                if opaque != rt_mesh.opaque {
+                    let decided = !rt_mesh.opaque.is_empty();
+                    rt_mesh.opaque = opaque;
+                    if decided {
+                        self.rt.invalidate(mesh as u32);
+                    }
+                }
+            }
         }
 
         let stats_slot = slot % self.stats.len();
@@ -2197,7 +2432,7 @@ impl SceneRenderer {
         let auto_exposure = self.update_exposure(scene, slot);
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         // TAA (M6.8): a sub-pixel jitter of the projection each frame.
-        let taa_on = self.taa_enabled && self.debug_view != DebugView::RayTraced;
+        let taa_on = self.taa_enabled && !self.debug_view.ray_traced();
         if !taa_on {
             self.taa = None;
         } else if self.taa.as_ref().is_none_or(|t| {
@@ -2391,12 +2626,22 @@ impl SceneRenderer {
         } else {
             self.rt.pause();
         }
+        // Local lights for ray hits (M7.2): the lights near each point.
+        let (light_grid, light_grid_first) = if ray_tracing && !lights.is_empty() {
+            let grid = crate::rt_lights::light_grid(&lights, scene.camera.position);
+            let bytes: Vec<u8> = grid.words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let first = self.ring_elements(device, &bytes, 4)?;
+            (grid, first)
+        } else {
+            (crate::rt_lights::LightGrid::default(), 0)
+        };
+        let index_view = self.geometry.index_srv.as_ref().map_or(0, |d| d.index());
         let rt = match self.rt.tlas_view() {
-            Some((view, count)) if ray_tracing => [view, count, 0, 0],
-            _ => [u32::MAX, 0, 0, 0],
+            Some((view, count)) if ray_tracing => [view, count, index_view, self.rt_light_budget],
+            _ => [u32::MAX, 0, index_view, self.rt_light_budget],
         };
         let eye = scene.camera.position;
-        let frame = SceneFrame {
+        let mut frame = SceneFrame {
             view_projection: view_projection.transpose().to_cols_array_2d(),
             plane0: planes[0],
             plane1: planes[1],
@@ -2433,7 +2678,18 @@ impl SceneRenderer {
                 self.software_raster,
                 0.0,
             ],
-            debug: [self.debug_view as u32, self.stream_frame, PAGE_REQUESTS, 0],
+            // The ray traced views show their own texture; the raster shades as usual (auto
+            // exposure measures it).
+            debug: [
+                if self.debug_view.ray_traced() {
+                    0
+                } else {
+                    self.debug_view as u32
+                },
+                self.stream_frame,
+                PAGE_REQUESTS,
+                0,
+            ],
             prev_view_projection: self
                 .prev_view_projection
                 .unwrap_or(view_projection)
@@ -2559,7 +2815,78 @@ impl SceneRenderer {
                 },
             ],
             rt,
+            rt_reference: [0; 4],
+            rt_settings: [0; 4],
+            rt_light_origin: [
+                light_grid.origin[0],
+                light_grid.origin[1],
+                light_grid.origin[2],
+                0.0,
+            ],
+            rt_light_cell: [
+                light_grid.cell[0],
+                light_grid.cell[1],
+                light_grid.cell[2],
+                0.0,
+            ],
+            rt_light_grid: [
+                self.words_srv.index(),
+                light_grid_first,
+                light_grid.global,
+                (u32::from(light_grid.has_cells()) * RT_LIGHT_GRID_CELLS)
+                    | (u32::from(light_grid.clamped) * RT_LIGHT_GRID_CLAMPED),
+            ],
         };
+        // The reference on the scene (M7.2): accumulates while the view, lights and settings
+        // stay, nothing moves and no BLAS or TLAS is built.
+        if self.debug_view == DebugView::Reference {
+            let settings = self.reference_settings;
+            let accumulation = match self.reference.take() {
+                Some(r) if r.size == size => r,
+                _ => ReferenceAccumulation::new(device, size)?,
+            };
+            let accumulation = self.reference.insert(accumulation);
+            let key = reference_key(
+                &frame,
+                &lights,
+                &settings,
+                self.materials_version,
+                self.rt.stats(),
+            );
+            if key != accumulation.key || update_count > 0 {
+                accumulation.key = key;
+                accumulation.samples = 0;
+            }
+            let room = if settings.max_samples == 0 {
+                u32::MAX
+            } else {
+                settings.max_samples.saturating_sub(accumulation.samples)
+            };
+            accumulation.adding = if frame.rt[0] == u32::MAX {
+                0
+            } else {
+                settings.samples_per_frame.max(1).min(room)
+            };
+            frame.rt_reference = [
+                accumulation.mean_uav.index(),
+                accumulation.m2_uav.index(),
+                accumulation.samples,
+                accumulation.adding,
+            ];
+            frame.rt_settings = [
+                settings.max_depth.max(1),
+                settings.roulette_depth,
+                settings.seed,
+                if settings.pixel_center {
+                    RT_REFERENCE_PIXEL_CENTER
+                } else {
+                    0
+                },
+            ];
+            accumulation.samples += accumulation.adding;
+        } else {
+            self.reference = None;
+        }
         self.prev_view_projection = Some(view_projection);
         let bytes = bytes_of(std::slice::from_ref(&frame));
         let slice = self.ring.alloc(device, bytes.len() as u64, 256)?;
@@ -3455,10 +3782,10 @@ impl SceneRenderer {
                     Ok(())
                 });
         }
-        // The RT debug view (M7.1): primary rays through the TLAS into their own texture, which
-        // the resolve pass shows instead of the scene color.
+        // The ray traced views (M7.1, M7.2): primary rays through the TLAS into their own
+        // texture, which the resolve pass shows instead of the scene color.
         let rt_view = match tlas {
-            Some(tlas) if self.debug_view == DebugView::RayTraced => {
+            Some(tlas) if self.debug_view.ray_traced() => {
                 let view = graph.create_texture(
                     "rt view",
                     size.0,
@@ -3470,23 +3797,72 @@ impl SceneRenderer {
                         ..TextureUsage::default()
                     },
                 );
-                graph
-                    .add_pass("rt-debug")
+                let (name, pipeline) = match self.debug_view {
+                    DebugView::RtShading => ("rt-shading", &pipelines.rt_shading),
+                    DebugView::Reference => ("rt-reference", &pipelines.rt_reference),
+                    _ => ("rt-debug", &pipelines.rt_debug),
+                };
+                // The reference's accumulation, kept across frames.
+                let reference_textures = match self.reference.as_mut() {
+                    Some(r) if self.debug_view == DebugView::Reference => {
+                        let [mean_from, m2_from] =
+                            std::mem::replace(&mut r.layouts, [TextureLayout::ShaderResource; 2]);
+                        let mean = graph.import_texture(
+                            "rt reference mean",
+                            &r.mean,
+                            None,
+                            mean_from,
+                            TextureLayout::ShaderResource,
+                        );
+                        let m2 = graph.import_texture(
+                            "rt reference m2",
+                            &r.m2,
+                            None,
+                            m2_from,
+                            TextureLayout::ShaderResource,
+                        );
+                        Some((mean, m2))
+                    }
+                    _ => None,
+                };
+                // Hits read the scene's geometry and materials (alpha tests too).
+                let mut pass = graph
+                    .add_pass(name)
                     .buffer(tlas, BufferUse::AccelerationStructure)
                     .texture(view, TextureUse::Storage)
-                    .execute(move |ctx| {
-                        ctx.cmd.set_compute_pipeline(&pipelines.rt_debug);
-                        ctx.cmd.set_frame_constants(frame.frame_constants);
-                        constants(
-                            ctx.cmd,
-                            &SceneParams {
-                                rt_output: ctx.res.uav(view),
-                                ..base
-                            },
-                        )?;
-                        ctx.cmd.dispatch(size.0.div_ceil(8), size.1.div_ceil(8), 1);
-                        Ok(())
-                    });
+                    .buffer(instances, BufferUse::ShaderRead(INSTANCE))
+                    .buffer(meshes, BufferUse::ShaderRead(MESH))
+                    .buffer(vertices, BufferUse::ShaderRead(VERTEX))
+                    .buffer(indices, BufferUse::ShaderRead(INDEX))
+                    .buffer(draws, BufferUse::ShaderRead(DRAW))
+                    .buffer(materials, BufferUse::ShaderRead(MATERIAL))
+                    .virtual_textures(vt);
+                if let Some(atmosphere) = atmosphere {
+                    pass = pass.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
+                }
+                if let Some((mean, m2)) = reference_textures {
+                    pass = pass
+                        .texture(mean, TextureUse::Storage)
+                        .texture(m2, TextureUse::Storage);
+                }
+                pass.execute(move |ctx| {
+                    ctx.cmd.set_compute_pipeline(pipeline);
+                    ctx.cmd.set_frame_constants(frame.frame_constants);
+                    constants(
+                        ctx.cmd,
+                        &SceneParams {
+                            instances: ctx.res.buffer_srv(instances, INSTANCE),
+                            meshes: ctx.res.buffer_srv(meshes, MESH),
+                            vertices: ctx.res.buffer_srv(vertices, VERTEX),
+                            draws: ctx.res.buffer_srv(draws, DRAW),
+                            materials: ctx.res.buffer_srv(materials, MATERIAL),
+                            rt_output: ctx.res.uav(view),
+                            ..base
+                        },
+                    )?;
+                    ctx.cmd.dispatch(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+                    Ok(())
+                });
                 Some(view)
             }
             _ => None,

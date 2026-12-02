@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: [M7 plan](../STATUS.md#m7-plan-global-illumination) (M7.1 done of M7.1–M7.9) |
+| **Status** | In progress: [M7 plan](../STATUS.md#m7-plan-global-illumination) (M7.1–M7.2 done of M7.1–M7.9) |
 | **Milestone** | M7 (v1: probe clipmap + reflections) · M11 (v2: final gather, ReSTIR) |
 | **Crates** | `fe_gi` |
 | **Depends on** | [Renderer](renderer.md), [RHI](rhi.md) (ray queries, AS), [Virtual geometry](virtual-geometry.md) (proxy meshes), [Virtual texturing](virtual-texturing.md) (low mips for hit shading), [Lighting & shadows](lighting-and-shadows.md) |
@@ -73,6 +73,38 @@ GI is built in two stages. Each stage ships something usable, and v2 reuses ever
     - With room for one instance the TLAS holds the nearest. With room for two BLASes, a walk past four meshes evicts the ones left behind.
     - A moving instance refits the TLAS (and the refitted TLAS has it where it moved), a static scene keeps it, and a new instance builds it.
 
+## Implemented (M7.2: hit shading and the reference on real scenes)
+- **Rays through the scene** (`Engine/Shaders/RtHit.hlsli`):
+  - **Hits as surfaces:** a hit's instance is `InstanceID()` (its slot) and its draw `GpuMesh::first_draw + GeometryIndex()`. Its triangle comes from the scene's index and vertex buffers (frame constants carry an index buffer view), transformed by the instance like the raster. Vertex normals decide which side is the front, so meshes wound against their normals still shade.
+  - **Alpha test:** submeshes of alpha-tested materials are not opaque in their BLAS. Ray queries test candidate hits against the base colour's alpha at the ray cone's footprint. A mesh whose materials change their alpha test builds its BLAS again.
+  - **Ray origins:** offset off the surface (Wächter & Binder). That is enough while rays start on the proxy triangles they hit; rays from raster surfaces onto proxies come with M7.3.
+- **One material evaluation for hits:** the raster's `shade` is split into `surface_material`, `shading_surface` and `sky_light`, and hits use the same pieces.
+  - **Texture level:** a ray cone gives the footprint (isotropic, at least a minimum the caller sets: hit shading reads materials at a low mip).
+  - **Virtual textures:** read from their mip tail, with no tiles and no feedback (the reference's primary hits read the resident tiles).
+  - **Emissive:** display-referred on screen, as the raster's; luminance when it lights other surfaces.
+- **Direct light at hits** (`rt_direct`):
+  - **The sun:** over its disc, with a shadow ray. With an atmosphere it is scaled by the transmittance towards the sun from the hit, relative to the camera's.
+  - **Local lights:** the strongest shadowed lights get a shadow ray each, within a budget (`SceneRenderer::set_rt_light_budget`, 4 by default, at most 8). One more light, picked from the rest in proportion to its light, stands for all of them, so the result stays unbiased. Lights that cast no shadows need no ray (`GpuLight::flags`).
+  - **The sky:** the raster's split-sum sky light, unoccluded (the probes' misses give it occlusion from M7.3).
+- **Lights near a hit** (`fe_render::rt_lights`):
+  - **The grid:** a world-space grid of the lights whose range reaches each cell, made on the CPU each frame. It covers the ranged lights' bounds within 256 m of the camera, in 16 × 8 × 16 cells. Lights without a range are in a global list.
+  - **Exact:** no ranged light reaches a point outside its cells. When the camera's reach cuts lights off, hit shading sees only the global lights outside the grid, and the reference looks at every light there.
+- **Debug views:** `--rt-debug shading` (`DebugView::RtShading`) shows primary rays shaded as hits are, then the atmosphere as the raster. The raster keeps shading under every ray traced view, so auto exposure measures the scene.
+- **The reference path tracer on the scene** (`--rt-debug reference`, `DebugView::Reference`, `SceneReference`): it reads the scene's TLAS, geometry, materials (the shading model's BRDF, single scattering), sun, local lights, sky and atmosphere instead of its own scene description.
+  - **Estimator:** next event estimation for the sun and every local light the light grid gives a vertex, with shadow rays. Emissive surfaces and the sky are found by BSDF sampling, which is unbiased but slow for small emitters. BSDF sampling and Russian roulette as `ReferenceBsdf.hlsl`.
+  - **Accumulation:** a running mean and Welford sums per pixel. It starts over when the view, lights, materials, settings or the TLAS change, or an instance moves. Samples are stored divided by their exposure, so auto exposure does not restart it.
+- **Measured** (RTX 5060 Ti, 1080p, about 2.1 M primary rays):
+  - **Hit shading of primary rays:** 0.17 ms (`LocalShadows`), 0.20 ms (`Sky`, with the atmosphere), 0.51 ms (`VGeoField`, 4,097 instances), 2.0 ms (`LightingLab`, 1,000 point lights). Without the light grid `LightingLab` took 15.9 ms.
+  - **The reference, one sample per pixel:** 0.26 ms (`LocalShadows`), 0.32 ms (`Sky`), 2.0 ms (`VGeoField`), 11.6 ms (`LightingLab`, where every vertex sees dozens of lights).
+  - **Surface cache decision:** hit shading costs about 0.1–1 ns a hit, and the probes trace far fewer rays than primary rays. So v1 keeps hit shading; a surface cache stays a v2 option for quality, not cost.
+- **Verified** (GPU, `rt_hit.rs`):
+  - **Against the raster:** hit shading of primary rays matches the forward raster's shading of the same frame within 1 % + 0.001 at all 10,208 pixels away from edges. The scene has a textured box with mips, a glossy metal box, an emissive box, an alpha-tested quad with a hole and a ground, under a uniform sky and unshadowed point and spot lights. Worst pixel: 0.3 % off.
+  - **Direct light against the reference:** with a sun and shadowed point lights, hit shading with a budget for every light equals the reference's direct light at every pixel. With a budget of one light, the mean of 48 frames converges to it (χ² 1.13, mean ratio 0.99998).
+  - **The reference against `ReferenceTracer` (D-024) on the same triangles:**
+    - Direct light on spheres of the standard material (sun, point light, sky): χ² 1.03 and 1.07.
+    - Every bounce in a Cornell box lit by a point light: χ² 1.007, mean ratio 1.0004.
+  - **Unit tests:** every point the light grid covers lists every light that reaches it; the camera bounds the grid.
+
 ## Key technical challenges
 | Challenge | Plan |
 |---|---|
@@ -104,5 +136,5 @@ _The M7 plan in [STATUS.md](../STATUS.md#m7-plan-global-illumination) orders v1 
 9. Reference path tracer (offline/debug mode) for ground-truth comparisons. **It is needed early for testing.**
 
 ## Open questions
-- Should a surface cache (cards/atlas) replace hit shading in v2 for better quality and cost? Decide based on the v1 hit-shading cost we measure.
+- Should a surface cache (cards/atlas) replace hit shading in v2 for better quality and cost? Decide based on the v1 hit-shading cost we measure. **M7.2:** about 0.1–1 ns a hit (2.0 ms for 2.1 M primary rays under 1,000 lights): v1 keeps hit shading, and the cache is a v2 question of quality.
 - Spherical Gaussians or SH for probes instead of octahedral irradiance, to support directional (glossy) lookups?

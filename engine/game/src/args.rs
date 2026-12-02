@@ -69,7 +69,9 @@ Options:
                         Ray trace the scene: a BLAS per mesh and a TLAS of the instances near
                         the camera, updated every frame (default off).
   --rt-debug <VIEW>     Ray tracing debug view: instances (primary rays through the TLAS, a
-                        colour per instance); turns ray tracing on.
+                        colour per instance), shading (primary rays shaded as ray hits are)
+                        or reference (the reference path tracer on the scene, accumulating
+                        while nothing changes); turns ray tracing on.
   --atmosphere <on|off> A physically based sky and atmosphere (default: the map's; on gives a
                         map without one the Earth's).
   --fog <on|off>        Height fog (default: the map's; on gives a map without fog a light
@@ -164,7 +166,7 @@ pub struct LaunchArgs {
     pub contact_shadows: Option<bool>,
     /// `--shadow-debug`: `levels`.
     pub shadow_debug: Option<String>,
-    /// `--ray-tracing`; `None` = off. `--rt-debug`: `instances`.
+    /// `--ray-tracing`; `None` = off. `--rt-debug`: `instances`, `shading` or `reference`.
     pub ray_tracing: Option<bool>,
     pub rt_debug: Option<String>,
     /// `--atmosphere`, `--fog`; `None` = the map's.
@@ -650,7 +652,7 @@ where
             }
             "--rt-debug" => {
                 let value = value_for("--rt-debug")?;
-                if value != "instances" {
+                if !["instances", "shading", "reference"].contains(&value.as_str()) {
                     return Err(ArgError::InvalidValue {
                         flag: "--rt-debug".to_owned(),
                         value,
@@ -804,12 +806,12 @@ mod tests {
             "--ray-tracing",
             "on",
             "--rt-debug",
-            "instances",
+            "reference",
         ])
         .expect("valid");
         assert_eq!(
             (args.ray_tracing, args.rt_debug.as_deref()),
-            (Some(true), Some("instances"))
+            (Some(true), Some("reference"))
         );
         assert_eq!(args.capture_frames, Some(PathBuf::from("frames")));
         assert_eq!(args.shadow_pool_mib, Some(96));

@@ -969,8 +969,17 @@ pub fn run_in_mode<G: Game>(
                 .as_ref()
                 .map(|view| format!("shadow-{view}"))
         })
-        // `--rt-debug instances` is `rt`.
-        .or_else(|| args.rt_debug.as_ref().map(|_| "rt".to_owned()));
+        // `--rt-debug instances` is `rt`, `shading` `rt-shading`, `reference` `reference`.
+        .or_else(|| {
+            args.rt_debug.as_deref().map(|view| {
+                match view {
+                    "instances" => "rt",
+                    "shading" => "rt-shading",
+                    _ => "reference",
+                }
+                .to_owned()
+            })
+        });
     #[cfg(windows)]
     presenter.configure_scene(
         shaders.get(fe_render::scene_gpu::VISIBILITY_LIBRARY),

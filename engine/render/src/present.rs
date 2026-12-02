@@ -535,6 +535,28 @@ impl GpuPresenter {
         }
     }
 
+    /// Hit shading's local light budget (see
+    /// [`crate::scene_gpu::SceneRenderer::set_rt_light_budget`]).
+    pub fn set_rt_light_budget(&mut self, lights: u32) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_rt_light_budget(lights);
+        }
+    }
+
+    /// The reference path tracer's settings (see
+    /// [`crate::scene_gpu::SceneRenderer::set_scene_reference`]).
+    pub fn set_scene_reference(&mut self, settings: crate::scene_gpu::SceneReference) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_scene_reference(settings);
+        }
+    }
+
+    /// Samples per pixel the reference has accumulated (see
+    /// [`crate::scene_gpu::SceneRenderer::reference_samples`]).
+    pub fn reference_samples(&self) -> u32 {
+        self.scene.as_ref().map_or(0, |s| s.reference_samples())
+    }
+
     /// The render scale TAA upscales from (see
     /// [`crate::scene_gpu::SceneRenderer::set_render_scale`]).
     pub fn set_render_scale(&mut self, scale: f32) {

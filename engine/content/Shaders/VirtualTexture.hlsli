@@ -36,6 +36,9 @@ static uint g_vt_used = 0;
 // The tail stood in for a tiled level (nothing resident in the chain).
 static bool g_vt_tail_fallback = false;
 
+// Ray hits (M7.2, RtHit.hlsli): sample from the mip tail only (no tiles, no feedback).
+static bool g_vt_tail_only = false;
+
 void vt_debug_record(uint wanted, uint used, bool tail_fallback)
 {
     if (!g_vt_debug_valid)
@@ -151,7 +154,7 @@ float4 vt_sample(uint index, float2 uv, float2 dx, float2 dy)
     float lod = vt_lod(dx * vt.size, dy * vt.size);
     Texture2D<float4> tail = ResourceDescriptorHeap[vt.tail_texture];
     SamplerState s = SamplerDescriptorHeap[frame.sampler];
-    if (lod >= (float)vt.tail_level)
+    if (g_vt_tail_only || lod >= (float)vt.tail_level)
     {
         // The tail is a regular texture whose mip 0 is level tail_level: the hardware's own
         // trilinear and anisotropic filtering, as for a regular texture.
