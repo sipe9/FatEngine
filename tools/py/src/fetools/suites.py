@@ -936,9 +936,20 @@ def _scene_run(report: Report, label: str, exe: Path, cwd: Path, scratch: Path) 
 
 def _scene_run_problems(exe: Path, cwd: Path, scratch: Path) -> list[str]:
     """`--map Maps/Instances1k` on WARP: the instance field is populated and drawn (sky plus
-    many instance colors), with no GPU validation errors."""
+    many instance colors), with no GPU validation errors. Without shadows: on WARP the soft
+    shadow filter (M6.6) made the run take over 3 minutes, and shadows have their own GPU tests
+    and golden images."""
     shot = scratch / "packaged-scene.png"
-    args = ["--frames", str(SMOKE_TICKS), *HEADLESS, *SHOT_SIZE, "--gpu", "warp"]
+    args = [
+        "--frames",
+        str(SMOKE_TICKS),
+        *HEADLESS,
+        *SHOT_SIZE,
+        "--gpu",
+        "warp",
+        "--shadows",
+        "off",
+    ]
     result = runner.run_game(exe, [*args, "--map", "Maps/Instances1k", *_shot_args(shot)], cwd=cwd)
     problems = runner.clean_exit_problems(result, ticks=SMOKE_TICKS, expect_logs=True)
     problems += runner.gpu_problems(result.output)
