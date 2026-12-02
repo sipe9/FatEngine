@@ -38,6 +38,9 @@ pub(crate) const fn dxgi_format(format: Format) -> DXGI_FORMAT {
         Format::R32Float => DXGI_FORMAT_R32_FLOAT,
         Format::Rgba16Float => DXGI_FORMAT_R16G16B16A16_FLOAT,
         Format::Rgba32Float => DXGI_FORMAT_R32G32B32A32_FLOAT,
+        Format::Rgb10A2Unorm => {
+            windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R10G10B10A2_UNORM
+        }
         Format::D32Float => windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_D32_FLOAT,
         Format::Bc4Unorm => DXGI_FORMAT_BC4_UNORM,
         Format::Bc5Unorm => DXGI_FORMAT_BC5_UNORM,

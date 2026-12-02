@@ -8,6 +8,16 @@
   "max_permutations": 1,
   "entries": [
     {
+      "name": "fullscreen_vs",
+      "function": "fullscreen_vs",
+      "stage": "vertex"
+    },
+    {
+      "name": "hdr10_ps",
+      "function": "hdr10_ps",
+      "stage": "pixel"
+    },
+    {
       "name": "vs",
       "function": "vs",
       "stage": "vertex"

@@ -75,6 +75,11 @@ Options:
                         Auto exposure, or a fixed camera exposure value (default: the map's).
   --tonemap <agx|aces|none>
                         The tone curve from scene light to the display (default agx).
+  --hdr <off|scrgb|hdr10>
+                        HDR output through the Windows compositor: scRGB (half floats) or
+                        HDR10 (PQ, Rec. 2020); needs a display with HDR on (default off).
+  --paper-white <NITS>  HDR: the luminance of SDR white (default 200).
+  --peak-nits <NITS>    HDR: the display's peak luminance highlights roll off to (default 1000).
   --taa <on|off>        Temporal antialiasing (visibility path; default on).
   --render-scale <S>    Render at this fraction of the window, 0.5 to 1, and let TAA upscale
                         (default 1).
@@ -159,6 +164,10 @@ pub struct LaunchArgs {
     pub exposure: Option<ExposureArg>,
     /// `--tonemap`: `agx`, `aces` or `none`; `None` = agx.
     pub tonemap: Option<String>,
+    /// `--hdr`: `off`, `scrgb` or `hdr10`; `--paper-white`, `--peak-nits` in nits.
+    pub hdr: Option<String>,
+    pub paper_white: Option<f32>,
+    pub peak_nits: Option<f32>,
     /// `--taa`; `None` = on.
     pub taa: Option<bool>,
     /// `--render-scale`; `None` = 1.
@@ -215,6 +224,9 @@ impl Default for LaunchArgs {
             time_of_day: None,
             exposure: None,
             tonemap: None,
+            hdr: None,
+            paper_white: None,
+            peak_nits: None,
             taa: None,
             render_scale: None,
             vsync: None,
@@ -534,6 +546,32 @@ where
                     )
                 });
             }
+            "--hdr" => {
+                let value = value_for("--hdr")?;
+                if !matches!(value.as_str(), "off" | "scrgb" | "hdr10") {
+                    return Err(ArgError::InvalidValue {
+                        flag: "--hdr".to_owned(),
+                        value,
+                    });
+                }
+                parsed.hdr = Some(value);
+            }
+            "--paper-white" | "--peak-nits" => {
+                let value = value_for(arg.as_str())?;
+                let nits = value
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|n| (80.0..=10_000.0).contains(n))
+                    .ok_or(ArgError::InvalidValue {
+                        flag: arg.clone(),
+                        value,
+                    })?;
+                if arg == "--paper-white" {
+                    parsed.paper_white = Some(nits);
+                } else {
+                    parsed.peak_nits = Some(nits);
+                }
+            }
             "--taa" => {
                 let value = value_for("--taa")?;
                 parsed.taa = Some(match value.as_str() {
@@ -706,8 +744,18 @@ mod tests {
             "off",
             "--render-scale",
             "0.75",
+            "--hdr",
+            "hdr10",
+            "--paper-white",
+            "250",
+            "--peak-nits",
+            "800",
         ])
         .expect("valid");
+        assert_eq!(
+            (args.hdr.as_deref(), args.paper_white, args.peak_nits),
+            (Some("hdr10"), Some(250.0), Some(800.0))
+        );
         assert_eq!((args.taa, args.render_scale), (Some(false), Some(0.75)));
         assert_eq!(args.exposure, Some(ExposureArg::Auto));
         assert_eq!(args.tonemap.as_deref(), Some("aces"));
@@ -740,6 +788,8 @@ mod tests {
             ["--exposure", "bright"],
             ["--tonemap", "filmic"],
             ["--render-scale", "0.25"],
+            ["--hdr", "dolby"],
+            ["--paper-white", "20"],
         ] {
             assert!(
                 matches!(parse_strs(&bad), Err(ArgError::InvalidValue { .. })),

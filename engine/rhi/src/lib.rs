@@ -343,6 +343,8 @@ pub enum Format {
     R32Float,
     Rgba16Float,
     Rgba32Float,
+    /// 10 bits per colour channel and 2 of alpha (HDR10 swapchains: PQ-encoded Rec. 2020).
+    Rgb10A2Unorm,
     /// 32-bit float depth (reversed: near = 1, far = 0; cleared to [`DEPTH_CLEAR`]).
     D32Float,
     /// Block-compressed (4×4 texel blocks), sample-only formats of cooked textures (D-026).
@@ -354,6 +356,18 @@ pub enum Format {
     Bc7Unorm,
     /// RGBA sampled with sRGB → linear conversion of RGB, 16 bytes per block.
     Bc7UnormSrgb,
+}
+
+/// The colour space a swapchain's values are in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ColorSpace {
+    /// sRGB-encoded Rec. 709 (SDR).
+    #[default]
+    Srgb,
+    /// Linear Rec. 709 in half floats, 1.0 = 80 nits (scRGB: HDR on Windows' compositor).
+    ScRgb,
+    /// PQ-encoded Rec. 2020 (HDR10).
+    Hdr10,
 }
 
 /// The depth clear value: the far plane under reversed depth.
@@ -376,6 +390,7 @@ impl Format {
             | Format::Rgba8UnormSrgb
             | Format::R32Uint
             | Format::R32Float
+            | Format::Rgb10A2Unorm
             | Format::D32Float => 4,
             Format::R8Unorm => 1,
             Format::Rgba16Float | Format::Rg32Uint | Format::Bc4Unorm => 8,

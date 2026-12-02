@@ -139,6 +139,8 @@ pub fn overlay_library() -> ShaderLibrary {
         entries: vec![
             entry("ps", Stage::Pixel, ShaderStage::Pixel),
             entry("vs", Stage::Vertex, ShaderStage::Vertex),
+            entry("fullscreen_vs", Stage::Vertex, ShaderStage::Vertex),
+            entry("hdr10_ps", Stage::Pixel, ShaderStage::Pixel),
         ],
         digest: [7; 32],
     }

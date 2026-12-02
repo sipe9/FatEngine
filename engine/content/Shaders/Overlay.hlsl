@@ -48,5 +48,41 @@ float4 ps(VsOut input) : SV_Target
     float width = max(fwidth(distance) * 0.75, 1.0 / 255.0);
     float coverage = smoothstep(0.5 - width, 0.5 + width, distance);
     float alpha = input.color.a * (input.kind == 1 ? coverage : 1.0);
+    if (params.linear_scale > 0.0)
+    {
+        // HDR (M6.8): linear scRGB, white at paper white.
+        return float4(saturate(input.color.rgb) * params.linear_scale, alpha);
+    }
     return float4(linear_to_srgb(input.color.rgb), alpha);
+}
+
+// A full-screen triangle (the HDR10 encode).
+float4 fullscreen_vs(uint vertex : SV_VertexID) : SV_Position
+{
+    float2 uv = float2((vertex << 1) & 2, vertex & 2);
+    return float4(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+
+// HDR10 (M6.8; fe_render::exposure::pq_encode): the scRGB frame (`params.atlas`) to PQ-encoded
+// Rec. 2020 for an R10G10B10A2 swapchain.
+float3 pq_encode(float3 nits)
+{
+    static const float m1 = 0.1593017578125;
+    static const float m2 = 78.84375;
+    static const float c1 = 0.8359375;
+    static const float c2 = 18.8515625;
+    static const float c3 = 18.6875;
+    float3 y = pow(saturate(nits / 10000.0), m1);
+    return pow((c1 + c2 * y) / (1.0 + c3 * y), m2);
+}
+
+float4 hdr10_ps(float4 position : SV_Position) : SV_Target
+{
+    Texture2D<float4> frame = ResourceDescriptorHeap[params.atlas];
+    float3 nits = max(frame.Load(int3(position.xy, 0)).rgb, 0.0) * 80.0;
+    static const float3x3 to_2020 = float3x3(
+        0.627404, 0.329283, 0.043313,
+        0.069097, 0.919540, 0.011362,
+        0.016391, 0.088013, 0.895595);
+    return float4(pq_encode(mul(to_2020, nits)), 1.0);
 }

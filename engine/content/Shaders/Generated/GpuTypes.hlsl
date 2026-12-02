@@ -52,7 +52,8 @@ struct OverlayParams
     uint atlas; // offset 8
     uint sampler; // offset 12
     float2 viewport; // offset 16
-    float2 reserved; // offset 24
+    float linear_scale; // offset 24
+    float reserved; // offset 28
 };
 
 // 96 bytes
@@ -285,7 +286,7 @@ struct SceneParams
     uint taa_output; // offset 120
 };
 
-// 960 bytes
+// 976 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -340,6 +341,7 @@ struct SceneFrame
     float4 jitter; // offset 912
     float4 taa; // offset 928
     uint4 motion; // offset 944
+    float4 display; // offset 960
 };
 
 // 64 bytes

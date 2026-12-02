@@ -130,6 +130,97 @@ fn aces(c: [f32; 3]) -> [f32; 3] {
     mul_rows(&OUTPUT, v).map(|x| x.clamp(0.0, 1.0))
 }
 
+/// What the display gets (M6.8): SDR (sRGB, tonemapped), or HDR through the Windows compositor
+/// as scRGB (linear half floats, 1.0 = 80 nits) or HDR10 (PQ, Rec. 2020).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HdrOutput {
+    #[default]
+    Off,
+    ScRgb,
+    Hdr10,
+}
+
+impl std::str::FromStr for HdrOutput {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<HdrOutput, String> {
+        match s {
+            "off" => Ok(HdrOutput::Off),
+            "scrgb" => Ok(HdrOutput::ScRgb),
+            "hdr10" => Ok(HdrOutput::Hdr10),
+            other => Err(format!("HDR output is off, scrgb or hdr10, not '{other}'")),
+        }
+    }
+}
+
+impl HdrOutput {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HdrOutput::Off => "off",
+            HdrOutput::ScRgb => "scrgb",
+            HdrOutput::Hdr10 => "hdr10",
+        }
+    }
+}
+
+/// The display output (`GpuPresenter::set_output`): the mode, the luminance of SDR white (and
+/// of middle grey's 0.18 times it) and the display's peak, in nits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DisplayOutput {
+    pub mode: HdrOutput,
+    pub paper_white: f32,
+    pub peak: f32,
+}
+
+impl Default for DisplayOutput {
+    fn default() -> DisplayOutput {
+        DisplayOutput {
+            mode: HdrOutput::Off,
+            paper_white: 200.0,
+            peak: 1000.0,
+        }
+    }
+}
+
+/// scRGB's 1.0 in nits.
+pub const SCRGB_NITS: f32 = 80.0;
+
+/// HDR display mapping of pre-exposed linear `c` (the CPU reference of `display_nits` in
+/// `Scene.hlsl`): 1.0 at paper white, luminance above it rolled off smoothly towards the peak
+/// (`paper + (peak − paper)(1 − e^{−(L − paper)/(peak − paper)})`), colours scaled with it.
+pub fn display_nits(c: [f32; 3], output: &DisplayOutput) -> [f32; 3] {
+    let nits = c.map(|v| v.max(0.0) * output.paper_white);
+    let l = 0.2126 * nits[0] + 0.7152 * nits[1] + 0.0722 * nits[2];
+    let (paper, peak) = (
+        output.paper_white,
+        output.peak.max(output.paper_white + 1.0),
+    );
+    if l <= paper {
+        return nits;
+    }
+    let range = peak - paper;
+    let mapped = paper + range * (1.0 - (-(l - paper) / range).exp());
+    nits.map(|v| v * mapped / l)
+}
+
+/// Rows of the Rec. 709 to Rec. 2020 primaries conversion (linear).
+pub const REC709_TO_REC2020: [[f32; 3]; 3] = [
+    [0.627_404, 0.329_283, 0.043_313],
+    [0.069_097, 0.919_540, 0.011_362],
+    [0.016_391, 0.088_013, 0.895_595],
+];
+
+/// SMPTE ST 2084 (PQ): nits to the signal in [0, 1].
+pub fn pq_encode(nits: f32) -> f32 {
+    const M1: f32 = 0.159_301_76;
+    const M2: f32 = 78.843_75;
+    const C1: f32 = 0.835_937_5;
+    const C2: f32 = 18.851_563;
+    const C3: f32 = 18.687_5;
+    let y = (nits / 10_000.0).clamp(0.0, 1.0).powf(M1);
+    ((C1 + C2 * y) / (1.0 + C3 * y)).powf(M2)
+}
+
 /// Auto exposure settings (`Scene::auto_exposure`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AutoExposure {
@@ -302,6 +393,32 @@ mod tests {
     }
 
     #[test]
+    fn hdr_mapping_keeps_sdr_and_rolls_off_to_the_peak() {
+        let out = DisplayOutput {
+            mode: HdrOutput::Hdr10,
+            paper_white: 200.0,
+            peak: 1000.0,
+        };
+        assert_eq!(display_nits([0.5, 0.25, 1.0], &out), [100.0, 50.0, 200.0]);
+        let bright = display_nits([100.0; 3], &out);
+        assert!(bright[0] <= 1000.0 && bright[0] > 990.0, "{bright:?}");
+        let mut last = 0.0;
+        for i in 0..100 {
+            let v = display_nits([0.05 * 1.1f32.powi(i); 3], &out)[1];
+            assert!(v >= last * (1.0 - 1e-4), "{v} after {last}");
+            last = v;
+        }
+        // PQ: 0 → 0, 100 nits → 0.508, 10,000 → 1.
+        assert!(pq_encode(0.0) < 1e-6);
+        assert!((pq_encode(100.0) - 0.508).abs() < 1e-3);
+        assert!((pq_encode(10_000.0) - 1.0).abs() < 1e-5);
+        // The primaries conversion keeps white.
+        for row in REC709_TO_REC2020 {
+            assert!((row.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+        }
+    }
+
+    #[test]
     fn tone_curves_are_monotonic_and_bounded() {
         for kind in [Tonemapper::Agx, Tonemapper::Aces] {
             let mut last = -1.0f32;
@@ -328,6 +445,7 @@ mod tests {
         }
         assert_eq!(tonemap(Tonemapper::None, [2.0, 0.5, -1.0]), [1.0, 0.5, 0.0]);
         assert_eq!("agx".parse::<Tonemapper>(), Ok(Tonemapper::Agx));
+        assert_eq!("hdr10".parse::<HdrOutput>(), Ok(HdrOutput::Hdr10));
         assert!("filmic".parse::<Tonemapper>().is_err());
     }
 }

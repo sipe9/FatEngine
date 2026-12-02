@@ -257,10 +257,32 @@ float3 tonemap_aces(float3 c)
 
 // Scene color (pre-exposed linear) → frame texture: tone curve, then sRGB encoding (like the
 // overlay drawn over it). Golden tests compare the linear input too (D-024).
+// HDR display mapping (M6.8; fe_render::exposure::display_nits): 1.0 at paper white, luminance
+// above it rolled off towards the display's peak.
+float3 display_nits(float3 c)
+{
+    float paper = frame.display.y;
+    float peak = max(frame.display.z, paper + 1.0);
+    float3 nits = max(c, 0.0) * paper;
+    float l = dot(nits, float3(0.2126, 0.7152, 0.0722));
+    if (l <= paper)
+    {
+        return nits;
+    }
+    float range = peak - paper;
+    float mapped = paper + range * (1.0 - exp(-(l - paper) / range));
+    return nits * (mapped / l);
+}
+
 float4 resolve_ps(float4 position : SV_Position) : SV_Target
 {
     Texture2D<float4> scene_color = ResourceDescriptorHeap[params.scene_color];
     float3 c = scene_color.Load(int3(position.xy, 0)).rgb;
+    if (frame.display.x > 0.0)
+    {
+        // HDR: scRGB (1.0 = 80 nits) into the half-float frame.
+        return float4(display_nits(c) / 80.0, 1.0);
+    }
     if (params.tonemap == 1)
     {
         c = tonemap_agx(c);

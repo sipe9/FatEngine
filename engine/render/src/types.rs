@@ -61,7 +61,7 @@ pub struct OverlayInstance {
 }
 
 /// Root constants of `Engine/Shaders/Overlay`.
-#[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
 #[repr(C)]
 pub struct OverlayParams {
     /// Structured buffer of `OverlayInstance`s (bindless).
@@ -73,7 +73,10 @@ pub struct OverlayParams {
     pub sampler: u32,
     /// Render target size in pixels.
     pub viewport: [f32; 2],
-    pub reserved: [f32; 2],
+    /// HDR targets (M6.8): colours are written linear times this (paper white in scRGB);
+    /// 0: sRGB-encoded (SDR). y unused.
+    pub linear_scale: f32,
+    pub reserved: f32,
 }
 
 /// Instance flag: the slot holds a live instance (zeroed slots are empty).
@@ -605,6 +608,9 @@ pub struct SceneFrame {
     /// Motion vectors (M6.8): bindless SRV of the [`GpuMotion`] buffer, UAV of the velocity
     /// texture (0: none), the frame number motion records are valid for; w unused.
     pub motion: [u32; 4],
+    /// The display (M6.8): 1 for HDR (the resolve pass writes scRGB nits / 80), 0 for SDR;
+    /// paper white and peak in nits; w unused.
+    pub display: [f32; 4],
 }
 
 /// `SceneFrame::atmosphere` flags: an atmosphere (the sky lights the scene and is the

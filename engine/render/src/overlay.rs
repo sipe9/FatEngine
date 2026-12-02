@@ -155,6 +155,8 @@ pub struct OverlayRenderer {
     ring: UploadRing,
     instances_srv: Descriptor,
     scratch: Vec<OverlayInstance>,
+    /// HDR targets (M6.8): colours written linear times this; 0: sRGB-encoded.
+    linear_scale: f32,
 }
 
 impl OverlayRenderer {
@@ -216,7 +218,24 @@ impl OverlayRenderer {
             ring,
             instances_srv,
             scratch: Vec::new(),
+            linear_scale: 0.0,
         })
+    }
+
+    /// Draws into targets of `format` from now on, colours linear times `linear_scale` (HDR,
+    /// M6.8) or sRGB-encoded (0).
+    pub fn set_target(
+        &mut self,
+        device: &Device,
+        library: &ShaderLibrary,
+        format: Format,
+        linear_scale: f32,
+    ) -> Result<()> {
+        self.pipeline = build_pipeline(device, library, format)?;
+        self.digest = library.digest;
+        self.format = format;
+        self.linear_scale = linear_scale;
+        Ok(())
     }
 
     pub fn font(&self) -> &FontAsset {
@@ -270,7 +289,8 @@ impl OverlayRenderer {
             atlas: self.atlas_srv.index(),
             sampler: self.sampler.index(),
             viewport: [width as f32, height as f32],
-            reserved: [0.0; 2],
+            linear_scale: self.linear_scale,
+            reserved: 0.0,
         })
         .map_err(|e| invalid(e.0))?;
         cmd.draw(6, self.scratch.len() as u32);

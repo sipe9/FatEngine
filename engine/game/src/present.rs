@@ -88,7 +88,7 @@ impl Presenter {
                 fe_platform::RawSurfaceHandle::None => fe_render::PresentTarget::Offscreen,
             };
             let (width, height) = surface.client_size();
-            let presenter = fe_render::GpuPresenter::new(
+            let mut presenter = fe_render::GpuPresenter::new(
                 std::sync::Arc::clone(gpu.device()),
                 fe_render::PresenterDesc {
                     target,
@@ -101,6 +101,21 @@ impl Presenter {
                 font,
             )
             .map_err(|e| RunError::Gpu(e.to_string()))?;
+            // HDR output (M6.8): `--hdr`, falling back to SDR if the display cannot show it.
+            if let Some(mode) = args.hdr.as_deref() {
+                let defaults = fe_render::exposure::DisplayOutput::default();
+                let output = fe_render::exposure::DisplayOutput {
+                    mode: mode.parse().map_err(RunError::Environment)?,
+                    paper_white: args.paper_white.unwrap_or(defaults.paper_white),
+                    peak: args.peak_nits.unwrap_or(defaults.peak),
+                };
+                if let Err(e) = presenter.set_output(output, library) {
+                    tracing::error!("HDR output unavailable, using SDR: {e}");
+                    presenter
+                        .set_output(defaults, library)
+                        .map_err(|e| RunError::Gpu(e.to_string()))?;
+                }
+            }
             Ok(Presenter::Gpu(Box::new(presenter)))
         }
         #[cfg(not(windows))]

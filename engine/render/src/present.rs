@@ -18,13 +18,17 @@ use std::sync::Arc;
 
 use fe_asset::font::FontAsset;
 use fe_asset::shader::ShaderLibrary;
+use fe_asset::shader::ShaderStage;
 use fe_platform::{DrawList, Image};
-use fe_rhi::{Format, MemoryKind, QueueKind, Result, RhiError, TextureLayout, TextureUsage};
+use fe_rhi::{
+    ColorSpace, Format, MemoryKind, QueueKind, Result, RhiError, TextureLayout, TextureUsage,
+};
 use fe_rhi_d3d12::{
-    Buffer, CommandList, Device, Footprint, PresentStatus, RenderTargetView, Swapchain,
-    SwapchainDesc, Texture,
+    Buffer, CommandList, Device, Footprint, GraphicsPipeline, GraphicsPipelineDesc,
+    GraphicsShaders, PresentStatus, RenderTargetView, Swapchain, SwapchainDesc, Texture,
 };
 
+use crate::exposure::{DisplayOutput, HdrOutput, SCRGB_NITS};
 use crate::graph::{CaptureReport, Executed, RenderGraph, TextureUse, TransientPool};
 use crate::overlay::OverlayRenderer;
 use crate::profiler::{GpuProfiler, PassTiming};
@@ -72,6 +76,40 @@ pub struct PresenterDesc {
     pub frames_in_flight: u32,
 }
 
+/// An entry of the overlay library (`Engine/Shaders/Overlay`) of `stage`.
+fn overlay_entry<'a>(
+    library: &'a ShaderLibrary,
+    name: &str,
+    stage: ShaderStage,
+) -> Result<&'a [u8]> {
+    library
+        .entry(name, 0)
+        .filter(|e| e.stage == stage)
+        .map(|e| e.bytecode.as_slice())
+        .ok_or_else(|| RhiError::Api {
+            call: "overlay library",
+            code: 0,
+            message: format!("{} has no {stage:?} entry '{name}'", library.name),
+        })
+}
+
+/// The frame texture's format for an output: sRGB-encoded 8 bits, or scRGB half floats for HDR
+/// (the overlay blends in linear light there).
+fn frame_format(mode: HdrOutput) -> Format {
+    match mode {
+        HdrOutput::Off => FRAME_FORMAT,
+        HdrOutput::ScRgb | HdrOutput::Hdr10 => Format::Rgba16Float,
+    }
+}
+
+/// The HDR10 output (M6.8): the frame PQ-encoded into the swapchain's format.
+#[derive(Debug)]
+struct Hdr10Target {
+    texture: Texture,
+    rtv: RenderTargetView,
+    layout: TextureLayout,
+}
+
 /// Size-dependent GPU resources, recreated on resize.
 #[derive(Debug)]
 struct Targets {
@@ -80,28 +118,48 @@ struct Targets {
     frame_layout: TextureLayout,
     footprint: Footprint,
     readback: Option<Buffer>,
+    hdr10: Option<Hdr10Target>,
 }
 
 impl Targets {
-    fn create(device: &Device, width: u32, height: u32) -> Result<Targets> {
-        let frame = device.create_texture(
-            width,
-            height,
-            FRAME_FORMAT,
-            TextureUsage {
-                render_target: true,
-                ..TextureUsage::default()
-            },
-            "fe.frame",
-        )?;
+    fn create(device: &Device, width: u32, height: u32, mode: HdrOutput) -> Result<Targets> {
+        let usage = TextureUsage {
+            render_target: true,
+            ..TextureUsage::default()
+        };
+        // HDR10 encodes the frame in a pass that samples it.
+        let frame_usage = TextureUsage {
+            sampled: mode == HdrOutput::Hdr10,
+            ..usage
+        };
+        let frame =
+            device.create_texture(width, height, frame_format(mode), frame_usage, "fe.frame")?;
         let frame_rtv = device.create_render_target_view(&frame)?;
         let footprint = device.footprint(&frame);
+        let hdr10 = match mode {
+            HdrOutput::Hdr10 => {
+                let texture = device.create_texture(
+                    width,
+                    height,
+                    Format::Rgb10A2Unorm,
+                    usage,
+                    "fe.frame.hdr10",
+                )?;
+                Some(Hdr10Target {
+                    rtv: device.create_render_target_view(&texture)?,
+                    layout: texture.initial_layout(),
+                    texture,
+                })
+            }
+            _ => None,
+        };
         Ok(Targets {
             frame_layout: frame.initial_layout(),
             frame,
             frame_rtv,
             footprint,
             readback: None,
+            hdr10,
         })
     }
 }
@@ -125,6 +183,10 @@ pub struct GpuPresenter {
     scene: Option<SceneRenderer>,
     /// The swapchain is for composition (no window of its own).
     composition: bool,
+    /// Where frames go, and the display output (M6.8; SDR by default) with its HDR10 encode.
+    target: PresentTarget,
+    output: DisplayOutput,
+    hdr10: Option<GraphicsPipeline>,
 }
 
 impl GpuPresenter {
@@ -156,7 +218,7 @@ impl GpuPresenter {
             }
             PresentTarget::Offscreen => None,
         };
-        let targets = Targets::create(&device, width, height)?;
+        let targets = Targets::create(&device, width, height, HdrOutput::Off)?;
         let slots = vec![0; desc.frames_in_flight.clamp(1, 3) as usize];
         // The visibility path with two-pass occlusion records ~25 passes.
         let profiler = GpuProfiler::new(&device, slots.len(), 64)?;
@@ -175,6 +237,9 @@ impl GpuPresenter {
             transients: TransientPool::new(),
             scene: None,
             composition: desc.target == PresentTarget::Composition,
+            target: desc.target,
+            output: DisplayOutput::default(),
+            hdr10: None,
         };
         tracing::info!(
             presenter = presenter.name(),
@@ -237,13 +302,107 @@ impl GpuPresenter {
 
     /// Enables 3D scene rendering with `Engine/Shaders/Scene` (uploads the built-in meshes).
     pub fn enable_scene(&mut self, library: &ShaderLibrary) -> Result<()> {
-        self.scene = Some(SceneRenderer::new(
+        let mut scene = SceneRenderer::new(
             &self.device,
             library,
-            FRAME_FORMAT,
+            frame_format(self.output.mode),
             self.slots.len(),
-        )?);
+        )?;
+        scene.set_display(self.output);
+        self.scene = Some(scene);
         Ok(())
+    }
+
+    /// The display output (M6.8): SDR, or HDR as scRGB (half-float swapchain) or HDR10 (PQ,
+    /// Rec. 2020, 10 bits), with paper white and peak luminance. Call before
+    /// [`GpuPresenter::enable_scene`]; `overlay_library` rebuilds the overlay (and the HDR10
+    /// encode). A composition swapchain stays SDR. Fails if the display cannot present the mode.
+    pub fn set_output(
+        &mut self,
+        output: DisplayOutput,
+        overlay_library: &ShaderLibrary,
+    ) -> Result<()> {
+        if self.scene.is_some() {
+            return Err(RhiError::Api {
+                call: "set_output",
+                code: 0,
+                message: "set the display output before enabling the scene".into(),
+            });
+        }
+        let output = DisplayOutput {
+            mode: if self.composition {
+                HdrOutput::Off
+            } else {
+                output.mode
+            },
+            ..output
+        };
+        self.device.wait_idle(gpu_timeout(&self.device))?;
+        if let PresentTarget::Window { hwnd } = self.target {
+            let (format, space) = match output.mode {
+                HdrOutput::Off => (FRAME_FORMAT, ColorSpace::Srgb),
+                HdrOutput::ScRgb => (Format::Rgba16Float, ColorSpace::ScRgb),
+                HdrOutput::Hdr10 => (Format::Rgb10A2Unorm, ColorSpace::Hdr10),
+            };
+            // The old swapchain goes first: a window holds one.
+            self.swapchain = None;
+            let swapchain = self.device.create_swapchain(
+                hwnd,
+                SwapchainDesc {
+                    width: self.size.0,
+                    height: self.size.1,
+                    format,
+                    buffers: 3,
+                },
+            )?;
+            if let Some(nits) = swapchain.hdr_display() {
+                tracing::info!(peak_nits = nits, "display has HDR on");
+            }
+            swapchain.set_color_space(space)?;
+            self.swapchain = Some(swapchain);
+        }
+        let frame = frame_format(output.mode);
+        self.targets = Targets::create(&self.device, self.size.0, self.size.1, output.mode)?;
+        self.transients.clear();
+        let scale = match output.mode {
+            HdrOutput::Off => 0.0,
+            _ => output.paper_white / SCRGB_NITS,
+        };
+        self.overlay
+            .set_target(&self.device, overlay_library, frame, scale)?;
+        self.hdr10 = match output.mode {
+            HdrOutput::Hdr10 => Some(self.device.create_graphics_pipeline(
+                &GraphicsPipelineDesc {
+                    name: "Engine/Shaders/Overlay:hdr10",
+                    shaders: GraphicsShaders::Vertex {
+                        vertex: overlay_entry(
+                            overlay_library,
+                            "fullscreen_vs",
+                            ShaderStage::Vertex,
+                        )?,
+                        pixel: overlay_entry(overlay_library, "hdr10_ps", ShaderStage::Pixel)?,
+                    },
+                    color_formats: &[Format::Rgb10A2Unorm],
+                    blend: fe_rhi::BlendMode::Opaque,
+                    cull: fe_rhi::CullMode::None,
+                    depth: None,
+                },
+            )?),
+            _ => None,
+        };
+        self.output = output;
+        tracing::info!(
+            mode = output.mode.as_str(),
+            paper_white = output.paper_white,
+            peak = output.peak,
+            "display output"
+        );
+        Ok(())
+    }
+
+    /// The display output.
+    pub fn output(&self) -> DisplayOutput {
+        self.output
     }
 
     /// Adds the visibility buffer path (`Engine/Shaders/Visibility`) to the enabled scene, or
@@ -420,7 +579,7 @@ impl GpuPresenter {
             swapchain.resize(&self.device, width, height)?;
         }
         // The old frame texture is released once the GPU is done (deferred destruction).
-        self.targets = Targets::create(&self.device, width, height)?;
+        self.targets = Targets::create(&self.device, width, height, self.output.mode)?;
         self.transients.clear();
         self.size = (width, height);
         tracing::debug!(width, height, "presenter resized");
@@ -498,6 +657,7 @@ impl GpuPresenter {
             profiler,
             transients,
             scene: scene_renderer,
+            hdr10,
             ..
         } = self;
         // The scene's uploads happen before the graph borrows the renderer.
@@ -526,6 +686,39 @@ impl GpuPresenter {
             .execute(move |ctx| {
                 overlay.record(device_ref, ctx.cmd, list, ctx.res.rtv(frame), background)
             });
+        // HDR10 (M6.8): the scRGB frame PQ-encoded into the swapchain's format.
+        let mut shown = frame;
+        if let (Some(target), Some(pipeline)) = (t.hdr10.as_mut(), hdr10.as_ref()) {
+            let from = std::mem::replace(&mut target.layout, TextureLayout::CopySource);
+            let encoded = graph.import_texture(
+                "hdr output",
+                &target.texture,
+                Some(&target.rtv),
+                from,
+                TextureLayout::CopySource,
+            );
+            graph
+                .add_pass("hdr-encode")
+                .texture(frame, TextureUse::Sampled)
+                .texture(encoded, TextureUse::RenderTarget)
+                .execute(move |ctx| {
+                    ctx.cmd.begin_render(&[ctx.res.rtv(encoded)], None);
+                    ctx.cmd.set_graphics_pipeline(pipeline);
+                    ctx.cmd
+                        .set_constants(&crate::types::OverlayParams {
+                            atlas: ctx.res.srv(frame),
+                            ..crate::types::OverlayParams::default()
+                        })
+                        .map_err(|e| RhiError::Api {
+                            call: "hdr-encode",
+                            code: 0,
+                            message: e.0,
+                        })?;
+                    ctx.cmd.draw(3, 1);
+                    Ok(())
+                });
+            shown = encoded;
+        }
         if let Some(swapchain) = swapchain.as_ref() {
             let back = graph.import_texture(
                 "backbuffer",
@@ -536,11 +729,11 @@ impl GpuPresenter {
             );
             graph
                 .add_pass("blit")
-                .texture(frame, TextureUse::CopySource)
+                .texture(shown, TextureUse::CopySource)
                 .texture(back, TextureUse::CopyDest)
                 .execute(move |ctx| {
                     ctx.cmd
-                        .copy_texture(ctx.res.texture(back), ctx.res.texture(frame));
+                        .copy_texture(ctx.res.texture(back), ctx.res.texture(shown));
                     Ok(())
                 });
         }
@@ -622,11 +815,26 @@ impl GpuPresenter {
         let (width, height) = self.size;
         let bytes = readback.readback();
         let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        // HDR frames (scRGB half floats) come back as SDR: paper white to 1, sRGB-encoded.
+        let to_sdr = SCRGB_NITS / self.output.paper_white.max(1.0);
         for y in 0..height as usize {
             let row =
                 &bytes[y * t.footprint.row_pitch as usize..][..t.footprint.row_bytes as usize];
-            for bgra in row.as_chunks::<4>().0 {
-                rgba.extend_from_slice(&[bgra[2], bgra[1], bgra[0], 255]);
+            if self.output.mode == HdrOutput::Off {
+                for bgra in row.as_chunks::<4>().0 {
+                    rgba.extend_from_slice(&[bgra[2], bgra[1], bgra[0], 255]);
+                }
+            } else {
+                for texel in row.as_chunks::<8>().0 {
+                    let channel = |k: usize| {
+                        let v = fe_platform::exr::f16_to_f32(u16::from_le_bytes([
+                            texel[k * 2],
+                            texel[k * 2 + 1],
+                        ]));
+                        fe_platform::draw::linear_to_srgb8(v * to_sdr)
+                    };
+                    rgba.extend_from_slice(&[channel(0), channel(1), channel(2), 255]);
+                }
             }
         }
         Ok(Some(Image {

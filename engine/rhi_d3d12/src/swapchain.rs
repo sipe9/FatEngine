@@ -1,7 +1,7 @@
 //! Flip-model swapchains: for a Win32 window, or for composition (a DirectComposition visual's
 //! content, e.g. editor viewports under a web UI; D-018).
 
-use fe_rhi::{Format, Result, RhiError};
+use fe_rhi::{ColorSpace, Format, Result, RhiError};
 use windows::Win32::Foundation::{DXGI_STATUS_OCCLUDED, HWND};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
@@ -220,6 +220,48 @@ impl Swapchain {
     /// Whether `present(false)` can tear (variable refresh rate displays).
     pub fn tearing_supported(&self) -> bool {
         self.tearing
+    }
+
+    /// Sets the colour space the back buffers' values are in (HDR output: scRGB with
+    /// `Rgba16Float` buffers, HDR10 with `Rgb10A2Unorm`); an error if the display path cannot
+    /// present it.
+    pub fn set_color_space(&self, space: ColorSpace) -> Result<()> {
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+            DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+        };
+        let dxgi = match space {
+            ColorSpace::Srgb => DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+            ColorSpace::ScRgb => DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
+            ColorSpace::Hdr10 => DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+        };
+        // SAFETY: plain query on a live swapchain.
+        let support = unsafe { self.raw.CheckColorSpaceSupport(dxgi) }
+            .map_err(api("IDXGISwapChain3::CheckColorSpaceSupport"))?;
+        let present =
+            windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT.0
+                as u32;
+        if support & present == 0 {
+            return Err(RhiError::Api {
+                call: "IDXGISwapChain3::SetColorSpace1",
+                code: 0,
+                message: format!("the display cannot present {space:?}"),
+            });
+        }
+        // SAFETY: a colour space the swapchain reported it supports.
+        unsafe { self.raw.SetColorSpace1(dxgi) }.map_err(api("IDXGISwapChain3::SetColorSpace1"))
+    }
+
+    /// The display the window is on, if it has HDR turned on: its peak luminance in nits.
+    pub fn hdr_display(&self) -> Option<f32> {
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+        use windows::Win32::Graphics::Dxgi::IDXGIOutput6;
+        // SAFETY: plain queries on live objects.
+        let output = unsafe { self.raw.GetContainingOutput() }.ok()?;
+        let output6: IDXGIOutput6 = output.cast().ok()?;
+        // SAFETY: as above.
+        let desc = unsafe { output6.GetDesc1() }.ok()?;
+        (desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020).then_some(desc.MaxLuminance)
     }
 
     /// The back buffer for the frame being recorded.

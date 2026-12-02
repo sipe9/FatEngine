@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching and local light shadows (M6.5); soft and contact shadows (M6.6); sky, atmosphere and height fog (M6.7); auto exposure and tonemapping (M6.8, part 1); temporal antialiasing and upscaling (M6.8, part 2) |
+| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching and local light shadows (M6.5); soft and contact shadows (M6.6); sky, atmosphere and height fog (M6.7); auto exposure, tonemapping, temporal antialiasing and upscaling, HDR output (M6.8) |
 | **Milestone** | M6 |
 | **Crates** | `fe_render` (lighting module) |
 | **Depends on** | [Renderer](renderer.md), [Virtual geometry](virtual-geometry.md) |
@@ -32,6 +32,23 @@
   - **Against the GPU reference path tracer:** spheres of four materials (rough and glossy dielectric, rough and glossy metal) lit by a sun, a point light and the sky, the same tessellation with flat normals, direct lighting only, energy compensation off. Per-pixel χ² against the reference's variance is 0.97–1.07 and the image means agree within 0.3%.
   - **White furnace:** a white rough metal sphere under a white sky reflects 0.9999 with energy compensation (0.41 single scattering).
   - **Local lights:** a white Lambertian surface under a point light shows `lm / 4π / d² / π` at two distances (within 2%), nothing past the range; a spot light is full on its axis and dark outside its cone.
+
+## Implemented (M6.8, part 3: HDR output)
+- **Modes** (`fe_render::exposure::HdrOutput`, `GpuPresenter::set_output`, called before the scene is enabled):
+  - **SDR** (default): tonemapped, sRGB, 8 bits.
+  - **scRGB:** linear half floats in Rec. 709, 1.0 = 80 nits.
+  - **HDR10:** PQ-encoded Rec. 2020 in `Rgb10A2Unorm` (new RHI format).
+  - **Swapchain:** for a window, the presenter makes the swapchain in the mode's format and sets its colour space (`Swapchain::set_color_space`, new in the RHI, which fails if the display path cannot present it). Composition swapchains (the editor) stay SDR. `Swapchain::hdr_display` reports whether the window's display has HDR on, with its peak.
+- **The frame** in HDR modes is scRGB in half floats, so the overlay blends in linear light. The overlay writes linear colour times paper white over 80 (`OverlayParams::linear_scale`).
+  - **scRGB** copies the frame to the swapchain.
+  - **HDR10** adds an `hdr-encode` pass (`hdr10_ps` in `Overlay.hlsl`): nits to Rec. 2020, then PQ.
+  - **Screenshots** of HDR frames come back as SDR, paper white to white.
+- **Display mapping** (`resolve_ps`; CPU reference `fe_render::exposure::display_nits`): pre-exposed light times paper white (200 nits by default). Luminance above paper white rolls off smoothly towards the peak (1,000 by default): `paper + (peak − paper)(1 − e^{−(L − paper)/(peak − paper)})`, colours scaled with it. The SDR tonemappers do not apply in HDR; an HDR AgX is later.
+- **Game:** `--hdr off|scrgb|hdr10`, `--paper-white <nits>`, `--peak-nits <nits>`. If the display cannot show the mode, the game logs it and stays SDR. Both modes start in a window on this machine (whose display does not report HDR, so Windows converts); the picture itself was not checked on an HDR display.
+- **Verified** (`tools/gpu_tests/tests/hdr.rs`, offscreen on WARP):
+  - **scRGB:** the frame is the CPU display mapping of the captured scene color over 80 nits, within 0.09% (448 pixels above paper white), and the overlay's white is paper white.
+  - **HDR10:** the encoded output equals the CPU's Rec. 2020 PQ encoding of the frame to the 10-bit value (0 of 1023 apart).
+  - **Screenshots:** an HDR screenshot's paper white is 255.
 
 ## Implemented (M6.8, part 2: temporal antialiasing and upscaling)
 - **Jitter:** with TAA (`SceneRenderer::set_taa`; the visibility path) the projection is offset by a sub-pixel Halton (2, 3) sequence of 8 positions. The jitter goes into the matrix every pass uses (culling, raster, shading rays, shadow marking), so nothing else needs to know about it.
@@ -214,7 +231,7 @@ Averaging normals into a mip loses how spread out they were, so detailed normal 
 - **Later (M11): evaluate MIPNet** (Gauthier et al., *MIPNet: Neural Normal-to-Anisotropic-Roughness MIP Mapping*, SIGGRAPH Asia 2022; code: github.com/AlbanGauthier/mipnet_neural_mipmap). It learns normal + anisotropic roughness mips that preserve appearance better than the analytic methods, but needs anisotropic GGX, extra roughness channels and neural inference in the cooker that stays byte-deterministic for the shared DDC (D-026).
 
 ### Exposure and tonemapping
-_Auto exposure and AgX/ACES tonemapping are implemented (M6.8 part 1, above); physical camera settings beyond EV100 and HDR output follow._
+_Auto exposure, AgX/ACES tonemapping and HDR10/scRGB output are implemented (M6.8, above); physical camera settings beyond EV100 and an HDR tone curve follow._
 - Histogram-based auto exposure with physical camera settings (EV100, aperture, shutter, ISO).
 - AgX or ACES tonemapping (selectable), HDR10/scRGB output with display-mapping (paper white, peak nits).
 

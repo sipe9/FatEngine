@@ -1358,6 +1358,8 @@ pub struct SceneRenderer {
     render_scale: f32,
     taa: Option<Taa>,
     motion: Option<MotionBuffer>,
+    /// The display output (M6.8): HDR makes the resolve pass write scRGB.
+    display: crate::exposure::DisplayOutput,
 }
 
 impl SceneRenderer {
@@ -1509,7 +1511,13 @@ impl SceneRenderer {
             render_scale: 1.0,
             taa: None,
             motion: None,
+            display: crate::exposure::DisplayOutput::default(),
         })
+    }
+
+    /// The display output the resolve pass maps to (set by the presenter, M6.8).
+    pub fn set_display(&mut self, display: crate::exposure::DisplayOutput) {
+        self.display = display;
     }
 
     /// Temporal antialiasing (off by default; visibility path): jittered frames accumulated
@@ -2416,6 +2424,14 @@ impl SceneRenderer {
                 (Some(t), Some(m)) => [m.srv.index(), t.velocity_uav.index(), self.frame_index, 0],
                 _ => [0; 4],
             },
+            display: [
+                f32::from(u8::from(
+                    self.display.mode != crate::exposure::HdrOutput::Off,
+                )),
+                self.display.paper_white,
+                self.display.peak,
+                0.0,
+            ],
         };
         self.prev_view_projection = Some(view_projection);
         let bytes = bytes_of(std::slice::from_ref(&frame));
@@ -3397,6 +3413,7 @@ impl SceneRenderer {
             .execute(move |ctx| {
                 ctx.cmd.begin_render(&[ctx.res.rtv(target)], None);
                 ctx.cmd.set_graphics_pipeline(&pipelines.resolve);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
                 constants(
                     ctx.cmd,
                     &SceneParams {

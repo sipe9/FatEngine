@@ -147,6 +147,13 @@ SCENARIOS: tuple[Scenario, ...] = (
         group=LIGHTING,
     ),
     Scenario(
+        "sky-hdr10",
+        "Sky: HDR10 output (--hdr hdr10; needs a display with HDR on)",
+        "Maps/Sky",
+        ("--hdr", "hdr10"),
+        group=LIGHTING,
+    ),
+    Scenario(
         "sky-off",
         "Sky: the uniform sky instead (--atmosphere off --fog off; compare)",
         "Maps/Sky",
