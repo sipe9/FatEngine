@@ -381,7 +381,8 @@ void vsm_mark(uint3 id : SV_DispatchThreadID)
         uint level0 = vsm_level(world);
         bool soft = vsm_sun_softness() > 0.0;
         float margin = soft ? SOFT_MARGIN : VSM_MARGIN;
-        uint last = soft ? min(level0 + SOFT_LEVELS, VSM_LEVELS - 1) : level0;
+        uint extra = soft ? vsm_soft_levels(SOFT_MAX_DISTANCE * vsm_sun_softness(), vsm_texel(level0)) : 0;
+        uint last = min(level0 + extra, VSM_LEVELS - 1);
         float3 light = vsm_light_space(world);
         for (uint level = level0; level <= last; level++)
         {
@@ -432,7 +433,9 @@ void vsm_mark(uint3 id : SV_DispatchThreadID)
         uint mip0 = vsm_view_mip(v, d, footprint);
         bool soft = light.radius > 0.0;
         float margin = soft ? SOFT_MARGIN : VSM_MARGIN;
-        uint last = soft ? min(mip0 + SOFT_LEVELS, VSM_LOCAL_MIPS - 1) : mip0;
+        float texel0 = vsm_view_texel0(v, d) * float(1u << mip0);
+        uint extra = soft ? vsm_soft_levels(light.radius * SOFT_MAX_RATIO, texel0) : 0;
+        uint last = min(mip0 + extra, VSM_LOCAL_MIPS - 1);
         float4 clip = vsm_view_clip(v, world);
         for (uint mip = mip0; mip <= last; mip++)
         {

@@ -37,6 +37,20 @@ static const float SOFT_MARGIN = SOFT_KERNEL + VSM_MARGIN;
 // Soft sun shadows this frame: `tan` of the sun's angular radius.
 float vsm_sun_softness() { return frame.soft.x; }
 
+// The widest penumbra a light casts (M6.10): blockers up to SOFT_MAX_DISTANCE metres before the
+// receiver for the sun, as near as a tenth of the distance for a local light (a radius times
+// SOFT_MAX_RATIO). Marking and filtering use only the coarser levels it needs, so a small light
+// (the real sun) marks few pages that dynamic casters invalidate every frame.
+static const float SOFT_MAX_DISTANCE = 50.0;
+static const float SOFT_MAX_RATIO = 9.0;
+
+// The coarser levels (or mips) a penumbra of up to `max_radius` metres needs over texels of
+// `texel` metres: 0 to SOFT_LEVELS.
+uint vsm_soft_levels(float max_radius, float texel)
+{
+    return uint(clamp(ceil(log2(max(max_radius / (SOFT_KERNEL * texel), 1e-6))), 0.0, float(SOFT_LEVELS)));
+}
+
 // Sun shadows this frame (local light shadows: `vsm_view_count() > 0`).
 bool vsm_enabled() { return (frame.vsm.x & 1) != 0; }
 uint vsm_atlas_pages_across() { return frame.vsm.w; }

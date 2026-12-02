@@ -46,9 +46,21 @@ const SIZE: (u32, u32) = (320, 240);
 const LEVEL0: f64 = 16.0;
 const VIRTUAL: f64 = 16384.0;
 const MARGIN: f64 = 3.0;
-/// Soft shadows (M6.6) mark this many coarser levels too, with this margin.
+/// Soft shadows (M6.6) mark up to this many coarser levels too, with this margin: as many as a
+/// penumbra from blockers up to 50 m away needs (M6.10, `vsm_soft_levels`).
 const SOFT_LEVELS: u32 = 3;
 const SOFT_MARGIN: f64 = 11.0;
+const SOFT_MAX_DISTANCE: f64 = 50.0;
+
+/// `vsm_soft_levels`: the coarser levels a penumbra of up to `max_radius` metres needs over
+/// texels of `texel` metres.
+fn soft_levels(max_radius: f64, texel: f64) -> u32 {
+    (max_radius / (8.0 * texel))
+        .max(1e-6)
+        .log2()
+        .ceil()
+        .clamp(0.0, f64::from(SOFT_LEVELS)) as u32
+}
 
 fn shadow_presenter(device: &Arc<Device>) -> GpuPresenter {
     let mut p = presenter(device, PresentTarget::Offscreen, SIZE);
@@ -254,9 +266,24 @@ fn assert_shadows(
         wrong.len(),
         &wrong[..wrong.len().min(8)]
     );
-    // Lit pixels are fully lit (no acne).
+    // Lit pixels are fully lit (no acne), away from edges: within 2 pixels of the cube, the
+    // shadow or the plane's edge TAA's resolve (a 3 × 3 filter, bilinear history) blends them.
+    let w = SIZE.0 as i64;
+    let near_edge = |i: usize| {
+        let (x, y) = (i as i64 % w, i as i64 / w);
+        (-2..=2).any(|dy: i64| {
+            (-2..=2).any(|dx: i64| {
+                let (xx, yy) = (x + dx, y + dy);
+                xx >= 0
+                    && yy >= 0
+                    && xx < w
+                    && yy < i64::from(SIZE.1)
+                    && expected[(yy * w + xx) as usize] != Some(false)
+            })
+        })
+    };
     let lit_pixels: Vec<f64> = (0..image.len())
-        .filter(|&i| expected[i] == Some(false))
+        .filter(|&i| expected[i] == Some(false) && !near_edge(i))
         .map(|i| f64::from(image[i]))
         .collect();
     let dim = lit_pixels.iter().filter(|v| **v < lit * 0.97).count();
@@ -374,7 +401,8 @@ fn virtual_geometry_casts_through_its_cluster_lod() {
 
 /// The clipmap page per pixel of the plane (CPU), with `margin` texels around the sample, as
 /// the shader marks them; `None` for pixels whose level is too close to a boundary to tell.
-fn plane_pages(scene: &Scene, margin: f64, extra_levels: u32) -> (BTreeSet<u32>, BTreeSet<u32>) {
+/// `soft`: the sun's soft shadows mark the coarser levels their penumbrae can need.
+fn plane_pages(scene: &Scene, margin: f64, soft: bool) -> (BTreeSet<u32>, BTreeSet<u32>) {
     let camera = &scene.camera;
     let sun = scene.sun.direction.as_dvec3().normalize();
     let light_z = -sun;
@@ -411,7 +439,16 @@ fn plane_pages(scene: &Scene, margin: f64, extra_levels: u32) -> (BTreeSet<u32>,
         };
         let levels: Vec<u32> = levels
             .iter()
-            .flat_map(|&l| l..=(l + extra_levels).min(VSM_LEVELS - 1))
+            .flat_map(|&l| {
+                let texel = texel0 * 2f64.powi(l as i32);
+                let tan = (f64::from(scene.sun.angular_diameter) * 0.5).tan();
+                let extra = if soft {
+                    soft_levels(SOFT_MAX_DISTANCE * tan, texel)
+                } else {
+                    0
+                };
+                l..=(l + extra).min(VSM_LEVELS - 1)
+            })
             .collect();
         for &level in &levels {
             let texel = texel0 * 2f64.powi(level as i32);
@@ -455,7 +492,7 @@ fn page_marking_allocates_the_pages_the_view_needs() {
     let mut scene = plane_scene(Vec3::new(-0.3, 1.0, 0.45).normalize());
     // Hard shadows mark the pixel's level; soft ones (the default sun) also three coarser
     // levels, with a wider margin.
-    for (soft, margin, extra) in [(false, MARGIN, 0), (true, SOFT_MARGIN, SOFT_LEVELS)] {
+    for (soft, margin) in [(false, MARGIN), (true, SOFT_MARGIN)] {
         p.set_soft_shadows(soft);
         let (_, dir) = capture(&mut p, &mut scene);
         let gpu = marked_pages(&dir);
@@ -474,8 +511,8 @@ fn page_marking_allocates_the_pages_the_view_needs() {
         );
         // Float rounding moves samples by a hair: compare with slightly smaller and larger
         // margins.
-        let (certain, _) = plane_pages(&scene, margin - 0.05, extra);
-        let (_, possible) = plane_pages(&scene, margin + 0.05, extra);
+        let (certain, _) = plane_pages(&scene, margin - 0.05, soft);
+        let (_, possible) = plane_pages(&scene, margin + 0.05, soft);
         let missing: Vec<_> = certain.difference(&gpu).collect();
         let extra_pages: Vec<_> = gpu.difference(&possible).collect();
         eprintln!(
@@ -952,10 +989,48 @@ fn ratio(image: &[f32], unshadowed: &[f32]) -> Vec<f32> {
         .collect()
 }
 
+/// The green channel of TAA's output (`taa_color`) after `frames` frames have accumulated.
+fn taa_image(p: &mut GpuPresenter, scene: &mut Scene, frames: u32) -> Vec<f32> {
+    let list = DrawList::default();
+    for _ in 0..frames {
+        p.present_scene(&list, Some(scene), SIZE).expect("present");
+    }
+    let dir = tempfile::tempdir().expect("dir");
+    p.capture_gpu_frame(&list, Some(scene), dir.path())
+        .expect("capture");
+    let path = std::fs::read_dir(dir.path())
+        .expect("dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| {
+            let file = p.file_name().unwrap_or_default().to_string_lossy();
+            file.starts_with("taa_color") && file.ends_with(".exr")
+        })
+        .expect("taa_color in the capture");
+    let image = fe_platform::exr::load(&path).expect("exr");
+    assert_eq!((image.width, image.height), SIZE, "TAA at the render size");
+    let g = image.channels.iter().position(|c| c == "G").expect("green");
+    (0..SIZE.0 * SIZE.1)
+        .map(|i| image.get(i % SIZE.0, i / SIZE.0, g))
+        .collect()
+}
+
 #[test]
 fn penumbrae_widen_with_the_distance_to_the_occluder() {
+    check_penumbrae(false);
+}
+
+/// On TAA (M6.10) the filters take half their taps with noise that moves every frame; the
+/// accumulated penumbrae keep their widths.
+#[test]
+fn penumbrae_keep_their_widths_on_taa() {
+    check_penumbrae(true);
+}
+
+fn check_penumbrae(taa: bool) {
     let device = Arc::new(device());
     let mut p = shadow_presenter(&device);
+    p.set_taa(taa);
     // A 6° sun tilted towards +z (tan θ = 0.6), a camera looking straight down.
     let tan_theta = 0.6f64;
     let sun = Vec3::new(0.0, 1.0, -tan_theta as f32).normalize();
@@ -973,9 +1048,15 @@ fn penumbrae_widen_with_the_distance_to_the_occluder() {
     let heights = [1.5f64, 4.5];
     plate(&mut scene, 2, (-3.5, -0.5), (-3.0, -1.0), heights[0] as f32);
     plate(&mut scene, 3, (0.5, 3.5), (-3.0, -1.0), heights[1] as f32);
-    let (image, _) = capture(&mut p, &mut scene);
-    p.set_shadows(false);
-    let (unshadowed, _) = capture(&mut p, &mut scene);
+    let (image, unshadowed) = if taa {
+        let image = taa_image(&mut p, &mut scene, 60);
+        p.set_shadows(false);
+        (image, taa_image(&mut p, &mut scene, 60))
+    } else {
+        let (image, _) = capture(&mut p, &mut scene);
+        p.set_shadows(false);
+        (image, capture(&mut p, &mut scene).0)
+    };
     let ratio = ratio(&image, &unshadowed);
     let cos2 = 1.0 / (1.0 + tan_theta * tan_theta);
     let tan_alpha = 3f64.to_radians().tan();
@@ -991,7 +1072,9 @@ fn penumbrae_widen_with_the_distance_to_the_occluder() {
         );
         // A disc light's 10–90% width is 0.687 of its full penumbra.
         let expected = 0.687 * full;
-        eprintln!("plate {h} m up: penumbra 10-90% {width:.3} m (expected {expected:.3})");
+        eprintln!(
+            "plate {h} m up (taa {taa}): penumbra 10-90% {width:.3} m (expected {expected:.3})"
+        );
         widths.push((width, expected));
     }
     let (low, high) = (widths[0], widths[1]);
@@ -1064,6 +1147,16 @@ fn a_local_light_with_a_radius_casts_soft_shadows() {
 
 #[test]
 fn contact_shadows_darken_where_short_rays_to_the_sun_are_blocked() {
+    check_contact_shadows(false);
+}
+
+/// On TAA (M6.10) the march takes half its steps with a jitter moving every frame.
+#[test]
+fn contact_shadows_hold_on_taa() {
+    check_contact_shadows(true);
+}
+
+fn check_contact_shadows(taa: bool) {
     let device = Arc::new(device());
     // Contact shadows alone: the visibility path without the shadow map pipelines.
     let mut p = presenter(&device, PresentTarget::Offscreen, SIZE);
@@ -1071,6 +1164,14 @@ fn contact_shadows_darken_where_short_rays_to_the_sun_are_blocked() {
     p.enable_visibility(&visibility_library())
         .expect("visibility");
     p.set_scene_path(ScenePath::Visibility).expect("path");
+    p.set_taa(taa);
+    let frame = |p: &mut GpuPresenter, scene: &mut Scene| {
+        if taa {
+            taa_image(p, scene, 40)
+        } else {
+            capture(p, scene).0
+        }
+    };
     // A low sun and a cube resting on the plane.
     let sun = Vec3::new(0.9, 0.5, 0.3).normalize();
     let mut scene = plane_scene(sun);
@@ -1078,14 +1179,16 @@ fn contact_shadows_darken_where_short_rays_to_the_sun_are_blocked() {
     let (centre, half) = (DVec3::new(0.0, 0.75, 0.0), 0.75);
     cube(&mut scene, centre, half);
     p.set_contact_shadows(false);
-    let (unshadowed, _) = capture(&mut p, &mut scene);
+    let unshadowed = frame(&mut p, &mut scene);
     // Shadows off (`--shadows off`) means no contact shadows either.
     p.set_contact_shadows(true);
     p.set_shadows(false);
-    let (off, _) = capture(&mut p, &mut scene);
-    assert_eq!(off, unshadowed, "shadows off turns contact shadows off");
+    let off = frame(&mut p, &mut scene);
+    if !taa {
+        assert_eq!(off, unshadowed, "shadows off turns contact shadows off");
+    }
     p.set_shadows(true);
-    let (image, _) = capture(&mut p, &mut scene);
+    let image = frame(&mut p, &mut scene);
     let (lo, hi) = (centre - half, centre + half);
     let sun = sun.as_dvec3();
     let (mut near, mut near_dark, mut clear, mut clear_dark) = (0, 0, 0, 0);
@@ -1114,7 +1217,7 @@ fn contact_shadows_darken_where_short_rays_to_the_sun_are_blocked() {
         }
     }
     eprintln!(
-        "contact shadows: {near_dark} of {near} near-contact pixels dark, {clear_dark} of {clear} clear ones"
+        "contact shadows (taa {taa}): {near_dark} of {near} near-contact pixels dark, {clear_dark} of {clear} clear ones"
     );
     assert!(near > 50, "the contact region is on screen: {near}");
     assert!(
@@ -1133,7 +1236,7 @@ fn contact_shadows_darken_where_short_rays_to_the_sun_are_blocked() {
 fn a_full_pool_drops_the_finest_pages_first() {
     let device = Arc::new(device());
     let mut p = shadow_presenter(&device);
-    // The view needs 34 pages (soft shadows mark four levels); the pool holds 16.
+    // The view needs 17 pages (soft shadows mark a coarser level too); the pool holds 16.
     p.set_shadow_pool(16);
     let sun = Vec3::new(0.9, 1.0, 0.6).normalize();
     let mut scene = plane_scene(sun);
@@ -1190,6 +1293,28 @@ fn a_full_pool_drops_the_finest_pages_first() {
     assert!(
         shadowed > 400,
         "the shadow survives a full pool: {shadowed}"
+    );
+    drop(p);
+    assert_clean(&device);
+}
+
+/// The cube's shadow stays exact on TAA (M6.10: halved taps, noise moving every frame).
+#[test]
+fn a_cube_shadows_exactly_on_taa() {
+    let device = Arc::new(device());
+    let mut p = shadow_presenter(&device);
+    p.set_taa(true);
+    let sun = Vec3::new(0.9, 1.0, 0.6).normalize();
+    let mut scene = plane_scene(sun);
+    let (centre, half) = (DVec3::new(0.0, 1.5, 0.0), 0.75);
+    cube(&mut scene, centre, half);
+    let image = taa_image(&mut p, &mut scene, 40);
+    assert_shadows(
+        &scene,
+        &image,
+        sun,
+        |o, d| ray_box(o, d, centre - half, centre + half),
+        "cube on TAA",
     );
     drop(p);
     assert_clean(&device);

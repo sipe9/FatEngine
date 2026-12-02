@@ -181,11 +181,36 @@ float2 poisson_tap(uint i, float2 rotation)
     return float2(p.x * rotation.x - p.y * rotation.y, p.x * rotation.y + p.y * rotation.x);
 }
 
+// Soft shadows on TAA (M6.10): with TAA on (a velocity texture this frame) the noise moves every
+// frame (Jimenez's temporal offset) and TAA averages it, so the filters take half their taps.
+bool shadow_temporal()
+{
+    return frame.motion.y != 0;
+}
+
+float shadow_noise(float2 pixel)
+{
+    float offset = shadow_temporal() ? float(frame.motion.z % 64) * 5.588238 : 0.0;
+    return interleaved_noise(pixel + offset);
+}
+
+// Every `filter_step()`th disc point filters (16 or 8 taps); every `search_step()`th searches
+// for blockers, with the sample's own tap (9 or 5 taps).
+uint filter_step()
+{
+    return shadow_temporal() ? 2 : 1;
+}
+
+uint search_step()
+{
+    return shadow_temporal() ? 4 : 2;
+}
+
 // The per-pixel rotation of the disc.
 float2 poisson_rotation(float2 pixel)
 {
     float s, c;
-    sincos(interleaved_noise(pixel) * 6.2831853, s, c);
+    sincos(shadow_noise(pixel) * 6.2831853, s, c);
     return float2(c, s);
 }
 
@@ -250,9 +275,12 @@ float sun_soft_visibility(SunShadow shadow, float3 world, float3 normal, float2 
     float2 slope = clamp(-n.xy / nz, -4.0, 4.0);
     float2 angle = poisson_rotation(pixel);
 
-    // The search runs one level coarser, or in the first coarser level whose page under the
-    // sample is there (a full pool drops the finest pages).
-    uint search = min(level0 + 1, VSM_LEVELS - 1);
+    // The coarser levels this sun's penumbrae can need (as marking): the search runs one level
+    // coarser if there are any, else in the pixel's level; or in the first coarser level whose
+    // page under the sample is there (a full pool drops the finest pages).
+    uint extra = vsm_soft_levels(SOFT_MAX_DISTANCE * vsm_sun_softness(), vsm_texel(level0));
+    uint step = min(extra, 1u);
+    uint search = min(level0 + step, VSM_LEVELS - 1);
     float texel_s = vsm_texel(search);
     float3 ls = vsm_light_space(world + normal * (texel_s * VSM_NORMAL_OFFSET));
     SunLevel sl = sun_level(search, ls);
@@ -267,13 +295,13 @@ float sun_soft_visibility(SunShadow shadow, float3 world, float3 normal, float2 
         ls = vsm_light_space(world + normal * (texel_s * VSM_NORMAL_OFFSET));
         sl = sun_level(search, ls);
     }
-    level0 = max(level0, search - 1);
+    level0 = max(level0, search - step);
     float zs = vsm_z(ls) - texel_s * VSM_DEPTH_BIAS;
     float blockers = 0.0;
     float blocker_z = 0.0;
-    // Nine taps (the sample, and every other point of the disc) find the blockers' mean depth;
-    // the sample's own tap keeps pixels just inside a shadow from missing it.
-    for (uint i = 0; i < 17; i += 2)
+    // Nine taps (five on TAA: the sample, and every second or fourth point of the disc) find the
+    // blockers' mean depth; the sample's own tap keeps pixels just inside a shadow from missing it.
+    for (uint i = 0; i < 17; i += search_step())
     {
         float2 o = i == 16 ? float2(0.0, 0.0) : poisson_tap(i, angle) * SOFT_SEARCH;
         float stored = sun_level_tap(atlas, table, sl, o);
@@ -290,7 +318,7 @@ float sun_soft_visibility(SunShadow shadow, float3 world, float3 normal, float2 
     }
     float penumbra = max(zs - blocker_z / blockers, 0.0) * vsm_sun_softness();
     float kernel0 = penumbra / vsm_texel(level0);
-    uint first = level0 + uint(clamp(ceil(log2(max(kernel0, 1e-3) / SOFT_KERNEL)), 0.0, float(SOFT_LEVELS)));
+    uint first = level0 + uint(clamp(ceil(log2(max(kernel0, 1e-3) / SOFT_KERNEL)), 0.0, float(extra)));
     for (uint level = min(first, VSM_LEVELS - 1); level < VSM_LEVELS; level++)
     {
         float texel = vsm_texel(level);
@@ -302,7 +330,7 @@ float sun_soft_visibility(SunShadow shadow, float3 world, float3 normal, float2 
         float2 ref_slope = -slope * texel / (2.0 * r);
         float lit = 0.0;
         bool complete = true;
-        for (uint k = 0; k < 16; k++)
+        for (uint k = 0; k < 16; k += filter_step())
         {
             float2 o = poisson_tap(k, angle) * radius;
             float stored = sun_level_tap(atlas, table, l, o);
@@ -315,7 +343,7 @@ float sun_soft_visibility(SunShadow shadow, float3 world, float3 normal, float2 
         }
         if (complete)
         {
-            return lit / 16.0;
+            return lit * float(filter_step()) / 16.0;
         }
     }
     return 1.0;
@@ -431,8 +459,11 @@ float local_soft_visibility(SunShadow shadow, GpuLight light, uint view, float3 
     uint mip0 = vsm_view_mip(v, d, vsm_footprint(world));
     float2 angle = poisson_rotation(pixel);
 
-    // One mip coarser, or the first coarser mip whose page under the sample is there.
-    uint search = min(mip0 + 1, VSM_LOCAL_MIPS - 1);
+    // As the sun's: one mip coarser if the light's penumbrae can need coarser mips, else the
+    // pixel's; or the first coarser mip whose page under the sample is there.
+    uint extra = vsm_soft_levels(light.radius * SOFT_MAX_RATIO, vsm_view_texel0(v, d) * float(1u << mip0));
+    uint step = min(extra, 1u);
+    uint search = min(mip0 + step, VSM_LOCAL_MIPS - 1);
     float texel_s = vsm_view_texel0(v, d) * float(1u << search);
     float3 ps = world + normal * (texel_s * VSM_NORMAL_OFFSET);
     float2 ts = vsm_view_texel(vsm_view_clip(v, ps), search);
@@ -447,11 +478,11 @@ float local_soft_visibility(SunShadow shadow, GpuLight light, uint view, float3 
         ps = world + normal * (texel_s * VSM_NORMAL_OFFSET);
         ts = vsm_view_texel(vsm_view_clip(v, ps), search);
     }
-    mip0 = max(mip0, search - 1);
+    mip0 = max(mip0, search - step);
     float blockers = 0.0;
     float blocker_d = 0.0;
     uint base_s = vsm_local_index(view, search, uint2(0, 0));
-    for (uint i = 0; i < 17; i += 2)
+    for (uint i = 0; i < 17; i += search_step())
     {
         float2 t = ts + (i == 16 ? float2(0.0, 0.0) : poisson_tap(i, angle) * SOFT_SEARCH);
         float stored = local_tap(atlas, table, base_s, search, t);
@@ -474,7 +505,7 @@ float local_soft_visibility(SunShadow shadow, GpuLight light, uint view, float3 
     float db = blocker_d / blockers;
     float penumbra = light.radius * max(d - db, 0.0) / max(db, near);
     float kernel0 = penumbra / (vsm_view_texel0(v, d) * float(1u << mip0));
-    uint first = mip0 + uint(clamp(ceil(log2(max(kernel0, 1e-3) / SOFT_KERNEL)), 0.0, float(SOFT_LEVELS)));
+    uint first = mip0 + uint(clamp(ceil(log2(max(kernel0, 1e-3) / SOFT_KERNEL)), 0.0, float(extra)));
     for (uint mip = min(first, VSM_LOCAL_MIPS - 1); mip < VSM_LOCAL_MIPS; mip++)
     {
         float texel = vsm_view_texel0(v, d) * float(1u << mip);
@@ -489,7 +520,7 @@ float local_soft_visibility(SunShadow shadow, GpuLight light, uint view, float3 
         uint base = vsm_local_index(view, mip, uint2(0, 0));
         float lit = 0.0;
         bool complete = true;
-        for (uint k = 0; k < 16; k++)
+        for (uint k = 0; k < 16; k += filter_step())
         {
             float2 t = t0 + poisson_tap(k, angle) * radius;
             float stored = local_tap(atlas, table, base, mip, t);
@@ -504,7 +535,7 @@ float local_soft_visibility(SunShadow shadow, GpuLight light, uint view, float3 
         }
         if (complete)
         {
-            return lit / 16.0;
+            return lit * float(filter_step()) / 16.0;
         }
     }
     return 1.0;
@@ -572,7 +603,7 @@ float local_visibility(SunShadow shadow, GpuLight light, float3 world, float3 no
     return 1.0;
 }
 
-// Screen-space contact shadows (M6.6): eight steps from `world` towards the light (direction `l`,
+// Screen-space contact shadows (M6.6): eight steps (four on TAA) from `world` towards the light (direction `l`,
 // at most `max_length` metres) through the visibility buffer's depth; shadowed (0) when a step
 // passes behind a surface by less than the assumed thickness. Catches contact and detail below
 // a shadow texel; needs the visibility buffer (the forward path has none).
@@ -590,12 +621,14 @@ float contact_shadow(SunShadow shadow, float3 world, float3 normal, float3 l, fl
     // most on surfaces seen at grazing angles, which must not shadow themselves.
     float facing = abs(dot(normal, normalize(frame.camera.xyz - world)));
     float bias = 0.002 * depth0 + 0.002 + vsm_footprint(world) / max(facing, 0.05);
-    float jitter = interleaved_noise(pixel + 37.0);
+    float jitter = shadow_noise(pixel + 37.0);
     float near = frame.cluster_depth.x;
     float far = frame.cluster_depth.z;
-    for (uint i = 0; i < 8; i++)
+    // Eight steps, or four on TAA (the jitter moves every frame and TAA averages it).
+    uint steps = shadow_temporal() ? 4 : 8;
+    for (uint i = 0; i < steps; i++)
     {
-        float3 p = start + l * (ray_length * (float(i) + jitter) / 8.0);
+        float3 p = start + l * (ray_length * (float(i) + jitter) / float(steps));
         float4 c = mul(frame.view_projection, float4(p, 1.0));
         if (c.w <= 0.0)
         {
@@ -737,8 +770,13 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
     float3 sun = direct_light(s, frame.sun_direction.xyz);
     if (any(sun > 0.0) && dot(geometric, frame.sun_direction.xyz) > -0.1)
     {
-        sun *= sun_visibility(sun_shadow, world, geometric, pixel)
-            * contact_shadow(sun_shadow, world, geometric, frame.sun_direction.xyz, 1e9, pixel);
+        // Contact shadows only where the shadow map leaves some light.
+        float visible = sun_visibility(sun_shadow, world, geometric, pixel);
+        if (visible > 0.0)
+        {
+            visible *= contact_shadow(sun_shadow, world, geometric, frame.sun_direction.xyz, 1e9, pixel);
+        }
+        sun *= visible;
     }
     lit += sun * frame.sun_illuminance.rgb;
 
@@ -757,8 +795,12 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
             float falloff = local_falloff(light, d2, l);
             if (falloff > 0.0 && light.shadow != NO_SHADOW && dot(geometric, l) > -0.1)
             {
-                falloff *= local_visibility(sun_shadow, light, world, geometric, pixel)
-                    * contact_shadow(sun_shadow, world, geometric, l, sqrt(d2) * 0.5, pixel);
+                float visible = local_visibility(sun_shadow, light, world, geometric, pixel);
+                if (visible > 0.0)
+                {
+                    visible *= contact_shadow(sun_shadow, world, geometric, l, sqrt(d2) * 0.5, pixel);
+                }
+                falloff *= visible;
             }
             lit += direct_light(s, l) * light.intensity * falloff;
         }
