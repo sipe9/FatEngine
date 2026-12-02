@@ -345,6 +345,7 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
 
     for (requested, flag) in [
         (args.screenshot_on_exit.is_some(), "--screenshot-on-exit"),
+        (args.capture_frames.is_some(), "--capture-frames"),
         (args.gpu_capture_on_exit.is_some(), "--gpu-capture-on-exit"),
         (args.agent, "--agent"),
     ] {
@@ -1174,6 +1175,24 @@ fn overlay_resources<'s>(
     Ok(None)
 }
 
+/// `--capture-frames`: the frame just presented as `frame_<tick>.png` in `dir` (made if needed).
+fn save_frame(
+    presenter: &mut present::Presenter,
+    surface: &mut dyn Surface,
+    dir: &Path,
+    tick: u64,
+) -> Result<(), RunError> {
+    let Some(image) = presenter.capture(surface) else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(dir)
+        .map_err(|e| RunError::Environment(format!("cannot create {}: {e}", dir.display())))?;
+    let path = dir.join(format!("frame_{tick:05}.png"));
+    image
+        .save_png(&path)
+        .map_err(|e| RunError::Environment(format!("cannot write {}: {e}", path.display())))
+}
+
 fn save_screenshot(
     presenter: &mut present::Presenter,
     surface: &mut dyn Surface,
@@ -1374,6 +1393,9 @@ fn main_loop<G: Game>(
                 services
                     .presenter
                     .present(surface, draw, &mut services.scene)?;
+                if let Some(dir) = &args.capture_frames {
+                    save_frame(&mut services.presenter, surface, dir, tick.0)?;
+                }
             }
             needs_present = false;
             let now = Instant::now();

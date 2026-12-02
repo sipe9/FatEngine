@@ -85,6 +85,9 @@ Options:
                         (default 1).
   --screenshot-on-exit <PNG>
                         Save the last presented frame (automation builds only).
+  --capture-frames <DIR>
+                        Save every presented frame as frame_<tick>.png in DIR, for videos
+                        (automation builds only; with --headless, one frame per tick).
   --gpu-capture-on-exit <DIR>
                         Write a native GPU capture of the last frame: manifest, linear HDR
                         scene color (EXR) and every other resource (automation builds, GPU
@@ -175,6 +178,8 @@ pub struct LaunchArgs {
     /// `--vsync`; `None` = on for visible windows only.
     pub vsync: Option<bool>,
     pub screenshot_on_exit: Option<PathBuf>,
+    /// `--capture-frames`: a PNG per presented frame in this folder.
+    pub capture_frames: Option<PathBuf>,
     pub gpu_capture_on_exit: Option<PathBuf>,
     /// Start the MCP agent server.
     pub agent: bool,
@@ -231,6 +236,7 @@ impl Default for LaunchArgs {
             render_scale: None,
             vsync: None,
             screenshot_on_exit: None,
+            capture_frames: None,
             gpu_capture_on_exit: None,
             agent: false,
             agent_port: 0,
@@ -650,6 +656,9 @@ where
             "--screenshot-on-exit" => {
                 parsed.screenshot_on_exit = Some(PathBuf::from(value_for("--screenshot-on-exit")?));
             }
+            "--capture-frames" => {
+                parsed.capture_frames = Some(PathBuf::from(value_for("--capture-frames")?));
+            }
             "-h" | "--help" => parsed.help = true,
             _ => return Err(ArgError::Unknown(arg)),
         }
@@ -750,8 +759,22 @@ mod tests {
             "250",
             "--peak-nits",
             "800",
+            "--capture-frames",
+            "frames",
+            "--shadow-pool",
+            "96",
+            "--soft-shadows",
+            "off",
+            "--contact-shadows",
+            "off",
         ])
         .expect("valid");
+        assert_eq!(args.capture_frames, Some(PathBuf::from("frames")));
+        assert_eq!(args.shadow_pool_mib, Some(96));
+        assert_eq!(
+            (args.soft_shadows, args.contact_shadows),
+            (Some(false), Some(false))
+        );
         assert_eq!(
             (args.hdr.as_deref(), args.paper_white, args.peak_nits),
             (Some("hdr10"), Some(250.0), Some(800.0))
