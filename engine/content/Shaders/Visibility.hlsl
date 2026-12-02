@@ -982,16 +982,6 @@ float2 barycentrics(float3 origin, float3 dir, float3 p0, float3 p1, float3 p2)
     return float2(u, v);
 }
 
-float3 hash_color(uint x)
-{
-    x ^= x >> 16;
-    x *= 0x7feb352d;
-    x ^= x >> 15;
-    x *= 0x846ca68b;
-    x ^= x >> 16;
-    return float3(x & 255, (x >> 8) & 255, (x >> 16) & 255) / 255.0 * 0.8 + 0.2;
-}
-
 float3 level_color(uint level)
 {
     static const float3 colors[8] = {

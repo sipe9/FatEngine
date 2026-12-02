@@ -38,7 +38,10 @@ pub use pipeline::{
     MAX_COLOR_TARGETS, ROOT_CONSTANT_DWORDS,
 };
 pub use query::TimestampPool;
-pub use raytracing::{AccelerationStructureSizes, BlasTriangles, TlasInstance};
+pub use raytracing::{
+    ACCELERATION_STRUCTURE_ALIGNMENT, AccelerationStructureSizes, BlasTriangles,
+    COMPACTED_SIZE_BYTES, TlasInstance,
+};
 pub use resource::{Buffer, FOOTPRINT_ALIGNMENT, Footprint, Texture};
 pub use swapchain::{PresentStatus, Swapchain, SwapchainDesc};
 pub use transient::TransientHeap;

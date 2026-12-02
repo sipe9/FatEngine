@@ -826,6 +826,17 @@ float3 pixel_ray(float2 pixel)
     return normalize(near.xyz / near.w - frame.camera.xyz);
 }
 
+// A debug colour per id (clusters, triangles, instances).
+float3 hash_color(uint x)
+{
+    x ^= x >> 16;
+    x *= 0x7feb352d;
+    x ^= x >> 15;
+    x *= 0x846ca68b;
+    x ^= x >> 16;
+    return float3(x & 255, (x >> 8) & 255, (x >> 16) & 255) / 255.0 * 0.8 + 0.2;
+}
+
 // The screen position (uv) of a clip-space point, without this or last frame's jitter.
 float2 unjittered_uv(float4 clip, float2 jitter)
 {

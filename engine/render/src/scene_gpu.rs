@@ -155,6 +155,9 @@ pub enum DebugView {
     /// Sun shadows (M6.4): the clipmap level each pixel samples (the level colours), darkened
     /// where the sun is shadowed.
     ShadowLevels,
+    /// Ray tracing (M7.1): a primary ray per pixel through the scene's TLAS, a colour per
+    /// instance, triangle edges darker; both scene paths. Turns ray tracing on.
+    RayTraced,
 }
 
 impl std::str::FromStr for DebugView {
@@ -171,9 +174,10 @@ impl std::str::FromStr for DebugView {
             "vt-residency" => Ok(DebugView::VtResidency),
             "light-count" => Ok(DebugView::LightCount),
             "shadow-levels" => Ok(DebugView::ShadowLevels),
+            "rt" => Ok(DebugView::RayTraced),
             other => Err(format!(
                 "debug view is off, clusters, levels, triangles, raster, vt-mip, \
-                 vt-residency, light-count or shadow-levels, not '{other}'"
+                 vt-residency, light-count, shadow-levels or rt, not '{other}'"
             )),
         }
     }
@@ -458,6 +462,8 @@ struct Pipelines {
     light_cull: ComputePipeline,
     /// Temporal antialiasing (M6.8).
     taa_resolve: ComputePipeline,
+    /// The RT debug view (M7.1).
+    rt_debug: ComputePipeline,
     /// The exposure histogram (M6.8).
     exposure_clear: ComputePipeline,
     exposure_histogram: ComputePipeline,
@@ -552,6 +558,7 @@ impl Pipelines {
             light_cull_reset: compute("light_cull_reset")?,
             light_cull: compute("light_cull")?,
             taa_resolve: compute("taa_resolve")?,
+            rt_debug: compute("rt_debug")?,
             exposure_clear: compute("exposure_clear")?,
             exposure_histogram: compute("exposure_histogram")?,
             atmosphere_transmittance: compute("atmosphere_transmittance")?,
@@ -774,6 +781,8 @@ struct Geometry {
     /// Every virtual mesh's BVH (global indices) and its leaves' cluster lists.
     bvh_nodes: Vec<GpuBvhNode>,
     bvh_clusters: Vec<u32>,
+    /// Every mesh as its BLAS is built (M7.1; virtual geometry: the proxy mesh).
+    rt_meshes: Vec<crate::rt_scene::RtMesh>,
     vertex_buffer: Option<Buffer>,
     index_buffer: Option<Buffer>,
     mesh_buffer: Option<Buffer>,
@@ -929,6 +938,15 @@ impl Geometry {
                 vcluster_count: self.vclusters.len() as u32 - first_vcluster,
                 first_bvh_node,
                 bvh_frontier,
+            });
+            self.rt_meshes.push(crate::rt_scene::RtMesh {
+                base_vertex,
+                vertex_count: mesh.vertices.len() as u32,
+                submeshes: mesh
+                    .submeshes
+                    .iter()
+                    .map(|s| (first_index + s.first_index, s.index_count))
+                    .collect(),
             });
             for s in &mesh.submeshes {
                 self.draws.push(GpuDraw {
@@ -1285,6 +1303,8 @@ pub struct SceneFrameData {
     /// size is `size`).
     taa: bool,
     output: (u32, u32),
+    /// Ray tracing this frame (M7.1): the scene's acceleration structures are updated.
+    ray_tracing: bool,
 }
 
 /// Draws a [`Scene`] through the render graph.
@@ -1403,6 +1423,10 @@ pub struct SceneRenderer {
     motion: Option<MotionBuffer>,
     /// The display output (M6.8): HDR makes the resolve pass write scRGB.
     display: crate::exposure::DisplayOutput,
+    /// Ray tracing (M7.1): on/off (the RT debug view turns it on too), the acceleration
+    /// structures.
+    ray_tracing: bool,
+    rt: crate::rt_scene::RtScene,
 }
 
 impl SceneRenderer {
@@ -1556,6 +1580,8 @@ impl SceneRenderer {
             taa: None,
             motion: None,
             display: crate::exposure::DisplayOutput::default(),
+            ray_tracing: false,
+            rt: crate::rt_scene::RtScene::new(device, frames_in_flight)?,
         })
     }
 
@@ -1750,6 +1776,31 @@ impl SceneRenderer {
 
     pub fn set_debug_view(&mut self, view: DebugView) {
         self.debug_view = view;
+    }
+
+    /// Ray tracing the scene (M7.1, off by default): a BLAS per mesh and a TLAS of the instances
+    /// near the camera, updated every frame (`DebugView::RayTraced` turns it on too).
+    pub fn set_ray_tracing(&mut self, enabled: bool) {
+        self.ray_tracing = enabled;
+    }
+
+    /// The BLAS memory budget in bytes ([`crate::rt_scene::DEFAULT_BLAS_BUDGET`] by default).
+    pub fn set_rt_blas_budget(&mut self, bytes: u64) {
+        self.rt.set_blas_budget(bytes);
+    }
+
+    /// The TLAS instance budget ([`crate::rt_scene::DEFAULT_INSTANCE_BUDGET`] by default).
+    pub fn set_rt_instance_budget(&mut self, instances: u32) {
+        self.rt.set_instance_budget(instances);
+    }
+
+    /// Ray tracing statistics (M7.1).
+    pub fn rt_stats(&self) -> crate::rt_scene::RtStats {
+        self.rt.stats()
+    }
+
+    fn ray_tracing_on(&self) -> bool {
+        self.ray_tracing || self.debug_view == DebugView::RayTraced
     }
 
     /// The GPU page pool budget for streamed virtual geometry pages, in bytes
@@ -2146,7 +2197,7 @@ impl SceneRenderer {
         let auto_exposure = self.update_exposure(scene, slot);
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         // TAA (M6.8): a sub-pixel jitter of the projection each frame.
-        let taa_on = self.taa_enabled;
+        let taa_on = self.taa_enabled && self.debug_view != DebugView::RayTraced;
         if !taa_on {
             self.taa = None;
         } else if self.taa.as_ref().is_none_or(|t| {
@@ -2320,6 +2371,30 @@ impl SceneRenderer {
         } else {
             self.ring_elements(device, bytes_of(&lights), GpuLight::SIZE)?
         };
+        let ray_tracing = self.ray_tracing_on();
+        if ray_tracing {
+            let (Some(vertices), Some(indices)) = (
+                self.geometry.vertex_buffer.as_ref(),
+                self.geometry.index_buffer.as_ref(),
+            ) else {
+                unreachable!("prepare uploads the built-in meshes before the first frame");
+            };
+            self.rt.prepare(
+                device,
+                scene,
+                &self.scratch,
+                &self.geometry.rt_meshes,
+                vertices,
+                indices,
+                slot,
+            )?;
+        } else {
+            self.rt.pause();
+        }
+        let rt = match self.rt.tlas_view() {
+            Some((view, count)) if ray_tracing => [view, count, 0, 0],
+            _ => [u32::MAX, 0, 0, 0],
+        };
         let eye = scene.camera.position;
         let frame = SceneFrame {
             view_projection: view_projection.transpose().to_cols_array_2d(),
@@ -2483,6 +2558,7 @@ impl SceneRenderer {
                     crate::exposure::hdr_curve_scale(self.tonemapper, &self.display)
                 },
             ],
+            rt,
         };
         self.prev_view_projection = Some(view_projection);
         let bytes = bytes_of(std::slice::from_ref(&frame));
@@ -2514,6 +2590,7 @@ impl SceneRenderer {
             auto_exposure,
             taa: self.taa.is_some(),
             output,
+            ray_tracing,
         })
     }
 
@@ -2652,6 +2729,13 @@ impl SceneRenderer {
             geometry.mesh_buffer.as_ref(),
         ) else {
             unreachable!("prepare uploads the built-in meshes before the first frame");
+        };
+        // Ray tracing (M7.1): compactions, BLAS builds and the TLAS.
+        let tlas = if frame.ray_tracing {
+            self.rt
+                .add_pass(graph, &geometry.rt_meshes, vertex_buffer, index_buffer)
+        } else {
+            None
         };
         // The shadow cache (M6.5): imported before the scatter upload, which writes the moved
         // bounds its invalidation reads.
@@ -3371,6 +3455,42 @@ impl SceneRenderer {
                     Ok(())
                 });
         }
+        // The RT debug view (M7.1): primary rays through the TLAS into their own texture, which
+        // the resolve pass shows instead of the scene color.
+        let rt_view = match tlas {
+            Some(tlas) if self.debug_view == DebugView::RayTraced => {
+                let view = graph.create_texture(
+                    "rt view",
+                    size.0,
+                    size.1,
+                    Format::Rgba32Float,
+                    TextureUsage {
+                        sampled: true,
+                        storage: true,
+                        ..TextureUsage::default()
+                    },
+                );
+                graph
+                    .add_pass("rt-debug")
+                    .buffer(tlas, BufferUse::AccelerationStructure)
+                    .texture(view, TextureUse::Storage)
+                    .execute(move |ctx| {
+                        ctx.cmd.set_compute_pipeline(&pipelines.rt_debug);
+                        ctx.cmd.set_frame_constants(frame.frame_constants);
+                        constants(
+                            ctx.cmd,
+                            &SceneParams {
+                                rt_output: ctx.res.uav(view),
+                                ..base
+                            },
+                        )?;
+                        ctx.cmd.dispatch(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+                        Ok(())
+                    });
+                Some(view)
+            }
+            _ => None,
+        };
         // Auto exposure (M6.8): the scene color's luminance histogram, read back when this frame
         // slot comes around again.
         if frame.auto_exposure {
@@ -3469,6 +3589,7 @@ impl SceneRenderer {
             }
             _ => scene_color,
         };
+        let resolved = rt_view.unwrap_or(resolved);
         // Debug views are colours, not light: no tone curve.
         let tonemap = if self.debug_view == DebugView::Off {
             self.tonemapper.shader_value()
@@ -3512,6 +3633,7 @@ impl SceneRenderer {
     pub fn submitted(&mut self, fence: u64) {
         self.ring.submitted(QueueKind::Graphics, fence);
         self.page_ring.submitted(QueueKind::Graphics, fence);
+        self.rt.submitted(fence);
     }
 }
 

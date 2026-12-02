@@ -513,6 +513,28 @@ impl GpuPresenter {
         }
     }
 
+    /// Ray tracing the scene (see [`crate::scene_gpu::SceneRenderer::set_ray_tracing`]).
+    pub fn set_ray_tracing(&mut self, enabled: bool) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_ray_tracing(enabled);
+        }
+    }
+
+    /// The BLAS memory budget (see [`crate::scene_gpu::SceneRenderer::set_rt_blas_budget`]).
+    pub fn set_rt_blas_budget(&mut self, bytes: u64) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_rt_blas_budget(bytes);
+        }
+    }
+
+    /// The TLAS instance budget (see
+    /// [`crate::scene_gpu::SceneRenderer::set_rt_instance_budget`]).
+    pub fn set_rt_instance_budget(&mut self, instances: u32) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_rt_instance_budget(instances);
+        }
+    }
+
     /// The render scale TAA upscales from (see
     /// [`crate::scene_gpu::SceneRenderer::set_render_scale`]).
     pub fn set_render_scale(&mut self, scale: f32) {

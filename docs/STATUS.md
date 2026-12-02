@@ -218,7 +218,7 @@ Exit demos: `GICornell` (a Cornell box lit by an emissive panel, against the ref
 
 | Step | Work | Status |
 |---|---|---|
-| M7.1 | Ray tracing the scene: a BLAS per mesh (regular meshes, and virtual geometry's proxy meshes), built when meshes arrive, compacted, within a BLAS memory budget; the TLAS rebuilt each frame from the instances near the camera within an instance budget (moved instances update theirs); RHI BLAS compaction and TLAS refit; an RT debug view (primary rays through the TLAS, instance colours, against the raster) | ⬜ |
+| M7.1 | Ray tracing the scene: a BLAS per mesh (regular meshes, and virtual geometry's proxy meshes), built when meshes arrive, compacted, within a BLAS memory budget; the TLAS rebuilt each frame from the instances near the camera within an instance budget (moved instances update theirs); RHI BLAS compaction and TLAS refit; an RT debug view (primary rays through the TLAS, instance colours, against the raster) | ✅ |
 | M7.2 | Hit shading and the reference on real scenes: one material evaluation for ray hits (the scene's materials at a low mip, virtual textures from their mip tail, emissive), direct light at hits (the sun through the atmosphere with a shadow ray, local lights with shadow rays within a budget, the sky); the reference path tracer reads the scene's TLAS, materials and lights instead of its own scene description, so every GI check compares against ground truth on real maps | ⬜ |
 | M7.3 | One probe cascade: a grid around the camera; each probe traces rays with inline ray queries, stores irradiance (octahedral, 8 × 8) and visibility (mean and mean squared distance, 16 × 16) with temporal hysteresis; shading interpolates probes with visibility (Chebyshev) and normal-bias weights; misses see the sky, so the sky term gets occlusion. Checks: a uniform sky with no geometry gives the expected irradiance, a closed white box converges as the white furnace predicts, the Cornell box against the reference | ⬜ |
 | M7.4 | Bounces and emissive light: hits add the previous frame's probe irradiance (infinite bounces converging over frames), emissive surfaces light the scene through probe rays, hysteresis that adapts when lighting changes; dynamic response (a light switched off converges to the new reference within a frame budget) | ⬜ |
@@ -233,7 +233,7 @@ Exit demos: `GICornell` (a Cornell box lit by an emissive panel, against the ref
 Later milestones take the rest: screen probes, ReSTIR GI and the High and Epic tiers (M11), RT shadows for area lights, translucency lit by the probes (with the material domains).
 
 ### Where we are and what's next
-_As of 2026-12-02, after M6.12 (the M6 follow-ups done)._
+_As of 2026-12-02, after M7.1._
 - **Working now:**
   - **Virtual geometry (M4):** meshes imported with `--virtual-geometry on` cook into a cluster-LOD DAG. The visibility buffer path (the default) selects clusters per instance on the GPU through each mesh's BVH, culls instances and clusters with two-pass HZB occlusion, rasterizes small clusters in compute and the rest with mesh shaders, and streams pages into a GPU pool with LRU eviction (`--page-pool <MiB>`). `Maps/VGeoField` (about 1.26 billion source triangles) meets its targets.
   - **Virtual texturing (M5):** textures imported with `--virtual-texture on` cook into 128 × 128 tiles plus a resident mip tail. The material pass writes feedback for 1 pixel in 16, tiles stream into per-format atlases (`--vt-cache <MiB>`), stacks share a page table, and `--vt-debug mip|residency` shows what streams. `Maps/VTGallery` (8K panels) runs without holes and meets its GPU cost target.
@@ -252,7 +252,12 @@ _As of 2026-12-02, after M6.12 (the M6 follow-ups done)._
   - **Soft shadows on TAA (M6.10):** with TAA on the filters take half their taps with noise moving every frame, and lights mark only the coarser levels their penumbrae can need: the `VGeoField` material pass 0.85 ms at 1440p (1.26 before), the `instances1k` golden 34 s on WARP again.
   - **Local shadow priorities (M6.11):** the 64 local shadow views go to the shadowed lights in view that cover the most screen, weighted by brightness. Hysteresis keeps them from trading views as the camera moves, and lights keep their view indices (and cached pages) while they hold views. A point light's cube faces reach 10% past their edges, so soft shadows have no seam where faces meet. Shading costs the same as before.
   - **Image follow-ups (M6.12):** on HDR displays AgX and ACES reach the display's peak with middle grey where SDR puts it (2.3 and 1.5 more stops of highlights at 1,000 nits). TAA and motion vectors work in the forward path too.
-- **Next: M7, global illumination v1** ([plan](#m7-plan-global-illumination)), from M7.1, ray tracing the scene: a BLAS per mesh within a memory budget, a TLAS of the instances near the camera each frame, and an RT debug view against the raster.
+- **M7, global illumination v1, in progress** ([plan](#m7-plan-global-illumination)):
+  - **Ray tracing the scene (M7.1):**
+    - **BLASes:** one per mesh (virtual geometry: its proxy), built when an instance needs it, compacted (2.8× smaller on the RTX 5060 Ti), within a BLAS memory budget that evicts the BLASes unused for longest.
+    - **TLAS:** the 65,536 instances nearest the camera, kept, refitted or built each frame from the scene's instance updates. On `Instances1M` that costs 1.3 ms of CPU a frame, and a 65,536-instance build 0.50 ms of GPU.
+    - **Debug view:** `--ray-tracing on` turns ray tracing on and `--rt-debug instances` shows it, its hits matching CPU ray casts and the raster.
+- **Next: M7.2, hit shading and the reference path tracer on real scenes** ([plan](#m7-plan-global-illumination)).
 - **Open items:**
   - **Performance targets were measured on an RTX 5080**, not the RTX 3070-class reference GPU (none here): `VGeoField` culling and raster 0.45 of 3 ms, catch-up 3 of 4 frames; `VTGallery` feedback and update 0.0045 of 0.3 ms. Re-measure on reference hardware when there is one.
   - **Perf baselines are stale:** `fe perf run` has not been re-baselined since M3.10.
@@ -288,6 +293,13 @@ _As of 2026-12-02, after M6.12 (the M6 follow-ups done)._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-02**: M7.1 done: ray tracing the scene.
+  - **Scene acceleration structures (`fe_render::rt_scene`):**
+    - **BLASes:** one per mesh (a geometry per submesh; virtual geometry's proxy), built when an instance needs it, nearest first within 2M triangles a frame, compacted from the read-back size, and evicted unused-longest-first past a BLAS memory budget (512 MiB, counted in 64 KiB granules).
+    - **TLAS:** the instances nearest the camera within an instance budget (65,536), from a mirror the instance updates keep current. Past the budget the selection is gathered over 8 frames. The TLAS is kept, refitted (moves) or built (instances or BLASes changed) in one `rt-build` pass.
+  - **RHI:** BLAS compaction (compacted size postbuild info, compacting copies) and TLAS refits; offsets for shared geometry and scratch buffers; a scratch barrier state; graph states for acceleration structures.
+  - **RT debug view:** `--rt-debug instances` shows a primary ray per pixel through the TLAS, a colour per instance (`--ray-tracing on` without the view).
+  - **Measured on the RTX 5060 Ti:** compaction 2.8× (`LightingLab` 3,293 → 1,143 KiB). A TLAS build of 65,536 instances 0.50 ms, a refit 0.25–0.29 ms. The debug view 0.23–0.32 ms at 1080p. CPU +0.5 ms at 100k instances and +1.3 ms at 1M.
 - **2026-12-02**: M6.12 done: HDR tone curves and TAA in the forward path; the M6 follow-ups are complete.
   - **HDR tone curves:** in scRGB and HDR10, AgX and ACES become `peak · T(c / s)`, with `s` solved on the CPU so middle grey keeps the SDR curve's nits (`exposure::hdr_tonemap`). That is 2.3 and 1.5 more stops of highlights at a 1,000-nit peak, and the SDR curve when the peak is paper white. `none` keeps the display mapping.
   - **Forward TAA:** the forward draw writes velocity as a second render target from the vertices' previous positions (the same `GpuMotion` records as the visibility path). Jitter, resolve and upscaling are shared, and the TAA tests run on both paths with the same results.

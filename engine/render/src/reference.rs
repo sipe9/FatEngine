@@ -305,9 +305,11 @@ impl ReferenceTracer {
         // Acceleration structures: one BLAS of every triangle, one identity instance.
         let geometry = [BlasTriangles {
             vertices: &positions_buf,
+            vertex_offset: 0,
             vertex_count: scene.positions.len() as u32,
             vertex_stride: 12,
             indices: Some((&indices_buf, (scene.triangles.len() * 3) as u32)),
+            index_offset: 0,
             opaque: true,
         }];
         let blas_sizes = device.blas_sizes(&geometry)?;

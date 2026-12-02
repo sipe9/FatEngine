@@ -968,7 +968,9 @@ pub fn run_in_mode<G: Game>(
             args.shadow_debug
                 .as_ref()
                 .map(|view| format!("shadow-{view}"))
-        });
+        })
+        // `--rt-debug instances` is `rt`.
+        .or_else(|| args.rt_debug.as_ref().map(|_| "rt".to_owned()));
     #[cfg(windows)]
     presenter.configure_scene(
         shaders.get(fe_render::scene_gpu::VISIBILITY_LIBRARY),
@@ -989,6 +991,7 @@ pub fn run_in_mode<G: Game>(
             tonemap: args.tonemap.as_deref(),
             taa: args.taa,
             render_scale: args.render_scale,
+            ray_tracing: args.ray_tracing,
         },
     )?;
     let mut services = Services {

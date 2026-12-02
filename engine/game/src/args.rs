@@ -65,6 +65,11 @@ Options:
                         (default on).
   --shadow-debug <VIEW> Sun shadow debug view: levels (the clipmap level each pixel samples,
                         darkened where shadowed).
+  --ray-tracing <on|off>
+                        Ray trace the scene: a BLAS per mesh and a TLAS of the instances near
+                        the camera, updated every frame (default off).
+  --rt-debug <VIEW>     Ray tracing debug view: instances (primary rays through the TLAS, a
+                        colour per instance); turns ray tracing on.
   --atmosphere <on|off> A physically based sky and atmosphere (default: the map's; on gives a
                         map without one the Earth's).
   --fog <on|off>        Height fog (default: the map's; on gives a map without fog a light
@@ -159,6 +164,9 @@ pub struct LaunchArgs {
     pub contact_shadows: Option<bool>,
     /// `--shadow-debug`: `levels`.
     pub shadow_debug: Option<String>,
+    /// `--ray-tracing`; `None` = off. `--rt-debug`: `instances`.
+    pub ray_tracing: Option<bool>,
+    pub rt_debug: Option<String>,
     /// `--atmosphere`, `--fog`; `None` = the map's.
     pub atmosphere: Option<bool>,
     pub fog: Option<bool>,
@@ -225,6 +233,8 @@ impl Default for LaunchArgs {
             soft_shadows: None,
             contact_shadows: None,
             shadow_debug: None,
+            ray_tracing: None,
+            rt_debug: None,
             atmosphere: None,
             fog: None,
             time_of_day: None,
@@ -625,6 +635,29 @@ where
                 }
                 parsed.shadow_debug = Some(value);
             }
+            "--ray-tracing" => {
+                let value = value_for("--ray-tracing")?;
+                parsed.ray_tracing = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--ray-tracing".to_owned(),
+                            value,
+                        });
+                    }
+                });
+            }
+            "--rt-debug" => {
+                let value = value_for("--rt-debug")?;
+                if value != "instances" {
+                    return Err(ArgError::InvalidValue {
+                        flag: "--rt-debug".to_owned(),
+                        value,
+                    });
+                }
+                parsed.rt_debug = Some(value);
+            }
             "--agent" => parsed.agent = true,
             "--agent-port" => {
                 parsed.agent_port = number("--agent-port", value_for("--agent-port")?)?
@@ -768,8 +801,16 @@ mod tests {
             "off",
             "--contact-shadows",
             "off",
+            "--ray-tracing",
+            "on",
+            "--rt-debug",
+            "instances",
         ])
         .expect("valid");
+        assert_eq!(
+            (args.ray_tracing, args.rt_debug.as_deref()),
+            (Some(true), Some("instances"))
+        );
         assert_eq!(args.capture_frames, Some(PathBuf::from("frames")));
         assert_eq!(args.shadow_pool_mib, Some(96));
         assert_eq!(

@@ -13,6 +13,11 @@
       "stage": "compute"
     },
     {
+      "name": "rt_debug",
+      "function": "rt_debug",
+      "stage": "compute"
+    },
+    {
       "name": "exposure_clear",
       "function": "exposure_clear",
       "stage": "compute"

@@ -53,6 +53,8 @@ pub(crate) struct SceneOptions<'a> {
     /// `--taa` (the game's default is on) and `--render-scale` (M6.8).
     pub taa: Option<bool>,
     pub render_scale: Option<f32>,
+    /// `--ray-tracing` (M7.1; off by default).
+    pub ray_tracing: Option<bool>,
 }
 
 /// Consecutive settled frames [`Presenter::settle_streaming`] waits for (the page requests
@@ -209,6 +211,7 @@ impl Presenter {
             tonemap,
             taa,
             render_scale,
+            ray_tracing,
         } = options;
         #[cfg(windows)]
         if let Presenter::Gpu(p) = self {
@@ -248,6 +251,10 @@ impl Presenter {
                 .map_err(RunError::Environment)?;
             p.set_tonemapper(tonemapper);
             tracing::info!(tonemapper = tonemapper.as_str(), "tonemapper");
+            if let Some(enabled) = ray_tracing {
+                p.set_ray_tracing(enabled);
+                tracing::info!(enabled, "ray tracing");
+            }
             let taa = taa.unwrap_or(true);
             p.set_taa(taa);
             if let Some(scale) = render_scale {

@@ -569,8 +569,13 @@ pub enum BufferAccess {
     IndexBuffer,
     /// Written by acceleration structure builds (results and scratch).
     AccelerationStructureWrite,
-    /// Read by acceleration structure builds (BLAS → TLAS) and ray queries.
+    /// Read by acceleration structure builds (BLAS → TLAS), compaction copies, postbuild info
+    /// and ray queries.
     AccelerationStructureRead,
+    /// Written with acceleration structure postbuild info (compacted sizes).
+    AccelerationStructurePostbuild,
+    /// Scratch memory of acceleration structure builds (an ordinary GPU buffer).
+    AccelerationStructureScratch,
 }
 
 /// Command queue type.

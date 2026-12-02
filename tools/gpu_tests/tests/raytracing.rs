@@ -28,9 +28,11 @@ fn ray_queries_hit_exactly_the_triangle_in_the_tlas() {
     }
     let geometry = [BlasTriangles {
         vertices: &vertices,
+        vertex_offset: 0,
         vertex_count: 3,
         vertex_stride: 12,
         indices: None,
+        index_offset: 0,
         opaque: true,
     }];
     let blas_sizes = device.blas_sizes(&geometry).expect("blas sizes");

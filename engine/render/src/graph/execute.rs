@@ -785,6 +785,10 @@ impl PendingCapture {
                     format: t.format(),
                 }
             }
+            // Acceleration structures are opaque (and copied only by their own copies).
+            State::Buffer(
+                BufferAccess::AccelerationStructureWrite | BufferAccess::AccelerationStructureRead,
+            ) => return Ok(()),
             State::Buffer(access) => {
                 let b = buffer(graph, pool, id).expect("bound buffer");
                 let size = b.size();

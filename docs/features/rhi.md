@@ -103,6 +103,21 @@
   - `fe_render::PresentTarget::Composition` presents through it.
 - **Front faces are counter-clockwise** (right-handed, D-016). A GPU test caught the D3D default (clockwise) drawing inside faces.
 
+## Implemented (M7.1: BLAS compaction and TLAS refit)
+- **BLAS compaction:**
+  - Every BLAS is built with `ALLOW_COMPACTION`.
+  - `CommandList::write_compacted_sizes(blases, dest, offset)` writes each one's compacted size (a `u64`) to a buffer in `BufferAccess::AccelerationStructurePostbuild`.
+  - `CommandList::compact_acceleration_structure(dest, source)` copies a BLAS into a buffer of that size.
+- **TLAS refit:**
+  - Every TLAS is built with `ALLOW_UPDATE`, and `tlas_sizes` gives scratch for builds and refits.
+  - `CommandList::update_tlas` refits a TLAS in place from new descriptions of the same instances.
+- **Geometry and scratch offsets:**
+  - `BlasTriangles` takes byte offsets of its vertices and indices, so BLASes come from one shared vertex and index buffer.
+  - `CommandList::build_blas_at` builds at an offset in a shared scratch buffer.
+- **Barriers:**
+  - The acceleration structure states also cover compaction copies and postbuild info.
+  - `BufferAccess::AccelerationStructureScratch` is a build's scratch: an ordinary buffer, which the acceleration structure access bits may not name.
+
 ## Networking & replication
 Not applicable: the RHI is presentation-only. A dedicated server runs with `--gpu none` (and later a server build that does not link a backend at all, M13).
 

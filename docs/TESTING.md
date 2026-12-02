@@ -440,7 +440,7 @@ Reproducible by construction: every input that affects timing is fixed and recor
 - **Dynamic response:** turning off a light or opening a door → GI converges to the new reference within N frames (measured with FLIP over time). [M7]
 - **Leak test:** a thin-wall scene with bright exterior and dark interior. Interior luminance must stay below the threshold. [M7]
 - **Temporal stability:** a static scene with a static camera → frame-to-frame FLIP variance below the threshold (no flicker or crawling). [M7]
-- TLAS management: instance budget respected, BLAS memory budget respected, streamed-in meshes get BLAS within N frames. [M7]
+- ✅ TLAS management (M7.1, `rt_scene.rs` and `fe_render::rt_scene` unit tests): the RT debug view hits the instance a CPU ray cast through the same triangles hits at every pixel away from silhouettes, and covers what the raster covers, on both scene paths (boxes, a ground quad, a virtual geometry proxy; compacted BLASes). The instance budget keeps the nearest instances (gathered over frames past the budget), the BLAS memory budget evicts the BLASes unused for longest, and the TLAS is kept, refitted and built as instances stay, move and come. Meshes get a BLAS the frame an instance of theirs is selected (within 2M triangles a frame). [M7]
 - Perf: each quality tier against the GPU cost targets in the feature doc. [M7/M11]
 - v2: ReSTIR and screen probes have the same ground truth and stability tests, with tighter thresholds. [M11]
 

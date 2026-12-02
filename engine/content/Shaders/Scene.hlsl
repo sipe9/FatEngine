@@ -644,3 +644,38 @@ void light_cull(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     RWStructuredBuffer<uint2> records = ResourceDescriptorHeap[params.light_records];
     records[(slice * tiles.y + group.y) * tiles.x + group.x] = uint2(offset, kept);
 }
+
+// The RT debug view (M7.1): a primary ray per pixel through the scene's TLAS. A hit shows its
+// instance's colour (hashed from the slot), darker near triangle edges; alpha is the slot + 1
+// (0: a miss, which shows the background darkened).
+[numthreads(8, 8, 1)]
+void rt_debug(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)frame.viewport.xy))
+        return;
+    RWTexture2D<float4> output = ResourceDescriptorHeap[params.rt_output];
+    if (frame.rt.x == 0xFFFFFFFFu)
+    {
+        output[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+    RaytracingAccelerationStructure scene = ResourceDescriptorHeap[frame.rt.x];
+    RayDesc ray;
+    ray.Origin = frame.camera.xyz;
+    ray.Direction = pixel_ray(float2(id.xy) + 0.5);
+    ray.TMin = 0.0;
+    ray.TMax = 1e30;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+    query.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
+    query.Proceed();
+    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+    {
+        output[id.xy] = float4(frame.background.rgb * 0.25, 0.0);
+        return;
+    }
+    uint slot = query.CommittedInstanceID();
+    float2 b = query.CommittedTriangleBarycentrics();
+    float edge = min(min(b.x, b.y), 1.0 - b.x - b.y);
+    float shade = lerp(0.6, 1.0, smoothstep(0.0, 0.02, edge));
+    output[id.xy] = float4(hash_color(slot) * shade, float(slot + 1));
+}

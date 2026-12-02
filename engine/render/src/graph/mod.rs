@@ -91,6 +91,10 @@ pub enum BufferUse {
     Indirect,
     /// Bound as the index buffer of draws.
     Index,
+    /// Written by acceleration structure builds and refits (M7.1: the scene's TLAS).
+    AccelerationStructureBuild,
+    /// Read by ray queries (bound through an acceleration structure view the owner keeps).
+    AccelerationStructure,
 }
 
 /// A texture or buffer use.
@@ -126,7 +130,9 @@ impl Use {
                     | TextureUse::Storage
                     | TextureUse::CopyDest
                     | TextureUse::DepthWrite
-            ) | Use::Buffer(BufferUse::Storage(_) | BufferUse::CopyDest)
+            ) | Use::Buffer(
+                BufferUse::Storage(_) | BufferUse::CopyDest | BufferUse::AccelerationStructureBuild
+            )
         )
     }
 
@@ -147,6 +153,8 @@ impl Use {
                 BufferUse::CopyDest => BufferAccess::CopyDest,
                 BufferUse::Indirect => BufferAccess::IndirectArgument,
                 BufferUse::Index => BufferAccess::IndexBuffer,
+                BufferUse::AccelerationStructureBuild => BufferAccess::AccelerationStructureWrite,
+                BufferUse::AccelerationStructure => BufferAccess::AccelerationStructureRead,
             }),
         }
     }

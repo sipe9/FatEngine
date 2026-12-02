@@ -256,6 +256,7 @@ pub fn scene_library() -> ShaderLibrary {
             ("light_cull_reset", Stage::Compute, ShaderStage::Compute),
             ("light_cull", Stage::Compute, ShaderStage::Compute),
             ("taa_resolve", Stage::Compute, ShaderStage::Compute),
+            ("rt_debug", Stage::Compute, ShaderStage::Compute),
             ("exposure_clear", Stage::Compute, ShaderStage::Compute),
             ("exposure_histogram", Stage::Compute, ShaderStage::Compute),
             (

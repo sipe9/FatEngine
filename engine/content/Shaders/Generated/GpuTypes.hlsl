@@ -250,7 +250,7 @@ struct DrawArgs
     uint start_instance; // offset 20
 };
 
-// 124 bytes
+// 128 bytes
 struct SceneParams
 {
     uint instances; // offset 0
@@ -284,9 +284,10 @@ struct SceneParams
     uint taa_velocity; // offset 112
     uint taa_history; // offset 116
     uint taa_output; // offset 120
+    uint rt_output; // offset 124
 };
 
-// 976 bytes
+// 992 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -342,6 +343,7 @@ struct SceneFrame
     float4 taa; // offset 928
     uint4 motion; // offset 944
     float4 display; // offset 960
+    uint4 rt; // offset 976
 };
 
 // 64 bytes

@@ -480,6 +480,8 @@ pub struct SceneParams {
     pub taa_velocity: u32,
     pub taa_history: u32,
     pub taa_output: u32,
+    /// The RT debug view's output (M7.1): `RWTexture2D<float4>`, colour and instance slot + 1.
+    pub rt_output: u32,
 }
 
 /// An instance's transform before this frame's scatter upload moved it (M6.8, motion
@@ -612,6 +614,9 @@ pub struct SceneFrame {
     /// paper white and peak in nits; the HDR tone curve's input scale (M6.12,
     /// `exposure::hdr_curve_scale`).
     pub display: [f32; 4],
+    /// Ray tracing (M7.1): the TLAS view (`RaytracingAccelerationStructure`; `u32::MAX`: none),
+    /// its instance count; z, w unused.
+    pub rt: [u32; 4],
 }
 
 /// `SceneFrame::atmosphere` flags: an atmosphere (the sky lights the scene and is the

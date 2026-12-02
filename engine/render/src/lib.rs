@@ -31,6 +31,7 @@ mod present;
 pub mod profiler;
 #[cfg(windows)]
 pub mod reference;
+pub mod rt_scene;
 #[cfg(windows)]
 pub mod scene_gpu;
 #[cfg(windows)]
