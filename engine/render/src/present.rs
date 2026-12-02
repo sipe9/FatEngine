@@ -347,6 +347,21 @@ impl GpuPresenter {
         }
     }
 
+    /// Temporal antialiasing (see [`crate::scene_gpu::SceneRenderer::set_taa`]).
+    pub fn set_taa(&mut self, enabled: bool) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_taa(enabled);
+        }
+    }
+
+    /// The render scale TAA upscales from (see
+    /// [`crate::scene_gpu::SceneRenderer::set_render_scale`]).
+    pub fn set_render_scale(&mut self, scale: f32) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_render_scale(scale);
+        }
+    }
+
     /// The resolve pass's tone curve (see
     /// [`crate::scene_gpu::SceneRenderer::set_tonemapper`]).
     pub fn set_tonemapper(&mut self, tonemapper: crate::exposure::Tonemapper) {

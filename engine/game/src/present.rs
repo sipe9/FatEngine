@@ -50,6 +50,9 @@ pub(crate) struct SceneOptions<'a> {
     pub contact_shadows: Option<bool>,
     /// `--tonemap` (M6.8): the game's default is AgX.
     pub tonemap: Option<&'a str>,
+    /// `--taa` (the game's default is on) and `--render-scale` (M6.8).
+    pub taa: Option<bool>,
+    pub render_scale: Option<f32>,
 }
 
 /// Consecutive settled frames [`Presenter::settle_streaming`] waits for (the page requests
@@ -189,6 +192,8 @@ impl Presenter {
             soft_shadows,
             contact_shadows,
             tonemap,
+            taa,
+            render_scale,
         } = options;
         #[cfg(windows)]
         if let Presenter::Gpu(p) = self {
@@ -228,6 +233,16 @@ impl Presenter {
                 .map_err(RunError::Environment)?;
             p.set_tonemapper(tonemapper);
             tracing::info!(tonemapper = tonemapper.as_str(), "tonemapper");
+            let taa = taa.unwrap_or(true);
+            p.set_taa(taa);
+            if let Some(scale) = render_scale {
+                p.set_render_scale(scale);
+            }
+            tracing::info!(
+                enabled = taa,
+                render_scale = render_scale.unwrap_or(1.0),
+                "taa"
+            );
             let path = match requested {
                 Some(text) => text.parse::<ScenePath>().map_err(RunError::Environment)?,
                 None if visibility.is_some() => ScenePath::Visibility,

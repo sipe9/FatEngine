@@ -32,6 +32,21 @@ void scatter(uint3 id : SV_DispatchThreadID)
     i.mesh = u.mesh;
     i.flags = u.flags;
     i.reserved = uint2(0, 0);
+    if (params.motion != 0)
+    {
+        // Motion vectors: the transform it had, for this frame's velocities.
+        GpuInstance old = instances[u.index];
+        if ((old.flags & INSTANCE_ALIVE) != 0 && (i.flags & INSTANCE_ALIVE) != 0
+            && any(old.transform != i.transform))
+        {
+            RWStructuredBuffer<GpuMotion> motion = ResourceDescriptorHeap[params.motion];
+            GpuMotion m;
+            m.transform = old.transform;
+            m.frame = params.motion_frame;
+            m.reserved = uint3(0, 0, 0);
+            motion[u.index] = m;
+        }
+    }
     if (params.moved != 0)
     {
         // Shadow caching: the old and new bounds of what changed (radius < 0: nothing there).
@@ -255,6 +270,117 @@ float4 resolve_ps(float4 position : SV_Position) : SV_Target
         c = tonemap_aces(c);
     }
     return float4(linear_to_srgb(c), 1.0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Temporal antialiasing (M6.8): this frame's jittered samples, filtered at each output pixel,
+// blended with the reprojected history clipped to the samples' neighbourhood. In output pixels,
+// so a render size below the output is a temporal upscaler.
+
+float3 taa_ycocg(float3 c)
+{
+    return float3(
+        dot(c, float3(0.25, 0.5, 0.25)),
+        dot(c, float3(0.5, 0.0, -0.5)),
+        dot(c, float3(-0.25, 0.5, -0.25)));
+}
+
+float3 taa_rgb(float3 y)
+{
+    return float3(y.x + y.y - y.z, y.x + y.z, y.x - y.y - y.z);
+}
+
+float taa_luma(float3 c)
+{
+    return dot(c, float3(0.2126, 0.7152, 0.0722));
+}
+
+// Bilinear in a texture of `size` at `pixel` (continuous pixel coordinates), clamped.
+float3 taa_bilinear(Texture2D<float4> t, float2 pixel, int2 size)
+{
+    float2 p = pixel - 0.5;
+    int2 lo = int2(floor(p));
+    float2 f = p - float2(lo);
+    int2 a = clamp(lo, 0, size - 1);
+    int2 b = clamp(lo + 1, 0, size - 1);
+    float3 top = lerp(t.Load(int3(a.x, a.y, 0)).rgb, t.Load(int3(b.x, a.y, 0)).rgb, f.x);
+    float3 bottom = lerp(t.Load(int3(a.x, b.y, 0)).rgb, t.Load(int3(b.x, b.y, 0)).rgb, f.x);
+    return lerp(top, bottom, f.y);
+}
+
+static const float TAA_BLEND = 0.1;
+static const float TAA_CLIP = 1.25;
+
+[numthreads(8, 8, 1)]
+void taa_resolve(uint3 id : SV_DispatchThreadID)
+{
+    int2 out_size = int2(frame.taa.xy);
+    if (any(int2(id.xy) >= out_size))
+    {
+        return;
+    }
+    Texture2D<float4> current = ResourceDescriptorHeap[params.scene_color];
+    Texture2D<float4> velocity = ResourceDescriptorHeap[params.taa_velocity];
+    RWTexture2D<float4> output = ResourceDescriptorHeap[params.taa_output];
+    int2 render = int2(frame.viewport.xy);
+    float2 uv = (float2(id.xy) + 0.5) / float2(out_size);
+    // Where the output pixel's centre falls among the render pixels; sample k shows the point
+    // at k + 0.5 - jitter.
+    float2 r = uv * frame.viewport.xy;
+    float2 jitter = frame.jitter.xy;
+    int2 nearest = int2(floor(r + jitter));
+    // Distances are measured in output pixels: when upscaling, samples are sparser and fewer
+    // land near each output pixel.
+    float2 to_output = float2(out_size) / frame.viewport.xy;
+    float3 sum = 0.0;
+    float weight = 0.0;
+    float nearest_weight = 0.0;
+    float3 m1 = 0.0;
+    float3 m2 = 0.0;
+    for (int dy = -1; dy <= 1; dy++)
+    {
+        for (int dx = -1; dx <= 1; dx++)
+        {
+            int2 k = clamp(nearest + int2(dx, dy), 0, render - 1);
+            float3 c = max(current.Load(int3(k, 0)).rgb, 0.0);
+            float2 d = (float2(k) + 0.5 - jitter - r) * to_output;
+            // Blackman-Harris, approximated by a Gaussian.
+            float w = exp(-2.29 * dot(d, d));
+            sum += c * w;
+            weight += w;
+            nearest_weight = max(nearest_weight, w);
+            float3 y = taa_ycocg(c);
+            m1 += y;
+            m2 += y * y;
+        }
+    }
+    float3 filtered = sum / max(weight, 1e-6);
+    float3 result = filtered;
+    float2 v = velocity.Load(int3(clamp(int2(r), 0, render - 1), 0)).xy;
+    float2 previous = uv - v;
+    if (frame.taa.z > 0.0 && all(previous >= 0.0) && all(previous <= 1.0))
+    {
+        Texture2D<float4> history_texture = ResourceDescriptorHeap[params.taa_history];
+        float3 history = taa_bilinear(history_texture, previous * float2(out_size), out_size) * frame.taa.w;
+        // Clip the history to the neighbourhood's colour box (variance clipping, YCoCg).
+        float3 mean = m1 / 9.0;
+        float3 sigma = sqrt(max(m2 / 9.0 - mean * mean, 0.0));
+        float3 extent = TAA_CLIP * sigma + 1e-5;
+        float3 h = taa_ycocg(history) - mean;
+        float scale = max(max(abs(h.x) / extent.x, abs(h.y) / extent.y), abs(h.z) / extent.z);
+        history = taa_rgb(mean + (scale > 1.0 ? h / scale : h));
+        // Weighted by inverse luminance (fireflies do not dominate the average).
+        // Upscaling: this frame counts as much as its nearest sample is close.
+        float blend = TAA_BLEND * (to_output.x > 1.001 ? nearest_weight : 1.0);
+        float wc = blend / (1.0 + taa_luma(filtered));
+        float wh = (1.0 - blend) / (1.0 + taa_luma(max(history, 0.0)));
+        result = (filtered * wc + max(history, 0.0) * wh) / (wc + wh);
+    }
+    if (any(isnan(result)) || any(isinf(result)))
+    {
+        result = filtered;
+    }
+    output[id.xy] = float4(result, 1.0);
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -92,6 +92,20 @@ SCENARIOS: tuple[Scenario, ...] = (
         group=LIGHTING,
     ),
     Scenario(
+        "vgeofield-taa-off",
+        "VGeoField: temporal antialiasing off (compare with the default, M6.8)",
+        "Maps/VGeoField",
+        ("--taa", "off"),
+        group=LIGHTING,
+    ),
+    Scenario(
+        "vgeofield-upscaled",
+        "VGeoField: rendered at 67% and upscaled by TAA (--render-scale 0.67)",
+        "Maps/VGeoField",
+        ("--render-scale", "0.67"),
+        group=LIGHTING,
+    ),
+    Scenario(
         "vtgallery-shadows",
         "VTGallery: walls shadowing the floor (M6.4)",
         "Maps/VTGallery",

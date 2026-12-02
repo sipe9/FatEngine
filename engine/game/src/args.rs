@@ -75,6 +75,9 @@ Options:
                         Auto exposure, or a fixed camera exposure value (default: the map's).
   --tonemap <agx|aces|none>
                         The tone curve from scene light to the display (default agx).
+  --taa <on|off>        Temporal antialiasing (visibility path; default on).
+  --render-scale <S>    Render at this fraction of the window, 0.5 to 1, and let TAA upscale
+                        (default 1).
   --screenshot-on-exit <PNG>
                         Save the last presented frame (automation builds only).
   --gpu-capture-on-exit <DIR>
@@ -156,6 +159,10 @@ pub struct LaunchArgs {
     pub exposure: Option<ExposureArg>,
     /// `--tonemap`: `agx`, `aces` or `none`; `None` = agx.
     pub tonemap: Option<String>,
+    /// `--taa`; `None` = on.
+    pub taa: Option<bool>,
+    /// `--render-scale`; `None` = 1.
+    pub render_scale: Option<f32>,
     /// `--vsync`; `None` = on for visible windows only.
     pub vsync: Option<bool>,
     pub screenshot_on_exit: Option<PathBuf>,
@@ -208,6 +215,8 @@ impl Default for LaunchArgs {
             time_of_day: None,
             exposure: None,
             tonemap: None,
+            taa: None,
+            render_scale: None,
             vsync: None,
             screenshot_on_exit: None,
             gpu_capture_on_exit: None,
@@ -525,6 +534,32 @@ where
                     )
                 });
             }
+            "--taa" => {
+                let value = value_for("--taa")?;
+                parsed.taa = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--taa".to_owned(),
+                            value,
+                        });
+                    }
+                });
+            }
+            "--render-scale" => {
+                let value = value_for("--render-scale")?;
+                parsed.render_scale = Some(
+                    value
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|s| (0.5..=1.0).contains(s))
+                        .ok_or(ArgError::InvalidValue {
+                            flag: "--render-scale".to_owned(),
+                            value,
+                        })?,
+                );
+            }
             "--tonemap" => {
                 let value = value_for("--tonemap")?;
                 if !matches!(value.as_str(), "agx" | "aces" | "none") {
@@ -667,8 +702,13 @@ mod tests {
             "auto",
             "--tonemap",
             "aces",
+            "--taa",
+            "off",
+            "--render-scale",
+            "0.75",
         ])
         .expect("valid");
+        assert_eq!((args.taa, args.render_scale), (Some(false), Some(0.75)));
         assert_eq!(args.exposure, Some(ExposureArg::Auto));
         assert_eq!(args.tonemap.as_deref(), Some("aces"));
         assert_eq!(
@@ -699,6 +739,7 @@ mod tests {
             ["--time-of-day", "25"],
             ["--exposure", "bright"],
             ["--tonemap", "filmic"],
+            ["--render-scale", "0.25"],
         ] {
             assert!(
                 matches!(parse_strs(&bad), Err(ArgError::InvalidValue { .. })),

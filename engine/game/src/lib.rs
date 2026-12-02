@@ -985,6 +985,8 @@ pub fn run_in_mode<G: Game>(
             soft_shadows: args.soft_shadows,
             contact_shadows: args.contact_shadows,
             tonemap: args.tonemap.as_deref(),
+            taa: args.taa,
+            render_scale: args.render_scale,
         },
     )?;
     let mut services = Services {

@@ -469,6 +469,24 @@ pub struct SceneParams {
     pub tonemap: u32,
     /// The exposure histogram (M6.8): `RWStructuredBuffer<uint>`, counts then sums.
     pub histogram: u32,
+    /// Motion (M6.8): if set, `scatter` writes each moved instance's previous transform here
+    /// (`RWStructuredBuffer<GpuMotion>`), stamped with `motion_frame`.
+    pub motion: u32,
+    pub motion_frame: u32,
+    /// TAA (M6.8): the velocity texture and the history (SRVs), the new history (UAV).
+    pub taa_velocity: u32,
+    pub taa_history: u32,
+    pub taa_output: u32,
+}
+
+/// An instance's transform before this frame's scatter upload moved it (M6.8, motion
+/// vectors): valid when `frame` is the renderer frame being drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
+#[repr(C)]
+pub struct GpuMotion {
+    pub transform: [[f32; 4]; 3],
+    pub frame: u32,
+    pub reserved: [u32; 3],
 }
 
 /// Per-frame constants of `Engine/Shaders/Scene` (root CBV `b1`).
@@ -578,6 +596,15 @@ pub struct SceneFrame {
     /// phase function's anisotropy; its albedo (rgb, w unused).
     pub fog: [f32; 4],
     pub fog_albedo: [f32; 4],
+    /// TAA (M6.8): this frame's sub-pixel jitter in render pixels (x right, y down: the scene
+    /// shows the point at `pixel centre − jitter`), then the previous frame's.
+    pub jitter: [f32; 4],
+    /// TAA: output width and height, 1 if the history is valid, the exposure ratio from the
+    /// previous frame to this one (the history is pre-exposed).
+    pub taa: [f32; 4],
+    /// Motion vectors (M6.8): bindless SRV of the [`GpuMotion`] buffer, UAV of the velocity
+    /// texture (0: none), the frame number motion records are valid for; w unused.
+    pub motion: [u32; 4],
 }
 
 /// `SceneFrame::atmosphere` flags: an atmosphere (the sky lights the scene and is the
@@ -868,6 +895,7 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<SceneFrame>(),
         info::<GpuLight>(),
         info::<GpuShadowView>(),
+        info::<GpuMotion>(),
         info::<ShadowParams>(),
         info::<LayoutProbe>(),
         info::<RefPass>(),

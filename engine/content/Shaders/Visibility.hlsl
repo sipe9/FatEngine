@@ -1009,6 +1009,23 @@ float3 level_color(uint level)
     return colors[min(level, 7u)];
 }
 
+// The screen position (uv) of a clip-space point, without this or last frame's jitter.
+float2 unjittered_uv(float4 clip, float2 jitter)
+{
+    float2 ndc = clip.xy / clip.w;
+    return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) - jitter * frame.viewport.zw;
+}
+
+// Velocity (M6.8): this pixel's screen movement since last frame in uv, from a point now and
+// where it was (w = 0: a direction).
+void write_velocity(uint2 pixel, float4 now, float4 before)
+{
+    RWTexture2D<float4> velocity = ResourceDescriptorHeap[frame.motion.y];
+    float2 a = unjittered_uv(mul(frame.view_projection, now), frame.jitter.xy);
+    float2 b = unjittered_uv(mul(frame.prev_view_projection, before), frame.jitter.zw);
+    velocity[pixel] = float4(a - b, 0.0, 0.0);
+}
+
 // One thread per pixel: background, or the visible triangle's material shaded (or a debug view).
 [numthreads(8, 8, 1)]
 void vis_shade(uint3 id : SV_DispatchThreadID)
@@ -1023,6 +1040,12 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     if (value.y == 0)
     {
         scene_color[id.xy] = float4(sky_background(float2(id.xy) + 0.5), 1.0);
+        if (frame.motion.y != 0)
+        {
+            // The background moves with the camera's rotation only (a direction, w = 0).
+            float4 dir = float4(pixel_ray(float2(id.xy) + 0.5), 0.0);
+            write_velocity(id.xy, dir, dir);
+        }
         return;
     }
     // Virtual texture feedback for this pixel, if it is on this frame's pattern.
@@ -1075,6 +1098,7 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
         }
         material = chunk.material;
     }
+    float3 local[3] = { p[0], p[1], p[2] };
     [unroll]
     for (uint k = 0; k < 3; k++)
     {
@@ -1094,6 +1118,20 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     float2 uvy = uvs[0] * wy.x + uvs[1] * wy.y + uvs[2] * wy.z;
     SurfaceUv uv = { uv0, uvx - uv0, uvy - uv0 };
     float3 world = p[0] * w.x + p[1] * w.y + p[2] * w.z;
+    if (frame.motion.y != 0)
+    {
+        // Motion vectors (M6.8): where this point was last frame, its instance's previous
+        // transform if it moved this frame.
+        float3 before = world;
+        StructuredBuffer<GpuMotion> motion = ResourceDescriptorHeap[frame.motion.x];
+        GpuMotion moved = motion[v.instance];
+        if (moved.frame == frame.motion.z)
+        {
+            float3 l = local[0] * w.x + local[1] * w.y + local[2] * w.z;
+            before = mul(moved.transform, float4(l, 1.0));
+        }
+        write_velocity(id.xy, float4(world, 1.0), float4(before, 1.0));
+    }
     float3 normal = n[0] * w.x + n[1] * w.y + n[2] * w.z;
     float4 tangent = t[0] * w.x + t[1] * w.y + t[2] * w.z;
     // The normal one pixel right and down (specular antialiasing), normalized like the centre's.

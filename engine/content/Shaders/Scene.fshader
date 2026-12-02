@@ -8,6 +8,11 @@
   "max_permutations": 1,
   "entries": [
     {
+      "name": "taa_resolve",
+      "function": "taa_resolve",
+      "stage": "compute"
+    },
+    {
       "name": "exposure_clear",
       "function": "exposure_clear",
       "stage": "compute"

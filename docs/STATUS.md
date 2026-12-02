@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-02_
 
-**Current phase:** M6, lighting: M6.1–M6.7 done; M6.8 in progress (auto exposure and tonemapping done; TAA and HDR output next) ([plan](#m6-plan-lighting)). M5 done and tagged (`milestone-m5`)
+**Current phase:** M6, lighting: M6.1–M6.7 done; M6.8 in progress (auto exposure, tonemapping and TAA done; HDR output next) ([plan](#m6-plan-lighting)). M5 done and tagged (`milestone-m5`)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0–M5 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
@@ -215,6 +215,7 @@ _As of 2026-12-02, after M6.7._
   - **Soft shadows (M6.6):** contact-hardening penumbrae from the sun's angular size (0.53° by default) and local lights' radii (D-028: a blocker search, then a Poisson filter sized to the penumbra in a coarser level where needed, with a receiver plane depth bias), and screen-space contact shadows. The material pass of `VGeoField` costs 1.26 ms at 1440p (0.62 ms with hard shadows). `--soft-shadows`, `--contact-shadows`. A pool too small for a frame drops its finest pages first, so shadows blur rather than break.
   - **Sky and atmosphere (M6.7):** a physically based atmosphere (Hillaire 2020; `Scene::atmosphere`, `atmosphere` in maps). Its lookup tables are the transmittance and multiple scattering when the atmosphere changes; the sky view, aerial perspective, a prefiltered environment and the irradiance every frame. The sky is the background and lights the scene (in place of the uniform sky). The sun reaches the scene through the atmosphere. Height fog (`fog`) and the sun from a time of day (`time_of_day`, `--time-of-day`) complete it. `Maps/Sky` shows the stage on an evening at 60° north. At 1440p on the RTX 5080 the sky pass costs 0.053 ms and shading about 0.04 ms more. The GPU tables and sky match a CPU reference of the model within 0.4% on average.
   - **Tooling:** `fe launcher` (or `launcher.cmd` in the root) opens a window to run maps with feature toggles and debug views, and single golden and GPU tests, showing each command line.
+  - **TAA (M6.8, part 2):** Halton jitter, motion vectors from the visibility buffer (moved instances' previous transforms stamped by the scatter upload), history reprojection with variance clipping, and temporal upscaling (`--render-scale`). On by default in the game (`--taa`), visibility path.
   - **Exposure and tonemapping (M6.8, part 1):** histogram auto exposure (`auto_exposure` in maps, `--exposure auto|<EV100>`; exact mean between percentiles, middle grey, an EV range, frame-based adaptation) and AgX or ACES tonemapping in the resolve pass (`--tonemap`; the game defaults to AgX, the renderer to a clamp; debug views skip it). `Maps/Sky` uses auto exposure.
 - **Next: the rest of M6.8** ([plan](#m6-plan-lighting)).
   - **HDR output:** scRGB (FP16 swapchain) and HDR10 (PQ, Rec.2020) with paper white and peak nits, where the display supports it; SDR stays the default and what goldens record.
@@ -259,6 +260,10 @@ _As of 2026-12-02, after M6.7._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-02**: M6.8, part 2: temporal antialiasing and upscaling ([lighting-and-shadows.md](features/lighting-and-shadows.md#implemented-m68-part-2-temporal-antialiasing-and-upscaling)).
+  - **TAA:** Halton (2, 3) jitter in the projection; velocity from `vis-shade`, with moved instances' previous transforms written by the scatter upload and stamped with the frame; a resolve in output pixels (a Gaussian over the jittered 3 × 3 samples, bilinear history clipped to mean ± 1.25 σ in YCoCg, 10% blend weighted by inverse luminance); upscaling from 0.5 to 1 of the output (`--render-scale`). The game turns it on (`--taa`); the renderer's default stays off for exact GPU tests.
+  - **Verified:** motion vectors within 6e-5 uv of a CPU reprojection; edge error against a supersampled reference 0.0047 with TAA against 0.0086 aliased (0.0084 from a half-size render); no trail behind a moving tile. Goldens recorded again (jittered scene color, antialiased frame).
+  - **Measured:** `taa` about 0.08 ms at 1440p with the GPU busy; light scenes keep this RTX 5080 in a low power state where timings are unreliable.
 - **2026-12-02**: M6.8, part 1: auto exposure and tonemapping ([lighting-and-shadows.md](features/lighting-and-shadows.md#implemented-m68-part-1-auto-exposure-and-tonemapping)).
   - **Tonemapping:** AgX and ACES (fits, with CPU references) in the resolve pass; the game defaults to AgX, the renderer keeps the clamp GPU tests read colours through, debug views skip it. Every scene golden's LDR frame was recorded again (HDR references unchanged but `sky`), under LFS locks.
   - **Auto exposure:** a 128-bin log luminance histogram with in-bin position sums (an exact mean), read back per frame slot; the mean between the 50th and 95th percentiles is exposed to middle grey within an EV100 range, adapting by a fixed fraction per frame (frame-based, so goldens stay deterministic). `auto_exposure` in maps (cooked map version 8), `--exposure auto|<EV100>`; `Maps/Sky` uses it.

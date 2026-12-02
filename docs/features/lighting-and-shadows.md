@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching and local light shadows (M6.5); soft and contact shadows (M6.6); sky, atmosphere and height fog (M6.7); auto exposure and tonemapping (M6.8, part 1) |
+| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching and local light shadows (M6.5); soft and contact shadows (M6.6); sky, atmosphere and height fog (M6.7); auto exposure and tonemapping (M6.8, part 1); temporal antialiasing and upscaling (M6.8, part 2) |
 | **Milestone** | M6 |
 | **Crates** | `fe_render` (lighting module) |
 | **Depends on** | [Renderer](renderer.md), [Virtual geometry](virtual-geometry.md) |
@@ -32,6 +32,25 @@
   - **Against the GPU reference path tracer:** spheres of four materials (rough and glossy dielectric, rough and glossy metal) lit by a sun, a point light and the sky, the same tessellation with flat normals, direct lighting only, energy compensation off. Per-pixel χ² against the reference's variance is 0.97–1.07 and the image means agree within 0.3%.
   - **White furnace:** a white rough metal sphere under a white sky reflects 0.9999 with energy compensation (0.41 single scattering).
   - **Local lights:** a white Lambertian surface under a point light shows `lm / 4π / d² / π` at two distances (within 2%), nothing past the range; a spot light is full on its axis and dark outside its cone.
+
+## Implemented (M6.8, part 2: temporal antialiasing and upscaling)
+- **Jitter:** with TAA (`SceneRenderer::set_taa`; the visibility path) the projection is offset by a sub-pixel Halton (2, 3) sequence of 8 positions. The jitter goes into the matrix every pass uses (culling, raster, shading rays, shadow marking), so nothing else needs to know about it.
+- **Motion vectors** (`velocity`, a render-size `Rgba16Float` texture written by `vis-shade`): each pixel's screen movement since the previous frame, in uv, with both frames' jitter taken out.
+  - **Moving instances:** the scatter upload writes each moved instance's previous transform into a per-slot `GpuMotion` record stamped with the renderer frame. Shading uses it when the stamp is the current frame, so instances that stopped moving have no motion, and no copy of the instance buffer is kept.
+  - **Static geometry** reprojects through the previous camera. The background reprojects as a direction (camera rotation only).
+- **Resolve** (`taa_resolve` in `Scene.hlsl`, pass `taa`, at the output size):
+  - **Filter:** each output pixel filters this frame's 3 × 3 nearest samples with a Gaussian approximating Blackman-Harris, centred on where the jittered samples actually fell.
+  - **History:** the history is reprojected through the velocity (bilinear) and scaled by the exposure ratio, since it is pre-exposed.
+  - **Clipping:** the history is clipped in YCoCg to the samples' mean ± 1.25 σ (variance clipping).
+  - **Blend:** 10% of this frame, weighted by inverse luminance so fireflies do not dominate. History is dropped off screen, on a new instance buffer, and when the sizes change. Two history textures alternate; the resolve pass tonemaps the new one.
+- **Temporal upscaling** (`set_render_scale`, 0.5 to 1; `--render-scale`): the scene renders at the scaled size, and the resolve works in output pixels. Distances to samples are measured in output pixels, and a frame's weight shrinks with its nearest sample's (sparser samples, more history).
+- **Defaults:** the renderer's is off (GPU tests read exact frames); the game's is on (`--taa on|off`). Golden images capture the jittered `scene color` (deterministic per frame) and the antialiased frame; all were recorded again.
+- **Measured** (RTX 5080, 2560 × 1440): `taa` about 0.08 ms with the GPU busy (`VGeoField`). Light scenes leave the GPU in a low power state, where every pass times slower, so TAA's cost there, and the upscaler's saving, were not measured reliably on this machine.
+- **Verified** (`tools/gpu_tests/tests/taa.rs`):
+  - **Motion vectors** of a floor under a moving, turning camera, and of a tile that moved that frame, match a CPU reprojection within 6e-5 uv (2,928 floor and 59 tile pixels).
+  - **Edges:** against a 4 × 4 supersampled reference of a slanted bright quad, TAA's mean error is 0.0047, against 0.0086 aliased; from a half-size render (a quarter of the samples) it is 0.0084.
+  - **No ghosting:** a bright tile moving about a pixel a frame leaves no trail (at most 0.000 where it was 4 to 19 frames before) and shows at full value where it is.
+- **Not yet:** the forward path has no TAA; there is no sharpening; no depth-based dilation of motion vectors at object edges; and no reactive mask for transparent or emissive animation. Shadow map ray tracing (D-028) can now build on TAA.
 
 ## Implemented (M6.8, part 1: auto exposure and tonemapping)
 - **Tonemapping** (`fe_render::exposure::Tonemapper`, the resolve pass): AgX (Sobotka's: inset into the AgX working space, a log2 encoding over [−12.47, 4.03] EV around middle grey, the polynomial fit of its contrast curve that Blender and three.js use, outset, then the display's 2.2 power) or ACES (Hill's fit of the RRT and sRGB ODT), then sRGB encoding. `fe_render::exposure::tonemap` is the CPU reference.

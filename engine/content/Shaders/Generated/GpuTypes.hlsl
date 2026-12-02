@@ -249,7 +249,7 @@ struct DrawArgs
     uint start_instance; // offset 20
 };
 
-// 104 bytes
+// 124 bytes
 struct SceneParams
 {
     uint instances; // offset 0
@@ -278,9 +278,14 @@ struct SceneParams
     uint atmosphere; // offset 92
     uint tonemap; // offset 96
     uint histogram; // offset 100
+    uint motion; // offset 104
+    uint motion_frame; // offset 108
+    uint taa_velocity; // offset 112
+    uint taa_history; // offset 116
+    uint taa_output; // offset 120
 };
 
-// 912 bytes
+// 960 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -332,6 +337,9 @@ struct SceneFrame
     float4 atmosphere_sun; // offset 864
     float4 fog; // offset 880
     float4 fog_albedo; // offset 896
+    float4 jitter; // offset 912
+    float4 taa; // offset 928
+    uint4 motion; // offset 944
 };
 
 // 64 bytes
@@ -358,6 +366,14 @@ struct GpuShadowView
     float range; // offset 96
     uint flags; // offset 100
     uint2 reserved; // offset 104
+};
+
+// 64 bytes
+struct GpuMotion
+{
+    float3x4 transform; // offset 0
+    uint frame; // offset 48
+    uint3 reserved; // offset 52
 };
 
 // 124 bytes

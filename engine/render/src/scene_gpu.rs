@@ -54,11 +54,11 @@ use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
     ATMOSPHERE_FOG, ATMOSPHERE_ON, CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE, DrawArgs,
-    GpuBvhNode, GpuChunk, GpuDraw, GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuShadowView,
-    GpuVCluster, GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, MAX_HZB_LEVELS,
-    MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, SHADOW_VIEW_RESET, SceneFrame, SceneParams,
-    SceneVertex, ShadowParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster,
-    VisParams,
+    GpuBvhNode, GpuChunk, GpuDraw, GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuMotion,
+    GpuShadowView, GpuVCluster, GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION,
+    MAX_HZB_LEVELS, MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, SHADOW_VIEW_RESET,
+    SceneFrame, SceneParams, SceneVertex, ShadowParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES,
+    VT_TEXTURE_FLAG, VisCluster, VisParams,
 };
 
 /// Shader library of the GPU scene.
@@ -456,6 +456,8 @@ struct Pipelines {
     cull: ComputePipeline,
     light_cull_reset: ComputePipeline,
     light_cull: ComputePipeline,
+    /// Temporal antialiasing (M6.8).
+    taa_resolve: ComputePipeline,
     /// The exposure histogram (M6.8).
     exposure_clear: ComputePipeline,
     exposure_histogram: ComputePipeline,
@@ -525,6 +527,7 @@ impl Pipelines {
             cull: compute("cull")?,
             light_cull_reset: compute("light_cull_reset")?,
             light_cull: compute("light_cull")?,
+            taa_resolve: compute("taa_resolve")?,
             exposure_clear: compute("exposure_clear")?,
             exposure_histogram: compute("exposure_histogram")?,
             atmosphere_transmittance: compute("atmosphere_transmittance")?,
@@ -594,6 +597,92 @@ impl Clusters {
             state: BufferAccess::None,
         })
     }
+}
+
+/// The `i`-th element (from 1) of the Halton sequence in `base`, in [0, 1).
+fn halton(mut i: u32, base: u32) -> f32 {
+    let (mut f, mut r) = (1.0f32, 0.0f32);
+    while i > 0 {
+        f /= base as f32;
+        r += f * (i % base) as f32;
+        i /= base;
+    }
+    r
+}
+
+/// Sub-pixel jitter offsets per frame (Halton 2, 3).
+const TAA_SAMPLES: u32 = 8;
+
+/// Temporal antialiasing state (M6.8): the velocity texture (render size), two history textures
+/// (output size; one read, the other written, alternating), and what the history holds.
+#[derive(Debug)]
+struct Taa {
+    render: (u32, u32),
+    output: (u32, u32),
+    velocity: Texture,
+    velocity_uav: Descriptor,
+    velocity_layout: TextureLayout,
+    history: [Texture; 2],
+    history_layout: [TextureLayout; 2],
+    /// The history written last frame.
+    current: usize,
+    /// The history holds a frame of this scene at these sizes.
+    valid: bool,
+    /// The previous frame's exposure and jitter (the history is pre-exposed).
+    exposure: f32,
+    jitter: [f32; 2],
+    /// Frames drawn with TAA (the jitter sequence).
+    frames: u32,
+}
+
+impl Taa {
+    fn new(device: &Device, render: (u32, u32), output: (u32, u32)) -> Result<Taa> {
+        let storage = TextureUsage {
+            storage: true,
+            sampled: true,
+            ..TextureUsage::default()
+        };
+        let velocity = device.create_texture(
+            render.0,
+            render.1,
+            Format::Rgba16Float,
+            storage,
+            "fe.scene.velocity",
+        )?;
+        let history = [0, 1].map(|i| {
+            device.create_texture(
+                output.0,
+                output.1,
+                SCENE_COLOR_FORMAT,
+                storage,
+                &format!("fe.scene.taa_history{i}"),
+            )
+        });
+        let [a, b] = history;
+        Ok(Taa {
+            render,
+            output,
+            velocity_uav: device.create_texture_uav(&velocity)?,
+            velocity_layout: TextureLayout::Undefined,
+            velocity,
+            history: [a?, b?],
+            history_layout: [TextureLayout::Undefined; 2],
+            current: 0,
+            valid: false,
+            exposure: 1.0,
+            jitter: [0.0; 2],
+            frames: 0,
+        })
+    }
+}
+
+/// The instances' previous transforms (M6.8, motion vectors): a [`GpuMotion`] per instance slot,
+/// written by the scatter upload for instances that moved.
+#[derive(Debug)]
+struct MotionBuffer {
+    buffer: Buffer,
+    srv: Descriptor,
+    state: BufferAccess,
 }
 
 /// The atmosphere's lookup tables (M6.7, [`crate::atmosphere`]): one buffer of `float4`, kept
@@ -1151,6 +1240,10 @@ pub struct SceneFrameData {
     atmosphere_tables: bool,
     /// Auto exposure measures this frame (M6.8).
     auto_exposure: bool,
+    /// TAA this frame (M6.8; visibility path), and the output size it resolves to (the render
+    /// size is `size`).
+    taa: bool,
+    output: (u32, u32),
 }
 
 /// Draws a [`Scene`] through the render graph.
@@ -1259,6 +1352,12 @@ pub struct SceneRenderer {
     exposure_readback: Vec<(Buffer, bool)>,
     adapted_exposure: Option<f32>,
     exposure: f32,
+    /// Temporal antialiasing (M6.8): on/off, the render scale it upscales from, its state; the
+    /// instances' previous transforms.
+    taa_enabled: bool,
+    render_scale: f32,
+    taa: Option<Taa>,
+    motion: Option<MotionBuffer>,
 }
 
 impl SceneRenderer {
@@ -1406,7 +1505,41 @@ impl SceneRenderer {
                 .collect::<Result<Vec<_>>>()?,
             adapted_exposure: None,
             exposure: crate::lighting::default_exposure(),
+            taa_enabled: false,
+            render_scale: 1.0,
+            taa: None,
+            motion: None,
         })
+    }
+
+    /// Temporal antialiasing (off by default; visibility path): jittered frames accumulated
+    /// through motion vectors.
+    pub fn set_taa(&mut self, enabled: bool) {
+        self.taa_enabled = enabled;
+    }
+
+    /// With TAA, the scene renders at this fraction of the output size (0.5 to 1; 1 by default)
+    /// and TAA upscales it.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.render_scale = scale.clamp(0.5, 1.0);
+    }
+
+    /// The last prepared frame's TAA jitter in render pixels (x right, y down; zero without
+    /// TAA): the scene shows the point at `pixel centre − jitter`.
+    pub fn taa_jitter(&self) -> [f32; 2] {
+        self.taa.as_ref().map_or([0.0; 2], |t| t.jitter)
+    }
+
+    /// The size the scene renders at for an output of `output` pixels.
+    pub fn render_size(&self, output: (u32, u32)) -> (u32, u32) {
+        if self.taa_enabled && self.path == ScenePath::Visibility && self.render_scale < 1.0 {
+            (
+                ((output.0 as f32 * self.render_scale).round() as u32).max(1),
+                ((output.1 as f32 * self.render_scale).round() as u32).max(1),
+            )
+        } else {
+            output
+        }
     }
 
     /// Rebuilds the pipelines from a reloaded library; `Ok(false)` if unchanged.
@@ -1729,10 +1862,12 @@ impl SceneRenderer {
         &mut self,
         device: &Device,
         scene: &mut Scene,
-        size: (u32, u32),
+        output: (u32, u32),
         slot: usize,
     ) -> Result<SceneFrameData> {
         fe_core::profile_scope!("scene prepare");
+        // Everything renders at the render size; TAA resolves to the output size.
+        let size = self.render_size(output);
         let draws_before = self.geometry.draws.len();
         let pool_slots = (self.page_pool / PAGE_SIZE as u64).min(u64::from(u32::MAX)) as u32;
         self.geometry
@@ -1830,6 +1965,22 @@ impl SceneRenderer {
             )?);
             self.instances_state = BufferAccess::None;
             self.capacity = capacity;
+            // Previous transforms, zeroed (frame 0 is never drawn: no motion).
+            let buffer = upload_static(
+                device,
+                &vec![0u8; capacity as usize * GpuMotion::SIZE],
+                "fe.scene.motion",
+            )?;
+            self.motion = Some(MotionBuffer {
+                srv: device.create_buffer_srv(
+                    &buffer,
+                    BufferView::Structured {
+                        stride: GpuMotion::SIZE as u32,
+                    },
+                )?,
+                buffer,
+                state: BufferAccess::ShaderRead,
+            });
             scene.mark_all_dirty();
             clear = true;
             tracing::debug!(capacity, "scene instance buffer");
@@ -1942,7 +2093,42 @@ impl SceneRenderer {
 
         let auto_exposure = self.update_exposure(scene, slot);
         let aspect = size.0 as f32 / size.1.max(1) as f32;
-        let view_projection = scene.camera.view_projection(aspect);
+        // TAA (M6.8): a sub-pixel jitter of the projection each frame.
+        let taa_on = self.taa_enabled && self.path == ScenePath::Visibility;
+        if !taa_on {
+            self.taa = None;
+        } else if self
+            .taa
+            .as_ref()
+            .is_none_or(|t| t.render != size || t.output != output)
+        {
+            self.taa = Some(Taa::new(device, size, output)?);
+        }
+        let (jitter, previous_jitter, history_valid, exposure_ratio) = match self.taa.as_mut() {
+            Some(t) => {
+                t.frames = t.frames.wrapping_add(1);
+                let i = t.frames % TAA_SAMPLES + 1;
+                let jitter = [halton(i, 2) - 0.5, halton(i, 3) - 0.5];
+                let previous = std::mem::replace(&mut t.jitter, jitter);
+                let valid = t.valid && !clear;
+                let ratio = self.exposure / t.exposure.max(1e-30);
+                t.exposure = self.exposure;
+                t.valid = true;
+                (jitter, previous, valid, ratio)
+            }
+            None => ([0.0; 2], [0.0; 2], false, 1.0),
+        };
+        let view_projection = fe_math::Mat4::from_cols(
+            fe_math::Vec4::X,
+            fe_math::Vec4::Y,
+            fe_math::Vec4::Z,
+            fe_math::Vec4::new(
+                2.0 * jitter[0] / size.0 as f32,
+                -2.0 * jitter[1] / size.1 as f32,
+                0.0,
+                1.0,
+            ),
+        ) * scene.camera.view_projection(aspect);
         let inverse_view_projection = view_projection.inverse();
         // The HZB: kept across frames at this size; it holds the previous frame's depth if it
         // was built last frame (occlusion on, visibility path) at the same size.
@@ -2219,6 +2405,17 @@ impl SceneRenderer {
             ],
             fog: [fog.density, fog.height, fog.falloff, fog.anisotropy],
             fog_albedo: [fog.albedo[0], fog.albedo[1], fog.albedo[2], 0.0],
+            jitter: [jitter[0], jitter[1], previous_jitter[0], previous_jitter[1]],
+            taa: [
+                output.0 as f32,
+                output.1 as f32,
+                f32::from(u8::from(history_valid)),
+                exposure_ratio,
+            ],
+            motion: match (&self.taa, &self.motion) {
+                (Some(t), Some(m)) => [m.srv.index(), t.velocity_uav.index(), self.frame_index, 0],
+                _ => [0; 4],
+            },
         };
         self.prev_view_projection = Some(view_projection);
         let bytes = bytes_of(std::slice::from_ref(&frame));
@@ -2248,6 +2445,8 @@ impl SceneRenderer {
             atmosphere: atmosphere.is_some(),
             atmosphere_tables,
             auto_exposure,
+            taa: self.taa.is_some(),
+            output,
         })
     }
 
@@ -2374,6 +2573,11 @@ impl SceneRenderer {
         frame: SceneFrameData,
         slot: usize,
     ) {
+        // `size` is the output (the target's size, as prepared); the scene renders at the
+        // frame's render size, and TAA resolves to the output.
+        debug_assert_eq!(size, frame.output, "add_passes gets the size prepare got");
+        let output = size;
+        let size = frame.size;
         let geometry = &self.geometry;
         let (Some(vertex_buffer), Some(index_buffer), Some(mesh_buffer)) = (
             geometry.vertex_buffer.as_ref(),
@@ -2661,6 +2865,54 @@ impl SceneRenderer {
                     Ok(())
                 });
         }
+        // Motion vectors (M6.8): the previous transforms the scatter upload writes and shading
+        // reads, with TAA.
+        let motion = match self.motion.as_mut() {
+            Some(m) if frame.taa => {
+                let from = std::mem::replace(&mut m.state, BufferAccess::ShaderRead);
+                Some(graph.import_buffer("motion", &m.buffer, from, BufferAccess::ShaderRead))
+            }
+            _ => None,
+        };
+        // TAA's textures: the velocity shading writes, the history it reads and the one it
+        // writes (alternating).
+        let taa_textures = match self.taa.as_mut() {
+            Some(t) if frame.taa => {
+                let from = std::mem::replace(&mut t.velocity_layout, TextureLayout::ShaderResource);
+                let velocity = graph.import_texture(
+                    "velocity",
+                    &t.velocity,
+                    None,
+                    from,
+                    TextureLayout::ShaderResource,
+                );
+                let (read, write) = (t.current, 1 - t.current);
+                t.current = write;
+                let [first, second] = &mut t.history_layout;
+                let (read_layout, write_layout) = if read == 0 {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                let history = graph.import_texture(
+                    "taa history",
+                    &t.history[read],
+                    None,
+                    std::mem::replace(read_layout, TextureLayout::ShaderResource),
+                    TextureLayout::ShaderResource,
+                );
+                let next = graph.import_texture(
+                    "taa color",
+                    &t.history[write],
+                    None,
+                    std::mem::replace(write_layout, TextureLayout::ShaderResource),
+                    TextureLayout::ShaderResource,
+                );
+                Some((velocity, history, next))
+            }
+            _ => None,
+        };
+        let velocity = taa_textures.map(|(v, _, _)| v);
         if frame.update_count > 0 {
             let updates = self.updates_srv.index();
             let mut upload = graph
@@ -2668,6 +2920,9 @@ impl SceneRenderer {
                 .buffer(instances, BufferUse::Storage(INSTANCE));
             if let Some(moved) = moved {
                 upload = upload.buffer(moved, BufferUse::Storage(F32X4));
+            }
+            if let Some(motion) = motion {
+                upload = upload.buffer(motion, BufferUse::Storage(MOTION));
             }
             upload.execute(move |ctx| {
                 ctx.cmd.set_compute_pipeline(&pipelines.scatter);
@@ -2679,6 +2934,8 @@ impl SceneRenderer {
                         update_first: frame.update_first,
                         update_count: frame.update_count,
                         moved: moved.map_or(0, |m| ctx.res.buffer_uav(m, F32X4)),
+                        motion: motion.map_or(0, |m| ctx.res.buffer_uav(m, MOTION)),
+                        motion_frame: frame.shadow_frame,
                         ..base
                     },
                 )?;
@@ -2941,6 +3198,7 @@ impl SceneRenderer {
                     vt_stamps: vt_feedback.stamps,
                     vt_requests: vt_feedback.requests,
                     atmosphere,
+                    motion: motion.zip(velocity),
                 },
                 size,
                 frame,
@@ -3095,6 +3353,37 @@ impl SceneRenderer {
                 );
                 Ok(())
             });
+        // Temporal antialiasing (M6.8): this frame's samples and the history into the other
+        // history texture, which the resolve pass reads.
+        let resolved = match taa_textures {
+            Some((velocity, history, next)) => {
+                graph
+                    .add_pass("taa")
+                    .texture(scene_color, TextureUse::Sampled)
+                    .texture(velocity, TextureUse::Sampled)
+                    .texture(history, TextureUse::Sampled)
+                    .texture(next, TextureUse::Storage)
+                    .execute(move |ctx| {
+                        ctx.cmd.set_compute_pipeline(&pipelines.taa_resolve);
+                        ctx.cmd.set_frame_constants(frame.frame_constants);
+                        constants(
+                            ctx.cmd,
+                            &SceneParams {
+                                scene_color: ctx.res.srv(scene_color),
+                                taa_velocity: ctx.res.srv(velocity),
+                                taa_history: ctx.res.srv(history),
+                                taa_output: ctx.res.uav(next),
+                                ..base
+                            },
+                        )?;
+                        ctx.cmd
+                            .dispatch(output.0.div_ceil(8), output.1.div_ceil(8), 1);
+                        Ok(())
+                    });
+                next
+            }
+            _ => scene_color,
+        };
         // Debug views are colours, not light: no tone curve.
         let tonemap = if self.debug_view == DebugView::Off {
             self.tonemapper.shader_value()
@@ -3103,7 +3392,7 @@ impl SceneRenderer {
         };
         graph
             .add_pass("scene-resolve")
-            .texture(scene_color, TextureUse::Sampled)
+            .texture(resolved, TextureUse::Sampled)
             .texture(target, TextureUse::RenderTarget)
             .execute(move |ctx| {
                 ctx.cmd.begin_render(&[ctx.res.rtv(target)], None);
@@ -3111,7 +3400,7 @@ impl SceneRenderer {
                 constants(
                     ctx.cmd,
                     &SceneParams {
-                        scene_color: ctx.res.srv(scene_color),
+                        scene_color: ctx.res.srv(resolved),
                         tonemap,
                         ..base
                     },
@@ -3292,6 +3581,8 @@ struct VisInputs {
     vt_requests: ResourceId,
     /// The atmosphere's lookup tables, if the scene has an atmosphere (M6.7).
     atmosphere: Option<ResourceId>,
+    /// With TAA (M6.8): the previous transforms and the velocity texture shading writes.
+    motion: Option<(ResourceId, ResourceId)>,
 }
 
 /// The hierarchical depth buffer and what it holds.
@@ -3350,6 +3641,9 @@ const ARGS: BufferView = BufferView::Structured {
 const U32: BufferView = BufferView::Structured { stride: 4 };
 const F32: BufferView = BufferView::Structured { stride: 4 };
 const F32X4: BufferView = BufferView::Structured { stride: 16 };
+const MOTION: BufferView = BufferView::Structured {
+    stride: GpuMotion::SIZE as u32,
+};
 /// Shadow cache slot records (`uint4`).
 const SLOT_INFO: BufferView = BufferView::Structured { stride: 16 };
 const MATERIAL: BufferView = BufferView::Structured {
@@ -3528,6 +3822,11 @@ fn add_visibility_passes<'a>(
     }
     if let Some(atmosphere) = r.atmosphere {
         shade = shade.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
+    }
+    if let Some((motion, velocity)) = r.motion {
+        shade = shade
+            .buffer(motion, BufferUse::ShaderRead(MOTION))
+            .texture(velocity, TextureUse::Storage);
     }
     shade.execute(move |ctx| {
         ctx.cmd.set_compute_pipeline(&vis.shade);

@@ -424,6 +424,7 @@ Reproducible by construction: every input that affects timing is fixed and recor
   - A black wall in height fog shows exactly the fog's `1 − T` of the sky.
   - The `sky` golden image (the stage on an evening at 60° north, with fog) covers it end to end. [M6]
 - ✅ GPU functional (M6.8, `tools/gpu_tests/tests/image.rs`): the frame is exactly the CPU tone curve (AgX, ACES, clamp) of the captured linear scene color, sRGB-encoded; auto exposure exposes a uniform view to middle grey within 1%, adapts monotonically after a change and settles within 2%, and holds its EV range. [M6]
+- ✅ GPU functional (M6.8, `tools/gpu_tests/tests/taa.rs`): motion vectors of a floor under a moving camera and of a moving tile match a CPU reprojection (within 6e-5 uv); TAA's image of a slanted quad is closer to a 4 × 4 supersampled reference than the aliased frame (0.0047 against 0.0086), also when upscaling a half-size render (0.0084); a moving tile leaves no trail. [M6]
 - Golden: volumetric fog with shadowed lights. [M6]
 - Perf: VSM static cached, VSM fast rotation, and 1,000 local lights, against the targets in the feature doc. [M6]
 
