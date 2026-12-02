@@ -1,0 +1,48 @@
+{
+  "format": "fe.import",
+  "schema_version": 1,
+  "source": "../../SourceArt/LightingLab/floor.gltf",
+  "importer": "fe.gltf",
+  "importer_version": 1,
+  "settings": {
+    "scale": 1.0,
+    "up": "+y",
+    "forward": "-z",
+    "normals": "import",
+    "discover_textures": false,
+    "virtual_textures": true
+  },
+  "inputs": {
+    "floor.bin": "0fe9ed4f608eefdd2b659ed0f9726d172abf6e5b6da444fc088289aaebff22f6",
+    "floor.gltf": "4d8ac941c972efbef78d3a9444718ef800ce9c30cd6c175904bfd4ab6eb5bb60",
+    "stone.png": "3c7aa94b487639a10ef96934075ca6647cd69ec86491dee5648627b0bcfdaa37"
+  },
+  "assets": {
+    "material/Flagstones": {
+      "guid": "f1240471-7b93-4b3d-ad12-adc0dc6dba77",
+      "files": [
+        "Imported/LightingLabFloor/Materials/Flagstones.fmat"
+      ]
+    },
+    "mesh/Floor": {
+      "guid": "a6afeaef-fe0f-4cda-8209-4bb51945819e",
+      "files": [
+        "Imported/LightingLabFloor/Meshes/LightingLabFloor.fmesh",
+        "Imported/LightingLabFloor/Meshes/LightingLabFloor.fmesh.bulk"
+      ]
+    },
+    "scene": {
+      "guid": "a0922e25-1be6-4995-9ef8-7ca3c1424787",
+      "files": [
+        "Imported/LightingLabFloor.fscene"
+      ]
+    },
+    "texture/stone": {
+      "guid": "d7fec3db-40c8-4116-82da-fd80e33a480b",
+      "files": [
+        "Imported/LightingLabFloor/Textures/stone.ftex",
+        "Imported/LightingLabFloor/Textures/stone.ftex.png"
+      ]
+    }
+  }
+}

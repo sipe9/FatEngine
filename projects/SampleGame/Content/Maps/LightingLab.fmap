@@ -1,0 +1,79 @@
+{
+  "format": "fe.map",
+  "schema_version": 1,
+  "guid": "6e0b6a4f-7d3c-4c52-9a8e-3f1b2c5d7e91",
+  "name": "LightingLab",
+  "notes": "M6 exit demo: a hall and a courtyard of material samples (a dielectric and a metal sphere row across roughness, a normal-mapped brick wall, a virtual geometry sculpture, a virtual texture floor; SourceArt/LightingLab/make_lab.py) under the sun with virtual shadow maps and the atmosphere, a field of 1,000 small point lights, auto exposure, AgX and TAA. SampleGame's scripted camera holds a still shot, pans, spins fast and ends at dusk (the sun from the time of day), labelling each shot for perf reports.",
+  "settings": {
+    "clear_color": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scenes": [
+      {
+        "scene": "9420ff21-76c5-4949-bb6a-84a204b764d7",
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": 1.0
+      },
+      {
+        "scene": "a0922e25-1be6-4995-9ef8-7ca3c1424787",
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": 1.0
+      },
+      {
+        "scene": "c8c61f52-f7c0-48d9-9293-8e36eda5a04a",
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": 1.0
+      }
+    ],
+    "lighting": {
+      "ev100": 14.0,
+      "light_field": {
+        "count": 1000,
+        "seed": 6,
+        "extent": 18.0,
+        "height": 1.0,
+        "lumens": 200.0,
+        "range": 4.0
+      },
+      "atmosphere": {},
+      "time_of_day": {
+        "latitude": 45.0,
+        "day": 172.0,
+        "hour": 16.5
+      },
+      "auto_exposure": {}
+    }
+  }
+}

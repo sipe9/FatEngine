@@ -1,0 +1,25 @@
+{
+  "format": "fe.texture",
+  "schema_version": 1,
+  "guid": "d7fec3db-40c8-4116-82da-fd80e33a480b",
+  "name": "stone",
+  "image": {
+    "container": "png",
+    "width": 4096,
+    "height": 4096,
+    "channels": 3,
+    "bits": 8
+  },
+  "settings": {
+    "usage": "color",
+    "srgb": true,
+    "mips": true,
+    "virtual_texture": true
+  },
+  "bulk": [
+    {
+      "file": "stone.ftex.png",
+      "hash": "3c7aa94b487639a10ef96934075ca6647cd69ec86491dee5648627b0bcfdaa37"
+    }
+  ]
+}

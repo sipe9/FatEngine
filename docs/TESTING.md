@@ -426,8 +426,9 @@ Reproducible by construction: every input that affects timing is fixed and recor
 - ✅ GPU functional (M6.8, `tools/gpu_tests/tests/image.rs`): the frame is exactly the CPU tone curve (AgX, ACES, clamp) of the captured linear scene color, sRGB-encoded; auto exposure exposes a uniform view to middle grey within 1%, adapts monotonically after a change and settles within 2%, and holds its EV range. [M6]
 - ✅ GPU functional (M6.8, `tools/gpu_tests/tests/taa.rs`): motion vectors of a floor under a moving camera and of a moving tile match a CPU reprojection (within 6e-5 uv); TAA's image of a slanted quad is closer to a 4 × 4 supersampled reference than the aliased frame (0.0047 against 0.0086), also when upscaling a half-size render (0.0084); a moving tile leaves no trail. [M6]
 - ✅ GPU functional (M6.8, `tools/gpu_tests/tests/hdr.rs`): scRGB frames are the CPU display mapping of the scene color (within 0.09%), the overlay's white is paper white; HDR10 output equals the CPU's Rec. 2020 PQ encoding to the 10-bit value; HDR screenshots come back as SDR. [M6]
+- ✅ Golden (M6.9): `lightinglab`, the M6 exit demo's still shot (material rows, a normal-mapped wall, virtual geometry and textures, sun shadows, the atmosphere, 1,000 lights, auto exposure, AgX, TAA), with editor-standalone/packaged parity. [M6]
+- ✅ Perf (M6.9): `fe perf run` records `Maps/LightingLab` at 2560×1440 over its four labelled shots (`gpu_pass_ms_by_label`): the sun's shadow passes per frame still (target 0.5 ms) and spinning (2.5 ms), and light culling plus shading of the 1,000-light dusk shot (1.5 ms). Reported, not gated. [M6]
 - Golden: volumetric fog with shadowed lights. [M6]
-- Perf: VSM static cached, VSM fast rotation, and 1,000 local lights, against the targets in the feature doc. [M6]
 
 ## Global illumination
 - Unit: probe clipmap addressing, scrolling (probe indices remain consistent when the camera moves), irradiance encoding round trip. [M7]

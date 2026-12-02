@@ -1,0 +1,53 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "a6afeaef-fe0f-4cda-8209-4bb51945819e",
+  "name": "LightingLabFloor",
+  "vertex_count": 4,
+  "index_count": 6,
+  "bounds": {
+    "min": [
+      -20.0,
+      0.0,
+      -20.0
+    ],
+    "max": [
+      20.0,
+      0.0,
+      20.0
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 48
+    },
+    {
+      "attribute": "tangent",
+      "offset": 96
+    },
+    {
+      "attribute": "uv0",
+      "offset": 160
+    }
+  ],
+  "index_offset": 192,
+  "submeshes": [
+    {
+      "slot": "Flagstones",
+      "material": "f1240471-7b93-4b3d-ad12-adc0dc6dba77",
+      "first_index": 0,
+      "index_count": 6
+    }
+  ],
+  "bulk": [
+    {
+      "file": "LightingLabFloor.fmesh.bulk",
+      "hash": "0fe9ed4f608eefdd2b659ed0f9726d172abf6e5b6da444fc088289aaebff22f6"
+    }
+  ]
+}

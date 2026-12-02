@@ -1,0 +1,53 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "39d3372a-d324-4979-8c67-5bcbde9e38b8",
+  "name": "Plinth",
+  "vertex_count": 24,
+  "index_count": 36,
+  "bounds": {
+    "min": [
+      -0.4,
+      0.0,
+      -0.4
+    ],
+    "max": [
+      0.4,
+      0.4,
+      0.4
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 288
+    },
+    {
+      "attribute": "tangent",
+      "offset": 576
+    },
+    {
+      "attribute": "uv0",
+      "offset": 960
+    }
+  ],
+  "index_offset": 1152,
+  "submeshes": [
+    {
+      "slot": "Plinth",
+      "material": "a2305ed6-6fbe-4807-bee1-081d75a62967",
+      "first_index": 0,
+      "index_count": 36
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Plinth.fmesh.bulk",
+      "hash": "42cc4f07924fafd134ea703de9de3c432d7816a1e29a5abd3985f294d4255927"
+    }
+  ]
+}

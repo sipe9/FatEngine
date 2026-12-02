@@ -1,0 +1,24 @@
+{
+  "format": "fe.texture",
+  "schema_version": 1,
+  "guid": "9ed07607-104c-494c-ae00-79b3d1ad98e8",
+  "name": "bricks_color",
+  "image": {
+    "container": "png",
+    "width": 1024,
+    "height": 1024,
+    "channels": 3,
+    "bits": 8
+  },
+  "settings": {
+    "usage": "color",
+    "srgb": true,
+    "mips": true
+  },
+  "bulk": [
+    {
+      "file": "bricks_color.ftex.png",
+      "hash": "c4ab64eaf145403aa4b435d3e362f1e22fefc25cc1648dc1745398a307ef9b4c"
+    }
+  ]
+}

@@ -155,3 +155,34 @@ def test_vt_map_runs_with_a_small_cache_and_reports_the_target() -> None:
     assert m["vt_streaming.catchup_frames.max"] == 18.0
     result = perf.build_result({perf.VT_MAP: [report]}, perf.RunSettings(runs=1), "a")
     assert result["vt_targets"]["pass"]
+
+
+def test_lab_map_runs_its_shots_and_reports_the_lighting_targets() -> None:
+    from pathlib import Path  # noqa: PLC0415
+
+    args = perf.RunSettings().game_args(Path("r.json"), perf.LAB_MAP)
+    assert args[args.index("--frames") + 1] == "960", "the four shots"
+    report = _report(1.0, 0.2)
+
+    def stats(mean: float, samples: int) -> dict[str, float]:
+        return {"mean": mean, "median": mean, "p95": mean, "samples": samples}
+
+    report["gpu_pass_ms_by_label"] = {
+        # Shadow invalidation ran in 10 of 100 frames: a tenth of its cost per frame.
+        "static": {
+            "vsm-mark": stats(0.08, 100),
+            "vsm-invalidate": stats(0.5, 10),
+            "vis-shade": stats(1.0, 100),
+        },
+        "rotation": {"vsm-mark": stats(0.1, 100), "vsm-render": stats(0.4, 100)},
+        "dusk": {"light-cull": stats(0.6, 100), "vis-shade": stats(0.7, 100)},
+    }
+    m = perf.metrics(report)
+    assert abs(m["lab_static_vsm_ms"] - 0.13) < 1e-9
+    assert abs(m["lab_rotation_vsm_ms"] - 0.5) < 1e-9
+    assert abs(m["lab_dusk_lights_ms"] - 1.3) < 1e-9
+    result = perf.build_result({perf.LAB_MAP: [report]}, perf.RunSettings(runs=1), "a")
+    assert result["lab_targets"]["pass"]
+    report["gpu_pass_ms_by_label"]["dusk"]["vis-shade"] = stats(1.0, 100)
+    slow = perf.build_result({perf.LAB_MAP: [report]}, perf.RunSettings(runs=1), "a")
+    assert not slow["lab_targets"]["pass"]

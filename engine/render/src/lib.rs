@@ -28,7 +28,7 @@ mod pipelines;
 #[cfg(windows)]
 mod present;
 #[cfg(windows)]
-mod profiler;
+pub mod profiler;
 #[cfg(windows)]
 pub mod reference;
 #[cfg(windows)]

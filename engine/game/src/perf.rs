@@ -8,6 +8,8 @@ use std::time::Instant;
 /// Frames at the start of a run that are not measured (shader/pipeline warm-up, first
 /// allocations, window activation).
 pub(crate) const WARMUP_FRAMES: u64 = 120;
+/// Frames left out at the start of each frame label's samples (`gpu_pass_ms_by_label`).
+pub(crate) const LABEL_SKIP_FRAMES: usize = 60;
 /// Perf report format identifier.
 pub(crate) const FORMAT: &str = "fe.perf";
 pub(crate) const VERSION: u32 = 1;
@@ -149,13 +151,27 @@ impl PerfRecorder {
         gpu: Option<serde_json::Value>,
         gpu_samples: &BTreeMap<String, Vec<f64>>,
     ) -> serde_json::Value {
+        let sep = fe_render::profiler::LABEL_SEPARATOR;
         let passes: serde_json::Map<String, serde_json::Value> = gpu_samples
             .iter()
+            .filter(|(name, _)| !name.contains(sep))
             .map(|(name, samples)| {
                 let skip = (WARMUP_FRAMES as usize).min(samples.len());
                 ((*name).to_owned(), summarize(&samples[skip..]))
             })
             .collect();
+        // Labelled frames (a scripted camera's shots): each label's first frames (the cut, and
+        // warm-up for the first) are left out, up to half its samples.
+        let mut by_label = serde_json::Map::new();
+        for (key, samples) in gpu_samples {
+            if let Some((label, pass)) = key.split_once(sep) {
+                let skip = LABEL_SKIP_FRAMES.min(samples.len() / 2);
+                let entry = by_label
+                    .entry(label.to_owned())
+                    .or_insert_with(|| serde_json::json!({}));
+                entry[pass] = summarize(&samples[skip..]);
+            }
+        }
         serde_json::json!({
             "format": FORMAT,
             "version": VERSION,
@@ -166,6 +182,7 @@ impl PerfRecorder {
             "cpu_frame_ms": summarize(&self.cpu_ms),
             "frame_interval_ms": summarize(&self.interval_ms),
             "gpu_pass_ms": passes,
+            "gpu_pass_ms_by_label": by_label,
             "streaming": self.streaming.as_ref().map(StreamingSamples::report),
             "vt_streaming": self.vt_streaming.as_ref().map(VtSamples::report),
         })
@@ -261,6 +278,28 @@ mod tests {
         assert!(
             report["streaming"].is_null(),
             "no streamed pages, no streaming report"
+        );
+    }
+
+    #[test]
+    fn labelled_frames_get_their_own_pass_statistics() {
+        let perf = PerfRecorder::default();
+        let gpu = BTreeMap::from([
+            ("vsm-mark".to_owned(), vec![0.1; 300]),
+            ("static|vsm-mark".to_owned(), vec![0.1; 200]),
+            ("dusk|light-cull".to_owned(), vec![0.6; 100]),
+        ]);
+        let report = perf.report(serde_json::json!({}), None, &gpu);
+        assert!(report["gpu_pass_ms"].get("static|vsm-mark").is_none());
+        let by_label = &report["gpu_pass_ms_by_label"];
+        assert_eq!(
+            by_label["static"]["vsm-mark"]["samples"],
+            200 - LABEL_SKIP_FRAMES,
+            "each label's first frames are left out"
+        );
+        assert_eq!(
+            by_label["dusk"]["light-cull"]["samples"], 50,
+            "at most half"
         );
     }
 

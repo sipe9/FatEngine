@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "a2305ed6-6fbe-4807-bee1-081d75a62967",
+  "name": "Plinth",
+  "base_color": [
+    0.55,
+    0.55,
+    0.56,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.6,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

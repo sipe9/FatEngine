@@ -1,0 +1,28 @@
+{
+  "format": "fe.scene",
+  "schema_version": 1,
+  "guid": "c8c61f52-f7c0-48d9-9293-8e36eda5a04a",
+  "name": "LightingLabSculpture",
+  "nodes": [
+    {
+      "name": "Sculpture",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "0896cd92-b44c-421a-962c-65498683b1b8"
+    }
+  ]
+}

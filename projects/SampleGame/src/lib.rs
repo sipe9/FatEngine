@@ -7,7 +7,7 @@
 use fe_game::math::{Affine3A, Camera, Quat, Sphere, Vec3};
 use fe_game::{
     BuiltinMesh, Game, GamepadAxis, InitContext, InputCommand, InstanceDesc, InstanceField, Key,
-    LinearRgb, PresentContext, SimContext,
+    LinearRgb, PresentContext, SimContext, TimeOfDay,
 };
 
 /// Boot map layout constants, shared with screenshot tests (and agents, M1.5).
@@ -182,6 +182,84 @@ pub fn vt_camera(tick: u64) -> Camera {
     }
 }
 
+/// The map whose camera and sun are [`lab_shot`] (M6.9, the lighting exit demo).
+pub const LIGHTING_LAB_MAP: &str = "LightingLab";
+/// Ticks per [`lab_shot`] shot.
+pub const LAB_SHOT_TICKS: u64 = 240;
+
+/// One shot of the `LightingLab` script: the camera, the time of day (the sun's position) and a
+/// label for perf reports.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LabShot {
+    pub camera: Camera,
+    pub time: TimeOfDay,
+    pub label: &'static str,
+}
+
+/// The `LightingLab` script at `tick`: four shots of [`LAB_SHOT_TICKS`], repeated.
+/// - `static`: a still view of the sample rows and the hall on a summer afternoon (the cached
+///   sun shadow target);
+/// - `pan`: the camera dollies along the rows;
+/// - `rotation`: turning on the spot twice in the shot, 180° a second (the fast-rotation
+///   shadow target);
+/// - `dusk`: high over the courtyard after sunset, the 1,000 local lights on show (the
+///   clustered lighting target).
+///
+/// The courtyard is centred on the origin, the hall on its north (−Z) side, the sphere rows
+/// at z −2 and 1 (`make_lab.py`). A function of the tick only.
+pub fn lab_shot(tick: u64) -> LabShot {
+    let t = (tick % LAB_SHOT_TICKS) as f32 / LAB_SHOT_TICKS as f32;
+    let afternoon = TimeOfDay {
+        latitude: 45.0,
+        day_of_year: 172.0,
+        hour: 16.5,
+        north: 0.0,
+    };
+    let (position, target, time, label) = match (tick / LAB_SHOT_TICKS) % 4 {
+        0 => (
+            Vec3::new(7.5, 2.4, 9.5),
+            Vec3::new(-1.0, 0.9, -3.0),
+            afternoon,
+            "static",
+        ),
+        1 => {
+            let p = Vec3::new(-9.0 + 18.0 * t, 1.6, 4.5);
+            (p, p + Vec3::new(-1.5, -0.5, -6.0), afternoon, "pan")
+        }
+        2 => {
+            let a = t * 4.0 * std::f32::consts::PI;
+            let p = Vec3::new(0.0, 2.0, 4.0);
+            (
+                p,
+                p + Vec3::new(a.sin(), -0.25, -a.cos()),
+                afternoon,
+                "rotation",
+            )
+        }
+        _ => (
+            Vec3::new(0.0, 15.0, 19.0),
+            Vec3::new(0.0, 0.0, -3.0),
+            TimeOfDay {
+                hour: 21.5,
+                ..afternoon
+            },
+            "dusk",
+        ),
+    };
+    LabShot {
+        camera: Camera {
+            position,
+            target,
+            up: Vec3::Y,
+            fov_y: 60f32.to_radians(),
+            near: 0.05,
+            far: 300.0,
+        },
+        time,
+        label,
+    }
+}
+
 /// Summary of recent input, for the Boot map's on-screen echo.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct InputEcho {
@@ -330,6 +408,11 @@ impl Game for SampleGame {
                 vgeo_camera(ctx.tick.0)
             } else if self.map_name == VT_GALLERY_MAP {
                 vt_camera(ctx.tick.0)
+            } else if self.map_name == LIGHTING_LAB_MAP {
+                let shot = lab_shot(ctx.tick.0);
+                ctx.scene.sun.direction = shot.time.sun_direction();
+                ctx.scene.frame_label = Some(shot.label);
+                shot.camera
             } else {
                 orbit_camera(bounds, ctx.tick.0)
             };

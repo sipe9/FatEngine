@@ -1,0 +1,53 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "f430aaac-4366-43bb-b702-b0b5fb41c62c",
+  "name": "BackWall",
+  "vertex_count": 4,
+  "index_count": 6,
+  "bounds": {
+    "min": [
+      -10.0,
+      0.0,
+      -14.0
+    ],
+    "max": [
+      10.0,
+      5.0,
+      -14.0
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 48
+    },
+    {
+      "attribute": "tangent",
+      "offset": 96
+    },
+    {
+      "attribute": "uv0",
+      "offset": 160
+    }
+  ],
+  "index_offset": 192,
+  "submeshes": [
+    {
+      "slot": "Bricks",
+      "material": "244cc61f-be3b-405b-a596-e254c50d280d",
+      "first_index": 0,
+      "index_count": 6
+    }
+  ],
+  "bulk": [
+    {
+      "file": "BackWall.fmesh.bulk",
+      "hash": "31f1b470ac7cbe3e923237b63cd5e1604939494d9c50a3a2374c271dfafde3b5"
+    }
+  ]
+}

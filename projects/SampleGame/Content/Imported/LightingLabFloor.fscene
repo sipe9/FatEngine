@@ -1,0 +1,28 @@
+{
+  "format": "fe.scene",
+  "schema_version": 1,
+  "guid": "a0922e25-1be6-4995-9ef8-7ca3c1424787",
+  "name": "LightingLabFloor",
+  "nodes": [
+    {
+      "name": "Floor",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "a6afeaef-fe0f-4cda-8209-4bb51945819e"
+    }
+  ]
+}

@@ -69,6 +69,9 @@ pub struct Scene {
     /// Auto exposure (M6.8): the renderer measures the scene and adapts its exposure, starting
     /// from `exposure`, which it otherwise uses as it is.
     pub auto_exposure: Option<crate::exposure::AutoExposure>,
+    /// A name for the frames being drawn (M6.9; perf reports break GPU timings down by it, e.g.
+    /// a scripted camera's shots).
+    pub frame_label: Option<&'static str>,
     /// Point and spot lights.
     pub lights: Vec<LocalLight>,
     /// The camera exposure multiplier ([`crate::lighting::exposure_from_ev100`]).
@@ -118,6 +121,7 @@ impl Scene {
             atmosphere: None,
             fog: None,
             auto_exposure: None,
+            frame_label: None,
             lights: Vec::new(),
             exposure: crate::lighting::default_exposure(),
             active: false,

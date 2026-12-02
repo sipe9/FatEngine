@@ -82,6 +82,20 @@ outputs = [
     { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
 ]
 
+# M6.9 exit demo: the hall and courtyard of material samples (dielectric and metal rows across
+# roughness, a normal-mapped wall, a virtual geometry sculpture, a virtual texture floor) under
+# the afternoon sun and the atmosphere with 1,000 local lights, through auto exposure, AgX and
+# TAA: the first (still) shot at tick 30. The parity check compares editor-standalone with
+# packaged.
+[[test]]
+name = "lightinglab"
+map = "Maps/LightingLab"
+frames = 30
+outputs = [
+    { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
+    { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
+]
+
 # M6.3: 1,000 point lights through clustered light culling (the Instances1k field at night).
 [[test]]
 name = "lights1k"

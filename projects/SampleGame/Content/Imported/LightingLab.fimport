@@ -1,0 +1,237 @@
+{
+  "format": "fe.import",
+  "schema_version": 1,
+  "source": "../../SourceArt/LightingLab/lab.gltf",
+  "importer": "fe.gltf",
+  "importer_version": 1,
+  "settings": {
+    "scale": 1.0,
+    "up": "+y",
+    "forward": "-z",
+    "normals": "import",
+    "discover_textures": false
+  },
+  "inputs": {
+    "bricks_color.png": "c4ab64eaf145403aa4b435d3e362f1e22fefc25cc1648dc1745398a307ef9b4c",
+    "bricks_normal.png": "18ecbaace2ce418e7baff67ec5fb3e4fab5c1ecbeeaab69b8a058dabb8b43ef0",
+    "lab.bin": "09a5771a7f6e472d8798185a74e25b0048c6b135486d882d8d82bd2c1477bce8",
+    "lab.gltf": "f0d18fb1715dc3933c30d8d010cacb15d5251bf9480d1e66cd98b9b742466c2c"
+  },
+  "assets": {
+    "material/Bricks": {
+      "guid": "244cc61f-be3b-405b-a596-e254c50d280d",
+      "files": [
+        "Imported/LightingLab/Materials/Bricks.fmat"
+      ]
+    },
+    "material/Dielectric0": {
+      "guid": "6909885c-ea9b-43ba-bde9-94801b224c2f",
+      "files": [
+        "Imported/LightingLab/Materials/Dielectric0.fmat"
+      ]
+    },
+    "material/Dielectric1": {
+      "guid": "65d7682b-4af6-44ac-80d7-3b1bf2567545",
+      "files": [
+        "Imported/LightingLab/Materials/Dielectric1.fmat"
+      ]
+    },
+    "material/Dielectric2": {
+      "guid": "85b4ddf0-2298-4171-bce3-4fb65fa5493a",
+      "files": [
+        "Imported/LightingLab/Materials/Dielectric2.fmat"
+      ]
+    },
+    "material/Dielectric3": {
+      "guid": "bc2e3c23-d463-4d97-b210-12c3cdae4ffd",
+      "files": [
+        "Imported/LightingLab/Materials/Dielectric3.fmat"
+      ]
+    },
+    "material/Dielectric4": {
+      "guid": "91bb225d-0a0e-42d4-9709-e93ababe347f",
+      "files": [
+        "Imported/LightingLab/Materials/Dielectric4.fmat"
+      ]
+    },
+    "material/Dielectric5": {
+      "guid": "a70f2416-4868-4d70-9dae-c63b21400ef7",
+      "files": [
+        "Imported/LightingLab/Materials/Dielectric5.fmat"
+      ]
+    },
+    "material/Metal0": {
+      "guid": "ecfed357-082a-4508-931b-c24c4c75ac51",
+      "files": [
+        "Imported/LightingLab/Materials/Metal0.fmat"
+      ]
+    },
+    "material/Metal1": {
+      "guid": "b67e9d93-0807-448b-bb9a-a39002b05538",
+      "files": [
+        "Imported/LightingLab/Materials/Metal1.fmat"
+      ]
+    },
+    "material/Metal2": {
+      "guid": "ccaf6644-03d2-437f-9e65-23f99fbfd407",
+      "files": [
+        "Imported/LightingLab/Materials/Metal2.fmat"
+      ]
+    },
+    "material/Metal3": {
+      "guid": "78c37090-35bb-4624-b3ea-736c1d19ff15",
+      "files": [
+        "Imported/LightingLab/Materials/Metal3.fmat"
+      ]
+    },
+    "material/Metal4": {
+      "guid": "2fcbb062-3f67-4579-886d-8415d0ce0695",
+      "files": [
+        "Imported/LightingLab/Materials/Metal4.fmat"
+      ]
+    },
+    "material/Metal5": {
+      "guid": "e3eda4ae-ceb5-470a-9fd1-52afca45fe2c",
+      "files": [
+        "Imported/LightingLab/Materials/Metal5.fmat"
+      ]
+    },
+    "material/Plaster": {
+      "guid": "3bf70189-df18-4805-aa38-89e417d05cfa",
+      "files": [
+        "Imported/LightingLab/Materials/Plaster.fmat"
+      ]
+    },
+    "material/Plinth": {
+      "guid": "a2305ed6-6fbe-4807-bee1-081d75a62967",
+      "files": [
+        "Imported/LightingLab/Materials/Plinth.fmat"
+      ]
+    },
+    "mesh/BackWall": {
+      "guid": "f430aaac-4366-43bb-b702-b0b5fb41c62c",
+      "files": [
+        "Imported/LightingLab/Meshes/BackWall.fmesh",
+        "Imported/LightingLab/Meshes/BackWall.fmesh.bulk"
+      ]
+    },
+    "mesh/DielectricSphere0": {
+      "guid": "3128b7d7-e32e-4d8b-a57b-5730ef1f29dd",
+      "files": [
+        "Imported/LightingLab/Meshes/DielectricSphere0.fmesh",
+        "Imported/LightingLab/Meshes/DielectricSphere0.fmesh.bulk"
+      ]
+    },
+    "mesh/DielectricSphere1": {
+      "guid": "42541830-97c1-445f-8052-9d012755f72f",
+      "files": [
+        "Imported/LightingLab/Meshes/DielectricSphere1.fmesh",
+        "Imported/LightingLab/Meshes/DielectricSphere1.fmesh.bulk"
+      ]
+    },
+    "mesh/DielectricSphere2": {
+      "guid": "690b8797-3f9e-4eb1-b855-ca5fb9cdea6e",
+      "files": [
+        "Imported/LightingLab/Meshes/DielectricSphere2.fmesh",
+        "Imported/LightingLab/Meshes/DielectricSphere2.fmesh.bulk"
+      ]
+    },
+    "mesh/DielectricSphere3": {
+      "guid": "2a75cc85-affd-4a2f-a3e9-6fbf426179a6",
+      "files": [
+        "Imported/LightingLab/Meshes/DielectricSphere3.fmesh",
+        "Imported/LightingLab/Meshes/DielectricSphere3.fmesh.bulk"
+      ]
+    },
+    "mesh/DielectricSphere4": {
+      "guid": "19c7df9e-0fbd-4e86-89d9-ee77d6381889",
+      "files": [
+        "Imported/LightingLab/Meshes/DielectricSphere4.fmesh",
+        "Imported/LightingLab/Meshes/DielectricSphere4.fmesh.bulk"
+      ]
+    },
+    "mesh/DielectricSphere5": {
+      "guid": "3e11a461-3bde-450d-862b-358ae1431019",
+      "files": [
+        "Imported/LightingLab/Meshes/DielectricSphere5.fmesh",
+        "Imported/LightingLab/Meshes/DielectricSphere5.fmesh.bulk"
+      ]
+    },
+    "mesh/Hall": {
+      "guid": "95577bf0-3306-4ccc-9296-e700c466ec40",
+      "files": [
+        "Imported/LightingLab/Meshes/Hall.fmesh",
+        "Imported/LightingLab/Meshes/Hall.fmesh.bulk"
+      ]
+    },
+    "mesh/MetalSphere0": {
+      "guid": "b6d457ef-549b-4c73-b1c7-6d1cebdbe3bb",
+      "files": [
+        "Imported/LightingLab/Meshes/MetalSphere0.fmesh",
+        "Imported/LightingLab/Meshes/MetalSphere0.fmesh.bulk"
+      ]
+    },
+    "mesh/MetalSphere1": {
+      "guid": "e691ce96-ab8d-49ce-a551-5cdd2a933d4b",
+      "files": [
+        "Imported/LightingLab/Meshes/MetalSphere1.fmesh",
+        "Imported/LightingLab/Meshes/MetalSphere1.fmesh.bulk"
+      ]
+    },
+    "mesh/MetalSphere2": {
+      "guid": "de41a55f-bc4e-4825-abfd-83a8b8400444",
+      "files": [
+        "Imported/LightingLab/Meshes/MetalSphere2.fmesh",
+        "Imported/LightingLab/Meshes/MetalSphere2.fmesh.bulk"
+      ]
+    },
+    "mesh/MetalSphere3": {
+      "guid": "dcfd4fb8-b852-47b8-b282-2aade53e8710",
+      "files": [
+        "Imported/LightingLab/Meshes/MetalSphere3.fmesh",
+        "Imported/LightingLab/Meshes/MetalSphere3.fmesh.bulk"
+      ]
+    },
+    "mesh/MetalSphere4": {
+      "guid": "8e55ecd1-e0d0-4095-9f24-74d10a8e1bb0",
+      "files": [
+        "Imported/LightingLab/Meshes/MetalSphere4.fmesh",
+        "Imported/LightingLab/Meshes/MetalSphere4.fmesh.bulk"
+      ]
+    },
+    "mesh/MetalSphere5": {
+      "guid": "cce043c5-adcf-475f-88f9-81cb88a8661d",
+      "files": [
+        "Imported/LightingLab/Meshes/MetalSphere5.fmesh",
+        "Imported/LightingLab/Meshes/MetalSphere5.fmesh.bulk"
+      ]
+    },
+    "mesh/Plinth": {
+      "guid": "39d3372a-d324-4979-8c67-5bcbde9e38b8",
+      "files": [
+        "Imported/LightingLab/Meshes/Plinth.fmesh",
+        "Imported/LightingLab/Meshes/Plinth.fmesh.bulk"
+      ]
+    },
+    "scene": {
+      "guid": "9420ff21-76c5-4949-bb6a-84a204b764d7",
+      "files": [
+        "Imported/LightingLab.fscene"
+      ]
+    },
+    "texture/bricks_color": {
+      "guid": "9ed07607-104c-494c-ae00-79b3d1ad98e8",
+      "files": [
+        "Imported/LightingLab/Textures/bricks_color.ftex",
+        "Imported/LightingLab/Textures/bricks_color.ftex.png"
+      ]
+    },
+    "texture/bricks_normal": {
+      "guid": "0b2de549-7065-4321-9903-fb9b6b0c10d8",
+      "files": [
+        "Imported/LightingLab/Textures/bricks_normal.ftex",
+        "Imported/LightingLab/Textures/bricks_normal.ftex.png"
+      ]
+    }
+  }
+}

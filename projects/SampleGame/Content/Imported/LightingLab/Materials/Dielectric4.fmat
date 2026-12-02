@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "91bb225d-0a0e-42d4-9709-e93ababe347f",
+  "name": "Dielectric4",
+  "base_color": [
+    0.8,
+    0.18,
+    0.12,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.81,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

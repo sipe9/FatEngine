@@ -1,0 +1,53 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "95577bf0-3306-4ccc-9296-e700c466ec40",
+  "name": "Hall",
+  "vertex_count": 16,
+  "index_count": 24,
+  "bounds": {
+    "min": [
+      -10.0,
+      0.0,
+      -14.0
+    ],
+    "max": [
+      10.0,
+      5.0,
+      -8.0
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 192
+    },
+    {
+      "attribute": "tangent",
+      "offset": 384
+    },
+    {
+      "attribute": "uv0",
+      "offset": 640
+    }
+  ],
+  "index_offset": 768,
+  "submeshes": [
+    {
+      "slot": "Plaster",
+      "material": "3bf70189-df18-4805-aa38-89e417d05cfa",
+      "first_index": 0,
+      "index_count": 24
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Hall.fmesh.bulk",
+      "hash": "d978dba099cadb847a63826c8cb740ae7d346c5292659fd17addb11d753fa678"
+    }
+  ]
+}

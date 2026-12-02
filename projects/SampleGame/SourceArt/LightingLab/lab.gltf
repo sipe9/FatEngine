@@ -1,0 +1,1010 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "FatEngine make_lab.py"
+ },
+ "scene": 0,
+ "scenes": [
+  {
+   "name": "LightingLab",
+   "nodes": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "name": "BackWall",
+   "mesh": 0
+  },
+  {
+   "name": "Hall",
+   "mesh": 1
+  },
+  {
+   "name": "DielectricSphere0",
+   "mesh": 3,
+   "translation": [
+    -6.25,
+    0.9,
+    -2.0
+   ]
+  },
+  {
+   "name": "Plinth00",
+   "mesh": 2,
+   "translation": [
+    -6.25,
+    0.0,
+    -2.0
+   ]
+  },
+  {
+   "name": "DielectricSphere1",
+   "mesh": 4,
+   "translation": [
+    -3.75,
+    0.9,
+    -2.0
+   ]
+  },
+  {
+   "name": "Plinth01",
+   "mesh": 2,
+   "translation": [
+    -3.75,
+    0.0,
+    -2.0
+   ]
+  },
+  {
+   "name": "DielectricSphere2",
+   "mesh": 5,
+   "translation": [
+    -1.25,
+    0.9,
+    -2.0
+   ]
+  },
+  {
+   "name": "Plinth02",
+   "mesh": 2,
+   "translation": [
+    -1.25,
+    0.0,
+    -2.0
+   ]
+  },
+  {
+   "name": "DielectricSphere3",
+   "mesh": 6,
+   "translation": [
+    1.25,
+    0.9,
+    -2.0
+   ]
+  },
+  {
+   "name": "Plinth03",
+   "mesh": 2,
+   "translation": [
+    1.25,
+    0.0,
+    -2.0
+   ]
+  },
+  {
+   "name": "DielectricSphere4",
+   "mesh": 7,
+   "translation": [
+    3.75,
+    0.9,
+    -2.0
+   ]
+  },
+  {
+   "name": "Plinth04",
+   "mesh": 2,
+   "translation": [
+    3.75,
+    0.0,
+    -2.0
+   ]
+  },
+  {
+   "name": "DielectricSphere5",
+   "mesh": 8,
+   "translation": [
+    6.25,
+    0.9,
+    -2.0
+   ]
+  },
+  {
+   "name": "Plinth05",
+   "mesh": 2,
+   "translation": [
+    6.25,
+    0.0,
+    -2.0
+   ]
+  },
+  {
+   "name": "MetalSphere0",
+   "mesh": 9,
+   "translation": [
+    -6.25,
+    0.9,
+    1.0
+   ]
+  },
+  {
+   "name": "Plinth10",
+   "mesh": 2,
+   "translation": [
+    -6.25,
+    0.0,
+    1.0
+   ]
+  },
+  {
+   "name": "MetalSphere1",
+   "mesh": 10,
+   "translation": [
+    -3.75,
+    0.9,
+    1.0
+   ]
+  },
+  {
+   "name": "Plinth11",
+   "mesh": 2,
+   "translation": [
+    -3.75,
+    0.0,
+    1.0
+   ]
+  },
+  {
+   "name": "MetalSphere2",
+   "mesh": 11,
+   "translation": [
+    -1.25,
+    0.9,
+    1.0
+   ]
+  },
+  {
+   "name": "Plinth12",
+   "mesh": 2,
+   "translation": [
+    -1.25,
+    0.0,
+    1.0
+   ]
+  },
+  {
+   "name": "MetalSphere3",
+   "mesh": 12,
+   "translation": [
+    1.25,
+    0.9,
+    1.0
+   ]
+  },
+  {
+   "name": "Plinth13",
+   "mesh": 2,
+   "translation": [
+    1.25,
+    0.0,
+    1.0
+   ]
+  },
+  {
+   "name": "MetalSphere4",
+   "mesh": 13,
+   "translation": [
+    3.75,
+    0.9,
+    1.0
+   ]
+  },
+  {
+   "name": "Plinth14",
+   "mesh": 2,
+   "translation": [
+    3.75,
+    0.0,
+    1.0
+   ]
+  },
+  {
+   "name": "MetalSphere5",
+   "mesh": 14,
+   "translation": [
+    6.25,
+    0.9,
+    1.0
+   ]
+  },
+  {
+   "name": "Plinth15",
+   "mesh": 2,
+   "translation": [
+    6.25,
+    0.0,
+    1.0
+   ]
+  }
+ ],
+ "meshes": [
+  {
+   "name": "BackWall",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 1,
+      "TANGENT": 2,
+      "TEXCOORD_0": 3
+     },
+     "indices": 4,
+     "material": 0
+    }
+   ]
+  },
+  {
+   "name": "Hall",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 5,
+      "NORMAL": 6,
+      "TANGENT": 7,
+      "TEXCOORD_0": 8
+     },
+     "indices": 9,
+     "material": 1
+    }
+   ]
+  },
+  {
+   "name": "Plinth",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 10,
+      "NORMAL": 11,
+      "TANGENT": 12,
+      "TEXCOORD_0": 13
+     },
+     "indices": 14,
+     "material": 2
+    }
+   ]
+  },
+  {
+   "name": "DielectricSphere0",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 15,
+      "NORMAL": 16,
+      "TANGENT": 17,
+      "TEXCOORD_0": 18
+     },
+     "indices": 19,
+     "material": 3
+    }
+   ]
+  },
+  {
+   "name": "DielectricSphere1",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 15,
+      "NORMAL": 16,
+      "TANGENT": 17,
+      "TEXCOORD_0": 18
+     },
+     "indices": 19,
+     "material": 4
+    }
+   ]
+  },
+  {
+   "name": "DielectricSphere2",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 15,
+      "NORMAL": 16,
+      "TANGENT": 17,
+      "TEXCOORD_0": 18
+     },
+     "indices": 19,
+     "material": 5
+    }
+   ]
+  },
+  {
+   "name": "DielectricSphere3",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 15,
+      "NORMAL": 16,
+      "TANGENT": 17,
+      "TEXCOORD_0": 18
+     },
+     "indices": 19,
+     "material": 6
+    }
+   ]
+  },
+  {
+   "name": "DielectricSphere4",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 15,
+      "NORMAL": 16,
+      "TANGENT": 17,
+      "TEXCOORD_0": 18
+     },
+     "indices": 19,
+     "material": 7
+    }
+   ]
+  },
+  {
+   "name": "DielectricSphere5",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 15,
+      "NORMAL": 16,
+      "TANGENT": 17,
+      "TEXCOORD_0": 18
+     },
+     "indices": 19,
+     "material": 8
+    }
+   ]
+  },
+  {
+   "name": "MetalSphere0",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 15,
+      "NORMAL": 16,
+      "TANGENT": 17,
+      "TEXCOORD_0": 18
+     },
+     "indices": 19,
+     "material": 9
+    }
+   ]
+  },
+  {
+   "name": "MetalSphere1",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 15,
+      "NORMAL": 16,
+      "TANGENT": 17,
+      "TEXCOORD_0": 18
+     },
+     "indices": 19,
+     "material": 10
+    }
+   ]
+  },
+  {
+   "name": "MetalSphere2",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 15,
+      "NORMAL": 16,
+      "TANGENT": 17,
+      "TEXCOORD_0": 18
+     },
+     "indices": 19,
+     "material": 11
+    }
+   ]
+  },
+  {
+   "name": "MetalSphere3",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 15,
+      "NORMAL": 16,
+      "TANGENT": 17,
+      "TEXCOORD_0": 18
+     },
+     "indices": 19,
+     "material": 12
+    }
+   ]
+  },
+  {
+   "name": "MetalSphere4",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 15,
+      "NORMAL": 16,
+      "TANGENT": 17,
+      "TEXCOORD_0": 18
+     },
+     "indices": 19,
+     "material": 13
+    }
+   ]
+  },
+  {
+   "name": "MetalSphere5",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 15,
+      "NORMAL": 16,
+      "TANGENT": 17,
+      "TEXCOORD_0": 18
+     },
+     "indices": 19,
+     "material": 14
+    }
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "name": "Bricks",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "metallicFactor": 0.0,
+    "roughnessFactor": 0.85,
+    "baseColorTexture": {
+     "index": 0
+    }
+   },
+   "normalTexture": {
+    "index": 1
+   }
+  },
+  {
+   "name": "Plaster",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.78,
+     0.76,
+     0.72,
+     1.0
+    ],
+    "metallicFactor": 0.0,
+    "roughnessFactor": 0.9
+   }
+  },
+  {
+   "name": "Plinth",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.55,
+     0.55,
+     0.56,
+     1.0
+    ],
+    "metallicFactor": 0.0,
+    "roughnessFactor": 0.6
+   }
+  },
+  {
+   "name": "Dielectric0",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.8,
+     0.18,
+     0.12,
+     1.0
+    ],
+    "metallicFactor": 0.0,
+    "roughnessFactor": 0.05
+   }
+  },
+  {
+   "name": "Dielectric1",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.8,
+     0.18,
+     0.12,
+     1.0
+    ],
+    "metallicFactor": 0.0,
+    "roughnessFactor": 0.24
+   }
+  },
+  {
+   "name": "Dielectric2",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.8,
+     0.18,
+     0.12,
+     1.0
+    ],
+    "metallicFactor": 0.0,
+    "roughnessFactor": 0.43
+   }
+  },
+  {
+   "name": "Dielectric3",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.8,
+     0.18,
+     0.12,
+     1.0
+    ],
+    "metallicFactor": 0.0,
+    "roughnessFactor": 0.62
+   }
+  },
+  {
+   "name": "Dielectric4",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.8,
+     0.18,
+     0.12,
+     1.0
+    ],
+    "metallicFactor": 0.0,
+    "roughnessFactor": 0.81
+   }
+  },
+  {
+   "name": "Dielectric5",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.8,
+     0.18,
+     0.12,
+     1.0
+    ],
+    "metallicFactor": 0.0,
+    "roughnessFactor": 1.0
+   }
+  },
+  {
+   "name": "Metal0",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     1.0,
+     0.78,
+     0.34,
+     1.0
+    ],
+    "metallicFactor": 1.0,
+    "roughnessFactor": 0.05
+   }
+  },
+  {
+   "name": "Metal1",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     1.0,
+     0.78,
+     0.34,
+     1.0
+    ],
+    "metallicFactor": 1.0,
+    "roughnessFactor": 0.24
+   }
+  },
+  {
+   "name": "Metal2",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     1.0,
+     0.78,
+     0.34,
+     1.0
+    ],
+    "metallicFactor": 1.0,
+    "roughnessFactor": 0.43
+   }
+  },
+  {
+   "name": "Metal3",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     1.0,
+     0.78,
+     0.34,
+     1.0
+    ],
+    "metallicFactor": 1.0,
+    "roughnessFactor": 0.62
+   }
+  },
+  {
+   "name": "Metal4",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     1.0,
+     0.78,
+     0.34,
+     1.0
+    ],
+    "metallicFactor": 1.0,
+    "roughnessFactor": 0.81
+   }
+  },
+  {
+   "name": "Metal5",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     1.0,
+     0.78,
+     0.34,
+     1.0
+    ],
+    "metallicFactor": 1.0,
+    "roughnessFactor": 1.0
+   }
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 4,
+   "type": "VEC3",
+   "min": [
+    -10.0,
+    0.0,
+    -14.0
+   ],
+   "max": [
+    10.0,
+    5.0,
+    -14.0
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5126,
+   "count": 4,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5126,
+   "count": 4,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5126,
+   "count": 4,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 4,
+   "componentType": 5125,
+   "count": 6,
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 5,
+   "componentType": 5126,
+   "count": 16,
+   "type": "VEC3",
+   "min": [
+    -10.0,
+    0.0,
+    -14.0
+   ],
+   "max": [
+    10.0,
+    5.0,
+    -8.0
+   ]
+  },
+  {
+   "bufferView": 6,
+   "componentType": 5126,
+   "count": 16,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 7,
+   "componentType": 5126,
+   "count": 16,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 8,
+   "componentType": 5126,
+   "count": 16,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 9,
+   "componentType": 5125,
+   "count": 24,
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 10,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3",
+   "min": [
+    -0.4,
+    0.0,
+    -0.4
+   ],
+   "max": [
+    0.4,
+    0.4,
+    0.4
+   ]
+  },
+  {
+   "bufferView": 11,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 12,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 13,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 14,
+   "componentType": 5125,
+   "count": 36,
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 15,
+   "componentType": 5126,
+   "count": 2145,
+   "type": "VEC3",
+   "min": [
+    -0.5,
+    -0.5,
+    -0.5
+   ],
+   "max": [
+    0.5,
+    0.5,
+    0.5
+   ]
+  },
+  {
+   "bufferView": 16,
+   "componentType": 5126,
+   "count": 2145,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 17,
+   "componentType": 5126,
+   "count": 2145,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 18,
+   "componentType": 5126,
+   "count": 2145,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 19,
+   "componentType": 5125,
+   "count": 12288,
+   "type": "SCALAR"
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 48,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 48,
+   "byteLength": 48,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 96,
+   "byteLength": 64,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 160,
+   "byteLength": 32,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 192,
+   "byteLength": 24,
+   "target": 34963
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 216,
+   "byteLength": 192,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 408,
+   "byteLength": 192,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 600,
+   "byteLength": 256,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 856,
+   "byteLength": 128,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 984,
+   "byteLength": 96,
+   "target": 34963
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1080,
+   "byteLength": 288,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1368,
+   "byteLength": 288,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1656,
+   "byteLength": 384,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 2040,
+   "byteLength": 192,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 2232,
+   "byteLength": 144,
+   "target": 34963
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 2376,
+   "byteLength": 25740,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 28116,
+   "byteLength": 25740,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 53856,
+   "byteLength": 34320,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 88176,
+   "byteLength": 17160,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 105336,
+   "byteLength": 49152,
+   "target": 34963
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "lab.bin",
+   "byteLength": 154488
+  }
+ ],
+ "textures": [
+  {
+   "source": 0,
+   "sampler": 0
+  },
+  {
+   "source": 1,
+   "sampler": 0
+  }
+ ],
+ "images": [
+  {
+   "uri": "bricks_color.png"
+  },
+  {
+   "uri": "bricks_normal.png"
+  }
+ ],
+ "samplers": [
+  {
+   "wrapS": 10497,
+   "wrapT": 10497
+  }
+ ]
+}

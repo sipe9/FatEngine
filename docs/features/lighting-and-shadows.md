@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching and local light shadows (M6.5); soft and contact shadows (M6.6); sky, atmosphere and height fog (M6.7); auto exposure, tonemapping, temporal antialiasing and upscaling, HDR output (M6.8) |
+| **Status** | Lighting v1 done (M6, [plan](../STATUS.md#m6-plan-lighting); exit demo `LightingLab`, M6.9): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching and local light shadows (M6.5); soft and contact shadows (M6.6); sky, atmosphere and height fog (M6.7); auto exposure, tonemapping, temporal antialiasing and upscaling, HDR output (M6.8) |
 | **Milestone** | M6 |
 | **Crates** | `fe_render` (lighting module) |
 | **Depends on** | [Renderer](renderer.md), [Virtual geometry](virtual-geometry.md) |
@@ -32,6 +32,31 @@
   - **Against the GPU reference path tracer:** spheres of four materials (rough and glossy dielectric, rough and glossy metal) lit by a sun, a point light and the sky, the same tessellation with flat normals, direct lighting only, energy compensation off. Per-pixel χ² against the reference's variance is 0.97–1.07 and the image means agree within 0.3%.
   - **White furnace:** a white rough metal sphere under a white sky reflects 0.9999 with energy compensation (0.41 single scattering).
   - **Local lights:** a white Lambertian surface under a point light shows `lm / 4π / d² / π` at two distances (within 2%), nothing past the range; a spot light is full on its axis and dark outside its cone.
+
+## Implemented (M6.9: the `LightingLab` exit demo)
+- **Content** (`projects/SampleGame/SourceArt/LightingLab/make_lab.py`, three imports; all with `--forward -z`, since the generator's −Z is north):
+  - **The hall and the samples:** a hall (20 × 6 × 5 m, open to the south) with a normal-mapped brick wall, and two rows of six spheres on plinths: a red dielectric and a gold metal, roughness 0.05 to 1.
+  - **The courtyard floor:** 40 × 40 m of flagstones in a 4096² virtual texture.
+  - **The sculpture:** a rippled copper torus of 120,000 triangles of virtual geometry.
+- **The map** (`Maps/LightingLab`): the atmosphere, the sun from a summer afternoon at 45° north, auto exposure, and a `light_field` of 1,000 point lights (200 lm, 4 m range, 1 m up); AgX and TAA are the game's defaults.
+- **The script** (SampleGame's `lab_shot`): four 240-tick shots, each giving the camera, the time of day (the sun) and a frame label:
+  - **`static`:** a still view.
+  - **`pan`:** a dolly along the rows.
+  - **`rotation`:** two full turns in 4 s.
+  - **`dusk`:** 21:30, the sun below the horizon, high over the lights.
+- **Frame labels** (`Scene::frame_label`, new): the GPU profiler keeps each frame's samples under its label too. Perf reports give `gpu_pass_ms_by_label`, leaving out each label's first 60 frames (the cut).
+  - **Per-frame cost:** `fe perf` computes it for passes from their means weighted by how many of the label's frames ran them. Shadow invalidation runs only when something moved, so a sum of medians would overstate it.
+- **Targets** (`fe perf`: `LightingLab.lab_static_vsm_ms`, `lab_rotation_vsm_ms`, `lab_dusk_lights_ms`; reported, not gated) and **measured** (RTX 5080, 2560 × 1440, packaged, `fe perf run`):
+
+  | Target | Limit | Measured |
+  |---|---|---|
+  | Sun shadow passes, still camera, cached | 0.5 ms | 0.11 ms |
+  | Sun shadow passes, fast rotation | 2.5 ms | 0.12 ms |
+  | Light culling plus material shading, 1,000 local lights on screen (dusk) | 1.5 ms | 1.29 ms |
+
+  These were measured on an RTX 5080, not the RTX 3070-class reference GPU.
+- **Golden:** `lightinglab` (WARP, the still shot at tick 30) passes packaged, and editor-standalone gives the same scene color.
+- **Not yet:** an interior that is actually enclosed (the sky lights everything until GI, M7), local light shadows in the demo, and emissive light fixtures.
 
 ## Implemented (M6.8, part 3: HDR output)
 - **Modes** (`fe_render::exposure::HdrOutput`, `GpuPresenter::set_output`, called before the scene is enabled):

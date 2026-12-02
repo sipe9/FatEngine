@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-02_
 
-**Current phase:** M6, lighting: M6.1–M6.8 done, M6.9 (the `LightingLab` exit demo) next ([plan](#m6-plan-lighting)). M5 done and tagged (`milestone-m5`)
+**Current phase:** M6 (lighting v1) done: M6.1–M6.9, the `LightingLab` exit demo meets its targets; the `milestone-m6` tag waits for a push ([plan](#m6-plan-lighting)). M7 (global illumination v1) is next and needs its plan. M5 done and tagged (`milestone-m5`)
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0–M5 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
@@ -24,7 +24,7 @@ Milestones are mostly sequential, but some can overlap: tooling and asset pipeli
 | M3 | Asset pipeline v1 | [Asset pipeline](features/asset-pipeline.md), [Runtime I/O](features/runtime-io-and-packaging.md) | `ImportedScene`: glTF → intermediate → cooked on demand (editor-standalone) and packaged in `.fpak` (packaged), with parity between the two | ✅ |
 | M4 | Virtual geometry v1 | [Virtual geometry](features/virtual-geometry.md) | `VGeoField`: cluster-LOD DAG, GPU culling, HW + SW raster, page streaming | ✅ |
 | M5 | Virtual texturing v1 | [Virtual texturing](features/virtual-texturing.md) | `VTGallery`: feedback-driven streamed VT, no visible holes | ✅ |
-| M6 | Lighting | [Lighting & shadows](features/lighting-and-shadows.md), materials | `LightingLab`: material shading, VSM, clustered lights, sky, TAA/upscaler | 🟨 |
+| M6 | Lighting | [Lighting & shadows](features/lighting-and-shadows.md), materials | `LightingLab`: material shading, VSM, clustered lights, sky, TAA/upscaler | ✅ |
 | M7 | Global illumination v1 | [Global illumination](features/global-illumination.md) | `GICornell` / `GIInterior` / `GIOutdoor`: RT probe clipmap GI + RT reflections | ⬜ |
 | M8 | Large worlds | [World streaming](features/world-streaming.md), [Terrain](features/terrain.md) | `OpenWorld16k`: flythrough with no hitches above budget, HLOD, f64 coordinates | ⬜ |
 | M9 | Editor v1 | [Editor](features/editor.md) | Open, edit, save and cook SampleGame. Undo/redo, PIE, **Play → Standalone**, Python scripting, full MCP editor control | ⬜ |
@@ -55,7 +55,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Runtime I/O & packaging | [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md) | M3 (v1 done) · page streaming M4.6 | 🟨 |
 | Virtual geometry | [virtual-geometry.md](features/virtual-geometry.md) | M4 (v1 done, M4.1–M4.7) | 🟩 |
 | Virtual texturing | [virtual-texturing.md](features/virtual-texturing.md) | M5 (v1 done, M5.1–M5.7) · RVT M8 | 🟩 |
-| Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 (M6.1–M6.8 done) | 🟨 |
+| Lighting & shadows | [lighting-and-shadows.md](features/lighting-and-shadows.md) | M6 (v1 done, M6.1–M6.9) | 🟩 |
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
 | World streaming & large worlds | [world-streaming.md](features/world-streaming.md) | M8 | ⬜ |
 | Terrain | [terrain.md](features/terrain.md) | M8 | ⬜ |
@@ -198,12 +198,12 @@ Exit demo: `LightingLab`, a room and a courtyard of material samples (dielectric
 | M6.6 | Soft shadows: contact-hardening penumbrae (a PCSS-style filter; shadow map ray marching waits for TAA, D-028), screen-space contact shadows | ✅ |
 | M6.7 | Sky and atmosphere: precomputed atmosphere lookup tables with time of day, sky lighting replacing the constant ambient, height fog | ✅ |
 | M6.8 | Image: histogram auto exposure, AgX and ACES tonemapping, HDR10/scRGB output, temporal antialiasing with motion vectors from the visibility buffer (and a temporal upscaler mode) | ✅ |
-| M6.9 | `LightingLab` exit demo: content through the asset pipeline, editor-standalone and packaged parity, golden images, performance against the targets | ⬜ |
+| M6.9 | `LightingLab` exit demo: content through the asset pipeline, editor-standalone and packaged parity, golden images, performance against the targets | ✅ |
 
 Later milestones take the rest of the work breakdown: volumetric fog (with the froxel lights, after M6), rect area lights (LTC), IES profiles, RT shadows (with GI, M7), and reflection captures and sky lighting from GI (M7).
 
 ### Where we are and what's next
-_As of 2026-12-02, after M6.8._
+_As of 2026-12-02, after M6.9 (M6 done)._
 - **Working now:**
   - **Virtual geometry (M4):** meshes imported with `--virtual-geometry on` cook into a cluster-LOD DAG. The visibility buffer path (the default) selects clusters per instance on the GPU through each mesh's BVH, culls instances and clusters with two-pass HZB occlusion, rasterizes small clusters in compute and the rest with mesh shaders, and streams pages into a GPU pool with LRU eviction (`--page-pool <MiB>`). `Maps/VGeoField` (about 1.26 billion source triangles) meets its targets.
   - **Virtual texturing (M5):** textures imported with `--virtual-texture on` cook into 128 × 128 tiles plus a resident mip tail. The material pass writes feedback for 1 pixel in 16, tiles stream into per-format atlases (`--vt-cache <MiB>`), stacks share a page table, and `--vt-debug mip|residency` shows what streams. `Maps/VTGallery` (8K panels) runs without holes and meets its GPU cost target.
@@ -215,13 +215,12 @@ _As of 2026-12-02, after M6.8._
   - **Soft shadows (M6.6):** contact-hardening penumbrae from the sun's angular size (0.53° by default) and local lights' radii (D-028: a blocker search, then a Poisson filter sized to the penumbra in a coarser level where needed, with a receiver plane depth bias), and screen-space contact shadows. The material pass of `VGeoField` costs 1.26 ms at 1440p (0.62 ms with hard shadows). `--soft-shadows`, `--contact-shadows`. A pool too small for a frame drops its finest pages first, so shadows blur rather than break.
   - **Sky and atmosphere (M6.7):** a physically based atmosphere (Hillaire 2020; `Scene::atmosphere`, `atmosphere` in maps). Its lookup tables are the transmittance and multiple scattering when the atmosphere changes; the sky view, aerial perspective, a prefiltered environment and the irradiance every frame. The sky is the background and lights the scene (in place of the uniform sky). The sun reaches the scene through the atmosphere. Height fog (`fog`) and the sun from a time of day (`time_of_day`, `--time-of-day`) complete it. `Maps/Sky` shows the stage on an evening at 60° north. At 1440p on the RTX 5080 the sky pass costs 0.053 ms and shading about 0.04 ms more. The GPU tables and sky match a CPU reference of the model within 0.4% on average.
   - **Tooling:** `fe launcher` (or `launcher.cmd` in the root) opens a window to run maps with feature toggles and debug views, and single golden and GPU tests, showing each command line.
+  - **The M6 exit demo (M6.9):** `Maps/LightingLab`, a hall and courtyard of material samples with virtual geometry and textures, the sun's virtual shadow maps, the atmosphere and 1,000 local lights through auto exposure, AgX and TAA, in four labelled shots (`Scene::frame_label`, per-label GPU timings in perf reports). At 1440p on the RTX 5080: sun shadows 0.11 ms still and 0.12 ms spinning (targets 0.5 and 2.5), 1,000 lights 1.29 ms (target 1.5).
   - **HDR output (M6.8, part 3):** scRGB and HDR10 swapchains (`--hdr`), a display mapping from paper white rolling off to the peak, the overlay blended in linear light, HDR10 PQ-encoded in Rec. 2020.
   - **TAA (M6.8, part 2):** Halton jitter, motion vectors from the visibility buffer (moved instances' previous transforms stamped by the scatter upload), history reprojection with variance clipping, and temporal upscaling (`--render-scale`). On by default in the game (`--taa`), visibility path.
   - **Exposure and tonemapping (M6.8, part 1):** histogram auto exposure (`auto_exposure` in maps, `--exposure auto|<EV100>`; exact mean between percentiles, middle grey, an EV range, frame-based adaptation) and AgX or ACES tonemapping in the resolve pass (`--tonemap`; the game defaults to AgX, the renderer to a clamp; debug views skip it). `Maps/Sky` uses auto exposure.
-- **Next: M6.9, the `LightingLab` exit demo** ([plan](#m6-plan-lighting)).
-  - **Content:** a room and a courtyard of material samples (dielectrics and metals across roughness, normal-mapped surfaces, virtual geometry and virtual textures), a sun with virtual shadow maps and the atmosphere (time of day), and a field of a thousand small local lights, through auto exposure, AgX and TAA. Generated through the asset pipeline like `VTGallery`.
-  - **Checks:** editor-standalone and packaged parity, golden images, the M6 targets (cached sun VSM ≤ 0.5 ms, ≤ 2.5 ms under fast camera rotation; 1,000 unshadowed local lights ≤ 1.5 ms at 1440p) in `fe perf`.
-  - **Open from M6.8:** shadow map ray tracing on TAA (D-028), an HDR tone curve, TAA in the forward path.
+- **Next: M7, global illumination v1** ([global-illumination.md](features/global-illumination.md)): an RT probe clipmap with RT reflections, exit demos `GICornell`, `GIInterior` and `GIOutdoor`. Its step plan is still to be written (as the M4–M6 plans were, before starting).
+- **Open from M6:** shadow map ray tracing on TAA (D-028), an HDR tone curve, TAA in the forward path, sky occlusion (GI), volumetric fog, local light shadows' priorities.
 - **Open items:**
   - **Performance targets were measured on an RTX 5080**, not the RTX 3070-class reference GPU (none here): `VGeoField` culling and raster 0.45 of 3 ms, catch-up 3 of 4 frames; `VTGallery` feedback and update 0.0045 of 0.3 ms. Re-measure on reference hardware when there is one.
   - **Perf baselines are stale:** `fe perf run` has not been re-baselined since M3.10.
@@ -260,6 +259,11 @@ _As of 2026-12-02, after M6.8._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-02**: M6.9 done: the `LightingLab` exit demo; M6 (lighting v1) complete.
+  - **Content:** `make_lab.py` generates a hall (normal-mapped brick wall) and two sphere rows (dielectric and metal across roughness), a 4096² virtual texture floor and a 120k-triangle virtual geometry sculpture, imported in three parts (`--forward -z`: the importer otherwise turns glTF's +Z forward into the engine's −Z, rotating the layout half a turn).
+  - **Map and script:** the atmosphere, an afternoon sun at 45° north, auto exposure, 1,000 point lights; SampleGame's `lab_shot` plays still, pan, spin and dusk shots, moving the sun by the time of day.
+  - **Frame labels:** `Scene::frame_label` tags frames; the profiler keeps their samples per label, perf reports give `gpu_pass_ms_by_label`, and `fe perf` computes the M6 targets from the shots (per-frame costs, weighting passes that run only some frames).
+  - **Measured** (RTX 5080, 1440p): sun shadows 0.11 ms still, 0.12 ms spinning; 1,000 lights 1.29 ms. The `lightinglab` golden passes with editor/packaged parity.
 - **2026-12-02**: M6.8, part 3: HDR output; M6.8 done.
   - **Output:** `GpuPresenter::set_output` chooses SDR, scRGB (half-float swapchain) or HDR10 (`Rgb10A2Unorm`, PQ, Rec. 2020), sets the swapchain's colour space (`Swapchain::set_color_space`, new; `hdr_display` reports the display's HDR state and peak). The frame is scRGB in HDR modes, so the overlay blends linearly at paper white; HDR10 adds an encode pass. `--hdr`, `--paper-white`, `--peak-nits`; the game falls back to SDR when the display cannot show the mode.
   - **Display mapping:** light times paper white, rolled off smoothly above it to the peak (`display_nits`, with a CPU reference).

@@ -1,0 +1,25 @@
+{
+  "format": "fe.texture",
+  "schema_version": 1,
+  "guid": "0b2de549-7065-4321-9903-fb9b6b0c10d8",
+  "name": "bricks_normal",
+  "image": {
+    "container": "png",
+    "width": 1024,
+    "height": 1024,
+    "channels": 3,
+    "bits": 8
+  },
+  "settings": {
+    "usage": "normal",
+    "srgb": false,
+    "mips": true,
+    "normal_green": "up"
+  },
+  "bulk": [
+    {
+      "file": "bricks_normal.ftex.png",
+      "hash": "18ecbaace2ce418e7baff67ec5fb3e4fab5c1ecbeeaab69b8a058dabb8b43ef0"
+    }
+  ]
+}

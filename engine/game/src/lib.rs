@@ -54,6 +54,7 @@ pub use fe_core;
 pub use fe_math as math;
 pub use fe_platform;
 pub use fe_platform::{DrawList, GamepadAxis, GamepadButton, Key, LinearRgb, MouseButton};
+pub use fe_render::atmosphere::TimeOfDay;
 pub use fe_render::mesh::{BuiltinMesh, MeshId};
 pub use fe_render::scene::{InstanceDesc, InstanceField, Scene};
 pub use gpu::GpuArg;

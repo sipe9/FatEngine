@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "ecfed357-082a-4508-931b-c24c4c75ac51",
+  "name": "Metal0",
+  "base_color": [
+    1.0,
+    0.78,
+    0.34,
+    1.0
+  ],
+  "metallic": 1.0,
+  "roughness": 0.05,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

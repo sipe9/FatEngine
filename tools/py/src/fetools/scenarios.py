@@ -34,6 +34,20 @@ ASSETS = "Assets & basics"
 SCENARIOS: tuple[Scenario, ...] = (
     # Lighting & shadows (M6).
     Scenario(
+        "lightinglab",
+        "LightingLab: the M6 exit demo (still, pan, spin, dusk)",
+        "Maps/LightingLab",
+        group=LIGHTING,
+        frames=120,
+    ),
+    Scenario(
+        "lightinglab-dusk",
+        "LightingLab: the dusk shot, 1,000 lights (from tick 720)",
+        "Maps/LightingLab",
+        group=LIGHTING,
+        frames=900,
+    ),
+    Scenario(
         "lights1k",
         "Lights1k: 1,000 point lights, clustered culling (M6.3)",
         "Maps/Lights1k",

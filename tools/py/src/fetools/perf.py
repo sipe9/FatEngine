@@ -16,7 +16,13 @@ copy with fixed settings and `--perf-report`, and writes the median of the runs 
 - the M5 exit demo `Maps/VTGallery` at 2560x1440 with a 32 MiB virtual texture cache per
   format: the feedback and update passes' cost (`VTGallery.vt_feedback_update_ms`, the `vt-*`
   passes' medians summed) against the virtual-texturing.md target of 0.3 ms, and the streaming
-  catch-up after its camera cuts (`VTGallery.vt_streaming.catchup_frames.max`; reported).
+  catch-up after its camera cuts (`VTGallery.vt_streaming.catchup_frames.max`; reported);
+- the M6 exit demo `Maps/LightingLab` at 2560x1440 for 960 frames (its four labelled shots):
+  the sun's shadow passes per frame in the still shot (`LightingLab.lab_static_vsm_ms`, target
+  0.5 ms) and while the camera spins (`LightingLab.lab_rotation_vsm_ms`, 2.5 ms), and the
+  clustered lighting of the 1,000-light dusk shot (`LightingLab.lab_dusk_lights_ms`: light
+  culling plus material shading, 1.5 ms), against the lighting-and-shadows.md targets
+  (reported, not gated: they are set for an RTX 3070-class GPU).
 
 Runs are interleaved (every map once, then again), so slow drift of the machine's state affects
 all maps alike. The **gate** (TESTING.md): median CPU frame time at 100k instances <= 1.10x the
@@ -46,7 +52,7 @@ DEFAULT_RUNS = 3
 DEFAULT_FRAMES = 720
 GATE_MAPS = ("Maps/Instances1k", "Maps/Instances10k", "Maps/Instances100k")
 # Recorded and compared, not gated.
-DATA_MAPS = ("Maps/ImportedScene", "Maps/VGeoField", "Maps/VTGallery")
+DATA_MAPS = ("Maps/ImportedScene", "Maps/VGeoField", "Maps/VTGallery", "Maps/LightingLab")
 STRETCH_MAP = "Maps/Instances1M"
 GATE_RATIO = 1.10
 GATE_ABSOLUTE_MS = 2.0
@@ -57,6 +63,11 @@ VGEO_CATCHUP_FRAMES = 4
 # Virtual texturing target (virtual-texturing.md, v1): feedback + update GPU time per frame.
 VT_MAP = "Maps/VTGallery"
 VT_FEEDBACK_UPDATE_MS = 0.3
+# Lighting targets (lighting-and-shadows.md, v1): from the demo's labelled shots.
+LAB_MAP = "Maps/LightingLab"
+LAB_STATIC_VSM_MS = 0.5
+LAB_ROTATION_VSM_MS = 2.5
+LAB_DUSK_LIGHTS_MS = 1.5
 # GPU passes that make up visibility culling and raster (both occlusion passes, the HZB and
 # the page requests; not material shading or the resolve): name prefixes.
 VGEO_CULL_RASTER_PASSES = (
@@ -81,6 +92,8 @@ class MapRun:
     height: int
     window: str = "windowed"
     extra: tuple[str, ...] = ()
+    # Frames instead of the run's (a scripted camera's full cycle).
+    frames: int | None = None
 
 
 # The M4 demo runs at the target's 1440p (hidden: the size must not depend on the monitor) with
@@ -89,6 +102,8 @@ MAP_RUNS: dict[str, MapRun] = {
     VGEO_MAP: MapRun(2560, 1440, window="hidden", extra=("--page-pool", "6")),
     # The M5 demo: a cache of about a tenth of its tile data, so cuts evict and stream.
     VT_MAP: MapRun(2560, 1440, window="hidden", extra=("--vt-cache", "32")),
+    # The M6 demo: its four 240-tick shots (still, pan, spin, dusk).
+    LAB_MAP: MapRun(2560, 1440, window="hidden", frames=960),
 }
 
 
@@ -110,7 +125,7 @@ class RunSettings:
         return [
             *(["--map", map_name] if map_name else []),
             "--frames",
-            str(self.frames),
+            str(run.frames or self.frames),
             # Windowed with a fixed client size: borderless follows the monitor's resolution,
             # which would make results depend on the display.
             "--window",
@@ -170,6 +185,15 @@ def metrics(report: dict[str, Any]) -> dict[str, float]:
         frames = _dict(vt.get("catchup_frames"))
         if isinstance(frames.get("max"), (int, float)):
             out["vt_streaming.catchup_frames.max"] = float(frames["max"])
+    by_label = _dict(report.get("gpu_pass_ms_by_label"))
+    for name, label, prefixes in (
+        ("lab_static_vsm_ms", "static", ("vsm-",)),
+        ("lab_rotation_vsm_ms", "rotation", ("vsm-",)),
+        ("lab_dusk_lights_ms", "dusk", ("light-cull", "vis-shade")),
+    ):
+        cost = per_frame_ms(_dict(by_label.get(label)), prefixes)
+        if cost is not None:
+            out[name] = cost
     streaming = _dict(report.get("streaming"))
     if streaming:
         if cull_raster:
@@ -181,6 +205,50 @@ def metrics(report: dict[str, Any]) -> dict[str, float]:
             elif streaming.get("catchups") == 0:
                 out[f"streaming.{section}.max"] = 0.0
     return out
+
+
+def per_frame_ms(passes: dict[str, Any], prefixes: tuple[str, ...]) -> float | None:
+    """The average GPU time per frame of the passes named with `prefixes` in one label's pass
+    statistics: each pass's mean weighted by how many of the label's frames ran it (some, such
+    as shadow invalidation, run only when something moved)."""
+    samples = [_dict(s).get("samples") for s in passes.values()]
+    frames = max((s for s in samples if isinstance(s, (int, float))), default=0)
+    if not frames:
+        return None
+    total = 0.0
+    for name, stats_any in passes.items():
+        stats = _dict(stats_any)
+        mean, count = stats.get("mean"), stats.get("samples")
+        if (
+            name.startswith(prefixes)
+            and isinstance(mean, (int, float))
+            and isinstance(count, (int, float))
+        ):
+            total += float(mean) * float(count) / float(frames)
+    return total
+
+
+def lab_targets(metrics_by_name: dict[str, float]) -> dict[str, Any] | None:
+    """The lighting targets from aggregated metrics (`None` without the demo map)."""
+    prefix = map_prefix(LAB_MAP)
+    values = {
+        key: metrics_by_name.get(prefix + key)
+        for key in ("lab_static_vsm_ms", "lab_rotation_vsm_ms", "lab_dusk_lights_ms")
+    }
+    static, rotation, dusk = values.values()
+    if static is None or rotation is None or dusk is None:
+        return None
+    return {
+        "static_vsm_ms": static,
+        "max_static_vsm_ms": LAB_STATIC_VSM_MS,
+        "rotation_vsm_ms": rotation,
+        "max_rotation_vsm_ms": LAB_ROTATION_VSM_MS,
+        "dusk_lights_ms": dusk,
+        "max_dusk_lights_ms": LAB_DUSK_LIGHTS_MS,
+        "pass": static <= LAB_STATIC_VSM_MS
+        and rotation <= LAB_ROTATION_VSM_MS
+        and dusk <= LAB_DUSK_LIGHTS_MS,
+    }
 
 
 def vt_targets(metrics_by_name: dict[str, float]) -> dict[str, Any] | None:
@@ -298,7 +366,12 @@ def build_result(
             "warmup_frames": first.get("warmup_frames"),
             "maps": [m or "startup" for m in reports],
             "map_runs": {
-                m: {"size": [r.width, r.height], "window": r.window, "extra": list(r.extra)}
+                m: {
+                    "size": [r.width, r.height],
+                    "window": r.window,
+                    "extra": list(r.extra),
+                    "frames": r.frames,
+                }
                 for m, r in MAP_RUNS.items()
                 if m in reports
             },
@@ -308,6 +381,7 @@ def build_result(
         "gate": gate(merged),
         "vgeo_targets": vgeo_targets(merged),
         "vt_targets": vt_targets(merged),
+        "lab_targets": lab_targets(merged),
         "runs": runs,
     }
 
@@ -349,6 +423,14 @@ def run(root: Path, exe: Path, staged: Path, settings: RunSettings) -> tuple[Pat
             f"(not gated): culling + raster {targets['cull_raster_ms']:.3f} ms "
             f"(<= {VGEO_CULL_RASTER_MS:.1f}), streaming catch-up {targets['catchup_frames']:.0f} "
             f"frames (<= {VGEO_CATCHUP_FRAMES}) on this GPU at 2560x1440"
+        )
+    lab = cast("dict[str, Any] | None", result["lab_targets"])
+    if lab is not None:
+        print(
+            f"fe perf: lighting targets {'met' if lab['pass'] else 'MISSED'} (not gated): "
+            f"sun shadows {lab['static_vsm_ms']:.3f} ms still (<= {LAB_STATIC_VSM_MS}), "
+            f"{lab['rotation_vsm_ms']:.3f} ms spinning (<= {LAB_ROTATION_VSM_MS}); "
+            f"1,000 lights {lab['dusk_lights_ms']:.3f} ms (<= {LAB_DUSK_LIGHTS_MS})"
         )
     vt = cast("dict[str, Any] | None", result["vt_targets"])
     if vt is not None:

@@ -1,0 +1,54 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "0896cd92-b44c-421a-962c-65498683b1b8",
+  "name": "LightingLabSculpture",
+  "vertex_count": 60501,
+  "index_count": 360000,
+  "bounds": {
+    "min": [
+      -1.9043341,
+      0.1751855,
+      -11.5265
+    ],
+    "max": [
+      1.9038315,
+      3.948511,
+      -10.478353
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 726016
+    },
+    {
+      "attribute": "tangent",
+      "offset": 1452032
+    },
+    {
+      "attribute": "uv0",
+      "offset": 2420048
+    }
+  ],
+  "index_offset": 2904064,
+  "submeshes": [
+    {
+      "slot": "Copper",
+      "material": "f4796a7d-2a5d-457e-bc43-d5a2920228c5",
+      "first_index": 0,
+      "index_count": 360000
+    }
+  ],
+  "virtual_geometry": true,
+  "bulk": [
+    {
+      "file": "LightingLabSculpture.fmesh.bulk",
+      "hash": "a85ec205f5f66bc3c2a1c17919b1d3c82e05d1ecf966235ae91db6a6f2a9be83"
+    }
+  ]
+}

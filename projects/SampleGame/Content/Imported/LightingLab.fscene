@@ -1,0 +1,528 @@
+{
+  "format": "fe.scene",
+  "schema_version": 1,
+  "guid": "9420ff21-76c5-4949-bb6a-84a204b764d7",
+  "name": "LightingLab",
+  "nodes": [
+    {
+      "name": "BackWall",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "f430aaac-4366-43bb-b702-b0b5fb41c62c"
+    },
+    {
+      "name": "Hall",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "95577bf0-3306-4ccc-9296-e700c466ec40"
+    },
+    {
+      "name": "DielectricSphere0",
+      "translation": [
+        -6.25,
+        0.9,
+        -2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "3128b7d7-e32e-4d8b-a57b-5730ef1f29dd"
+    },
+    {
+      "name": "Plinth00",
+      "translation": [
+        -6.25,
+        0.0,
+        -2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "39d3372a-d324-4979-8c67-5bcbde9e38b8"
+    },
+    {
+      "name": "DielectricSphere1",
+      "translation": [
+        -3.75,
+        0.9,
+        -2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "42541830-97c1-445f-8052-9d012755f72f"
+    },
+    {
+      "name": "Plinth01",
+      "translation": [
+        -3.75,
+        0.0,
+        -2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "39d3372a-d324-4979-8c67-5bcbde9e38b8"
+    },
+    {
+      "name": "DielectricSphere2",
+      "translation": [
+        -1.25,
+        0.9,
+        -2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "690b8797-3f9e-4eb1-b855-ca5fb9cdea6e"
+    },
+    {
+      "name": "Plinth02",
+      "translation": [
+        -1.25,
+        0.0,
+        -2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "39d3372a-d324-4979-8c67-5bcbde9e38b8"
+    },
+    {
+      "name": "DielectricSphere3",
+      "translation": [
+        1.25,
+        0.9,
+        -2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "2a75cc85-affd-4a2f-a3e9-6fbf426179a6"
+    },
+    {
+      "name": "Plinth03",
+      "translation": [
+        1.25,
+        0.0,
+        -2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "39d3372a-d324-4979-8c67-5bcbde9e38b8"
+    },
+    {
+      "name": "DielectricSphere4",
+      "translation": [
+        3.75,
+        0.9,
+        -2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "19c7df9e-0fbd-4e86-89d9-ee77d6381889"
+    },
+    {
+      "name": "Plinth04",
+      "translation": [
+        3.75,
+        0.0,
+        -2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "39d3372a-d324-4979-8c67-5bcbde9e38b8"
+    },
+    {
+      "name": "DielectricSphere5",
+      "translation": [
+        6.25,
+        0.9,
+        -2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "3e11a461-3bde-450d-862b-358ae1431019"
+    },
+    {
+      "name": "Plinth05",
+      "translation": [
+        6.25,
+        0.0,
+        -2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "39d3372a-d324-4979-8c67-5bcbde9e38b8"
+    },
+    {
+      "name": "MetalSphere0",
+      "translation": [
+        -6.25,
+        0.9,
+        1.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "b6d457ef-549b-4c73-b1c7-6d1cebdbe3bb"
+    },
+    {
+      "name": "Plinth10",
+      "translation": [
+        -6.25,
+        0.0,
+        1.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "39d3372a-d324-4979-8c67-5bcbde9e38b8"
+    },
+    {
+      "name": "MetalSphere1",
+      "translation": [
+        -3.75,
+        0.9,
+        1.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "e691ce96-ab8d-49ce-a551-5cdd2a933d4b"
+    },
+    {
+      "name": "Plinth11",
+      "translation": [
+        -3.75,
+        0.0,
+        1.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "39d3372a-d324-4979-8c67-5bcbde9e38b8"
+    },
+    {
+      "name": "MetalSphere2",
+      "translation": [
+        -1.25,
+        0.9,
+        1.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "de41a55f-bc4e-4825-abfd-83a8b8400444"
+    },
+    {
+      "name": "Plinth12",
+      "translation": [
+        -1.25,
+        0.0,
+        1.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "39d3372a-d324-4979-8c67-5bcbde9e38b8"
+    },
+    {
+      "name": "MetalSphere3",
+      "translation": [
+        1.25,
+        0.9,
+        1.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "dcfd4fb8-b852-47b8-b282-2aade53e8710"
+    },
+    {
+      "name": "Plinth13",
+      "translation": [
+        1.25,
+        0.0,
+        1.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "39d3372a-d324-4979-8c67-5bcbde9e38b8"
+    },
+    {
+      "name": "MetalSphere4",
+      "translation": [
+        3.75,
+        0.9,
+        1.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "8e55ecd1-e0d0-4095-9f24-74d10a8e1bb0"
+    },
+    {
+      "name": "Plinth14",
+      "translation": [
+        3.75,
+        0.0,
+        1.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "39d3372a-d324-4979-8c67-5bcbde9e38b8"
+    },
+    {
+      "name": "MetalSphere5",
+      "translation": [
+        6.25,
+        0.9,
+        1.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "cce043c5-adcf-475f-88f9-81cb88a8661d"
+    },
+    {
+      "name": "Plinth15",
+      "translation": [
+        6.25,
+        0.0,
+        1.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "39d3372a-d324-4979-8c67-5bcbde9e38b8"
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "format": "fe.import",
+  "schema_version": 1,
+  "source": "../../SourceArt/LightingLab/sculpture.gltf",
+  "importer": "fe.gltf",
+  "importer_version": 1,
+  "settings": {
+    "scale": 1.0,
+    "up": "+y",
+    "forward": "-z",
+    "normals": "import",
+    "discover_textures": false,
+    "virtual_geometry": true
+  },
+  "inputs": {
+    "sculpture.bin": "c1e5b95a5245a17c4893959b2d72f54e7d514375f3876fd9a500f46c3223a193",
+    "sculpture.gltf": "0b86c9fc43d068f7fa7fb5172840d130beff38ef5332c917e1d6bdc1a590943e"
+  },
+  "assets": {
+    "material/Copper": {
+      "guid": "f4796a7d-2a5d-457e-bc43-d5a2920228c5",
+      "files": [
+        "Imported/LightingLabSculpture/Materials/Copper.fmat"
+      ]
+    },
+    "mesh/Sculpture": {
+      "guid": "0896cd92-b44c-421a-962c-65498683b1b8",
+      "files": [
+        "Imported/LightingLabSculpture/Meshes/LightingLabSculpture.fmesh",
+        "Imported/LightingLabSculpture/Meshes/LightingLabSculpture.fmesh.bulk"
+      ]
+    },
+    "scene": {
+      "guid": "c8c61f52-f7c0-48d9-9293-8e36eda5a04a",
+      "files": [
+        "Imported/LightingLabSculpture.fscene"
+      ]
+    }
+  }
+}

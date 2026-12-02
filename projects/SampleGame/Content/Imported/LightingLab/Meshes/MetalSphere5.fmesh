@@ -1,0 +1,53 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "cce043c5-adcf-475f-88f9-81cb88a8661d",
+  "name": "MetalSphere5",
+  "vertex_count": 2145,
+  "index_count": 12288,
+  "bounds": {
+    "min": [
+      -0.5,
+      -0.5,
+      -0.5
+    ],
+    "max": [
+      0.5,
+      0.5,
+      0.5
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 25744
+    },
+    {
+      "attribute": "tangent",
+      "offset": 51488
+    },
+    {
+      "attribute": "uv0",
+      "offset": 85808
+    }
+  ],
+  "index_offset": 102976,
+  "submeshes": [
+    {
+      "slot": "Metal5",
+      "material": "e3eda4ae-ceb5-470a-9fd1-52afca45fe2c",
+      "first_index": 0,
+      "index_count": 12288
+    }
+  ],
+  "bulk": [
+    {
+      "file": "MetalSphere5.fmesh.bulk",
+      "hash": "886186ca854078cae1ff1f0b7920d4287f170de8b4707796906f13f8551a56b6"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "f1240471-7b93-4b3d-ad12-adc0dc6dba77",
+  "name": "Flagstones",
+  "base_color": [
+    1.0,
+    1.0,
+    1.0,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.7,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {
+    "base_color": {
+      "texture": "d7fec3db-40c8-4116-82da-fd80e33a480b",
+      "uv": 0
+    }
+  }
+}

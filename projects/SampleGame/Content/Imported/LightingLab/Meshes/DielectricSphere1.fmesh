@@ -1,0 +1,53 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "42541830-97c1-445f-8052-9d012755f72f",
+  "name": "DielectricSphere1",
+  "vertex_count": 2145,
+  "index_count": 12288,
+  "bounds": {
+    "min": [
+      -0.5,
+      -0.5,
+      -0.5
+    ],
+    "max": [
+      0.5,
+      0.5,
+      0.5
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 25744
+    },
+    {
+      "attribute": "tangent",
+      "offset": 51488
+    },
+    {
+      "attribute": "uv0",
+      "offset": 85808
+    }
+  ],
+  "index_offset": 102976,
+  "submeshes": [
+    {
+      "slot": "Dielectric1",
+      "material": "65d7682b-4af6-44ac-80d7-3b1bf2567545",
+      "first_index": 0,
+      "index_count": 12288
+    }
+  ],
+  "bulk": [
+    {
+      "file": "DielectricSphere1.fmesh.bulk",
+      "hash": "886186ca854078cae1ff1f0b7920d4287f170de8b4707796906f13f8551a56b6"
+    }
+  ]
+}

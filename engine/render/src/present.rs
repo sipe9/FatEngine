@@ -613,7 +613,8 @@ impl GpuPresenter {
             self.slots[slot],
             gpu_timeout(&self.device),
         )?;
-        self.profiler.begin_frame(slot);
+        let label = scene.as_ref().and_then(|s| s.frame_label);
+        self.profiler.begin_frame(slot, label);
 
         let mut cmd = self.device.command_list(QueueKind::Graphics)?;
         let executed = self.record_frame(&mut cmd, list, scene, slot, true, false)?;

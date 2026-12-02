@@ -30,6 +30,13 @@ Intermediate map assets (`*.fmap`, canonical JSON per D-008). The cooker turns t
   a regular ground plane. SampleGame flies a scripted camera over it (`vgeo_camera`: four
   2-second shots, a hard cut after each), so streaming has to catch up after every cut. Start
   it with `--map Maps/VGeoField`; `--page-pool 6` streams under the budget `fe perf` uses.
+- `LightingLab.fmap` (M6.9, the M6 exit demo): the hall and courtyard of material samples
+  (`SourceArt/LightingLab`: dielectric and metal sphere rows across roughness, a normal-mapped
+  brick wall, a virtual geometry sculpture, a virtual texture floor) under the afternoon sun at
+  45° north with the atmosphere and virtual shadow maps, and a `light_field` of 1,000 point
+  lights, through auto exposure, AgX and TAA. SampleGame plays four 4-second shots (`lab_shot`):
+  still, a pan, a fast spin (180° a second) and dusk (the sun below the horizon, the lights on
+  show), labelling each for `fe perf`. Start it with `--map Maps/LightingLab`.
 - `Sky.fmap` (M6.7): the `ImportedScene` stage on a summer evening at 60° north (the sun from
   `time_of_day`), under a physically based atmosphere (sky, sky lighting, the sun through the
   air, aerial perspective) with light height fog, EV100 15. `--time-of-day <hours>` moves the

@@ -25,7 +25,13 @@ struct Slot {
     /// (pass name, query index of its begin timestamp); end is index + 1.
     scopes: Vec<(String, u32)>,
     pending: bool,
+    /// The frame's label (`Scene::frame_label`, M6.9): recorded samples are also kept under
+    /// `label|pass`.
+    label: Option<String>,
 }
+
+/// Separates a frame label from the pass name in [`GpuProfiler::recorded`] keys.
+pub const LABEL_SEPARATOR: char = '|';
 
 /// Per-pass GPU timings for frames recorded on the graphics queue.
 #[derive(Debug)]
@@ -69,8 +75,8 @@ impl GpuProfiler {
     }
 
     /// Starts frame `slot` (the presenter's frame-in-flight index, whose previous use the GPU
-    /// has finished): harvests that slot's previous timings.
-    pub fn begin_frame(&mut self, slot: usize) {
+    /// has finished) with the frame's `label`, if any: harvests that slot's previous timings.
+    pub fn begin_frame(&mut self, slot: usize, label: Option<&str>) {
         self.current = slot % self.slots.len();
         let base = self.current as u32 * self.max_scopes * 2;
         let slot_state = std::mem::take(&mut self.slots[self.current]);
@@ -87,9 +93,15 @@ impl GpuProfiler {
                 window.push_back(ms);
                 if let Some(all) = &mut self.recorded {
                     all.entry(name.clone()).or_default().push(ms);
+                    if let Some(label) = &slot_state.label {
+                        all.entry(format!("{label}{LABEL_SEPARATOR}{name}"))
+                            .or_default()
+                            .push(ms);
+                    }
                 }
             }
         }
+        self.slots[self.current].label = label.map(str::to_owned);
     }
 
     /// Opens a timed pass (also a PIX/RenderDoc event). Close it with [`GpuProfiler::end`].
@@ -142,7 +154,8 @@ impl GpuProfiler {
             .collect()
     }
 
-    /// Every recorded sample per pass (empty unless [`GpuProfiler::record_all`] was called).
+    /// Every recorded sample per pass (empty unless [`GpuProfiler::record_all`] was called),
+    /// and those of labelled frames again under `label|pass`.
     pub fn recorded(&self) -> BTreeMap<String, Vec<f64>> {
         self.recorded.clone().unwrap_or_default()
     }
