@@ -417,7 +417,13 @@ Reproducible by construction: every input that affects timing is fixed and recor
 - ✅ GPU functional (M6.5, `shadows.rs`): a shadowed spot light and a point light (its shadow across five cube faces) darken exactly the plane pixels whose segment to the light the cube blocks, against the same frame without shadows (1 and 12 checked pixels differ); the point light's pages are cached, a moved cube renders some again, a moved light all of its own. Unit tests: point light faces cover every direction once, a spot view's edge is its cone. The `localshadows` golden image covers both kinds end to end. [M6]
 - ✅ GPU functional (M6.5, `shadows.rs`): with caching, a static view renders no shadow pages, a moved cube renders only pages its old or new bounds cover, a camera move only pages new to the clipmap, a sun change every page; the shadow stays exact (ray casts) at every step. [M6]
 - Golden: shadow test scenes (thin geometry, contact shadows, large view distance), compared to the reference path tracer's direct lighting (looser FLIP threshold). [M6]
-- Golden: sky/atmosphere at fixed times of day. Volumetric fog with shadowed lights. [M6]
+- ✅ GPU functional (M6.7, `tools/gpu_tests/tests/sky.rs`), against `fe_render::atmosphere::ReferenceSky` (the same model on the CPU in f64):
+  - The transmittance table is within 0.005 of the CPU integral, and the multiple scattering table within 4% up to 50 km.
+  - The sky behind the scene is within 5% per sample at three sun angles and heights, ground included (means 0.14 to 0.4%), and is the same in both scene paths.
+  - A white floor shows the reference sky's irradiance plus the sun through the atmosphere (within 0.4%).
+  - A black wall in height fog shows exactly the fog's `1 − T` of the sky.
+  - The `sky` golden image (the stage on an evening at 60° north, with fog) covers it end to end. [M6]
+- Golden: volumetric fog with shadowed lights. [M6]
 - Perf: VSM static cached, VSM fast rotation, and 1,000 local lights, against the targets in the feature doc. [M6]
 
 ## Global illumination

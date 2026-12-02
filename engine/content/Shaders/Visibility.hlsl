@@ -1022,7 +1022,7 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     uint2 value = vis.Load(int3(id.xy, 0));
     if (value.y == 0)
     {
-        scene_color[id.xy] = float4(frame.background.rgb, 1.0);
+        scene_color[id.xy] = float4(sky_background(float2(id.xy) + 0.5), 1.0);
         return;
     }
     // Virtual texture feedback for this pixel, if it is on this frame's pattern.

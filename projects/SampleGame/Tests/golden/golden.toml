@@ -71,6 +71,17 @@ outputs = [
     { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
 ]
 
+# M6.7: the glTF stage under a physically based atmosphere on a summer evening (the sun from a
+# time of day), with sky lighting, aerial perspective and height fog.
+[[test]]
+name = "sky"
+map = "Maps/Sky"
+frames = 30
+outputs = [
+    { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
+    { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
+]
+
 # M6.3: 1,000 point lights through clustered light culling (the Instances1k field at night).
 [[test]]
 name = "lights1k"

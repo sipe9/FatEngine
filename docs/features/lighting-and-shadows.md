@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching and local light shadows (M6.5); soft and contact shadows (M6.6) |
+| **Status** | In progress (M6, [plan](../STATUS.md#m6-plan-lighting)): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching and local light shadows (M6.5); soft and contact shadows (M6.6); sky, atmosphere and height fog (M6.7) |
 | **Milestone** | M6 |
 | **Crates** | `fe_render` (lighting module) |
 | **Depends on** | [Renderer](renderer.md), [Virtual geometry](virtual-geometry.md) |
@@ -20,7 +20,7 @@
   - `Scene::lights`: point and spot lights (`LocalLight`), luminous power in lumens. A point light's intensity is `lm / 4π` cd; a spot light is a point light masked by its cone (`saturate(cos · scale + offset)²` between the inner and outer half-angles), so changing the cone does not change its brightness. Illuminance falls off with the inverse square of the distance, times a smooth window `saturate(1 − (d/r)⁴)²` that reaches 0 at the light's range (0: unlimited).
   - `Scene::sky`: a uniform sky luminance in nits that lights every surface from the whole hemisphere (no occlusion yet; GI brings it). It is the reference path tracer's uniform sky, so the two compare directly.
   - In M6.1 every local light is evaluated for every pixel, uploaded each frame through the upload ring; clustered culling comes with M6.3.
-- **Exposure:** `Scene::exposure` multiplies shading, which writes pre-exposed luminance into the half-float scene color (`exposure_from_ev100`: `1 / (1.2 · 2^EV100)`). Emissive and the background stay display-referred until materials carry luminance and the sky arrives (M6.7). The resolve pass still only encodes sRGB; M6.8 brings the tonemapper.
+- **Exposure:** `Scene::exposure` multiplies shading, which writes pre-exposed luminance into the half-float scene color (`exposure_from_ev100`: `1 / (1.2 · 2^EV100)`). Emissive stays display-referred until materials carry luminance; the background is display-referred too unless the scene has an atmosphere (M6.7), whose sky is drawn pre-exposed. The resolve pass still only encodes sRGB; M6.8 brings the tonemapper.
 - **Defaults keep the M3 look:** EV100 15, a sun of `0.75 π / exposure` lux (about 92,650 lux) and a sky of `0.25 / exposure` nits (about 9,830 nits) give the default material exactly the old `color · (0.25 + 0.75 N·L)`. The `boot` and `instances1k` goldens did not change.
 - **The BRDF** (`shade()` in `SceneShading.hlsli`, both scene paths) is the reference path tracer's standard material:
   - GGX with height-correlated Smith visibility and Schlick Fresnel, over a Lambertian diffuse weighted by `1 − F` (per light direction, as the reference).
@@ -32,6 +32,30 @@
   - **Against the GPU reference path tracer:** spheres of four materials (rough and glossy dielectric, rough and glossy metal) lit by a sun, a point light and the sky, the same tessellation with flat normals, direct lighting only, energy compensation off. Per-pixel χ² against the reference's variance is 0.97–1.07 and the image means agree within 0.3%.
   - **White furnace:** a white rough metal sphere under a white sky reflects 0.9999 with energy compensation (0.41 single scattering).
   - **Local lights:** a white Lambertian surface under a point light shows `lm / 4π / d² / π` at two distances (within 2%), nothing past the range; a spot light is full on its axis and dark outside its cone.
+
+## Implemented (M6.7: sky, atmosphere and height fog)
+- **The atmosphere** (`fe_render::atmosphere::Atmosphere`, `Scene::atmosphere`): Hillaire's model (EGSR 2020) with the Earth of the paper by default. A planet 6,360 km in radius under a 100 km shell holds Rayleigh scattering, Mie scattering and absorption (Cornette-Shanks phase, g = 0.8) and an ozone layer, plus a ground albedo (0.3). The planet's up is +Y; the world's origin sits `origin_altitude` metres above the ground.
+- **Lookup tables** (`Atmosphere.hlsli`, `AtmosphereLuts.hlsli`; one GPU buffer of `float4`, about 1.2 MB, sampled bilinearly by hand), each for a sun of 1 lux outside the atmosphere:
+  - **Transmittance** (256 × 64, Bruneton's (r, μ) parameterization) and **multiple scattering** (32 × 32: Hillaire's isotropic Ψ_ms, 64 directions per entry). Pass `sky-luts`, run only when the atmosphere's values change.
+  - **Sky view** (192 × 108, finer towards the horizon and the sun; the ground's light below the horizon), the **aerial perspective** volume (32 × 32 froxels × 32 slices to 32 km, quadratic in depth), a **prefiltered environment** (64 × 32 latitude-longitude in six levels, GGX lobes of roughness 0 to 1 by 64 Hammersley samples) and the **irradiance** (order-2 spherical harmonics of the environment, convolved with the cosine lobe). Pass `sky`, every frame.
+  - **Float32 at the planet's surface:** a metre is below float32's resolution at 6,360 km, so whether a ray meets the ground is decided from its angle (Bruneton's test), not by intersecting the sphere. Before that fix the ground row of the multiple scattering table was black and the sky 8% too dark.
+- **The sun through the atmosphere:** with an atmosphere, `Sun::illuminance` is what reaches the top of it (maps default to `SOLAR_ILLUMINANCE`, 128,000 lux). Each frame the CPU integrates the transmittance from the camera towards the sun (`Atmosphere::sun_transmittance`, 128 steps). The sun lights the scene with that (so it reddens and dims towards the horizon), and shadows turn off when it sets.
+- **Sky lighting** replaces the uniform `Scene::sky` when there is an atmosphere. Specular takes the environment prefiltered around the reflection, at the lobe's roughness (the split sum with M6.1's DFG table). Diffuse takes the irradiance over π. Both are scaled by the sun's illuminance outside the atmosphere and by the material's occlusion (no other occlusion until GI). With a uniform sky both reduce to M6.1's exact integral, so every map without an atmosphere renders exactly as before.
+- **Background:** the sky view in the direction of each pixel (both scene paths, from `sky_background`), plus the sun's disc: its illuminance over its solid angle (`Sun::angular_diameter`), through the transmittance. Values are clamped to 60,000, within half-float range.
+- **Aerial perspective:** surfaces are attenuated and gain in-scattered light from the volume, applied in `shade` after lighting (`apply_atmosphere`).
+- **Height fog** (`fe_render::atmosphere::HeightFog`, `Scene::fog`, with or without an atmosphere): exponential in height (`density · exp(−falloff · (y − height))`), integrated analytically along the view ray. It scatters in the sky's average luminance (the uniform sky, or the irradiance's first coefficient) and the sun's light at the camera through a Henyey-Greenstein phase, times its albedo, without shadows (volumetric fog comes later). The background is fogged up to the atmosphere's ground, or up to 100 km.
+- **Time of day** (`fe_render::atmosphere::TimeOfDay`): the sun's direction from a latitude, a day of the year and the local solar hour: declination from the day, hour angle from the solar time, no equation of time. North is −Z and east is +X, turned by `north` degrees.
+- **Maps** (`settings.lighting`, cooked map version 7): `atmosphere` (`{}` for the Earth's; optional `ground_albedo`, `altitude` in metres, and `haze`, which scales the aerosols), `time_of_day` (`latitude`, `day`, `hour`, `north`; not together with `sun_direction`) and `fog` (`density`, `height`, `falloff`, `color`, `anisotropy`). Command line: `--atmosphere on|off`, `--fog on|off`, `--time-of-day <hours>` (`apply_sky_args`).
+- **`Maps/Sky`:** the glTF stage on a summer evening at 60° north (18:30, the sun about 16° up in the west-north-west), with the atmosphere and light fog at EV100 15, and a WARP golden image. The launcher adds noon, dusk and uniform-sky variants.
+- **Measured** (RTX 5080, 2560 × 1440, `Maps/Sky`): the `sky` pass costs 0.053 ms. The material pass costs 0.127 ms against 0.088 ms with `--atmosphere off` (sky lighting, aerial perspective and fog). `sky-luts` runs only when the atmosphere changes.
+- **Verified** (`tools/gpu_tests/tests/sky.rs`, against `fe_render::atmosphere::ReferenceSky`, the same model integrated on the CPU in f64 from exactly integrated transmittance):
+  - The transmittance table is within 0.005 of the CPU integral.
+  - The multiple scattering table up to 50 km, ground row included, is within 4%.
+  - The sky behind the scene through both paths is within 5% per sample: means of 0.4% (sun 45°), 0.4% (sun 8°) and 0.14% (from 2 km up, ground included). Both paths draw the same sky.
+  - A white Lambertian floor shows the reference sky's irradiance (quadrature over the hemisphere) plus the sun through the atmosphere, within 0.4%.
+  - A black wall in fog shows exactly `1 − T` of a uniform sky, as does the background over 100 km.
+  - The white furnace and every earlier lighting test and golden image are unchanged.
+- **Not yet:** volumetric fog and shadowed in-scattering (with froxel lights), clouds, the moon and stars, sky lighting occluded by anything but material occlusion (GI, M7), a camera above the atmosphere (it is held inside), and exposure that follows the sky (auto exposure, M6.8).
 
 ## Implemented (M6.6: soft shadows)
 - **Light sizes:** `Sun::angular_diameter` (the real sun's 0.53° by default; `sun_angle_degrees` in maps) and `LocalLight::radius` (metres, 0 by default; `radius` on map lights). A size of 0 keeps the hard 3 × 3 filter of M6.4–M6.5. `--soft-shadows off` forces hard shadows.
@@ -135,6 +159,7 @@ _The directional light's clipmap, marking, allocation, rendering and filtering (
 - **RT shadows:** an optional higher-quality path for area lights, using inline ray queries.
 
 ### Atmosphere and environment
+_The sky atmosphere, sky lighting, aerial perspective and height fog are implemented (M6.7, above); volumetric fog and clouds are later._
 - Precomputed-LUT sky atmosphere (transmittance, multi-scattering, sky-view LUTs) that updates dynamically with time of day.
 - Volumetric fog through froxel integration, with temporal reprojection. Lights and shadows (VSM) are sampled into the froxels.
 - Clouds: later (volumetric raymarching).

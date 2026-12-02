@@ -4,8 +4,8 @@ use std::path::Path;
 
 use fe_asset::Guid;
 use fe_asset::map::{
-    InstanceFieldSettings, LightFieldSettings, MapAsset, MapLight, MapLighting, MapSettings,
-    MapSpot, ScenePlacement,
+    InstanceFieldSettings, LightFieldSettings, MapAsset, MapAtmosphere, MapFog, MapLight,
+    MapLighting, MapSettings, MapSpot, MapTimeOfDay, ScenePlacement,
 };
 use serde::{Deserialize, Serialize};
 
@@ -73,6 +73,67 @@ pub struct LightingSource {
     pub lights: Vec<LightSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light_field: Option<LightFieldSource>,
+    /// A physically based atmosphere (M6.7; `{}` for the Earth's): the sky lights the scene
+    /// and is drawn behind it, and `sun_lux` is the illuminance outside the atmosphere
+    /// (128,000 when unset, about the real sun's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atmosphere: Option<AtmosphereSource>,
+    /// The sun's direction from a time of day (not with `sun_direction`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_of_day: Option<TimeOfDaySource>,
+    /// Exponential height fog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fog: Option<FogSource>,
+}
+
+/// The Earth's atmosphere with a few changes; unset fields keep the Earth's.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AtmosphereSource {
+    /// The ground's albedo, each channel in [0, 1] (0.3 when unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground_albedo: Option<[f32; 3]>,
+    /// Altitude of the world's origin above sea level in metres, 0 to 50,000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub altitude: Option<f32>,
+    /// Scales the aerosol (Mie) scattering and absorption, 0 to 20 (1 when unset; more is
+    /// hazier).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub haze: Option<f32>,
+}
+
+/// A time of day: the sun's position for a place, a date and an hour.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimeOfDaySource {
+    /// Degrees north (negative south), -90 to 90.
+    pub latitude: f32,
+    /// Day of the year, 1 to 366.
+    pub day: f32,
+    /// Local solar time in hours, 0 to 24 (12: the sun at its highest).
+    pub hour: f32,
+    /// World heading of north in degrees from -Z towards +X (0: north is -Z, east +X).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub north: f32,
+}
+
+/// Exponential height fog.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FogSource {
+    /// Extinction per metre at `height` (0 to 1).
+    pub density: f32,
+    /// World height in metres where the density is `density`.
+    #[serde(default)]
+    pub height: f32,
+    /// How fast it thins upwards, per metre (0 to 10; 0: uniform).
+    pub falloff: f32,
+    /// Linear RGB albedo, each channel in [0, 1].
+    #[serde(default = "white")]
+    pub color: [f32; 3],
+    /// Forward scattering towards the sun, -0.99 to 0.99.
+    #[serde(default)]
+    pub anisotropy: f32,
 }
 
 /// A point light (a spot light with `spot`).
@@ -222,6 +283,78 @@ impl LightingSource {
             }
             None => None,
         };
+        let atmosphere = match self.atmosphere {
+            Some(a) => {
+                let ground_albedo = a.ground_albedo.unwrap_or([0.3; 3]);
+                let altitude = a.altitude.unwrap_or(0.0);
+                let haze = a.haze.unwrap_or(1.0);
+                if !unit3(&ground_albedo)
+                    || !(0.0..=50_000.0).contains(&altitude)
+                    || !(0.0..=20.0).contains(&haze)
+                {
+                    return Err(
+                        "atmosphere: ground_albedo channels must be in [0, 1], altitude \
+                                0 to 50,000 and haze 0 to 20"
+                            .into(),
+                    );
+                }
+                Some(MapAtmosphere {
+                    ground_albedo,
+                    altitude,
+                    haze,
+                })
+            }
+            None => None,
+        };
+        let time_of_day = match self.time_of_day {
+            Some(t) => {
+                if self.sun_direction.is_some() {
+                    return Err("time_of_day: not with sun_direction (it sets the sun's)".into());
+                }
+                if !(-90.0..=90.0).contains(&t.latitude)
+                    || !(1.0..=366.0).contains(&t.day)
+                    || !(0.0..=24.0).contains(&t.hour)
+                    || !t.north.is_finite()
+                {
+                    return Err(
+                        "time_of_day: latitude must be -90 to 90, day 1 to 366, hour 0 \
+                                to 24 and north finite"
+                            .into(),
+                    );
+                }
+                Some(MapTimeOfDay {
+                    latitude: t.latitude,
+                    day: t.day,
+                    hour: t.hour,
+                    north: t.north,
+                })
+            }
+            None => None,
+        };
+        let fog = match self.fog {
+            Some(f) => {
+                if !(0.0..=1.0).contains(&f.density)
+                    || !f.height.is_finite()
+                    || !(0.0..=10.0).contains(&f.falloff)
+                    || !unit3(&f.color)
+                    || !(-0.99..=0.99).contains(&f.anisotropy)
+                {
+                    return Err(
+                        "fog: density must be 0 to 1, height finite, falloff 0 to 10, \
+                                color channels in [0, 1] and anisotropy -0.99 to 0.99"
+                            .into(),
+                    );
+                }
+                Some(MapFog {
+                    density: f.density,
+                    height: f.height,
+                    falloff: f.falloff,
+                    color: f.color,
+                    anisotropy: f.anisotropy,
+                })
+            }
+            None => None,
+        };
         Ok(MapLighting {
             sun_direction: self.sun_direction,
             sun_lux: self.sun_lux,
@@ -231,6 +364,9 @@ impl LightingSource {
             sun_angle_degrees: self.sun_angle_degrees,
             lights,
             light_field,
+            atmosphere,
+            time_of_day,
+            fog,
         })
     }
 }
@@ -591,6 +727,70 @@ mod tests {
         refuse(|l| l.lights[1].spot.as_mut().expect("spot").inner_degrees = 50.0);
         refuse(|l| l.light_field.as_mut().expect("field").range = 0.0);
         refuse(|l| l.light_field.as_mut().expect("field").count = 0);
+    }
+
+    #[test]
+    fn sky_settings_parse_validate_and_convert() {
+        let path = Path::new("Maps/Sky.fmap");
+        let text = r#"{
+  "format": "fe.map",
+  "schema_version": 1,
+  "guid": "00000000-0000-0000-0000-000000000006",
+  "name": "Sky",
+  "settings": {
+    "clear_color": [0.0, 0.0, 0.0],
+    "lighting": {
+      "atmosphere": { "haze": 2.0 },
+      "time_of_day": { "latitude": 60.0, "day": 172, "hour": 15.5 },
+      "fog": { "density": 0.01, "falloff": 0.1 }
+    }
+  }
+}"#;
+        let source = MapSource::parse(text, path).expect("parses");
+        let asset = source.to_asset(path).expect("valid");
+        let l = &asset.settings.lighting;
+        let a = l.atmosphere.expect("atmosphere");
+        assert_eq!(
+            (a.ground_albedo, a.altitude, a.haze),
+            ([0.3; 3], 0.0, 2.0),
+            "the Earth's where unset"
+        );
+        let t = l.time_of_day.expect("time of day");
+        assert_eq!(
+            (t.latitude, t.day, t.hour, t.north),
+            (60.0, 172.0, 15.5, 0.0)
+        );
+        let f = l.fog.expect("fog");
+        assert_eq!(
+            (f.density, f.height, f.falloff, f.color, f.anisotropy),
+            (0.01, 0.0, 0.1, [1.0; 3], 0.0)
+        );
+        // `{}` is the Earth's atmosphere.
+        let earth = MapSource::parse(&text.replace(r#"{ "haze": 2.0 }"#, "{}"), path)
+            .expect("parses")
+            .to_asset(path)
+            .expect("valid");
+        assert_eq!(
+            earth.settings.lighting.atmosphere.expect("atmosphere").haze,
+            1.0
+        );
+        let canonical = source.to_canonical_json();
+        assert_eq!(MapSource::parse(&canonical, path).expect("parses"), source);
+        let refuse = |edit: fn(&mut LightingSource)| {
+            let mut bad = source.clone();
+            edit(bad.settings.lighting.as_mut().expect("lighting"));
+            match bad.to_asset(path) {
+                Err(e) => assert!(e.to_string().contains("settings.lighting."), "{e}"),
+                Ok(_) => panic!("accepted"),
+            }
+        };
+        refuse(|l| l.sun_direction = Some([0.0, 1.0, 0.0]));
+        refuse(|l| l.time_of_day.as_mut().expect("time").hour = 25.0);
+        refuse(|l| l.time_of_day.as_mut().expect("time").latitude = 91.0);
+        refuse(|l| l.atmosphere.as_mut().expect("atmosphere").haze = Some(-1.0));
+        refuse(|l| l.atmosphere.as_mut().expect("atmosphere").ground_albedo = Some([2.0; 3]));
+        refuse(|l| l.fog.as_mut().expect("fog").density = 2.0);
+        refuse(|l| l.fog.as_mut().expect("fog").anisotropy = 1.0);
     }
 
     #[test]

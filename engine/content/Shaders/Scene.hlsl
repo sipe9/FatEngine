@@ -10,6 +10,7 @@ ConstantBuffer<SceneParams> params : register(b0);
 ConstantBuffer<SceneFrame> frame : register(b1);
 
 #include <Engine/Shaders/SceneShading.hlsli>
+#include <Engine/Shaders/AtmosphereLuts.hlsli>
 
 static const uint INSTANCE_ALIVE = 1;
 
@@ -196,9 +197,9 @@ float4 background_vs(uint vertex : SV_VertexID) : SV_Position
     return float4(uv * 2.0 - 1.0, 0.0, 1.0);
 }
 
-float4 background_ps() : SV_Target
+float4 background_ps(float4 position : SV_Position) : SV_Target
 {
-    return float4(frame.background.rgb, 1.0);
+    return float4(sky_background(position.xy), 1.0);
 }
 
 // Scene color (linear) → frame texture (sRGB-encoded, like the overlay drawn over it). The

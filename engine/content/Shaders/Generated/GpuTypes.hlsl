@@ -249,7 +249,7 @@ struct DrawArgs
     uint start_instance; // offset 20
 };
 
-// 92 bytes
+// 96 bytes
 struct SceneParams
 {
     uint instances; // offset 0
@@ -275,9 +275,10 @@ struct SceneParams
     uint light_counter; // offset 80
     uint light_capacity; // offset 84
     uint moved; // offset 88
+    uint atmosphere; // offset 92
 };
 
-// 752 bytes
+// 912 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -319,6 +320,16 @@ struct SceneFrame
     float4 vsm_camera; // offset 704
     uint4 vsm_local; // offset 720
     float4 soft; // offset 736
+    uint4 atmosphere; // offset 752
+    float4 atmosphere_rayleigh; // offset 768
+    float4 atmosphere_mie; // offset 784
+    float4 atmosphere_ozone; // offset 800
+    float4 atmosphere_planet; // offset 816
+    float4 atmosphere_ground; // offset 832
+    float4 atmosphere_camera; // offset 848
+    float4 atmosphere_sun; // offset 864
+    float4 fog; // offset 880
+    float4 fog_albedo; // offset 896
 };
 
 // 64 bytes

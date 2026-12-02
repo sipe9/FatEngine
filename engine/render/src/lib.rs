@@ -13,6 +13,7 @@
 //!
 //! The GPU scene arrives in M2.7.
 
+pub mod atmosphere;
 pub mod graph;
 pub mod lighting;
 pub mod mesh;

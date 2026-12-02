@@ -18,7 +18,9 @@
 //!
 //! Frame passes (render graph):
 //! `scene-tables` (if changed) → `scene-clear` (new buffer only) → `scene-upload` (if changes)
-//! → `cull-reset` → then one of two paths ([`ScenePath`]):
+//! → `cull-reset` → `light-cull` (M6.3) → with an atmosphere (M6.7), `sky-luts` (when it
+//! changed) and `sky` (the tables shading and the background read) → then one of two paths
+//! ([`ScenePath`]):
 //! - **forward:** `cull` → `scene` (background + `ExecuteIndirect` into the linear HDR
 //!   `scene color`);
 //! - **visibility buffer** (M4.2, `Engine/Shaders/Visibility`): `vis-clear` → `cull-clusters`
@@ -51,11 +53,12 @@ use crate::graph::{BufferUse, RenderGraph, ResourceId, TextureUse};
 use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
-    CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE, DrawArgs, GpuBvhNode, GpuChunk, GpuDraw,
-    GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuShadowView, GpuVCluster, GpuVirtualTexture,
-    InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, MAX_HZB_LEVELS, MAX_SHADOW_VIEWS,
-    MAX_VISIBLE_CLUSTERS, NO_TEXTURE, SHADOW_VIEW_RESET, SceneFrame, SceneParams, SceneVertex,
-    ShadowParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster, VisParams,
+    ATMOSPHERE_FOG, ATMOSPHERE_ON, CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE, DrawArgs,
+    GpuBvhNode, GpuChunk, GpuDraw, GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuShadowView,
+    GpuVCluster, GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, MAX_HZB_LEVELS,
+    MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, SHADOW_VIEW_RESET, SceneFrame, SceneParams,
+    SceneVertex, ShadowParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster,
+    VisParams,
 };
 
 /// Shader library of the GPU scene.
@@ -453,6 +456,13 @@ struct Pipelines {
     cull: ComputePipeline,
     light_cull_reset: ComputePipeline,
     light_cull: ComputePipeline,
+    /// The atmosphere's lookup tables (M6.7).
+    atmosphere_transmittance: ComputePipeline,
+    atmosphere_multiscatter: ComputePipeline,
+    atmosphere_sky_view: ComputePipeline,
+    atmosphere_aerial: ComputePipeline,
+    atmosphere_environment: ComputePipeline,
+    atmosphere_irradiance: ComputePipeline,
     draw: GraphicsPipeline,
     background: GraphicsPipeline,
     resolve: GraphicsPipeline,
@@ -512,6 +522,12 @@ impl Pipelines {
             cull: compute("cull")?,
             light_cull_reset: compute("light_cull_reset")?,
             light_cull: compute("light_cull")?,
+            atmosphere_transmittance: compute("atmosphere_transmittance")?,
+            atmosphere_multiscatter: compute("atmosphere_multiscatter")?,
+            atmosphere_sky_view: compute("atmosphere_sky_view")?,
+            atmosphere_aerial: compute("atmosphere_aerial")?,
+            atmosphere_environment: compute("atmosphere_environment")?,
+            atmosphere_irradiance: compute("atmosphere_irradiance")?,
             draw,
             background,
             digest: library.digest,
@@ -571,6 +587,32 @@ impl Clusters {
             indices,
             counter,
             state: BufferAccess::None,
+        })
+    }
+}
+
+/// The atmosphere's lookup tables (M6.7, [`crate::atmosphere`]): one buffer of `float4`, kept
+/// across frames, and what its transmittance and multiple scattering tables were made for.
+#[derive(Debug)]
+struct AtmosphereLuts {
+    buffer: Buffer,
+    srv: Descriptor,
+    state: BufferAccess,
+    key: Option<Vec<u32>>,
+}
+
+impl AtmosphereLuts {
+    fn new(device: &Device) -> Result<AtmosphereLuts> {
+        let buffer = device.create_buffer(
+            u64::from(crate::atmosphere::LUT_ELEMENTS) * 16,
+            MemoryKind::Gpu,
+            "fe.scene.atmosphere_luts",
+        )?;
+        Ok(AtmosphereLuts {
+            srv: device.create_buffer_srv(&buffer, F32X4)?,
+            buffer,
+            state: BufferAccess::None,
+            key: None,
         })
     }
 }
@@ -1098,6 +1140,10 @@ pub struct SceneFrameData {
     /// Ring ranges of the streaming tables' updates (page table, group residency).
     page_table_copy: Option<(u64, u64)>,
     group_resident_copy: Option<(u64, u64)>,
+    /// An atmosphere this frame (M6.7), and whether its transmittance and multiple scattering
+    /// tables are made again.
+    atmosphere: bool,
+    atmosphere_tables: bool,
 }
 
 /// Draws a [`Scene`] through the render graph.
@@ -1197,6 +1243,8 @@ pub struct SceneRenderer {
     vt_frame: u32,
     /// Four zero bytes: clears the tile request count.
     vt_zero: Buffer,
+    /// The atmosphere's lookup tables, once a scene has an atmosphere (M6.7).
+    atmosphere: Option<AtmosphereLuts>,
 }
 
 impl SceneRenderer {
@@ -1328,6 +1376,7 @@ impl SceneRenderer {
                     ))
                 })
                 .collect::<Result<Vec<_>>>()?,
+            atmosphere: None,
         })
     }
 
@@ -1859,10 +1908,38 @@ impl SceneRenderer {
         let near = scene.camera.near.max(1e-4);
         let far = scene.camera.far.max(near * 1.01);
         let sun = scene.sun.direction.normalize_or_zero();
+        // The sun's illuminance outside the atmosphere (tinted), and where it lights the scene:
+        // through the atmosphere from the camera (M6.7), or as it is.
+        let sun_top = scene.sun.color.map(|c| c * scene.sun.illuminance.max(0.0));
+        let mut sun_lux = sun_top;
+        let atmosphere = scene
+            .atmosphere
+            .filter(crate::atmosphere::Atmosphere::is_valid);
+        let fog = scene.fog.filter(|f| f.is_valid() && f.density > 0.0);
+        let mut atmosphere_flags = if fog.is_some() { ATMOSPHERE_FOG } else { 0 };
+        let fog = fog.unwrap_or_default();
+        let mut atmosphere_tables = false;
+        let mut atmosphere_camera = [0.0f32; 4];
+        if let Some(a) = &atmosphere {
+            let luts = match self.atmosphere.take() {
+                Some(luts) => luts,
+                None => AtmosphereLuts::new(device)?,
+            };
+            let luts = self.atmosphere.insert(luts);
+            let key = a.table_key();
+            atmosphere_tables = luts.key.as_ref() != Some(&key);
+            luts.key = Some(key);
+            atmosphere_flags |= ATMOSPHERE_ON;
+            let t = a.sun_transmittance(scene.camera.position, sun);
+            sun_lux = std::array::from_fn(|i| sun_top[i] * t[i]);
+            let p = a.planet_position(scene.camera.position);
+            atmosphere_camera = [p.x as f32, p.y as f32, p.z as f32, 1e-3];
+        }
         // The sun's light space: z the direction light travels.
         let shadow_path =
             self.shadows && self.shadow_pipelines.is_some() && self.path == ScenePath::Visibility;
-        let sun_shadows = shadow_path && scene.sun.illuminance > 0.0 && sun != fe_math::Vec3::ZERO;
+        let sun_shadows =
+            shadow_path && sun_lux.iter().any(|c| *c > 0.0) && sun != fe_math::Vec3::ZERO;
         // Local lights, and the shadow views of those that cast shadows (M6.5) while the frame's
         // views last.
         let mut lights: Vec<GpuLight> = scene.lights.iter().map(|l| l.gpu()).collect();
@@ -1914,7 +1991,6 @@ impl SceneRenderer {
         } else {
             self.ring_elements(device, bytes_of(&views), GpuShadowView::SIZE)?
         };
-        let sun_lux = scene.sun.color.map(|c| c * scene.sun.illuminance.max(0.0));
         let first_light = if lights.is_empty() {
             0
         } else {
@@ -2018,6 +2094,48 @@ impl SceneRenderer {
                 CONTACT_THICKNESS,
                 f32::from(u8::from(self.soft_shadows)),
             ],
+            atmosphere: [
+                self.atmosphere.as_ref().map_or(0, |l| l.srv.index()),
+                atmosphere_flags,
+                0,
+                0,
+            ],
+            atmosphere_rayleigh: atmosphere.map_or([0.0; 4], |a| {
+                let r = a.rayleigh_scattering;
+                [r[0], r[1], r[2], a.rayleigh_scale_height]
+            }),
+            atmosphere_mie: atmosphere.map_or([0.0; 4], |a| {
+                [
+                    a.mie_scattering,
+                    a.mie_absorption,
+                    a.mie_scale_height,
+                    a.mie_anisotropy,
+                ]
+            }),
+            atmosphere_ozone: atmosphere.map_or([0.0; 4], |a| {
+                let o = a.ozone_absorption;
+                [o[0], o[1], o[2], a.ozone_center]
+            }),
+            atmosphere_planet: atmosphere.map_or([0.0; 4], |a| {
+                [a.bottom_radius, a.top_radius, a.ozone_width * 0.5, 0.0]
+            }),
+            atmosphere_ground: atmosphere.map_or([0.0; 4], |a| {
+                let g = a.ground_albedo;
+                [g[0], g[1], g[2], 0.0]
+            }),
+            atmosphere_camera,
+            atmosphere_sun: [
+                sun_top[0],
+                sun_top[1],
+                sun_top[2],
+                if scene.sun.angular_diameter > 0.0 {
+                    (scene.sun.angular_diameter * 0.5).cos()
+                } else {
+                    1.0
+                },
+            ],
+            fog: [fog.density, fog.height, fog.falloff, fog.anisotropy],
+            fog_albedo: [fog.albedo[0], fog.albedo[1], fog.albedo[2], 0.0],
         };
         self.prev_view_projection = Some(view_projection);
         let bytes = bytes_of(std::slice::from_ref(&frame));
@@ -2044,6 +2162,8 @@ impl SceneRenderer {
             shadow_pool: self.shadow_pool,
             shadow_flags,
             shadow_frame: self.frame_index,
+            atmosphere: atmosphere.is_some(),
+            atmosphere_tables,
         })
     }
 
@@ -2556,6 +2676,21 @@ impl SceneRenderer {
                 ctx.cmd.dispatch(light_tiles.0, light_tiles.1, 1);
                 Ok(())
             });
+        // Sky and atmosphere (M6.7): the tables shading and the background read.
+        let atmosphere = match self.atmosphere.as_mut() {
+            Some(luts) if frame.atmosphere => {
+                let from = std::mem::replace(&mut luts.state, BufferAccess::ShaderRead);
+                let id = graph.import_buffer(
+                    "atmosphere luts",
+                    &luts.buffer,
+                    from,
+                    BufferAccess::ShaderRead,
+                );
+                add_atmosphere_passes(graph, pipelines, id, base, frame);
+                Some(id)
+            }
+            _ => None,
+        };
         if visibility {
             let vis = self.vis.as_ref().expect("set_path checks the pipelines");
             let chunk_buffer = geometry
@@ -2721,6 +2856,7 @@ impl SceneRenderer {
                     request_readback,
                     vt_stamps: vt_feedback.stamps,
                     vt_requests: vt_feedback.requests,
+                    atmosphere,
                 },
                 size,
                 frame,
@@ -2753,8 +2889,11 @@ impl SceneRenderer {
                     Ok(())
                 });
             let signature = &self.signature;
-            graph
-                .add_pass("scene")
+            let mut scene_pass = graph.add_pass("scene");
+            if let Some(atmosphere) = atmosphere {
+                scene_pass = scene_pass.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
+            }
+            scene_pass
                 .texture(scene_color, TextureUse::RenderTarget)
                 .texture(depth, TextureUse::DepthWrite)
                 .buffer(light_records, BufferUse::ShaderRead(U32))
@@ -2858,6 +2997,89 @@ impl SceneRenderer {
     }
 }
 
+/// The atmosphere's passes (M6.7, `AtmosphereLuts.hlsli`) into the table buffer `luts`:
+/// `sky-luts` (transmittance, then multiple scattering) when the atmosphere changed, and every
+/// frame `sky` (the sky view; then the aerial perspective volume and the environment; then the
+/// irradiance), with barriers between the steps that read what earlier ones wrote.
+fn add_atmosphere_passes<'a>(
+    graph: &mut RenderGraph<'a>,
+    pipelines: &'a Pipelines,
+    luts: ResourceId,
+    base: SceneParams,
+    frame: SceneFrameData,
+) {
+    use crate::atmosphere::{
+        AERIAL_SIZE, ENVIRONMENT_LEVELS, ENVIRONMENT_SIZE, MULTISCATTER_SIZE, SKY_VIEW_SIZE,
+        TRANSMITTANCE_SIZE,
+    };
+    let groups = |(w, h): (u32, u32)| (w.div_ceil(8), h.div_ceil(8));
+    let barrier = move |ctx: &mut crate::graph::PassContext<'_>| {
+        ctx.cmd.buffer_barrier(
+            ctx.res.buffer(luts),
+            BufferAccess::UnorderedAccess,
+            BufferAccess::UnorderedAccess,
+        );
+    };
+    if frame.atmosphere_tables {
+        graph
+            .add_pass("sky-luts")
+            .buffer(luts, BufferUse::Storage(F32X4))
+            .execute(move |ctx| {
+                let params = SceneParams {
+                    atmosphere: ctx.res.buffer_uav(luts, F32X4),
+                    ..base
+                };
+                let (x, y) = groups(TRANSMITTANCE_SIZE);
+                ctx.cmd
+                    .set_compute_pipeline(&pipelines.atmosphere_transmittance);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                ctx.cmd.set_constants(&params).map_err(|e| invalid(e.0))?;
+                ctx.cmd.dispatch(x, y, 1);
+                barrier(ctx);
+                ctx.cmd
+                    .set_compute_pipeline(&pipelines.atmosphere_multiscatter);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                ctx.cmd.set_constants(&params).map_err(|e| invalid(e.0))?;
+                ctx.cmd
+                    .dispatch(MULTISCATTER_SIZE.0, MULTISCATTER_SIZE.1, 1);
+                Ok(())
+            });
+    }
+    graph
+        .add_pass("sky")
+        .buffer(luts, BufferUse::Storage(F32X4))
+        .execute(move |ctx| {
+            let params = SceneParams {
+                atmosphere: ctx.res.buffer_uav(luts, F32X4),
+                ..base
+            };
+            let run = |ctx: &mut crate::graph::PassContext<'_>,
+                       pipeline: &ComputePipeline,
+                       (x, y, z): (u32, u32, u32)|
+             -> Result<()> {
+                ctx.cmd.set_compute_pipeline(pipeline);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                ctx.cmd.set_constants(&params).map_err(|e| invalid(e.0))?;
+                ctx.cmd.dispatch(x, y, z);
+                Ok(())
+            };
+            let (x, y) = groups(SKY_VIEW_SIZE);
+            run(ctx, &pipelines.atmosphere_sky_view, (x, y, 1))?;
+            barrier(ctx);
+            let (x, y) = groups((AERIAL_SIZE.0, AERIAL_SIZE.1));
+            run(ctx, &pipelines.atmosphere_aerial, (x, y, 1))?;
+            let (x, y) = groups(ENVIRONMENT_SIZE);
+            run(
+                ctx,
+                &pipelines.atmosphere_environment,
+                (x, y, ENVIRONMENT_LEVELS),
+            )?;
+            barrier(ctx);
+            run(ctx, &pipelines.atmosphere_irradiance, (1, 1, 1))?;
+            Ok(())
+        });
+}
+
 /// Virtual texture feedback in the graph: tile stamps, the request list and its readback.
 #[derive(Clone, Copy)]
 struct VtFeedback {
@@ -2925,6 +3147,8 @@ struct VisInputs {
     /// Virtual texture feedback: tile stamps and this frame's request list.
     vt_stamps: ResourceId,
     vt_requests: ResourceId,
+    /// The atmosphere's lookup tables, if the scene has an atmosphere (M6.7).
+    atmosphere: Option<ResourceId>,
 }
 
 /// The hierarchical depth buffer and what it holds.
@@ -3158,6 +3382,9 @@ fn add_visibility_passes<'a>(
         shade = shade
             .texture(atlas, TextureUse::Sampled)
             .buffer(table, BufferUse::ShaderRead(U32));
+    }
+    if let Some(atmosphere) = r.atmosphere {
+        shade = shade.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
     }
     shade.execute(move |ctx| {
         ctx.cmd.set_compute_pipeline(&vis.shade);

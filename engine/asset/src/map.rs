@@ -10,7 +10,7 @@ pub const COOKED_EXTENSION: &str = "cmap";
 /// Cooked map magic.
 pub const MAGIC: Magic = *b"FEMAP\0\0\0";
 /// Cooked map format version. Bump on any change to [`MapAsset`]'s layout.
-pub const COOKED_VERSION: u32 = 6;
+pub const COOKED_VERSION: u32 = 7;
 
 /// A map as the runtime sees it, identical in every run mode.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,6 +54,44 @@ pub struct MapLighting {
     pub lights: Vec<MapLight>,
     /// A procedural field of point lights (many-light test scenes).
     pub light_field: Option<LightFieldSettings>,
+    /// A physically based atmosphere (M6.7): the sky lights the scene and is its background;
+    /// the sun's illuminance is then outside the atmosphere.
+    pub atmosphere: Option<MapAtmosphere>,
+    /// The sun's direction from a time of day (instead of `sun_direction`).
+    pub time_of_day: Option<MapTimeOfDay>,
+    /// Exponential height fog.
+    pub fog: Option<MapFog>,
+}
+
+/// A map's atmosphere: the Earth's (`fe_render::atmosphere::Atmosphere`), with the ground's
+/// albedo, the altitude of the world's origin in metres and a haze factor scaling the Mie
+/// (aerosol) scattering and absorption.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MapAtmosphere {
+    pub ground_albedo: [f32; 3],
+    pub altitude: f32,
+    pub haze: f32,
+}
+
+/// A time of day (`fe_render::atmosphere::TimeOfDay`): latitude in degrees, day of the year,
+/// local solar hour, world heading of north in degrees from −Z towards +X.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MapTimeOfDay {
+    pub latitude: f32,
+    pub day: f32,
+    pub hour: f32,
+    pub north: f32,
+}
+
+/// Exponential height fog (`fe_render::atmosphere::HeightFog`): extinction per metre at
+/// `height`, falloff per metre upwards, albedo, phase anisotropy.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MapFog {
+    pub density: f32,
+    pub height: f32,
+    pub falloff: f32,
+    pub color: [f32; 3],
+    pub anisotropy: f32,
 }
 
 /// A point light, or a spot light with `spot`.
@@ -168,6 +206,24 @@ mod tests {
                         height: 1.0,
                         lumens: 400.0,
                         range: 4.0,
+                    }),
+                    atmosphere: Some(MapAtmosphere {
+                        ground_albedo: [0.3; 3],
+                        altitude: 100.0,
+                        haze: 2.0,
+                    }),
+                    time_of_day: Some(MapTimeOfDay {
+                        latitude: 60.0,
+                        day: 172.0,
+                        hour: 15.5,
+                        north: 0.0,
+                    }),
+                    fog: Some(MapFog {
+                        density: 0.01,
+                        height: 0.0,
+                        falloff: 0.1,
+                        color: [1.0; 3],
+                        anisotropy: 0.5,
                     }),
                     ..MapLighting::default()
                 },

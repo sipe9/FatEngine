@@ -904,6 +904,7 @@ pub fn run_in_mode<G: Game>(
     let mut scene = Scene::new();
     scene.background = map.settings.clear_color;
     apply_lighting(&mut scene, &map.settings.lighting);
+    apply_sky_args(&mut scene, &map.settings.lighting, args);
     if let Some(field) = map.settings.instance_field {
         let started = std::time::Instant::now();
         InstanceField {
@@ -1458,6 +1459,23 @@ fn apply_lighting(scene: &mut Scene, lighting: &fe_asset::map::MapLighting) {
             radius: l.radius,
         })
         .collect();
+    // Sky and atmosphere (M6.7).
+    if let Some(a) = lighting.atmosphere {
+        scene.atmosphere = Some(map_atmosphere(a));
+        if lighting.sun_lux.is_none() {
+            scene.sun.illuminance = fe_render::atmosphere::SOLAR_ILLUMINANCE;
+        }
+    }
+    if let Some(t) = lighting.time_of_day {
+        scene.sun.direction = map_time_of_day(t).sun_direction();
+    }
+    scene.fog = lighting.fog.map(|f| fe_render::atmosphere::HeightFog {
+        density: f.density,
+        height: f.height,
+        falloff: f.falloff,
+        albedo: f.color,
+        anisotropy: f.anisotropy,
+    });
     if let Some(f) = lighting.light_field {
         scene.lights.extend(
             LightField {
@@ -1473,6 +1491,64 @@ fn apply_lighting(scene: &mut Scene, lighting: &fe_asset::map::MapLighting) {
     }
     if !scene.lights.is_empty() {
         tracing::info!(lights = scene.lights.len(), "map lights");
+    }
+}
+
+fn map_atmosphere(a: fe_asset::map::MapAtmosphere) -> fe_render::atmosphere::Atmosphere {
+    let earth = fe_render::atmosphere::Atmosphere::default();
+    fe_render::atmosphere::Atmosphere {
+        ground_albedo: a.ground_albedo,
+        origin_altitude: a.altitude,
+        mie_scattering: earth.mie_scattering * a.haze,
+        mie_absorption: earth.mie_absorption * a.haze,
+        ..earth
+    }
+}
+
+fn map_time_of_day(t: fe_asset::map::MapTimeOfDay) -> fe_render::atmosphere::TimeOfDay {
+    fe_render::atmosphere::TimeOfDay {
+        latitude: t.latitude,
+        day_of_year: t.day,
+        hour: t.hour,
+        north: t.north,
+    }
+}
+
+/// `--atmosphere`, `--fog` and `--time-of-day` over the map's sky.
+fn apply_sky_args(scene: &mut Scene, lighting: &fe_asset::map::MapLighting, args: &LaunchArgs) {
+    match args.atmosphere {
+        Some(true) if scene.atmosphere.is_none() => {
+            scene.atmosphere = Some(fe_render::atmosphere::Atmosphere::default());
+            if lighting.sun_lux.is_none() {
+                scene.sun.illuminance = fe_render::atmosphere::SOLAR_ILLUMINANCE;
+            }
+        }
+        Some(false) => {
+            scene.atmosphere = None;
+            if lighting.atmosphere.is_some() && lighting.sun_lux.is_none() {
+                scene.sun.illuminance = fe_render::lighting::default_sun_lux();
+            }
+        }
+        _ => {}
+    }
+    match args.fog {
+        Some(true) if scene.fog.is_none() => {
+            scene.fog = Some(fe_render::atmosphere::HeightFog::default());
+        }
+        Some(false) => scene.fog = None,
+        _ => {}
+    }
+    if let Some(hour) = args.time_of_day {
+        let place = lighting.time_of_day.map_or(
+            fe_render::atmosphere::TimeOfDay {
+                latitude: 45.0,
+                day_of_year: 172.0,
+                hour,
+                north: 0.0,
+            },
+            map_time_of_day,
+        );
+        scene.sun.direction = fe_render::atmosphere::TimeOfDay { hour, ..place }.sun_direction();
     }
 }
 

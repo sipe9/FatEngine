@@ -8,6 +8,36 @@
   "max_permutations": 1,
   "entries": [
     {
+      "name": "atmosphere_transmittance",
+      "function": "atmosphere_transmittance",
+      "stage": "compute"
+    },
+    {
+      "name": "atmosphere_multiscatter",
+      "function": "atmosphere_multiscatter",
+      "stage": "compute"
+    },
+    {
+      "name": "atmosphere_sky_view",
+      "function": "atmosphere_sky_view",
+      "stage": "compute"
+    },
+    {
+      "name": "atmosphere_aerial",
+      "function": "atmosphere_aerial",
+      "stage": "compute"
+    },
+    {
+      "name": "atmosphere_environment",
+      "function": "atmosphere_environment",
+      "stage": "compute"
+    },
+    {
+      "name": "atmosphere_irradiance",
+      "function": "atmosphere_irradiance",
+      "stage": "compute"
+    },
+    {
       "name": "light_cull_reset",
       "function": "light_cull_reset",
       "stage": "compute"

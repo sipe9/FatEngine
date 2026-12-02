@@ -5,6 +5,7 @@
 
 #include "VirtualTexture.hlsli"
 #include "Vsm.hlsli"
+#include "Atmosphere.hlsli"
 
 static const uint NO_TEXTURE = 0xFFFFFFFF;
 static const float PI = 3.14159265358979;
@@ -718,10 +719,20 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
         s.compensation = 1.0 + s.f0 * (1.0 / max(dfg.x + dfg.y, 1e-3) - 1.0);
     }
 
-    // The sky: the lookup table integrates the BRDF over the hemisphere exactly.
-    float3 sky_specular = (s.f0 * dfg.x + s.f90 * dfg.y) * s.compensation;
-    float3 sky_diffuse = s.diffuse * (1.0 - s.f0 - (s.f90 - s.f0) * dfg.z);
-    float3 lit = frame.sky.rgb * (sky_specular + sky_diffuse) * occlusion;
+    // The sky: the lookup table integrates the BRDF over the hemisphere exactly for a uniform
+    // sky; an atmosphere's sky (M6.7) is prefiltered around the reflection for the specular
+    // lobe (split sum) and projected to irradiance for the diffuse one.
+    float3 sky_specular_weight = (s.f0 * dfg.x + s.f90 * dfg.y) * s.compensation;
+    float3 sky_diffuse_weight = s.diffuse * (1.0 - s.f0 - (s.f90 - s.f0) * dfg.z);
+    float3 sky_specular_l = frame.sky.rgb;
+    float3 sky_diffuse_l = frame.sky.rgb;
+    if (atmosphere_on())
+    {
+        float3 sun_top = frame.atmosphere_sun.rgb;
+        sky_specular_l = sky_specular(reflect(-s.v, s.n), lobe_roughness) * sun_top;
+        sky_diffuse_l = sky_irradiance(s.n) * sun_top * INV_PI;
+    }
+    float3 lit = (sky_specular_l * sky_specular_weight + sky_diffuse_l * sky_diffuse_weight) * occlusion;
 
     float3 sun = direct_light(s, frame.sun_direction.xyz);
     if (any(sun > 0.0) && dot(geometric, frame.sun_direction.xyz) > -0.1)
@@ -752,8 +763,9 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
             lit += direct_light(s, l) * light.intensity * falloff;
         }
     }
-    // Emissive stays display-referred (not exposed) until materials carry luminance.
-    return lit * frame.sun_direction.w + emissive;
+    // Emissive stays display-referred (not exposed) until materials carry luminance. Then the
+    // atmosphere between the camera and the surface, and the fog (M6.7).
+    return apply_atmosphere(lit * frame.sun_direction.w + emissive, world);
 }
 
 // |dN/dx|² + |dN/dy|² of an interpolated normal from its screen derivatives.

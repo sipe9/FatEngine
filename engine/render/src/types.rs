@@ -462,6 +462,9 @@ pub struct SceneParams {
     /// Shadow caching (M6.5): if set, `scatter` writes each update's old and new bounding
     /// spheres here (`float4` pairs; radius < 0: not alive, or unchanged).
     pub moved: u32,
+    /// The atmosphere's lookup tables (M6.7), `RWStructuredBuffer<float4>` for the passes that
+    /// write them.
+    pub atmosphere: u32,
 }
 
 /// Per-frame constants of `Engine/Shaders/Scene` (root CBV `b1`).
@@ -550,7 +553,33 @@ pub struct SceneFrame {
     /// length in metres (0: off) and the thickness assumed behind depth, w: 1 if local lights'
     /// radii soften their shadows.
     pub soft: [f32; 4],
+    /// Sky and atmosphere (M6.7, `Atmosphere.hlsli`): bindless SRV of the lookup tables
+    /// (`StructuredBuffer<float4>`), flags ([`ATMOSPHERE_ON`], [`ATMOSPHERE_FOG`]); z, w unused.
+    pub atmosphere: [u32; 4],
+    /// The atmosphere (km and per km): Rayleigh scattering (rgb) and scale height; Mie
+    /// scattering, absorption, scale height, anisotropy; ozone absorption (rgb) and its peak's
+    /// altitude; the ground's and the top's radii and the ozone tent's half-width (w unused);
+    /// the ground's albedo (w unused).
+    pub atmosphere_rayleigh: [f32; 4],
+    pub atmosphere_mie: [f32; 4],
+    pub atmosphere_ozone: [f32; 4],
+    pub atmosphere_planet: [f32; 4],
+    pub atmosphere_ground: [f32; 4],
+    /// The camera relative to the planet's centre in km, and km per world unit (w).
+    pub atmosphere_camera: [f32; 4],
+    /// The sun's illuminance outside the atmosphere in lux, tinted (rgb; the tables are per lux
+    /// of it), and the cosine of its disc's angular radius (w; 1: no disc).
+    pub atmosphere_sun: [f32; 4],
+    /// Height fog: extinction per metre at its height, the height, the falloff per metre, the
+    /// phase function's anisotropy; its albedo (rgb, w unused).
+    pub fog: [f32; 4],
+    pub fog_albedo: [f32; 4],
 }
+
+/// `SceneFrame::atmosphere` flags: an atmosphere (the sky lights the scene and is the
+/// background), height fog.
+pub const ATMOSPHERE_ON: u32 = 1;
+pub const ATMOSPHERE_FOG: u32 = 2;
 
 /// One perspective view of a shadowed local light (M6.5, `Vsm.hlsli`): a spot light's cone, or
 /// one face of a point light's cube. Its virtual map is 4096² texels in 128² pages, with mips.

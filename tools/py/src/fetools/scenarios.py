@@ -97,6 +97,34 @@ SCENARIOS: tuple[Scenario, ...] = (
         "Maps/VTGallery",
         group=LIGHTING,
     ),
+    Scenario(
+        "sky",
+        "Sky: a physically based atmosphere and height fog on a summer evening (M6.7)",
+        "Maps/Sky",
+        group=LIGHTING,
+        frames=120,
+    ),
+    Scenario(
+        "sky-noon",
+        "Sky: the same place at noon (--time-of-day 12)",
+        "Maps/Sky",
+        ("--time-of-day", "12"),
+        group=LIGHTING,
+    ),
+    Scenario(
+        "sky-dusk",
+        "Sky: after sunset, the sun below the horizon (--time-of-day 22.5)",
+        "Maps/Sky",
+        ("--time-of-day", "22.5"),
+        group=LIGHTING,
+    ),
+    Scenario(
+        "sky-off",
+        "Sky: the uniform sky instead (--atmosphere off --fog off; compare)",
+        "Maps/Sky",
+        ("--atmosphere", "off", "--fog", "off"),
+        group=LIGHTING,
+    ),
     # Virtual geometry (M4).
     Scenario(
         "vgeofield",

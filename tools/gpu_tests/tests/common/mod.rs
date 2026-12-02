@@ -253,6 +253,28 @@ pub fn scene_library() -> ShaderLibrary {
             ("cull", Stage::Compute, ShaderStage::Compute),
             ("light_cull_reset", Stage::Compute, ShaderStage::Compute),
             ("light_cull", Stage::Compute, ShaderStage::Compute),
+            (
+                "atmosphere_transmittance",
+                Stage::Compute,
+                ShaderStage::Compute,
+            ),
+            (
+                "atmosphere_multiscatter",
+                Stage::Compute,
+                ShaderStage::Compute,
+            ),
+            ("atmosphere_sky_view", Stage::Compute, ShaderStage::Compute),
+            ("atmosphere_aerial", Stage::Compute, ShaderStage::Compute),
+            (
+                "atmosphere_environment",
+                Stage::Compute,
+                ShaderStage::Compute,
+            ),
+            (
+                "atmosphere_irradiance",
+                Stage::Compute,
+                ShaderStage::Compute,
+            ),
             ("vs", Stage::Vertex, ShaderStage::Vertex),
             ("ps", Stage::Pixel, ShaderStage::Pixel),
             ("background_vs", Stage::Vertex, ShaderStage::Vertex),

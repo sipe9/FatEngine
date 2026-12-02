@@ -53,13 +53,19 @@ pub struct Scene {
     /// Bumped on every material change (the GPU scene re-uploads the table).
     materials_version: u64,
     pub camera: Camera,
-    /// Linear RGB behind everything, as displayed (not exposed; the sky comes with M6.7).
+    /// Linear RGB behind everything, as displayed (not exposed), without an atmosphere.
     pub background: [f32; 3],
     /// The directional light (M6.1, [`crate::lighting`]).
     pub sun: Sun,
     /// Uniform sky luminance in nits (lights every surface from the whole hemisphere, without
-    /// occlusion until GI).
+    /// occlusion until GI), without an atmosphere.
     pub sky: [f32; 3],
+    /// A physically based atmosphere (M6.7): the sky behind everything and lighting the scene
+    /// (replacing `background` and `sky`), the sun's light through it, aerial perspective. The
+    /// sun's illuminance is then what reaches the top of the atmosphere.
+    pub atmosphere: Option<crate::atmosphere::Atmosphere>,
+    /// Exponential height fog (M6.7), with or without an atmosphere.
+    pub fog: Option<crate::atmosphere::HeightFog>,
     /// Point and spot lights.
     pub lights: Vec<LocalLight>,
     /// The camera exposure multiplier ([`crate::lighting::exposure_from_ev100`]).
@@ -106,6 +112,8 @@ impl Scene {
             background: [0.0; 3],
             sun: Sun::default(),
             sky: [crate::lighting::default_sky_nits(); 3],
+            atmosphere: None,
+            fog: None,
             lights: Vec::new(),
             exposure: crate::lighting::default_exposure(),
             active: false,

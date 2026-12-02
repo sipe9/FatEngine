@@ -65,6 +65,12 @@ Options:
                         (default on).
   --shadow-debug <VIEW> Sun shadow debug view: levels (the clipmap level each pixel samples,
                         darkened where shadowed).
+  --atmosphere <on|off> A physically based sky and atmosphere (default: the map's; on gives a
+                        map without one the Earth's).
+  --fog <on|off>        Height fog (default: the map's; on gives a map without fog a light
+                        one).
+  --time-of-day <HOURS> The sun's local solar time, 0 to 24 (the map's place and date, or 45°
+                        north at midsummer).
   --screenshot-on-exit <PNG>
                         Save the last presented frame (automation builds only).
   --gpu-capture-on-exit <DIR>
@@ -130,6 +136,11 @@ pub struct LaunchArgs {
     pub contact_shadows: Option<bool>,
     /// `--shadow-debug`: `levels`.
     pub shadow_debug: Option<String>,
+    /// `--atmosphere`, `--fog`; `None` = the map's.
+    pub atmosphere: Option<bool>,
+    pub fog: Option<bool>,
+    /// `--time-of-day` in hours.
+    pub time_of_day: Option<f32>,
     /// `--vsync`; `None` = on for visible windows only.
     pub vsync: Option<bool>,
     pub screenshot_on_exit: Option<PathBuf>,
@@ -177,6 +188,9 @@ impl Default for LaunchArgs {
             soft_shadows: None,
             contact_shadows: None,
             shadow_debug: None,
+            atmosphere: None,
+            fog: None,
+            time_of_day: None,
             vsync: None,
             screenshot_on_exit: None,
             gpu_capture_on_exit: None,
@@ -446,6 +460,37 @@ where
                     parsed.contact_shadows = Some(enabled);
                 }
             }
+            "--atmosphere" | "--fog" => {
+                let value = value_for(arg.as_str())?;
+                let enabled = match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: arg.clone(),
+                            value,
+                        });
+                    }
+                };
+                if arg == "--atmosphere" {
+                    parsed.atmosphere = Some(enabled);
+                } else {
+                    parsed.fog = Some(enabled);
+                }
+            }
+            "--time-of-day" => {
+                let value = value_for("--time-of-day")?;
+                parsed.time_of_day = Some(
+                    value
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|h| (0.0..=24.0).contains(h))
+                        .ok_or(ArgError::InvalidValue {
+                            flag: "--time-of-day".to_owned(),
+                            value,
+                        })?,
+                );
+            }
             "--shadow-debug" => {
                 let value = value_for("--shadow-debug")?;
                 if value != "levels" {
@@ -568,8 +613,18 @@ mod tests {
             "32",
             "--vt-debug",
             "residency",
+            "--atmosphere",
+            "on",
+            "--fog",
+            "off",
+            "--time-of-day",
+            "17.5",
         ])
         .expect("valid");
+        assert_eq!(
+            (args.atmosphere, args.fog, args.time_of_day),
+            (Some(true), Some(false), Some(17.5))
+        );
         assert_eq!(args.vt_debug.as_deref(), Some("residency"));
         assert_eq!(args.page_pool_mib, Some(64));
         assert_eq!(args.vt_cache_mib, Some(32));
@@ -586,6 +641,8 @@ mod tests {
             ["--vt-cache", "0"],
             ["--vt-debug", "tiles"],
             ["--vgeo-debug", "pages"],
+            ["--atmosphere", "yes"],
+            ["--time-of-day", "25"],
         ] {
             assert!(
                 matches!(parse_strs(&bad), Err(ArgError::InvalidValue { .. })),
