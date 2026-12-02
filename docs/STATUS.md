@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-02_
 
-**Current phase:** M6 (lighting v1) done: M6.1–M6.9, the `LightingLab` exit demo meets its targets; tagged `milestone-m6` ([plan](#m6-plan-lighting)). Next: the M6 follow-ups ([M6.10](#m6-follow-ups-before-m7) done, M6.11–M6.12 to go), then M7, global illumination v1 ([plan](#m7-plan-global-illumination)).
+**Current phase:** M6 (lighting v1) done: M6.1–M6.9, the `LightingLab` exit demo meets its targets; tagged `milestone-m6` ([plan](#m6-plan-lighting)). Next: the M6 follow-ups ([M6.10 and M6.11](#m6-follow-ups-before-m7) done, the optional M6.12 to go), then M7, global illumination v1 ([plan](#m7-plan-global-illumination)).
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0–M6 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
@@ -209,7 +209,7 @@ M6 is done and tagged; these finish what it left open that does not need GI (sky
 | Step | Work | Status |
 |---|---|---|
 | M6.10 | Soft shadows on TAA (D-028 revisited): the Poisson disc rotates per frame and TAA accumulates it, so the blocker search and filter take fewer taps; shadow map ray tracing (SMRT) tried against it on the same tests (penumbra widths within 15% of a disc light's, the hard-shadow checks) and the faster of equal quality kept. Targets at 1440p: the material pass of `VGeoField` at most 0.9 ms with soft and contact shadows (1.26 ms now), and the `instances1k` golden back under 40 s on WARP | ✅ |
-| M6.11 | Local light shadow priorities: the 64 shadow views go to the lights that matter most (screen coverage of the light's range, distance, intensity), steadily (hysteresis, so views do not flicker between lights); filtering across a point light's cube face edges (taps that leave a face read the neighbouring face) | ⬜ |
+| M6.11 | Local light shadow priorities: the 64 shadow views go to the lights that matter most (screen coverage of the light's range, distance, intensity), steadily (hysteresis, so views do not flicker between lights); no seam at a point light's cube face edges (each face reaches 10% past its edge, a guard band; reading the neighbouring face per tap was built and cost 15% of all shading) | ✅ |
 | M6.12 | Image follow-ups (optional): an HDR tone curve (AgX and ACES shaped to the display's peak in scRGB and HDR10, instead of display mapping alone); motion vectors and TAA in the forward path | ⬜ |
 
 ## M7 plan (Global illumination)
@@ -233,7 +233,7 @@ Exit demos: `GICornell` (a Cornell box lit by an emissive panel, against the ref
 Later milestones take the rest: screen probes, ReSTIR GI and the High and Epic tiers (M11), RT shadows for area lights, translucency lit by the probes (with the material domains).
 
 ### Where we are and what's next
-_As of 2026-12-02, after M6.9 (M6 done)._
+_As of 2026-12-02, after M6.11._
 - **Working now:**
   - **Virtual geometry (M4):** meshes imported with `--virtual-geometry on` cook into a cluster-LOD DAG. The visibility buffer path (the default) selects clusters per instance on the GPU through each mesh's BVH, culls instances and clusters with two-pass HZB occlusion, rasterizes small clusters in compute and the rest with mesh shaders, and streams pages into a GPU pool with LRU eviction (`--page-pool <MiB>`). `Maps/VGeoField` (about 1.26 billion source triangles) meets its targets.
   - **Virtual texturing (M5):** textures imported with `--virtual-texture on` cook into 128 × 128 tiles plus a resident mip tail. The material pass writes feedback for 1 pixel in 16, tiles stream into per-format atlases (`--vt-cache <MiB>`), stacks share a page table, and `--vt-debug mip|residency` shows what streams. `Maps/VTGallery` (8K panels) runs without holes and meets its GPU cost target.
@@ -250,12 +250,8 @@ _As of 2026-12-02, after M6.9 (M6 done)._
   - **TAA (M6.8, part 2):** Halton jitter, motion vectors from the visibility buffer (moved instances' previous transforms stamped by the scatter upload), history reprojection with variance clipping, and temporal upscaling (`--render-scale`). On by default in the game (`--taa`), visibility path.
   - **Exposure and tonemapping (M6.8, part 1):** histogram auto exposure (`auto_exposure` in maps, `--exposure auto|<EV100>`; exact mean between percentiles, middle grey, an EV range, frame-based adaptation) and AgX or ACES tonemapping in the resolve pass (`--tonemap`; the game defaults to AgX, the renderer to a clamp; debug views skip it). `Maps/Sky` uses auto exposure.
   - **Soft shadows on TAA (M6.10):** with TAA on the filters take half their taps with noise moving every frame, and lights mark only the coarser levels their penumbrae can need: the `VGeoField` material pass 0.85 ms at 1440p (1.26 before), the `instances1k` golden 34 s on WARP again.
-- **Next: M6.11, local light shadow priorities** ([follow-ups](#m6-follow-ups-before-m7)).
-  - **Priorities:** rank shadowed lights each frame by what they show (the screen area their range covers, distance, intensity), give the 64 views to the highest, and keep a light's views for a few frames after it drops out of the top (hysteresis), so views do not flicker between lights; a view that changes hands resets its pages.
-  - **Cube face edges:** taps that leave a point light's face read the neighbouring face (the direction from the light picks it, as `vsm_light_view` does), so the filter has no seam at face edges; marking covers the neighbouring face's pages within the margin.
-  - **Checks:** with more shadowed lights than views, the nearest and largest get them, stably over a moving camera; a point light's shadow across a face edge stays exact (no seam in the ray-cast check).
-  - **Where it plugs in:** the view assignment in `SceneRenderer::prepare` (`scene_gpu.rs`), `local_tap` and marking in `SceneShading.hlsli` and `Shadows.hlsl`.
-- **Then:** M6.12 (optional) the HDR tone curve and forward-path TAA, then M7 ([plan](#m7-plan-global-illumination)) from M7.1, ray tracing the scene.
+  - **Local shadow priorities (M6.11):** the 64 local shadow views go to the shadowed lights in view that cover the most screen, weighted by brightness. Hysteresis keeps them from trading views as the camera moves, and lights keep their view indices (and cached pages) while they hold views. A point light's cube faces reach 10% past their edges, so soft shadows have no seam where faces meet. Shading costs the same as before.
+- **Next: M6.12 (optional), image follow-ups** ([follow-ups](#m6-follow-ups-before-m7)): an HDR tone curve (AgX and ACES shaped to the display's peak in scRGB and HDR10), and motion vectors and TAA in the forward path. Otherwise M7 ([plan](#m7-plan-global-illumination)) from M7.1, ray tracing the scene.
 - **Open items:**
   - **Performance targets were measured on an RTX 5080**, not the RTX 3070-class reference GPU (none here): `VGeoField` culling and raster 0.45 of 3 ms, catch-up 3 of 4 frames; `VTGallery` feedback and update 0.0045 of 0.3 ms. Re-measure on reference hardware when there is one.
   - **Perf baselines are stale:** `fe perf run` has not been re-baselined since M3.10.
@@ -268,7 +264,6 @@ _As of 2026-12-02, after M6.9 (M6 done)._
   - **One renderer per scene:** `SceneRenderer` follows one `Scene`'s material table by version number; giving it a different `Scene` object can leave the old materials on the GPU (tests make a renderer per scene). The game has one scene, so this only bites tests and tools.
   - **The BRDF table is computed at startup** (`lighting::dfg_table`, about 1.3 s in debug builds, a few ms optimized), once per process. Embed it if debug test time matters.
   - **GitHub CI results for the milestone tags** were not checked from here (`gh` is not authenticated on this machine).
-  - **Local shadow views go to the first shadowed lights** (64 views a frame); a priority by screen size or distance is still to do, as is filtering across a point light's cube face edges.
   - **Sky lighting has no occlusion** beyond material occlusion (no sky visibility): interiors are lit by the sky as if outdoors, until GI (M7). Height fog ignores shadows (volumetric fog after M6).
   - **DirectStorage DLL redistribution:** the licence decision is still open (see [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md)); it must be made before shipping a game.
 
@@ -292,6 +287,11 @@ _As of 2026-12-02, after M6.9 (M6 done)._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-02**: M6.11 done: local light shadow priorities and cube face edges.
+  - **Priorities** (`shadow_views.rs`): shadowed lights whose range reaches the view rank by `(range / distance)²` times the square root of their lumens, and the 64 views go to the highest that fit. A holder ranks 1.5 times higher, and a light that drops out keeps its views for 30 frames while they are free. Indices are stable, and held lights are packed only when a point light finds no run of six.
+  - **Cube face edges:** faces are 10% wider than 90° (`CUBE_FACE_TAN_HALF`), so filters near an edge read real depths. A seam test compares a soft point light's penumbra across an edge with a spot light's: mean difference 0.06, against 0.12 with 90° faces.
+  - **Rejected:** remapping taps that leave a face to the neighbouring face was as exact, but made the material pass about 15% slower everywhere (`VGeoField` 0.87 to 0.99 ms, without local lights). That was a static cost of the shader code; the guard band costs 10% of the point lights' texel density instead.
+  - Goldens are unchanged.
 - **2026-12-02**: M6.10 done: soft shadows on TAA.
   - **Temporal sampling:** with TAA on, the Poisson disc's rotation and the contact shadow jitter move every frame; the blocker search takes five taps, the filter eight, contact shadows four steps (nine, sixteen and eight without TAA).
   - **Coarse levels by light size:** lights mark and filter only the coarser levels their widest penumbra needs (blockers up to 50 m away for the sun, a tenth of the distance for local lights). Four levels for every soft light had made `Instances1k`'s spinning cubes invalidate large coarse pages each frame: its golden took 91 s on WARP, now 34 s.

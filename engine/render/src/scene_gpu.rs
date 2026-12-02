@@ -1300,6 +1300,8 @@ pub struct SceneRenderer {
     /// needed renders every frame).
     shadow_cache: Option<ShadowCache>,
     shadow_caching: bool,
+    /// Which shadowed local lights hold the frame's shadow views (M6.11).
+    shadow_views: crate::shadow_views::ShadowViews,
     /// Soft shadows from light sizes (M6.6; off: hard shadows whatever the sizes) and
     /// screen-space contact shadows.
     soft_shadows: bool,
@@ -1437,6 +1439,7 @@ impl SceneRenderer {
             shadow_pool_set: None,
             shadow_cache: None,
             shadow_caching: true,
+            shadow_views: crate::shadow_views::ShadowViews::new(),
             soft_shadows: true,
             contact_shadows: true,
             frame_index: 0,
@@ -2217,8 +2220,7 @@ impl SceneRenderer {
             self.shadows && self.shadow_pipelines.is_some() && self.path == ScenePath::Visibility;
         let sun_shadows =
             shadow_path && sun_lux.iter().any(|c| *c > 0.0) && sun != fe_math::Vec3::ZERO;
-        // Local lights, and the shadow views of those that cast shadows (M6.5) while the frame's
-        // views last.
+        // Local lights, and the shadow views of the shadowed lights that matter most (M6.11).
         let mut lights: Vec<GpuLight> = scene.lights.iter().map(|l| l.gpu()).collect();
         if !self.soft_shadows {
             for light in &mut lights {
@@ -2227,15 +2229,16 @@ impl SceneRenderer {
         }
         let mut views: Vec<GpuShadowView> = Vec::new();
         if shadow_path {
-            for (gpu, light) in lights.iter_mut().zip(&scene.lights) {
-                if light.shadows {
-                    let light_views = light.shadow_views();
-                    if views.len() + light_views.len() <= MAX_SHADOW_VIEWS as usize {
-                        gpu.shadow = views.len() as u32;
-                        views.extend(light_views);
-                    }
-                }
+            let frustum = Frustum::from_view_projection(&view_projection);
+            let assignment =
+                self.shadow_views
+                    .assign(&scene.lights, scene.camera.position, &frustum);
+            for (gpu, first) in lights.iter_mut().zip(assignment.first) {
+                gpu.shadow = first;
             }
+            views = assignment.views;
+        } else {
+            self.shadow_views.clear();
         }
         let shadows = sun_shadows || !views.is_empty();
         let light_z = -sun;

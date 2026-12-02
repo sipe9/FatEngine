@@ -581,7 +581,8 @@ float local_visibility(SunShadow shadow, GpuLight light, float3 world, float3 no
         {
             for (int dx = -1; dx <= 1; dx++)
             {
-                // Taps stay on the face (a cube face's edge reads its own border).
+                // Taps stay on the face: a cube face reaches past its edge (its guard band,
+                // `CUBE_FACE_TAN_HALF`), so taps near the edge read real depths there.
                 float2 tap = clamp(t + float2(dx, dy), 0.5, res - 0.5);
                 uint2 page = uint2(tap / VSM_PAGE);
                 uint entry = table[vsm_local_index(view, mip, page)];

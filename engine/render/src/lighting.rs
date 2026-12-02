@@ -168,7 +168,8 @@ impl LocalLight {
 
     /// The shadow views of this light: a spot light's cone (its outer angle, at most
     /// [`MAX_SPOT_SHADOW_HALF_ANGLE`]), or a point light's six cube faces in the order +X, −X,
-    /// +Y, −Y, +Z, −Z (`vsm_light_view` picks the face by the major axis).
+    /// +Y, −Y, +Z, −Z (`vsm_light_view` picks the face by the major axis), each a little wider
+    /// than its quarter of the sphere ([`CUBE_FACE_TAN_HALF`]).
     pub fn shadow_views(&self) -> Vec<GpuShadowView> {
         let near = shadow_near(self.range);
         match self.shape {
@@ -186,7 +187,7 @@ impl LocalLight {
             }
             LightShape::Point => CUBE_FACES
                 .iter()
-                .map(|&axis| shadow_view(self.position, axis, 1.0, near, self.range))
+                .map(|&axis| shadow_view(self.position, axis, CUBE_FACE_TAN_HALF, near, self.range))
                 .collect(),
         }
     }
@@ -194,6 +195,15 @@ impl LocalLight {
 
 /// A spot light's shadow view covers its cone up to this half-angle (radians; about 75°).
 pub const MAX_SPOT_SHADOW_HALF_ANGLE: f32 = 1.3;
+
+/// tan of half a point light's cube face's field of view (M6.11): 10% beyond the 90° the faces
+/// meet at. Shading and marking stay on the face the major axis picks, so a filter near a face
+/// edge reads this guard band instead of clamping to the edge, and shadows have no seam there.
+/// The band is 1/22 of the face: the full marking margin (`SOFT_MARGIN`, 11 texels) down to mip
+/// 4, half of it in mip 5, the coarsest. Reading the neighbouring face per tap was tried
+/// instead; it made the whole shading pass 15% slower (in `VGeoField` too, without local
+/// lights), where the band costs 10% of the point lights' texel density.
+pub const CUBE_FACE_TAN_HALF: f32 = 1.1;
 
 /// The axes of a point light's cube faces, in `vsm_light_view`'s order.
 const CUBE_FACES: [Vec3; 6] = [

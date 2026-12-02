@@ -16,6 +16,9 @@
 //!   exactly the plane pixels whose segment to the light the cube blocks (against the same
 //!   frame without shadows); the point light's pages are cached, a moved cube renders some of
 //!   them again, a moved light all of its own.
+//! - Cube face edges (M6.11): a point light's hard shadow across a face edge matches the ray
+//!   cast there, and a soft shadow whose penumbra crosses the edge matches a spot light's at the
+//!   same place (each face reaches past its edge, so taps near it read real depths).
 //!
 //! WARP, validation on.
 
@@ -1315,6 +1318,194 @@ fn a_cube_shadows_exactly_on_taa() {
         sun,
         |o, d| ray_box(o, d, centre - half, centre + half),
         "cube on TAA",
+    );
+    drop(p);
+    assert_clean(&device);
+}
+
+/// Whether `point` lies within `fraction` of a cube face edge seen from a point light at
+/// `light` (its two largest direction components nearly equal).
+fn near_face_edge(light: DVec3, point: DVec3, fraction: f64) -> bool {
+    let d = (point - light).abs();
+    let mut a = [d.x, d.y, d.z];
+    a.sort_by(f64::total_cmp);
+    (a[2] - a[1]) < fraction * a[2]
+}
+
+/// Plane pixels whose direction from `light` is near a cube face edge: those the cube
+/// (`lo`..`hi`, if any) shadows must be dark and those it does not must keep their light, away
+/// from the shadow's own edge. Returns (checked, wrong, dimmed).
+fn face_edge_errors(
+    scene: &Scene,
+    image: &[f32],
+    unshadowed: &[f32],
+    light: DVec3,
+    cube: Option<(DVec3, DVec3)>,
+) -> (usize, usize, usize) {
+    let floor = unshadowed.iter().copied().fold(0.0f32, f32::max) * 0.05;
+    let w = SIZE.0 as usize;
+    let classify = |i: usize| -> Option<(bool, bool)> {
+        let (origin, dir) = pixel_ray(&scene.camera, (i % w) as u32, (i / w) as u32);
+        if dir.y >= 0.0 || unshadowed[i] < floor {
+            return None;
+        }
+        let t = -origin.y / dir.y;
+        if cube.is_some_and(|(lo, hi)| ray_box(origin, dir, lo, hi).is_some_and(|b| b < t)) {
+            return None;
+        }
+        let point = origin + dir * t;
+        let to = light - point;
+        let blocked = cube.is_some_and(|(lo, hi)| {
+            ray_box(point + to.normalize() * 1e-4, to.normalize(), lo, hi)
+                .is_some_and(|b| b < to.length())
+        });
+        Some((blocked, near_face_edge(light, point, 0.05)))
+    };
+    let classes: Vec<Option<(bool, bool)>> = (0..w * SIZE.1 as usize).map(classify).collect();
+    let (mut checked, mut wrong, mut dim) = (0, 0, 0);
+    for y in 3..SIZE.1 as usize - 3 {
+        for x in 3..w - 3 {
+            let i = y * w + x;
+            let Some((shadow, edge)) = classes[i] else {
+                continue;
+            };
+            if !edge {
+                continue;
+            }
+            // Away from the shadow's own edge (the filter softens it over a few pixels).
+            let mixed = (-3i32..=3).any(|dy| {
+                (-3i32..=3).any(|dx| {
+                    let n = (y as i32 + dy) as usize * w + (x as i32 + dx) as usize;
+                    classes[n].is_some_and(|(s, _)| s != shadow)
+                })
+            });
+            if mixed {
+                continue;
+            }
+            checked += 1;
+            let ratio = image[i] / unshadowed[i].max(1e-9);
+            wrong += usize::from((ratio < 0.5) != shadow);
+            dim += usize::from(!shadow && ratio < 0.97);
+        }
+    }
+    (checked, wrong, dim)
+}
+
+/// M6.11: a point light's cube faces reach past their edges (`CUBE_FACE_TAN_HALF`), so filter
+/// taps near an edge read real depths in the face's guard band, and marking covers the pages
+/// they read: shadows have no seam where faces meet. A hard shadow
+/// across a face edge matches the ray cast there, and a soft shadow whose penumbra crosses the
+/// edge matches a spot light's at the same place.
+#[test]
+fn point_light_faces_meet_without_a_seam() {
+    let device = Arc::new(device());
+    let mut p = shadow_presenter(&device);
+    // 1.5 m over the plane: the faces meet on the plane along a 3 m square around the light.
+    let position = DVec3::new(0.0, 1.5, 0.0);
+    let light = |radius: f32| LocalLight {
+        shadows: true,
+        radius,
+        ..LocalLight::point(position.as_vec3(), 2500.0, 25.0)
+    };
+    // A cube by the +X face's edge: its shadow runs from the -Y face into the +X face.
+    let (centre, half) = (DVec3::new(1.2, 0.3, 0.8), 0.3);
+    let mut scene = local_scene(light(0.0), centre, half);
+    let bounds = (centre - half, centre + half);
+    let (image, unshadowed, _) = {
+        let list = DrawList::default();
+        for _ in 0..3 {
+            p.present_scene(&list, Some(&mut scene), SIZE)
+                .expect("present");
+        }
+        capture_pair(&mut p, &mut scene)
+    };
+    let (checked, wrong, dim) =
+        face_edge_errors(&scene, &image, &unshadowed, position, Some(bounds));
+    eprintln!("hard point light at face edges: {checked} pixels, {wrong} wrong, {dim} dimmed");
+    assert!(checked > 150, "face edges on screen: {checked}");
+    assert!(
+        wrong * 400 <= checked && dim * 400 <= checked,
+        "a seam: {wrong} wrong, {dim} dimmed of {checked}"
+    );
+    assert_local_shadows(
+        &scene,
+        &image,
+        &unshadowed,
+        position,
+        bounds,
+        "point light at face edges",
+    );
+
+    // A soft light: its penumbra crosses the edge, and its taps with it. A spot light at the same
+    // place with the same radius, aimed at the shadow, sees it inside its one view: the two
+    // shadows agree where the point light's faces meet.
+    // On the plane the -Y face meets the +X face along x = 1.5 m. The cube's far top edge
+    // (x 0.98, y 0.5) casts a shadow edge along z at x 1.47, just inside the -Y face, its
+    // penumbra (about 0.2 m wide) reaching into the +X face. Taps clamped to the +X face's edge
+    // (reading its lit border) would cut the penumbra off there.
+    let (centre, half) = (DVec3::new(0.73, 0.25, 0.0), 0.25);
+    // Close over the edge.
+    let camera = Camera {
+        position: Vec3::new(1.5, 1.8, 1.6),
+        target: Vec3::new(1.5, 0.0, 0.0),
+        ..scene.camera
+    };
+    let mut soft_ratio = |light: LocalLight| {
+        let mut scene = local_scene(light, centre, half);
+        scene.camera = camera;
+        let list = DrawList::default();
+        for _ in 0..3 {
+            p.present_scene(&list, Some(&mut scene), SIZE)
+                .expect("present");
+        }
+        let (image, unshadowed, _) = capture_pair(&mut p, &mut scene);
+        (ratio(&image, &unshadowed), unshadowed)
+    };
+    let (point_ratio, point_lit) = soft_ratio(light(0.4));
+    let aim = (DVec3::new(1.5, 0.0, 0.0) - position).normalize().as_vec3();
+    let (spot_ratio, spot_lit) = soft_ratio(LocalLight {
+        shape: LightShape::Spot {
+            direction: aim,
+            inner: 0.6,
+            outer: 0.7,
+        },
+        ..light(0.4)
+    });
+    let w = SIZE.0 as usize;
+    let floor = point_lit.iter().copied().fold(0.0f32, f32::max) * 0.05;
+    let (mut compared, mut apart, mut total) = (0, 0, 0.0f64);
+    for i in 0..w * SIZE.1 as usize {
+        let (origin, dir) = pixel_ray(&camera, (i % w) as u32, (i / w) as u32);
+        if dir.y >= 0.0 || point_lit[i] < floor || spot_lit[i] < floor * 4.0 {
+            continue;
+        }
+        let point = origin + dir * (-origin.y / dir.y);
+        let in_cone = (point - position).normalize().dot(aim.as_dvec3()) > 0.6f64.cos();
+        if !in_cone || !near_face_edge(position, point, 0.08) {
+            continue;
+        }
+        if point_ratio[i].min(spot_ratio[i]) > 0.97 {
+            continue; // lit by both: no shadow near
+        }
+        compared += 1;
+        let d = f64::from((point_ratio[i] - spot_ratio[i]).abs());
+        total += d;
+        apart += usize::from(d > 0.2);
+    }
+    let mean = total / compared.max(1) as f64;
+    eprintln!(
+        "soft point light at face edges: {compared} shadow pixels against a spot light, mean difference {mean:.3}, {apart} apart by over 0.2"
+    );
+    assert!(
+        compared > 50,
+        "the soft shadow meets a face edge on screen: {compared}"
+    );
+    // Faces of exactly 90° (before M6.11) clamp taps to the edge and cut the penumbra off there:
+    // mean 0.12, a quarter of the pixels apart. With the guard band: about 0.06 and one in twenty
+    // (the rest is the filters' own difference: a face's texels are smaller at its edges).
+    assert!(
+        mean < 0.09 && apart * 10 <= compared,
+        "a seam: mean difference {mean:.3}, {apart} of {compared} apart by over 0.2"
     );
     drop(p);
     assert_clean(&device);
