@@ -2786,16 +2786,7 @@ impl SceneRenderer {
             let rotation = crate::gi::ray_rotation(self.gi_updates);
             let row = |i: usize| {
                 let r = rotation.row(i);
-                [
-                    r.x,
-                    r.y,
-                    r.z,
-                    if i == 0 && std::env::var("GI_DEBUG_Z").is_ok() {
-                        1.0
-                    } else {
-                        0.0
-                    },
-                ]
+                [r.x, r.y, r.z, 0.0]
             };
             gi_constants = GiConstants {
                 gi: [

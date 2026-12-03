@@ -1,11 +1,11 @@
-# M7.4 work in progress: bounces, emissive light, adaptive hysteresis
+# M7.4: bounces, emissive light, adaptive hysteresis (findings)
 
-Branch `gi-m7.4` (from `e067040`, M7.3). Status as of 2026-12-03: bounces and emissive light
-work; the adaptive hysteresis is unbiased but the light switch-off response is still too slow
-in the Cornell box. **The Cornell test fails** (by design of the current budget). Not run:
-`fe ci --quick`.
+How M7.4's change detection was arrived at. The first part is the work-in-progress state on
+branch `gi-m7.4` (2026-12-03, commit `3dba5a5`), when the Cornell switch-off test still failed;
+**[Resolution](#resolution)** at the end is what was done about it. The implementation is
+described in [global-illumination.md](../features/global-illumination.md#implemented-m74-bounces-emissive-light-adaptive-hysteresis).
 
-## What is in place
+## What was in place (the WIP)
 
 - **Bounces.** The `GI_HISTORY` flag (4) is set from the second update after a reset (Rust:
   `gi_state.updates > 0`). In `gi_trace`, hits call `rt_shade_surface(..., sky = true)`. That
@@ -74,7 +74,7 @@ in the Cornell box. **The Cornell test fails** (by design of the current budget)
     off, then `FRAME_BUDGET` (8) frames.
   - It is compared with the reference with `BOUNCES` = 7 minus direct light.
   - At budget 8 the mean ratio is about 1.4.
-- **Temporary diagnostics, to remove before merging:**
+- **Temporary diagnostics (removed in the resolution):**
   - Env vars in the Cornell test:
     - `GI_CURVE` prints the switch-off curve and the quantiles of the irradiance alpha.
     - `GI_DIAG` makes the second light negligible.
@@ -84,7 +84,7 @@ in the Cornell box. **The Cornell test fails** (by design of the current budget)
   - `scene_gpu.rs` sets that lane from the env var `GI_DEBUG_Z` (the `row` closure in the GI
     constants block).
 
-## Options for next time
+## Options listed at the time
 
 - **Accept a physical budget and test against it.** Example: after 32 frames, the excess of the
   switched-off light is under X % of its initial excess. Write in the docs that the tail follows
@@ -100,3 +100,46 @@ in the Cornell box. **The Cornell test fails** (by design of the current budget)
 - **Still to do for M7.4:**
   - A small-emitter test, the Cornell box's own ceiling light against the full reference.
   - Docs (global-illumination.md, TESTING.md, STATUS.md), perf numbers, `fe ci --quick`.
+
+## Resolution
+
+1. **Probe-level detection.** A light switched off moves most of a probe's texels the same way;
+   noise does not. The probe's mean light over its 64 texels, with its noise from the same
+   splits (the texels' half differences averaged first, so their shared rays are accounted for),
+   gives a change the texels share. Response: 1.32 at frame 8 (was 1.44), 1.07 at 48 (was
+   1.10).
+2. **The floor.** With no history at all (hysteresis ≈ 0) the ratio goes 1.61, 1.39, 1.15 at
+   frames 1, 2, 4, then sits around 1.07–1.13 in noise: the bounce feedback (probe rays read the
+   previous frame's probes) takes about four frames by itself. **A budget of 8 frames with 10 %
+   tolerance cannot be met by any detector**, so the budget became 16.
+3. **Neighbourhood detection.** The 3 × 3 × 3 probes' drifts summed against their noise see
+   coherent gaps far below one probe's noise: 1.14 at frame 8, 1.08 at 16. Neighbours are other
+   groups of the same dispatch, so each probe writes its statistics into one of two corner
+   texels of its history tile by frame parity and reads its neighbours' from the other: last
+   frame's, deterministically. The 27 reads are spread over 27 threads (0.156 → 0.126 ms).
+4. **An apparent bias that was convergence.** With neighbourhood detection the steady state
+   (both lights on) read 1.074 against 1.002 with per-texel detection. Making the detector use
+   only lagged statistics (so it cannot select on the current sample) did not change it. Fixed
+   hysteresis with longer warm-up showed why: per-texel detection reads 1.002 at 24 frames, 1.047
+   at 100, 1.062 at 300. **The probes' converged answer is about 6 % above the reference** (the
+   M7.3 one-bounce overestimate, carried through the bounces); faster detection merely gets there
+   sooner. The lagged form was kept anyway (it cannot select on the sample).
+5. **A longer drift memory (0.95) was worse** in the middle of the curve (1.43 at frame 8) and
+   was dropped.
+6. **The small-emitter test** (the Cornell box's own emissive ceiling light, no other light, 64
+   frames) compares the probes' frame with the full reference on non-emitter pixels: without
+   probes the engine has no area light shading, so the probes give all of the emitter's light.
+   (The scene reference clamps `max_depth` to at least 1, so it has no emission-only depth to
+   subtract.) Mean ratio 1.08, median block error 13 %.
+
+Final response (ratio to the reference after the low light goes off):
+
+| Frames after | 1 | 2 | 4 | 8 | 12 | 16 | 24 | 32 | 48 |
+|---|---|---|---|---|---|---|---|---|---|
+| Per-texel (WIP) | 1.84 | 1.81 | 1.72 | 1.44 | 1.30 | 1.23 | 1.16 | 1.13 | 1.10 |
+| Plus probe | 1.79 | 1.73 | 1.61 | 1.32 | 1.20 | 1.15 | 1.10 | 1.08 | 1.07 |
+| Plus neighbourhood (final) | 1.89 | 1.67 | 1.35 | 1.14 | 1.12 | 1.08 | 1.10 | 1.09 | 1.07 |
+| No history (floor) | 1.61 | 1.39 | 1.15 | 1.11 | 1.12 | 1.10 | 1.14 | 1.07 | 1.10 |
+
+Later: detection could steer M7.5's per-frame ray budget towards probes whose light is changing,
+and next event estimation of emitters would make small emitters far less noisy.

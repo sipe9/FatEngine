@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: [M7 plan](../STATUS.md#m7-plan-global-illumination) (M7.1–M7.3 done of M7.1–M7.9) |
+| **Status** | In progress: [M7 plan](../STATUS.md#m7-plan-global-illumination) (M7.1–M7.4 done of M7.1–M7.9) |
 | **Milestone** | M7 (v1: probe clipmap + reflections) · M11 (v2: final gather, ReSTIR) |
 | **Crates** | `fe_gi` |
 | **Depends on** | [Renderer](renderer.md), [RHI](rhi.md) (ray queries, AS), [Virtual geometry](virtual-geometry.md) (proxy meshes), [Virtual texturing](virtual-texturing.md) (low mips for hit shading), [Lighting & shadows](lighting-and-shadows.md) |
@@ -130,6 +130,32 @@ GI is built in two stages. Each stage ships something usable, and v2 reuses ever
     - At 8 cm spacing (about 7 probes across the box): mean ratio 1.05, median block error 9 %, 90th percentile 22 %.
     - At 4 cm the errors drop to 7.5 % and 16 %, so most of what is left is probe resolution. The worst blocks are the upper back wall near the light, where the bounced light changes fastest.
   - **Unit tests:** the ray set covers the sphere evenly, the octahedral mapping round-trips, border texels continue across the octahedron's edges, the grid centres on the camera and snaps, and the settings stay within the atlases' limits.
+
+## Implemented (M7.4: bounces, emissive light, adaptive hysteresis)
+- **Bounces:** from the second update after a reset, a probe ray's hit adds the previous frame's probe light at the hit (`GI_HISTORY`), so every frame adds a bounce and the probes converge on the multi-bounce answer. Before there is a history, hits get the sky as far as the grid does not cover them.
+- **Emissive light:** emissive surfaces light the scene through the probe rays that hit them. No light sampling of emitters: few of a probe's rays find a small one, so its light is noisy at first and converges over frames.
+- **Inside geometry:** the share of a probe's rays that hit back faces moved from the irradiance's alpha to the visibility's blue channel.
+- **Adaptive hysteresis** (`gi_irradiance` in `Scene.hlsl`): a texel keeps its history (0.97) while the light is steady and drops it when the light changes. Three detectors are measured against noise, and the largest wins:
+  - **Noise:** each frame's noise comes from split samples: the rays are halved four ways by the bits of their index, and the halves' difference gives the variance with the rays' stratification respected. The level is the larger of the running noise and this frame's noise, at least 0.1 % of the light.
+  - **Per texel:** this frame's change and its drift (a running mean of changes, which noise averages out of) against the texel's noise.
+  - **Per probe:** the same for the probe's mean light over its 64 texels, its noise from the texels' split differences averaged (so their shared rays count).
+  - **Per neighbourhood:** the 3 × 3 × 3 probes' drifts summed against their noise. A switched light moves a whole region coherently, its noise is partly independent between probes, so this sees gaps far below a texel's noise (which is 26 to 55 % of its light in a Cornell box). It uses last frame's statistics only: each probe writes them into one of two corner texels of its history tile, alternating by frame parity, so neighbours (other groups of the dispatch) are read deterministically, and firing does not depend on this frame's sample.
+  - **Hysteresis:** `h · (1 − smoothstep(2, 4, change))`.
+- **What sets the response:** probe rays read the previous frame's probes, so after a light goes off the old light leaves through the bounces at the scene's bounce gain per frame even without any history: in the Cornell box about four frames to within 15 %, noisily. Detection keeps the history dropped while the change is coherent and lets the probes settle without that noise.
+- **The probes' converged answer** is about 6 % above the reference in the Cornell box (the M7.3 one-bounce overestimate, carried through the bounces). Fixed hysteresis gets there only slowly (1.00 at 32 frames, 1.05 at 100, 1.06 at 300), which is why earlier checks at 32 frames read 1.00.
+- **Measured** (RTX 5080, 1080p, 6,912 probes): `gi-irradiance` 0.126 ms on `Sky` (0.099 ms with per-texel detection only); `gi-visibility` 0.17 ms; `gi-trace` 0.07 ms on `Sky`, 0.57 ms under `LightingLab`'s 1,000 lights.
+- **Verified** (`gi_probes.rs`):
+  - **Furnace:** the emissive white furnace converges within 0.8 % of π·Le / (1 − ρ) at the probes and 0.3 % of Le / (1 − ρ) at the walls, and goes dark (0.006 % left) 12 frames after its emission goes off.
+  - **Light switched off:** the Cornell box lit by two point lights, 16 frames after one goes off, against the reference's multi-bounce indirect light of the one left: mean ratio 1.08, median block error 9.9 %, 90th percentile 23 %. The response after the switch:
+
+    | Frames after | 1 | 2 | 4 | 8 | 16 | 24 |
+    |---|---|---|---|---|---|---|
+    | Per-texel detection (the WIP) | 1.84 | 1.81 | 1.72 | 1.44 | 1.23 | 1.16 |
+    | All three detectors | 1.89 | 1.67 | 1.35 | 1.14 | 1.08 | 1.10 |
+    | No history at all (the floor) | 1.61 | 1.39 | 1.15 | 1.11 | 1.10 | 1.14 |
+
+  - **Ceiling light:** the Cornell box lit only by its own emissive ceiling light, after 64 frames, against the full reference (2,048 samples): mean ratio 1.08, median block error 13 %, 90th percentile 28 %.
+- **Findings:** [research/gi-m7.4.md](../research/gi-m7.4.md) (how the detection was arrived at).
 
 ## Key technical challenges
 | Challenge | Plan |

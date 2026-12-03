@@ -273,8 +273,8 @@ fn an_emissive_white_furnace_converges_to_its_prediction_and_goes_dark() {
                         visibility[0]
                     );
                     for t in &tile {
-                        for c in 0..3 {
-                            worst_probe = worst_probe.max((t[c] - want).abs() / want);
+                        for v in &t[..3] {
+                            worst_probe = worst_probe.max((v - want).abs() / want);
                         }
                     }
                 } else if at.abs().max_element() == half + 0.5
@@ -334,8 +334,12 @@ fn an_emissive_white_furnace_converges_to_its_prediction_and_goes_dark() {
 /// Bounces the Cornell box reference follows (the box is open at the front, its walls reflect
 /// at most about 0.7: more add little).
 const BOUNCES: u32 = 7;
-/// Frames the probes have after the light goes off.
-const FRAME_BUDGET: u32 = 8;
+/// Frames the probes have after the light goes off. Probe rays read the previous frame's probes,
+/// so the old light leaves through the bounces at the box's bounce gain per frame even without
+/// any history: about four frames to within 15 %, noisily. Change detection (per texel, per
+/// probe and over each probe's neighbourhood) drops the history while the change is coherent;
+/// 16 frames leaves the probes settled near their converged answer.
+const FRAME_BUDGET: u32 = 16;
 
 /// Mean of `values` over `block` × `block` pixel blocks that `keep` keeps entirely.
 fn blocks(values: &[f32], keep: &[bool], (w, h): (u32, u32), block: u32) -> Vec<Option<f64>> {
@@ -376,9 +380,8 @@ fn the_cornell_box_bounces_match_the_reference_after_a_light_goes_off() {
         }
         builder.build()
     };
-    let env = |k: &str, d: f64| std::env::var(k).map_or(d, |v| v.parse().unwrap());
-    let ceiling = (DVec3::new(0.278, env("GI_CEIL_Y", 0.5), 0.28), 0.4);
-    let low = (DVec3::new(env("GI_LOW", 0.1), env("GI_LOW", 0.1), 0.3), 0.3);
+    let ceiling = (DVec3::new(0.278, 0.5, 0.28), 0.4);
+    let low = (DVec3::new(0.1, 0.1, 0.3), 0.3);
     // The reference has the light that stays on.
     let cpu = builder(&[ceiling]);
     let spacing = 0.08f32;
@@ -418,15 +421,10 @@ fn the_cornell_box_bounces_match_the_reference_after_a_light_goes_off() {
     let settings = GiSettings {
         probes: [12, 12, 16],
         spacing,
-        rays: std::env::var("GI_RAYS").map_or(64, |r| r.parse().unwrap()),
+        rays: 64,
         hysteresis: 0.97,
     };
-    let second = if std::env::var("GI_DIAG").is_ok() {
-        (ceiling.0, 1e-9)
-    } else {
-        low
-    };
-    let mut scene = engine_scene_at(&builder(&[ceiling, second]), camera, offset);
+    let mut scene = engine_scene_at(&builder(&[ceiling, low]), camera, offset);
     let mut p = rt_presenter(&device, size, DebugView::Off);
     p.set_gi(Some(settings));
     run(&mut p, &mut scene, 24);
@@ -485,67 +483,6 @@ fn the_cornell_box_bounces_match_the_reference_after_a_light_goes_off() {
             eprintln!();
         }
     }
-    if std::env::var("GI_CURVE").is_ok() {
-        let mut scene = engine_scene_at(&builder(&[ceiling, low]), camera, offset);
-        let mut p = rt_presenter(&device, size, DebugView::Off);
-        p.set_gi(Some(settings));
-        run(&mut p, &mut scene, 24);
-        scene.lights.truncate(1);
-        let mut frames = 0;
-        for target in [1, 2, 4, 8, 12, 16, 24, 32, 48] {
-            run(&mut p, &mut scene, target - frames - 1);
-            let mut images = capture_images(
-                &mut p,
-                &mut scene,
-                &["scene_color", "gi_irradiance", "gi_visibility"],
-            );
-            let vis = images.remove(2);
-            let atlas = images.remove(1);
-            let with_gi = images.remove(0).1;
-            let mut alphas: Vec<f32> = Vec::new();
-            for z in 0..settings.probes[2] {
-                for y in 0..settings.probes[1] {
-                    for x in 0..settings.probes[0] {
-                        let at = probe_position(&settings, camera.position, [x, y, z]) - offset;
-                        if at.min_element() < 0.03
-                            || at.max_element() > 0.52
-                            || visibility_tile(&vis, &settings, [x, y, z])[0][2] >= INSIDE
-                        {
-                            continue;
-                        }
-                        let tile = probe_tile(&atlas, &settings, [x, y, z]);
-                        // interior texels only, probes with light
-                        for ty in 1..9 {
-                            for tx in 1..9 {
-                                let t = tile[ty * 10 + tx];
-                                if t[1] > 0.0 {
-                                    alphas.push(t[3]);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            alphas.sort_by(f32::total_cmp);
-            let q = |f: f64| alphas[((alphas.len() - 1) as f64 * f) as usize];
-            eprintln!(
-                "  alpha quantiles 10/50/90: {:.3} {:.3} {:.3} of {}",
-                q(0.1),
-                q(0.5),
-                q(0.9),
-                alphas.len()
-            );
-            frames = target;
-            let (mut x, mut y) = (0.0f64, 0.0f64);
-            for i in 0..n {
-                if keep[i] {
-                    x += f64::from(lum([0, 1, 2].map(|c| with_gi[i][c] - without[i][c])));
-                    y += f64::from(truth[i]);
-                }
-            }
-            eprintln!("curve frame {target}: ratio {:.4}", x / y);
-        }
-    }
     assert!(errors.len() >= 40, "{} blocks", errors.len());
     assert!(
         (sum_a / sum_b - 1.0).abs() < 0.1,
@@ -554,5 +491,107 @@ fn the_cornell_box_bounces_match_the_reference_after_a_light_goes_off() {
     );
     assert!(median < 0.15, "median block error {median}");
     assert!(p90 < 0.3, "90th percentile block error {p90}");
+    assert_clean(&device);
+}
+
+/// Frames the probes have to converge on a small emitter (few of a probe's rays find it, so its
+/// light is noisy and converges by the running mean, then the hysteresis).
+const EMITTER_FRAMES: u32 = 64;
+
+#[test]
+fn the_cornell_box_ceiling_light_lights_it_through_the_probes() {
+    let device = Arc::new(device());
+    // The Cornell box with its own emissive ceiling light and no other light: everything the
+    // probes add is the emitter's light (its first bounce off the walls included), found only by
+    // probe rays that hit it.
+    let setup = fe_ref::scenes::cornell_box();
+    let spacing = 0.08f32;
+    let offset = Vec3::splat(spacing * 0.5);
+    let camera = Camera {
+        position: Vec3::new(0.278, 0.273, 0.06) + offset,
+        target: Vec3::new(0.278, 0.273, 0.6) + offset,
+        fov_y: 75f32.to_radians(),
+        near: 0.01,
+        ..Camera::default()
+    };
+    let scene = engine_scene_at(&setup.scene, camera, offset);
+    let size = (64u32, 64u32);
+    let reference = |depth: u32| {
+        let mut p = rt_presenter(&device, size, DebugView::Reference);
+        let mut scene = scene.clone();
+        scene_reference(
+            &mut p,
+            &mut scene,
+            SceneReference {
+                samples_per_frame: 256,
+                max_samples: 2048,
+                max_depth: depth,
+                roulette_depth: 16,
+                pixel_center: true,
+                ..SceneReference::default()
+            },
+        )
+    };
+    // Without probes the engine shows only the emitter itself (it has no area light shading), so
+    // on every other pixel the probes give all of the emitter's light, its direct light
+    // included: the full reference there.
+    let lit = reference(BOUNCES + 1);
+    let settings = GiSettings {
+        probes: [12, 12, 16],
+        spacing,
+        rays: 64,
+        hysteresis: 0.97,
+    };
+    let mut scene = scene.clone();
+    let mut p = rt_presenter(&device, size, DebugView::Off);
+    p.set_gi(Some(settings));
+    run(&mut p, &mut scene, EMITTER_FRAMES - 1);
+    let with_gi = capture(&mut p, &mut scene, &["scene_color"]).remove(0);
+    p.set_gi(None);
+    run(&mut p, &mut scene, 1);
+    let without = capture(&mut p, &mut scene, &["scene_color"]).remove(0);
+    drop(p);
+
+    let n = (size.0 * size.1) as usize;
+    let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let ours: Vec<f32> = (0..n)
+        .map(|i| lum([0, 1, 2].map(|c| with_gi[i][c] - without[i][c])))
+        .collect();
+    let truth: Vec<f32> = (0..n).map(|i| lum(lit.mean[i])).collect();
+    // Pixels on the box, not the emitter itself.
+    let keep: Vec<bool> = (0..n)
+        .map(|i| truth[i] > 0.0 && lum([0, 1, 2].map(|c| without[i][c])) <= 0.0)
+        .collect();
+    let block = 8;
+    let a = blocks(&ours, &keep, size, block);
+    let b = blocks(&truth, &keep, size, block);
+    let mut errors: Vec<f64> = a
+        .iter()
+        .zip(&b)
+        .filter_map(|(a, b)| Some((a.as_ref()? - b.as_ref()?) / b.as_ref()?))
+        .collect();
+    let (sum_a, sum_b) = a
+        .iter()
+        .zip(&b)
+        .filter_map(|(a, b)| Some((a.as_ref()?, b.as_ref()?)))
+        .fold((0.0, 0.0), |(x, y), (a, b)| (x + a, y + b));
+    errors.sort_by(|x, y| x.abs().total_cmp(&y.abs()));
+    let median = errors[errors.len() / 2].abs();
+    let p90 = errors[errors.len() * 9 / 10].abs();
+    eprintln!(
+        "cornell box ceiling light through the probes after {EMITTER_FRAMES} frames: mean ratio {:.4}, block errors median {:.3} p90 {:.3} over {} blocks",
+        sum_a / sum_b,
+        median,
+        p90,
+        errors.len()
+    );
+    assert!(errors.len() >= 40, "{} blocks", errors.len());
+    assert!(
+        (sum_a / sum_b - 1.0).abs() < 0.15,
+        "mean ratio {}",
+        sum_a / sum_b
+    );
+    assert!(median < 0.2, "median block error {median}");
+    assert!(p90 < 0.4, "90th percentile block error {p90}");
     assert_clean(&device);
 }

@@ -845,6 +845,34 @@ static const float GI_DRIFT_HYSTERESIS = 0.9;
 // The drift's noise against a frame's: sqrt((1 − a) / (1 + a)).
 static const float GI_DRIFT_NOISE = 0.2294;
 static const uint GI_SPLITS = 4;
+// A probe's statistics live in two border texels of its history tile, alternating by frame
+// parity: a frame writes one and reads the other, so neighbouring probes (other groups of the
+// same dispatch) are read as of the previous frame, deterministically.
+
+// A probe's change (M7.4): a light switched on or off moves most of a probe's texels the same
+// way, noise does not. The probe's mean luminance over its texels, with its noise from the same
+// splits (the texels' half differences averaged first, so their shared rays are accounted for),
+// gives a change the probe's texels share; its running noise and drift live in the history
+// texture's corner texel of the probe's tile (borders are not used otherwise).
+groupshared float4 gi_shared_split[GI_IRRADIANCE_TEXELS * GI_IRRADIANCE_TEXELS];
+groupshared float2 gi_shared_light[GI_IRRADIANCE_TEXELS * GI_IRRADIANCE_TEXELS];
+
+// The sums over the group's texels of `split` and `light` (thread 0 holds them after).
+void gi_probe_sums(uint index, uint threads, float4 split, float2 light)
+{
+    gi_shared_split[index] = split;
+    gi_shared_light[index] = light;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint stride = threads / 2; stride > 0; stride >>= 1)
+    {
+        if (index < stride)
+        {
+            gi_shared_split[index] += gi_shared_split[index + stride];
+            gi_shared_light[index] += gi_shared_light[index + stride];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+}
 
 // A group per probe, a thread per interior texel of its irradiance tile. Irradiance is π times
 // the cosine-weighted mean radiance of the rays (back faces skipped), blended with the stored
@@ -889,11 +917,14 @@ void gi_irradiance(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, ui
     RWTexture2D<float4> atlas = ResourceDescriptorHeap[frame.gi_update.y];
     RWTexture2D<uint> history = ResourceDescriptorHeap[frame.gi_history.x];
     uint2 texel = gi_probe_tile(gi_probe_coord(probe)) * (GI_IRRADIANCE_TEXELS + 2) + interior;
-    float gi_debug_a = 0.0;
-    float gi_debug_b = 0.0;
     float h = frame.gi_params.x;
     float3 result = e;
     float2 stats = float2(sqrt(variance), 0.0);
+    uint parity = frame.gi_update.w & 1;
+    uint2 tile_corner = gi_probe_tile(gi_probe_coord(probe)) * (GI_IRRADIANCE_TEXELS + 2);
+    // This frame's statistics go to `corner`, last frame's are read from `previous_corner`.
+    uint2 corner = tile_corner + uint2(parity, 0);
+    uint2 previous_corner = tile_corner + uint2(1 - parity, 0);
     // After a reset (h = 0) the stored values are not read: they may be anything.
     if (h > 0.0)
     {
@@ -906,14 +937,57 @@ void gi_irradiance(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, ui
         float drift = lerp(delta, f16tof32(word >> 16), GI_DRIFT_HYSTERESIS);
         float level = max(max(running, sqrt(variance)), GI_NOISE_FLOOR * max(now, before));
         float change = level > 0.0 ? max(abs(delta), abs(drift) / GI_DRIFT_NOISE) / level : 0.0;
+        // The probe's change, shared by its texels.
+        gi_probe_sums(index, threads, d, float2(now, before));
+        float inv = 1.0 / float(threads);
+        float4 probe_d = gi_shared_split[0] * inv;
+        float probe_now = gi_shared_light[0].x * inv;
+        float probe_before = gi_shared_light[0].y * inv;
+        float probe_variance = valid_splits > 0.0 ? dot(probe_d * probe_d, 1.0) / (4.0 * GI_SPLITS) : 0.0;
+        uint probe_word = history[previous_corner];
+        float probe_running = f16tof32(probe_word);
+        float probe_delta = probe_now - probe_before;
+        float probe_drift = lerp(probe_delta, f16tof32(probe_word >> 16), GI_DRIFT_HYSTERESIS);
+        float probe_level = max(max(probe_running, sqrt(probe_variance)), GI_NOISE_FLOOR * max(probe_now, probe_before));
+        float probe_change = probe_level > 0.0 ? max(abs(probe_delta), abs(probe_drift) / GI_DRIFT_NOISE) / probe_level : 0.0;
+        change = max(change, probe_change);
+        // The neighbourhood's change: the 3 x 3 x 3 probes' drifts as of last frame (this
+        // probe's too) summed against their noise, a coherent change many probes share. Only
+        // last frame's: whether it fires is then independent of this frame's sample, so the
+        // history is not dropped selectively on bright frames (whose rays are skewed). A thread
+        // per neighbour reads it; the group sums them.
+        float2 neighbour = 0.0;
+        if (index < 27)
+        {
+            int3 o = int3(gi_probe_coord(probe)) + int3(index % 3, (index / 3) % 3, index / 9) - 1;
+            if (all(o >= 0) && all(o < int3(gi_probe_count())))
+            {
+                uint w = history[gi_probe_tile(uint3(o)) * (GI_IRRADIANCE_TEXELS + 2) + uint2(1 - parity, 0)];
+                float sigma = f16tof32(w);
+                neighbour = sigma > 0.0 ? float2(f16tof32(w >> 16), sigma * sigma) : 0.0;
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        gi_probe_sums(index, threads, 0.0, neighbour);
+        float2 neighbourhood = gi_shared_light[0];
+        change = max(change, neighbourhood.y > 0.0 ? abs(neighbourhood.x) / (sqrt(neighbourhood.y) * GI_DRIFT_NOISE) : 0.0);
+        // This probe's statistics for the next frame (into the other parity's texel).
+        if (index == 0)
+        {
+            float2 probe_stats = float2(sqrt(lerp(probe_variance, probe_running * probe_running, GI_NOISE_HYSTERESIS)), probe_drift);
+            history[corner] = f32tof16(probe_stats.x) | (f32tof16(probe_stats.y) << 16);
+        }
         float adapted = h * (1.0 - smoothstep(GI_CHANGE_FROM, GI_CHANGE_TO, change));
         result = lerp(e, previous, adapted);
-        gi_debug_a = level / max(now, 1e-12);
-        gi_debug_b = change;
         stats = float2(sqrt(lerp(variance, running * running, GI_NOISE_HYSTERESIS)), drift);
     }
     history[texel] = f32tof16(stats.x) | (f32tof16(stats.y) << 16);
-    gi_shared_texels[thread.y * GI_IRRADIANCE_TEXELS + thread.x] = float4(result, frame.gi_rotation0.w > 0.5 ? gi_debug_b : gi_debug_a);
+    if (h <= 0.0 && index == 0)
+    {
+        history[corner] = 0;
+        history[previous_corner] = 0;
+    }
+    gi_shared_texels[thread.y * GI_IRRADIANCE_TEXELS + thread.x] = float4(result, 1.0);
     gi_write_tile(atlas, probe, GI_IRRADIANCE_TEXELS, index, threads);
 }
 

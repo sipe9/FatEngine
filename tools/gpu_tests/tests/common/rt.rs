@@ -188,7 +188,7 @@ pub fn scene_reference(
 }
 
 /// The engine's scene of a (tessellated) `fe_ref` scene: its triangles with flat normals, a
-/// submesh per material, its lights (point lights casting shadows, a hard sun), its sky;
+/// submesh per material (emitters with their radiance as emissive), its lights (point lights casting shadows, a hard sun), its sky;
 /// exposure 1, black background.
 pub fn engine_scene(cpu: &fe_ref::Scene, camera: Camera) -> Scene {
     engine_scene_at(cpu, camera, Vec3::ZERO)
@@ -208,9 +208,10 @@ pub fn engine_scene_at(cpu: &fe_ref::Scene, camera: Camera, offset: Vec3) -> Sce
             panic!("tessellated");
         };
         let material = cpu.material(i);
-        let key = format!("{material:?}");
+        let emission = cpu.emission(i).map(|e| e.radiance);
+        let key = format!("{material:?} {emission:?}");
         let f = |v: DVec3| [v.x as f32, v.y as f32, v.z as f32];
-        let data = match *material {
+        let mut data = match *material {
             Material::Lambert { albedo } => {
                 let a = f(albedo);
                 MaterialData {
@@ -241,6 +242,10 @@ pub fn engine_scene_at(cpu: &fe_ref::Scene, camera: Camera, offset: Vec3) -> Sce
                 ..MaterialData::default_material()
             },
         };
+        // Emitters keep their radiance (the engine's emissive term, exposure 1).
+        if let Some(radiance) = emission {
+            data.emissive = f(radiance);
+        }
         let triangle = p.map(|v| v.as_vec3());
         match groups.iter_mut().find(|g| g.0 == key) {
             Some(g) => g.1.push(triangle),
