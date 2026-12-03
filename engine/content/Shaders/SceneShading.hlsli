@@ -805,12 +805,17 @@ float3 sky_light(ShadingSurface s, float lobe_roughness, float3 dfg)
 // irradiance where the grid covers the point, which sees the sky only where it is open. The
 // diffuse lobe takes the irradiance along the normal; until reflections (M7.7) the specular lobe
 // takes the irradiance along the reflection as its incoming light (blurred, but occluded).
-float3 ambient_light(ShadingSurface s, float lobe_roughness, float3 dfg, float3 world, float3 geometric)
+// Without `history` (ray hits before the probes have any history) the grid's points get no light.
+float3 ambient_light(ShadingSurface s, float lobe_roughness, float3 dfg, float3 world, float3 geometric, bool history)
 {
     float3 sky = sky_light(s, lobe_roughness, dfg);
     if (!gi_on())
     {
         return sky;
+    }
+    if (!history)
+    {
+        return sky * (1.0 - gi_coverage(world, geometric, s.v));
     }
     GiLight g = gi_light(world, geometric, s.n, s.v, reflect(-s.v, s.n));
     if (g.coverage <= 0.0)
@@ -819,8 +824,8 @@ float3 ambient_light(ShadingSurface s, float lobe_roughness, float3 dfg, float3 
     }
     float3 specular_weight = (s.f0 * dfg.x + s.f90 * dfg.y) * s.compensation;
     float3 diffuse_weight = s.diffuse * (1.0 - s.f0 - (s.f90 - s.f0) * dfg.z);
-    float3 probes = (g.diffuse * diffuse_weight + g.specular * specular_weight) * INV_PI;
-    return lerp(sky, probes, g.coverage);
+    float3 light = (g.diffuse * diffuse_weight + g.specular * specular_weight) * INV_PI;
+    return lerp(sky, light, g.coverage);
 }
 
 // Material shading: `normal_variance` is the screen-space variance of the interpolated world
@@ -845,7 +850,7 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
         }
         return white * frame.sun_direction.w;
     }
-    float3 lit = ambient_light(s, lobe_roughness, dfg, world, geometric) * sm.occlusion;
+    float3 lit = ambient_light(s, lobe_roughness, dfg, world, geometric, true) * sm.occlusion;
 
     float3 sun = direct_light(s, frame.sun_direction.xyz);
     if (any(sun > 0.0) && dot(geometric, frame.sun_direction.xyz) > -0.1)

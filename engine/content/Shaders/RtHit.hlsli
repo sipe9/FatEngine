@@ -604,7 +604,8 @@ float3 rt_direct(ShadingSurface s, float3 position, float3 geometric, uint budge
 
 // Hit shading: the light leaving a hit back along its ray, from one material evaluation (virtual
 // textures from their mip tail) and direct light (shadow rays for at most `budget` + 1 local
-// lights), with the sky's light (unoccluded) if `sky`. Luminance, unexposed; the emissive part
+// lights), with the light from around it if `sky`: the sky's (unoccluded), or with probe GI the
+// probes' from earlier frames (M7.4; more bounces each frame). Luminance, unexposed; the emissive part
 // separately (display-referred on screen, luminance as light).
 struct RtShaded
 {
@@ -624,7 +625,8 @@ RtShaded rt_shade_surface(RtSurface surface, float3 direction, uint budget, bool
     o.lit = rt_direct(s, surface.position, surface.geometric, budget, u);
     if (sky)
     {
-        o.lit += sky_light(s, lobe_roughness, dfg) * sm.occlusion;
+        o.lit += ambient_light(s, lobe_roughness, dfg, surface.position, surface.geometric,
+            (frame.gi.w & GI_HISTORY) != 0) * sm.occlusion;
     }
     o.emissive = sm.emissive;
     o.position = surface.position;

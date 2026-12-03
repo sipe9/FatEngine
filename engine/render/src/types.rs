@@ -633,7 +633,7 @@ pub struct SceneFrame {
     pub rt_light_cell: [f32; 4],
     pub rt_light_grid: [u32; 4],
     /// Probe GI (M7.3, `fe_render::gi`): SRVs of the irradiance and visibility atlases, the
-    /// linear clamp sampler they are read with, flags ([`GI_ON`], [`GI_DEBUG`]).
+    /// linear clamp sampler they are read with, flags ([`GI_ON`], [`GI_DEBUG`], [`GI_HISTORY`]).
     pub gi: [u32; 4],
     /// The grid's first probe (xyz) and the spacing between probes (w, metres).
     pub gi_origin: [f32; 4],
@@ -650,12 +650,17 @@ pub struct SceneFrame {
     pub gi_rotation0: [f32; 4],
     pub gi_rotation1: [f32; 4],
     pub gi_rotation2: [f32; 4],
+    /// The update's history of each irradiance texel (M7.4, adaptive hysteresis): the UAV of
+    /// its drift and noise (two halves per texel); unused.
+    pub gi_history: [u32; 4],
 }
 
 /// `SceneFrame::gi` flags: probe GI lights shading; the GI debug view (the probes' irradiance on
-/// white surfaces).
+/// white surfaces); the atlases hold earlier frames' probes (M7.4: the probe rays' hits read them,
+/// a bounce more each frame).
 pub const GI_ON: u32 = 1;
 pub const GI_DEBUG: u32 = 2;
+pub const GI_HISTORY: u32 = 4;
 
 /// `SceneFrame::rt_light_grid` flags: the grid has cells (some light has a range); some ranged
 /// light reaches past it.

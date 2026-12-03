@@ -54,8 +54,8 @@ use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
     ATMOSPHERE_FOG, ATMOSPHERE_ON, CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE, DrawArgs,
-    GI_DEBUG, GI_ON, GpuBvhNode, GpuChunk, GpuDraw, GpuInstance, GpuLight, GpuMaterial, GpuMesh,
-    GpuMotion, GpuShadowView, GpuVCluster, GpuVirtualTexture, InstanceUpdate,
+    GI_DEBUG, GI_HISTORY, GI_ON, GpuBvhNode, GpuChunk, GpuDraw, GpuInstance, GpuLight, GpuMaterial,
+    GpuMesh, GpuMotion, GpuShadowView, GpuVCluster, GpuVirtualTexture, InstanceUpdate,
     LIGHTING_ENERGY_COMPENSATION, MAX_HZB_LEVELS, MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS,
     NO_TEXTURE, RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED, RT_REFERENCE_PIXEL_CENTER,
     SHADOW_VIEW_RESET, SceneFrame, SceneParams, SceneVertex, ShadowParams, VSM_LEVELS, VSM_PAGE,
@@ -1534,24 +1534,28 @@ struct GiConstants {
     update: [u32; 4],
     params: [f32; 4],
     rotation: [[f32; 4]; 3],
+    history: [u32; 4],
 }
 
 /// The probes of probe GI on the GPU (M7.3, `fe_render::gi`): the irradiance and visibility
-/// atlases (half floats; visibility in red and green) and the rays texture (a row of rays per
-/// probe: radiance and distance), with their views and layouts.
+/// atlases (half floats), the rays texture (a row of rays per probe: radiance and distance) and
+/// the irradiance texels' history for the adaptive hysteresis (M7.4: drift and noise, two halves
+/// in a word, laid out as the irradiance atlas), with their views and layouts.
 #[derive(Debug)]
 struct ProbeVolume {
     settings: crate::gi::GiSettings,
     irradiance: Texture,
     visibility: Texture,
     rays: Texture,
+    history: Texture,
     irradiance_srv: Descriptor,
     visibility_srv: Descriptor,
     irradiance_uav: Descriptor,
     visibility_uav: Descriptor,
     rays_uav: Descriptor,
-    /// Irradiance, visibility, rays.
-    layouts: [TextureLayout; 3],
+    history_uav: Descriptor,
+    /// Irradiance, visibility, rays, history.
+    layouts: [TextureLayout; 4],
 }
 
 impl ProbeVolume {
@@ -1567,6 +1571,17 @@ impl ProbeVolume {
         let irradiance = texture(settings.irradiance_size(), "fe.scene.gi_irradiance")?;
         let visibility = texture(settings.visibility_size(), "fe.scene.gi_visibility")?;
         let rays = texture((settings.rays, settings.probe_count()), "fe.scene.gi_rays")?;
+        let (w, h) = settings.irradiance_size();
+        let history = device.create_texture(
+            w,
+            h,
+            Format::R32Uint,
+            TextureUsage {
+                storage: true,
+                ..TextureUsage::default()
+            },
+            "fe.scene.gi_history",
+        )?;
         Ok(ProbeVolume {
             settings,
             irradiance_srv: device.create_texture_srv(&irradiance)?,
@@ -1574,10 +1589,12 @@ impl ProbeVolume {
             irradiance_uav: device.create_texture_uav(&irradiance)?,
             visibility_uav: device.create_texture_uav(&visibility)?,
             rays_uav: device.create_texture_uav(&rays)?,
+            history_uav: device.create_texture_uav(&history)?,
             irradiance,
             visibility,
             rays,
-            layouts: [TextureLayout::Undefined; 3],
+            history,
+            layouts: [TextureLayout::Undefined; 4],
         })
     }
 }
@@ -2750,7 +2767,8 @@ impl SceneRenderer {
             _ => [u32::MAX, 0, index_view, self.rt_light_budget],
         };
         // Probe GI (M7.3): the probes for this frame's settings, placed around the camera (a new
-        // place, or new settings, start them over).
+        // place, or new settings, start them over). After their first update the probe rays' hits
+        // read them (M7.4: a bounce more each frame).
         let gi_settings = self.gi_active();
         let gi_on = gi_settings.is_some();
         let mut gi_constants = GiConstants::default();
@@ -2768,7 +2786,16 @@ impl SceneRenderer {
             let rotation = crate::gi::ray_rotation(self.gi_updates);
             let row = |i: usize| {
                 let r = rotation.row(i);
-                [r.x, r.y, r.z, 0.0]
+                [
+                    r.x,
+                    r.y,
+                    r.z,
+                    if i == 0 && std::env::var("GI_DEBUG_Z").is_ok() {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                ]
             };
             gi_constants = GiConstants {
                 gi: [
@@ -2778,6 +2805,11 @@ impl SceneRenderer {
                     GI_ON
                         | if self.debug_view == DebugView::Gi {
                             GI_DEBUG
+                        } else {
+                            0
+                        }
+                        | if self.gi_state.updates > 0 {
+                            GI_HISTORY
                         } else {
                             0
                         },
@@ -2802,6 +2834,7 @@ impl SceneRenderer {
                     crate::gi::VIEW_BIAS,
                 ],
                 rotation: [row(0), row(1), row(2)],
+                history: [volume.history_uav.index(), 0, 0, 0],
             };
             self.gi_state.updates = self.gi_state.updates.saturating_add(1);
             self.gi_updates = self.gi_updates.wrapping_add(1);
@@ -3013,6 +3046,7 @@ impl SceneRenderer {
             gi_rotation0: gi_constants.rotation[0],
             gi_rotation1: gi_constants.rotation[1],
             gi_rotation2: gi_constants.rotation[2],
+            gi_history: gi_constants.history,
         };
         // The reference on the scene (M7.2): accumulates while the view, lights and settings
         // stay, nothing moves and no BLAS or TLAS is built.
@@ -3692,11 +3726,12 @@ impl SceneRenderer {
         // misses), then update their irradiance and visibility, before shading reads them.
         let gi = match self.gi.as_mut() {
             Some(volume) if frame.gi => {
-                let [irradiance_from, visibility_from, rays_from] = std::mem::replace(
+                let [irradiance_from, visibility_from, rays_from, history_from] = std::mem::replace(
                     &mut volume.layouts,
                     [
                         TextureLayout::ShaderResource,
                         TextureLayout::ShaderResource,
+                        TextureLayout::UnorderedAccess,
                         TextureLayout::UnorderedAccess,
                     ],
                 );
@@ -3719,6 +3754,13 @@ impl SceneRenderer {
                     &volume.rays,
                     None,
                     rays_from,
+                    TextureLayout::UnorderedAccess,
+                );
+                let history = graph.import_texture(
+                    "gi history",
+                    &volume.history,
+                    None,
+                    history_from,
                     TextureLayout::UnorderedAccess,
                 );
                 let probes = volume.settings.probe_count();
@@ -3760,17 +3802,20 @@ impl SceneRenderer {
                     ("gi-irradiance", irradiance, &pipelines.gi_irradiance),
                     ("gi-visibility", visibility, &pipelines.gi_visibility),
                 ] {
-                    graph
+                    let mut pass = graph
                         .add_pass(name)
                         .texture(rays, TextureUse::Storage)
-                        .texture(atlas, TextureUse::Storage)
-                        .execute(move |ctx| {
-                            ctx.cmd.set_compute_pipeline(pipeline);
-                            ctx.cmd.set_frame_constants(frame.frame_constants);
-                            constants(ctx.cmd, &base)?;
-                            ctx.cmd.dispatch(probes, 1, 1);
-                            Ok(())
-                        });
+                        .texture(atlas, TextureUse::Storage);
+                    if name == "gi-irradiance" {
+                        pass = pass.texture(history, TextureUse::Storage);
+                    }
+                    pass.execute(move |ctx| {
+                        ctx.cmd.set_compute_pipeline(pipeline);
+                        ctx.cmd.set_frame_constants(frame.frame_constants);
+                        constants(ctx.cmd, &base)?;
+                        ctx.cmd.dispatch(probes, 1, 1);
+                        Ok(())
+                    });
                 }
                 Some((irradiance, visibility))
             }

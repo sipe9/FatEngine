@@ -1,14 +1,16 @@
-//! Probe GI, one cascade (M7.3, TESTING.md → GPU functional):
+//! Probe GI, one cascade with bounces (M7.3, M7.4, TESTING.md → GPU functional):
 //!
 //! - A uniform sky with no geometry: every probe's irradiance is π times the sky's luminance in
-//!   every direction, and its visibility saturates.
-//! - An emissive white furnace: inside a closed box whose walls glow with luminance `Le`, every
-//!   probe sees irradiance π·Le from its first update, probes just outside the walls are marked
-//!   inside geometry, and the walls shade to `Le` + albedo · `Le` (emission plus one bounce of
-//!   the probes' light).
-//! - A Cornell box lit by a point light: the probes' indirect light (the frame with probe GI
-//!   minus the frame without, the sky black) against the reference on the scene's one bounce
-//!   (two path vertices minus one), over blocks of pixels.
+//!   every direction, without noise, and its visibility saturates.
+//! - An emissive white furnace: inside a closed box whose walls glow with luminance `Le` and
+//!   reflect a share ρ, the probe rays' hits read the previous frame's probes, so every frame adds
+//!   a bounce: the walls converge to `Le` / (1 − ρ) and the probes to π times that. Probes just
+//!   outside the walls are marked inside geometry. Then the walls' emission is switched off and
+//!   the light dies away within a frame budget (adaptive hysteresis).
+//! - A Cornell box lit by two point lights, one switched off after the probes converge: within a
+//!   frame budget the probes' indirect light (the frame with probe GI minus the frame without,
+//!   the sky black) matches the reference's for the remaining light (all bounces: the reference's
+//!   paths minus their first vertex), over blocks of pixels.
 //!
 //! WARP, validation on.
 
@@ -24,7 +26,7 @@ use common::rt::{
 use common::{assert_clean, device};
 use fe_math::glam::DVec3;
 use fe_math::{Affine3A, Camera, Sphere, Vec3};
-use fe_render::gi::{GiSettings, IRRADIANCE_TEXELS};
+use fe_render::gi::{GiSettings, IRRADIANCE_TEXELS, VISIBILITY_TEXELS};
 use fe_render::mesh::{MaterialData, MeshData, Submesh};
 use fe_render::scene::Scene;
 use fe_render::scene_gpu::{DebugView, SceneReference};
@@ -37,24 +39,42 @@ const INSIDE: f32 = 0.25;
 
 /// The irradiance tile of probe `(x, y, z)` in a captured atlas: its texels (border included)
 /// as RGBA, the stored scale taken out of RGB.
-fn probe_tile(
-    atlas: &common::rt::Image,
-    settings: &GiSettings,
-    [x, y, z]: [u32; 3],
-) -> Vec<[f32; 4]> {
-    let ((width, _), texels) = atlas;
-    let tile = IRRADIANCE_TEXELS + 2;
-    let (column, row) = (x + settings.probes[0] * y, z);
-    let mut out = Vec::new();
-    for ty in 0..tile {
-        for tx in 0..tile {
-            let t = texels[((row * tile + ty) * width + column * tile + tx) as usize];
-            out.push([
+fn probe_tile(atlas: &common::rt::Image, settings: &GiSettings, coord: [u32; 3]) -> Vec<[f32; 4]> {
+    atlas_tile(atlas, settings, coord, IRRADIANCE_TEXELS)
+        .into_iter()
+        .map(|t| {
+            [
                 t[0] / STORE_SCALE,
                 t[1] / STORE_SCALE,
                 t[2] / STORE_SCALE,
                 t[3],
-            ]);
+            ]
+        })
+        .collect()
+}
+
+/// The visibility tile of probe `(x, y, z)` in a captured atlas (border included).
+fn visibility_tile(
+    atlas: &common::rt::Image,
+    settings: &GiSettings,
+    coord: [u32; 3],
+) -> Vec<[f32; 4]> {
+    atlas_tile(atlas, settings, coord, VISIBILITY_TEXELS)
+}
+
+fn atlas_tile(
+    atlas: &common::rt::Image,
+    settings: &GiSettings,
+    [x, y, z]: [u32; 3],
+    texels_per_side: u32,
+) -> Vec<[f32; 4]> {
+    let ((width, _), texels) = atlas;
+    let tile = texels_per_side + 2;
+    let (column, row) = (x + settings.probes[0] * y, z);
+    let mut out = Vec::new();
+    for ty in 0..tile {
+        for tx in 0..tile {
+            out.push(texels[((row * tile + ty) * width + column * tile + tx) as usize]);
         }
     }
     out
@@ -118,7 +138,9 @@ fn a_uniform_sky_gives_every_probe_its_irradiance() {
                             "probe ({x}, {y}, {z}): {t:?}, want {want} in channel {c}"
                         );
                     }
-                    assert_eq!(t[3], 0.0, "probe ({x}, {y}, {z}) is not inside anything");
+                }
+                for t in visibility_tile(&images[1], &settings, [x, y, z]) {
+                    assert_eq!(t[2], 0.0, "probe ({x}, {y}, {z}) is not inside anything");
                 }
             }
         }
@@ -184,7 +206,7 @@ fn inward_box(half: f32, material: fe_render::mesh::MaterialId) -> MeshData {
 }
 
 #[test]
-fn an_emissive_white_furnace_converges_to_its_prediction() {
+fn an_emissive_white_furnace_converges_to_its_prediction_and_goes_dark() {
     let device = Arc::new(device());
     let half = 3.5f32;
     let emissive = 0.5f32;
@@ -201,14 +223,15 @@ fn an_emissive_white_furnace_converges_to_its_prediction() {
         fov_y: 80f32.to_radians(),
         ..Camera::default()
     };
-    let material = scene.add_material(MaterialData {
+    let wall = |emissive: f32| MaterialData {
         base_color: [albedo, albedo, albedo, 1.0],
         metallic: 0.0,
         roughness: 1.0,
         specular: 0.0,
         emissive: [emissive; 3],
         ..MaterialData::default_material()
-    });
+    };
+    let material = scene.add_material(wall(emissive));
     let mesh = scene.add_mesh(inward_box(half, material));
     put(&mut scene, 1, mesh, Affine3A::IDENTITY);
     // Probes at whole metres from −5 to 6: −3 to 3 inside the box, ±4 half a metre outside.
@@ -221,23 +244,37 @@ fn an_emissive_white_furnace_converges_to_its_prediction() {
     let size = (48u32, 48u32);
     let mut p = rt_presenter(&device, size, DebugView::Off);
     p.set_gi(Some(settings));
-    run(&mut p, &mut scene, 2);
-    let images = capture_images(&mut p, &mut scene, &["gi_irradiance", "scene_color"]);
-    drop(p);
-    let want = std::f32::consts::PI * emissive;
+    // Each frame a bounce more: the gap to the limit halves (ρ = ½) while the change is above
+    // the probes' noise, then the hysteresis closes it.
+    const FRAMES: u32 = 24;
+    run(&mut p, &mut scene, FRAMES - 1);
+    let images = capture_images(
+        &mut p,
+        &mut scene,
+        &["gi_irradiance", "gi_visibility", "scene_color"],
+    );
+    // The limit: emission plus every bounce.
+    let want_wall = emissive / (1.0 - albedo);
+    let want = std::f32::consts::PI * want_wall;
     let (mut inside, mut outside) = (0, 0);
+    let mut worst_probe = 0.0f32;
     for z in 0..12 {
         for y in 0..12 {
             for x in 0..12 {
                 let at = probe_position(&settings, camera, [x, y, z]);
                 let tile = probe_tile(&images[0], &settings, [x, y, z]);
+                let visibility = visibility_tile(&images[1], &settings, [x, y, z]);
                 if at.abs().max_element() < half {
                     inside += 1;
+                    // (WARP's acceleration structures may let a ray through a corner.)
+                    assert!(
+                        visibility[0][2] < INSIDE,
+                        "probe at {at} sees back faces: {:?}",
+                        visibility[0]
+                    );
                     for t in &tile {
-                        // (WARP's acceleration structures may let a ray through a corner.)
-                        assert!(t[3] < INSIDE, "probe at {at} sees back faces: {t:?}");
                         for c in 0..3 {
-                            assert!(close(t[c], want, 2e-3), "probe at {at}: {t:?}, want {want}");
+                            worst_probe = worst_probe.max((t[c] - want).abs() / want);
                         }
                     }
                 } else if at.abs().max_element() == half + 0.5
@@ -246,29 +283,59 @@ fn an_emissive_white_furnace_converges_to_its_prediction() {
                 {
                     // Half a metre outside the middle of a face: inside geometry.
                     outside += 1;
-                    assert!(tile[0][3] >= INSIDE, "probe at {at}: {:?}", tile[0]);
+                    assert!(
+                        visibility[0][2] >= INSIDE,
+                        "probe at {at}: {:?}",
+                        visibility[0]
+                    );
                 }
             }
         }
     }
     assert_eq!((inside, outside), (343, 6 * 49));
-    // The walls: emission plus one bounce of the probes' light.
-    let want_wall = emissive + albedo * emissive;
-    let ((w, h), pixels) = &images[1];
+    let worst_wall = |pixels: &[[f32; 4]], want: f32| {
+        pixels
+            .iter()
+            .flat_map(|p| p[..3].iter())
+            .map(|v| (v - want).abs() / want)
+            .fold(0.0f32, f32::max)
+    };
+    let ((w, h), pixels) = &images[2];
     assert_eq!((*w, *h), size);
-    let mut worst = 0.0f32;
-    for p in pixels {
-        for v in &p[..3] {
-            worst = worst.max((v - want_wall).abs() / want_wall);
-        }
-    }
+    let worst = worst_wall(pixels, want_wall);
     eprintln!(
-        "furnace walls: worst {:.4} % off {want_wall}",
+        "furnace after {FRAMES} frames: probes up to {:.3} % off {want}, walls up to {:.3} % off {want_wall}",
+        worst_probe * 100.0,
         worst * 100.0
     );
-    assert!(worst < 0.005, "walls up to {worst} off {want_wall}");
+    assert!(worst_probe < 0.01, "probes up to {worst_probe} off {want}");
+    assert!(worst < 0.01, "walls up to {worst} off {want_wall}");
+
+    // The emission switched off: the walls go dark, each frame keeping ρ of the light while
+    // the change is above the noise.
+    scene.set_material(material, wall(0.0));
+    const DARK_FRAMES: u32 = 12;
+    run(&mut p, &mut scene, DARK_FRAMES - 1);
+    let images = capture_images(&mut p, &mut scene, &["scene_color"]);
+    drop(p);
+    let left = images[0]
+        .1
+        .iter()
+        .flat_map(|p| p[..3].iter())
+        .fold(0.0f32, |a, v| a.max(*v));
+    eprintln!(
+        "furnace {DARK_FRAMES} frames after its emission went off: walls up to {:.4} % of before",
+        left / want_wall * 100.0
+    );
+    assert!(left < 0.01 * want_wall, "walls still at {left}");
     assert_clean(&device);
 }
+
+/// Bounces the Cornell box reference follows (the box is open at the front, its walls reflect
+/// at most about 0.7: more add little).
+const BOUNCES: u32 = 7;
+/// Frames the probes have after the light goes off.
+const FRAME_BUDGET: u32 = 8;
 
 /// Mean of `values` over `block` × `block` pixel blocks that `keep` keeps entirely.
 fn blocks(values: &[f32], keep: &[bool], (w, h): (u32, u32), block: u32) -> Vec<Option<f64>> {
@@ -291,19 +358,29 @@ fn blocks(values: &[f32], keep: &[bool], (w, h): (u32, u32), block: u32) -> Vec<
 }
 
 #[test]
-fn the_cornell_box_bounce_matches_the_reference() {
+fn the_cornell_box_bounces_match_the_reference_after_a_light_goes_off() {
     let device = Arc::new(device());
-    // The Cornell box lit by a point light under the ceiling (as `rt_hit.rs`), moved by half a
-    // probe spacing so no probe sits on a wall, seen from just inside its open front.
+    // The Cornell box lit by a point light under the ceiling (as `rt_hit.rs`) and a second one
+    // low by the red wall, moved by half a probe spacing so no probe sits on a wall, seen from
+    // just inside its open front.
     let setup = fe_ref::scenes::cornell_box();
-    let mut builder = fe_ref::SceneBuilder::new();
-    for i in 0..setup.scene.shape_count() {
-        if setup.scene.emission(i).is_none() {
-            builder.shape(*setup.scene.shape(i), *setup.scene.material(i), None);
+    let builder = |lights: &[(DVec3, f64)]| {
+        let mut builder = fe_ref::SceneBuilder::new();
+        for i in 0..setup.scene.shape_count() {
+            if setup.scene.emission(i).is_none() {
+                builder.shape(*setup.scene.shape(i), *setup.scene.material(i), None);
+            }
         }
-    }
-    builder.point_light(DVec3::new(0.278, 0.5, 0.28), DVec3::splat(0.4));
-    let cpu = builder.build();
+        for (at, intensity) in lights {
+            builder.point_light(*at, DVec3::splat(*intensity));
+        }
+        builder.build()
+    };
+    let env = |k: &str, d: f64| std::env::var(k).map_or(d, |v| v.parse().unwrap());
+    let ceiling = (DVec3::new(0.278, env("GI_CEIL_Y", 0.5), 0.28), 0.4);
+    let low = (DVec3::new(env("GI_LOW", 0.1), env("GI_LOW", 0.1), 0.3), 0.3);
+    // The reference has the light that stays on.
+    let cpu = builder(&[ceiling]);
     let spacing = 0.08f32;
     let offset = Vec3::splat(spacing * 0.5);
     let camera = Camera {
@@ -316,7 +393,7 @@ fn the_cornell_box_bounce_matches_the_reference() {
     let scene = engine_scene_at(&cpu, camera, offset);
     let size = (64u32, 64u32);
 
-    // The reference's one bounce: two path vertices minus one.
+    // The reference's indirect light: its paths minus their first vertex.
     let reference = |depth: u32| {
         let mut p = rt_presenter(&device, size, DebugView::Reference);
         let mut scene = scene.clone();
@@ -327,26 +404,35 @@ fn the_cornell_box_bounce_matches_the_reference() {
                 samples_per_frame: 128,
                 max_samples: 256,
                 max_depth: depth,
-                roulette_depth: 8,
+                roulette_depth: 16,
                 pixel_center: true,
                 ..SceneReference::default()
             },
         )
     };
     let direct = reference(1);
-    let bounce = reference(2);
+    let bounce = reference(BOUNCES + 1);
 
-    // The probes' indirect light: the frame with probe GI minus the frame without (no sky).
+    // The probes' indirect light, converged with both lights on, a frame budget after the low
+    // one goes off: the frame with probe GI minus the frame without (no sky).
     let settings = GiSettings {
         probes: [12, 12, 16],
         spacing,
-        rays: 64,
+        rays: std::env::var("GI_RAYS").map_or(64, |r| r.parse().unwrap()),
         hysteresis: 0.97,
     };
-    let mut scene = scene;
+    let second = if std::env::var("GI_DIAG").is_ok() {
+        (ceiling.0, 1e-9)
+    } else {
+        low
+    };
+    let mut scene = engine_scene_at(&builder(&[ceiling, second]), camera, offset);
     let mut p = rt_presenter(&device, size, DebugView::Off);
     p.set_gi(Some(settings));
-    run(&mut p, &mut scene, 16);
+    run(&mut p, &mut scene, 24);
+    assert_eq!(scene.lights.len(), 2);
+    scene.lights.truncate(1);
+    run(&mut p, &mut scene, FRAME_BUDGET - 1);
     let with_gi = capture(&mut p, &mut scene, &["scene_color"]).remove(0);
     p.set_gi(None);
     run(&mut p, &mut scene, 1);
@@ -382,7 +468,7 @@ fn the_cornell_box_bounce_matches_the_reference() {
     let median = errors[errors.len() / 2].abs();
     let p90 = errors[errors.len() * 9 / 10].abs();
     eprintln!(
-        "cornell box bounce: mean ratio {:.4}, block errors median {:.3} p90 {:.3} over {} blocks",
+        "cornell box bounces {FRAME_BUDGET} frames after a light went off: mean ratio {:.4}, block errors median {:.3} p90 {:.3} over {} blocks",
         sum_a / sum_b,
         median,
         p90,
@@ -397,6 +483,67 @@ fn the_cornell_box_bounce_matches_the_reference() {
         }
         if (i + 1) % (size.0 / block) as usize == 0 {
             eprintln!();
+        }
+    }
+    if std::env::var("GI_CURVE").is_ok() {
+        let mut scene = engine_scene_at(&builder(&[ceiling, low]), camera, offset);
+        let mut p = rt_presenter(&device, size, DebugView::Off);
+        p.set_gi(Some(settings));
+        run(&mut p, &mut scene, 24);
+        scene.lights.truncate(1);
+        let mut frames = 0;
+        for target in [1, 2, 4, 8, 12, 16, 24, 32, 48] {
+            run(&mut p, &mut scene, target - frames - 1);
+            let mut images = capture_images(
+                &mut p,
+                &mut scene,
+                &["scene_color", "gi_irradiance", "gi_visibility"],
+            );
+            let vis = images.remove(2);
+            let atlas = images.remove(1);
+            let with_gi = images.remove(0).1;
+            let mut alphas: Vec<f32> = Vec::new();
+            for z in 0..settings.probes[2] {
+                for y in 0..settings.probes[1] {
+                    for x in 0..settings.probes[0] {
+                        let at = probe_position(&settings, camera.position, [x, y, z]) - offset;
+                        if at.min_element() < 0.03
+                            || at.max_element() > 0.52
+                            || visibility_tile(&vis, &settings, [x, y, z])[0][2] >= INSIDE
+                        {
+                            continue;
+                        }
+                        let tile = probe_tile(&atlas, &settings, [x, y, z]);
+                        // interior texels only, probes with light
+                        for ty in 1..9 {
+                            for tx in 1..9 {
+                                let t = tile[ty * 10 + tx];
+                                if t[1] > 0.0 {
+                                    alphas.push(t[3]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            alphas.sort_by(f32::total_cmp);
+            let q = |f: f64| alphas[((alphas.len() - 1) as f64 * f) as usize];
+            eprintln!(
+                "  alpha quantiles 10/50/90: {:.3} {:.3} {:.3} of {}",
+                q(0.1),
+                q(0.5),
+                q(0.9),
+                alphas.len()
+            );
+            frames = target;
+            let (mut x, mut y) = (0.0f64, 0.0f64);
+            for i in 0..n {
+                if keep[i] {
+                    x += f64::from(lum([0, 1, 2].map(|c| with_gi[i][c] - without[i][c])));
+                    y += f64::from(truth[i]);
+                }
+            }
+            eprintln!("curve frame {target}: ratio {:.4}", x / y);
         }
     }
     assert!(errors.len() >= 40, "{} blocks", errors.len());

@@ -287,7 +287,7 @@ struct SceneParams
     uint rt_output; // offset 124
 };
 
-// 1200 bytes
+// 1216 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -357,6 +357,7 @@ struct SceneFrame
     float4 gi_rotation0; // offset 1152
     float4 gi_rotation1; // offset 1168
     float4 gi_rotation2; // offset 1184
+    uint4 gi_history; // offset 1200
 };
 
 // 64 bytes

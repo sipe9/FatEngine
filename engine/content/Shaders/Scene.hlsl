@@ -747,9 +747,10 @@ void rt_reference(uint3 id : SV_DispatchThreadID)
 
 // A thread per (ray, probe). Each ray's radiance (luminance, unexposed, scaled by
 // GI_STORE_SCALE) and distance go to the rays texture: a hit's light back along the ray (hit
-// shading without the sky, plus its emission), the sky on a miss (GI_MISS_DISTANCE), and for a
-// back face no light and minus a fifth of the distance (the probe sees inside geometry: its
-// irradiance skips the ray, its visibility takes the shorter distance).
+// shading with the probes' light from earlier frames, M7.4, plus its emission), the sky on a miss
+// (GI_MISS_DISTANCE), and for a back face no light and minus a fifth of the distance (the probe
+// sees inside geometry: its irradiance skips the ray, its visibility takes the shorter
+// distance).
 [numthreads(64, 1, 1)]
 void gi_trace(uint3 id : SV_DispatchThreadID)
 {
@@ -774,7 +775,7 @@ void gi_trace(uint3 id : SV_DispatchThreadID)
             if (s.front)
             {
                 RtRng rng = rt_rng(uint2(ray, probe), frame.gi_update.w, 0x47495052u);
-                RtShaded o = rt_shade_surface(s, direction, frame.rt.w & 0xFF, false, rt_light_random(rng));
+                RtShaded o = rt_shade_surface(s, direction, frame.rt.w & 0xFF, true, rt_light_random(rng));
                 result = float4((o.lit + o.emissive) * GI_STORE_SCALE, distance);
             }
             else
@@ -818,10 +819,36 @@ void gi_write_tile(RWTexture2D<float4> atlas, uint probe, uint texels, uint thre
     }
 }
 
+// Adaptive hysteresis (M7.4): a texel keeps its history while this frame's estimate is within its
+// noise, and drops it when the light has changed (a light switched, or more bounces arrived).
+//
+// The noise is measured by splitting the rays in halves, four ways (by the bits of their index):
+// the halves' estimates differ by d, whose square over four is the variance of the whole
+// estimate. This respects the rays' stratification, which the rays' spread over their count
+// would not (it overstates the noise of a smooth light field several times). Each irradiance
+// texel has a history word (`frame.gi_history.x`, two halves): the running noise (the mean of
+// d² / 4 over the splits and earlier frames) and the drift (below).
+//
+// The change is measured against a level: the larger of the running noise from earlier frames
+// and this frame's (a few bright rays, as from a small emitter, fall unevenly in the halves and
+// count as noise, not change), and at least GI_NOISE_FLOOR of the light (half-float rounding).
+// Not this frame's noise alone: it would track its sample (a frame that misses the bright rays
+// would look changed: a bias to the dark). Past GI_CHANGE_FROM levels the history starts going,
+// past GI_CHANGE_TO it is gone. Two changes count: this frame's, and the drift (the running mean
+// of the frames' changes, kept with GI_DRIFT_HYSTERESIS) in its own noise levels: noise averages
+// out of it, a change that persists (a small gap left by the history) does not.
+static const float GI_CHANGE_FROM = 2.0;
+static const float GI_CHANGE_TO = 4.0;
+static const float GI_NOISE_FLOOR = 0.001;
+static const float GI_NOISE_HYSTERESIS = 0.8;
+static const float GI_DRIFT_HYSTERESIS = 0.9;
+// The drift's noise against a frame's: sqrt((1 − a) / (1 + a)).
+static const float GI_DRIFT_NOISE = 0.2294;
+static const uint GI_SPLITS = 4;
+
 // A group per probe, a thread per interior texel of its irradiance tile. Irradiance is π times
 // the cosine-weighted mean radiance of the rays (back faces skipped), blended with the stored
-// value by this frame's hysteresis; alpha is the share of rays that hit back faces (shading
-// skips probes inside geometry).
+// value by this frame's hysteresis, made adaptive by the change against the noise.
 [numthreads(GI_IRRADIANCE_TEXELS, GI_IRRADIANCE_TEXELS, 1)]
 void gi_irradiance(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint index : SV_GroupIndex)
 {
@@ -832,25 +859,61 @@ void gi_irradiance(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, ui
     float3 dir = gi_texel_direction(interior, GI_IRRADIANCE_TEXELS);
     float3 sum = 0.0;
     float weight = 0.0;
-    uint backfaces = 0;
+    float luminance = 0.0;
+    // Per split: the luminance and weight of the half with the bit set.
+    float4 split_sum = 0.0;
+    float4 split_weight = 0.0;
     for (uint i = 0; i < frame.gi_probes.w; i++)
     {
         float4 r = gi_shared_rays[i];
         float w = max(0.0, dot(dir, gi_shared_directions[i].xyz));
-        backfaces += r.a < 0.0 ? 1 : 0;
         if (r.a >= 0.0)
         {
+            float l = rt_luminance(r.rgb) * w;
             sum += r.rgb * w;
             weight += w;
+            luminance += l;
+            float4 bits = float4((uint4(i, i, i, i) >> uint4(0, 1, 2, 3)) & 1);
+            split_sum += bits * l;
+            split_weight += bits * w;
         }
     }
-    float4 e = float4(weight > 0.0 ? sum * (PI / weight) : 0.0, float(backfaces) / float(frame.gi_probes.w));
+    float3 e = weight > 0.0 ? sum / weight * PI : 0.0;
+    // The halves' difference per split (a split with an empty half tells nothing).
+    float4 other_weight = weight - split_weight;
+    bool4 valid = and(split_weight > 0.0, other_weight > 0.0);
+    float4 d = select(valid, PI * (split_sum / max(split_weight, 1e-20) - (luminance - split_sum) / max(other_weight, 1e-20)), 0.0);
+    float4 d2 = d * d;
+    float valid_splits = dot(float4(valid), 1.0);
+    float variance = valid_splits > 0.0 ? dot(d2, 1.0) / (4.0 * valid_splits) : 0.0;
     RWTexture2D<float4> atlas = ResourceDescriptorHeap[frame.gi_update.y];
+    RWTexture2D<uint> history = ResourceDescriptorHeap[frame.gi_history.x];
     uint2 texel = gi_probe_tile(gi_probe_coord(probe)) * (GI_IRRADIANCE_TEXELS + 2) + interior;
+    float gi_debug_a = 0.0;
+    float gi_debug_b = 0.0;
     float h = frame.gi_params.x;
-    // After a reset (h = 0) the stored value is not read: it may be anything.
-    float4 previous = h > 0.0 ? atlas[texel] : e;
-    gi_shared_texels[thread.y * GI_IRRADIANCE_TEXELS + thread.x] = lerp(e, previous, h);
+    float3 result = e;
+    float2 stats = float2(sqrt(variance), 0.0);
+    // After a reset (h = 0) the stored values are not read: they may be anything.
+    if (h > 0.0)
+    {
+        float3 previous = atlas[texel].rgb;
+        uint word = history[texel];
+        float running = f16tof32(word);
+        float now = rt_luminance(e);
+        float before = rt_luminance(previous);
+        float delta = now - before;
+        float drift = lerp(delta, f16tof32(word >> 16), GI_DRIFT_HYSTERESIS);
+        float level = max(max(running, sqrt(variance)), GI_NOISE_FLOOR * max(now, before));
+        float change = level > 0.0 ? max(abs(delta), abs(drift) / GI_DRIFT_NOISE) / level : 0.0;
+        float adapted = h * (1.0 - smoothstep(GI_CHANGE_FROM, GI_CHANGE_TO, change));
+        result = lerp(e, previous, adapted);
+        gi_debug_a = level / max(now, 1e-12);
+        gi_debug_b = change;
+        stats = float2(sqrt(lerp(variance, running * running, GI_NOISE_HYSTERESIS)), drift);
+    }
+    history[texel] = f32tof16(stats.x) | (f32tof16(stats.y) << 16);
+    gi_shared_texels[thread.y * GI_IRRADIANCE_TEXELS + thread.x] = float4(result, frame.gi_rotation0.w > 0.5 ? gi_debug_b : gi_debug_a);
     gi_write_tile(atlas, probe, GI_IRRADIANCE_TEXELS, index, threads);
 }
 
@@ -860,7 +923,8 @@ static const float GI_VISIBILITY_SHARPNESS = 50.0;
 static const float GI_VISIBILITY_MIN_COS = 0.8;
 
 // As `gi_irradiance` for the visibility tile: the mean and mean squared distance in each
-// direction (misses and long hits at the saturation distance).
+// direction (misses and long hits at the saturation distance), and in blue the share of the
+// probe's rays that hit back faces (every texel the same; shading skips probes inside geometry).
 [numthreads(GI_VISIBILITY_TEXELS, GI_VISIBILITY_TEXELS, 1)]
 void gi_visibility(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint index : SV_GroupIndex)
 {
@@ -872,22 +936,26 @@ void gi_visibility(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, ui
     float max_distance = frame.gi_params.y;
     float2 sum = 0.0;
     float weight = 0.0;
+    uint backfaces = 0;
     for (uint i = 0; i < frame.gi_probes.w; i++)
     {
+        float a = gi_shared_rays[i].a;
+        backfaces += a < 0.0 ? 1 : 0;
         float c = dot(dir, gi_shared_directions[i].xyz);
         if (c > GI_VISIBILITY_MIN_COS)
         {
             float w = pow(c, GI_VISIBILITY_SHARPNESS);
-            float d = min(abs(gi_shared_rays[i].a), max_distance);
+            float d = min(abs(a), max_distance);
             sum += float2(d, d * d) * w;
             weight += w;
         }
     }
     float2 m = weight > 0.0 ? sum / weight : float2(max_distance, max_distance * max_distance);
+    float3 v = float3(m, float(backfaces) / float(frame.gi_probes.w));
     RWTexture2D<float4> atlas = ResourceDescriptorHeap[frame.gi_update.z];
     uint2 texel = gi_probe_tile(gi_probe_coord(probe)) * (GI_VISIBILITY_TEXELS + 2) + interior;
     float h = frame.gi_params.x;
-    float2 previous = h > 0.0 ? atlas[texel].rg : m;
-    gi_shared_texels[thread.y * GI_VISIBILITY_TEXELS + thread.x] = float4(lerp(m, previous, h), 0.0, 1.0);
+    float3 previous = h > 0.0 ? atlas[texel].rgb : v;
+    gi_shared_texels[thread.y * GI_VISIBILITY_TEXELS + thread.x] = float4(lerp(v, previous, h), 1.0);
     gi_write_tile(atlas, probe, GI_VISIBILITY_TEXELS, index, threads);
 }

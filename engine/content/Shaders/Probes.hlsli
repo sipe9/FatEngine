@@ -1,9 +1,9 @@
-// Probe GI (M7.3, global-illumination.md; fe_render::gi): one cascade of irradiance probes on a
-// grid around the camera. Each probe stores irradiance (lux, octahedral, 8 × 8 texels) and
-// visibility (mean and mean squared distance, 16 × 16) in two atlases, each tile with a one-texel
-// border copied across the octahedron's edges so bilinear filtering wraps; probe (x, y, z) has
-// its tiles at column x + probes.x · y, row z. Irradiance is stored scaled by GI_STORE_SCALE
-// (half floats).
+// Probe GI (M7.3, M7.4, global-illumination.md; fe_render::gi): one cascade of irradiance probes
+// on a grid around the camera. Each probe stores irradiance (lux, octahedral, 8 × 8 texels) and
+// visibility (mean and mean squared distance, 16 × 16; blue the share of its rays that hit back
+// faces) in two atlases, each tile with a one-texel border copied across the octahedron's edges
+// so bilinear filtering wraps; probe (x, y, z) has its tiles at column x + probes.x · y, row z.
+// Irradiance is stored scaled by GI_STORE_SCALE (half floats).
 //
 // Needs `frame` (SceneFrame: gi, gi_origin, gi_probes, gi_update, gi_params, gi_rotation*) and
 // PI (SceneShading.hlsli). Shading reads the probes with `gi_light`; Scene.hlsl's `gi_*` entries
@@ -11,6 +11,8 @@
 
 static const uint GI_ON = 1;
 static const uint GI_DEBUG = 2;
+// The atlases hold the probes from earlier frames (M7.4: ray hits read them for more bounces).
+static const uint GI_HISTORY = 4;
 static const uint GI_IRRADIANCE_TEXELS = 8;
 static const uint GI_VISIBILITY_TEXELS = 16;
 static const uint GI_MAX_RAYS = 256;
@@ -131,6 +133,17 @@ struct GiLight
     float coverage;
 };
 
+// How much the grid covers the point `p` biased as `gi_light` does: 1 a cell inside the grid,
+// fading to 0 at its edge.
+float gi_coverage(float3 p, float3 geometric, float3 v)
+{
+    float spacing = frame.gi_origin.w;
+    float3 biased = p + (geometric * frame.gi_params.z + v * frame.gi_params.w) * spacing;
+    float3 grid = (biased - frame.gi_origin.xyz) / spacing;
+    float3 inside = min(grid, float3(gi_probe_count() - 1) - grid);
+    return saturate(min(inside.x, min(inside.y, inside.z)));
+}
+
 // The eight probes around `p` (DDGI, Majercik et al. 2019): the point is biased off the surface
 // along the geometric normal and towards the viewer `v`; each probe is weighted trilinearly, by
 // the direction to it against the normal `n` (wrapped, so probes behind still count a little),
@@ -175,7 +188,11 @@ GiLight gi_light(float3 p, float3 geometric, float3 n, float3 v, float3 r)
         float3 from_probe = biased - probe;
         float distance = length(from_probe);
         float3 dir = distance > 0.0 ? from_probe / distance : float3(0.0, 0.0, 1.0);
-        float2 moments = visibility.SampleLevel(linear_clamp, gi_atlas_uv(coord, dir, GI_VISIBILITY_TEXELS, visibility_size), 0).rg;
+        float3 moments = visibility.SampleLevel(linear_clamp, gi_atlas_uv(coord, dir, GI_VISIBILITY_TEXELS, visibility_size), 0).rgb;
+        if (moments.z >= GI_INSIDE)
+        {
+            continue;
+        }
         if (distance > moments.x)
         {
             float variance = abs(moments.x * moments.x - moments.y);
@@ -190,12 +207,7 @@ GiLight gi_light(float3 p, float3 geometric, float3 n, float3 v, float3 r)
             weight *= weight * weight / (crush * crush);
         }
         weight *= trilinear;
-        float4 along_n = irradiance.SampleLevel(linear_clamp, gi_atlas_uv(coord, n, GI_IRRADIANCE_TEXELS, irradiance_size), 0);
-        if (along_n.a >= GI_INSIDE)
-        {
-            continue;
-        }
-        o.diffuse += weight * along_n.rgb;
+        o.diffuse += weight * irradiance.SampleLevel(linear_clamp, gi_atlas_uv(coord, n, GI_IRRADIANCE_TEXELS, irradiance_size), 0).rgb;
         o.specular += weight * irradiance.SampleLevel(linear_clamp, gi_atlas_uv(coord, r, GI_IRRADIANCE_TEXELS, irradiance_size), 0).rgb;
         total += weight;
     }
