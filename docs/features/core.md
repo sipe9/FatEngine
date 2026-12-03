@@ -77,11 +77,14 @@
 - Layered config files (TOML): engine default → platform → project → user → command line.
 - Console variables (`cvar!`) with type, default, help text and flags (cheat, read-only, saved). They can be changed at runtime from the console, the editor or tests.
 
-### Reflection and serialization (`fe_reflect`)
-- `#[derive(Reflect)]` proc macro that produces type info: fields, attributes (ranges, tooltips, editor hints) and enum variants.
-- Uses: editor inspector, intermediate asset serialization (text), Python bindings, diff/merge, network replication later.
-- Serialization backends: text (canonical JSON, see D-008) for intermediate data, and binary (versioned, little-endian, zero-copy where possible) for cooked data.
-- Each type has a schema version and migration functions.
+### Reflection (`fe_reflect`, D-029)
+- **Describes, doesn't serialize:** `#[derive(Reflect)]` produces a static description of a type's JSON form: fields in serialization order, enum variants and their tagging, which fields JSON may leave out, doc comments, and editor hints. Values are read and written by serde, as they already are for intermediate assets (canonical JSON, D-008) and the editor model. There are no reflection-driven serializers.
+- **It matches serde:** the derive reads serde's attributes (`rename`, `rename_all`, `default`, `skip`, `skip_serializing_if`, `deny_unknown_fields`, `tag`, `content`, `untagged`, `transparent`, newtypes) and refuses any it doesn't model. Types with a hand-written serde impl (`Guid`, `ContentHash`, `AssetRef<T>`) describe themselves by hand.
+- **Hints:** `#[reflect(min = 0.0, max = 200000.0, unit = "lux", widget = "color", category = "Sun", step = 0.1)]` on fields. `min`/`max` are the valid range, inclusive, the same as the cooker's validation (numbers in arrays and options get their field's hints). An `f32` is compared as an `f32`.
+- **From a description:** `check()` reports where JSON doesn't fit (with JSON Pointer paths); `minimal()` and `maximal()` build values with the fewest and the most fields; a `Registry` collects every named type reachable from root types; `schema` writes the inspector's property schemas as JSON; `typescript` writes the UI's TypeScript declarations.
+- **Uses:** the editor inspector and the generated TypeScript (`editor/schema/`), validation of edits, and later Python bindings and network replication.
+- **Not yet:** generic types (implement `Reflect` by hand), tuple structs and tuple variants of several fields, serde's `flatten`, `with` and `alias`. Binary serialization for cooked data stays per-format code in `fe_asset` (postcard); replication's bit-packed format will be decided with networking.
+- **Versioning** stays a `schema_version` per format with migrations in the cooker.
 - **Networking attributes (D-021):** `#[replicate(...)]` (with `owner_only`, `initial_only`, quantization hints such as `#[net(quantize(bits = 12, range = -1..1))]`), `#[server_only]`, `#[client_only]`. They are no-ops until M13, but are parsed and validated from M1, and exposed in type info for the editor and lints. The binary serializer supports bit-packed output, so replication can reuse it.
 
 ## Platform notes
@@ -94,9 +97,9 @@
 4. Memory: frame allocators, tracking, budgets
 5. Math crate + packing helpers
 6. Tracy integration, stats counters
-7. Reflection derive macro + text/binary serializers + versioning
+7. Reflection derive macro (✅ `fe_reflect`, D-029: descriptions, not serializers) + versioning
 8. Crash handler + minidumps
 
 ## Open questions
-- Should we use `bevy_reflect` or write our own reflection? Leaning towards our own, because it needs to fit tightly with the editor and the cooker, and it gives us control over versioning.
+- ~~Should we use `bevy_reflect` or write our own reflection?~~ Resolved: our own, describing serde's JSON form (D-029).
 - ~~RON or JSON for intermediate text?~~ Resolved: JSON in canonical form (D-008).

@@ -1,0 +1,2160 @@
+{
+  "format": "fe.reflect_schema",
+  "roots": {
+    "fe.font": "FontSource",
+    "fe.map": "MapSource",
+    "fe.material": "MaterialSource",
+    "fe.mesh": "MeshSource",
+    "fe.scene": "SceneSource",
+    "fe.shader": "ShaderSource",
+    "fe.texture": "TextureSource"
+  },
+  "types": {
+    "AlphaMode": {
+      "closed": false,
+      "doc": "",
+      "kind": "enum",
+      "tagging": {
+        "kind": "external"
+      },
+      "variants": [
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "opaque"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "mask"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "blend"
+        }
+      ]
+    },
+    "AtmosphereSource": {
+      "closed": true,
+      "doc": "The Earth's atmosphere with a few changes; unset fields keep the Earth's.",
+      "fields": [
+        {
+          "doc": "The ground's albedo, each channel in [0, 1] (0.3 when unset).",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0,
+            "widget": "color"
+          },
+          "name": "ground_albedo",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "array",
+              "len": 3,
+              "of": {
+                "bits": 32,
+                "kind": "float"
+              }
+            }
+          }
+        },
+        {
+          "doc": "Altitude of the world's origin above sea level in metres, 0 to 50,000.",
+          "hints": {
+            "max": 50000.0,
+            "min": 0.0,
+            "unit": "m"
+          },
+          "name": "altitude",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "Scales the aerosol (Mie) scattering and absorption, 0 to 20 (1 when unset; more is\nhazier).",
+          "hints": {
+            "max": 20.0,
+            "min": 0.0
+          },
+          "name": "haze",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "Attribute": {
+      "closed": false,
+      "doc": "Vertex attributes and their (fixed) element formats.",
+      "kind": "enum",
+      "tagging": {
+        "kind": "external"
+      },
+      "variants": [
+        {
+          "doc": "`f32 x3`, metres.",
+          "kind": "unit",
+          "name": "position"
+        },
+        {
+          "doc": "`f32 x3`, unit length.",
+          "kind": "unit",
+          "name": "normal"
+        },
+        {
+          "doc": "`f32 x4`: unit tangent and bitangent sign (MikkTSpace).",
+          "kind": "unit",
+          "name": "tangent"
+        },
+        {
+          "doc": "`f32 x2`, origin top left.",
+          "kind": "unit",
+          "name": "uv0"
+        },
+        {
+          "doc": "`f32 x2`, origin top left.",
+          "kind": "unit",
+          "name": "uv1"
+        },
+        {
+          "doc": "`f32 x4`, linear RGBA.",
+          "kind": "unit",
+          "name": "color"
+        }
+      ]
+    },
+    "AutoExposureSource": {
+      "closed": true,
+      "doc": "Auto exposure; unset fields keep the engine's defaults.",
+      "fields": [
+        {
+          "doc": "The EV100 range the exposure stays in (-10 to 25; -4 and 20 when unset).",
+          "hints": {
+            "max": 25.0,
+            "min": -10.0,
+            "unit": "EV"
+          },
+          "name": "min_ev100",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "hints": {
+            "max": 25.0,
+            "min": -10.0,
+            "unit": "EV"
+          },
+          "name": "max_ev100",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "EV added to the exposure, -10 to 10 (positive: brighter; 0 when unset).",
+          "hints": {
+            "max": 10.0,
+            "min": -10.0,
+            "unit": "EV"
+          },
+          "name": "compensation",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "Bounds": {
+      "closed": true,
+      "doc": "Axis-aligned bounds of the positions, in metres.",
+      "fields": [
+        {
+          "doc": "",
+          "hints": {
+            "unit": "m"
+          },
+          "name": "min",
+          "optional": false,
+          "type": {
+            "kind": "array",
+            "len": 3,
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "hints": {
+            "unit": "m"
+          },
+          "name": "max",
+          "optional": false,
+          "type": {
+            "kind": "array",
+            "len": 3,
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "BulkRef": {
+      "closed": true,
+      "doc": "A sidecar named in an intermediate file's `bulk` list.",
+      "fields": [
+        {
+          "doc": "File name, relative to the intermediate file's directory.",
+          "name": "file",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "BLAKE3 of the file's bytes.",
+          "name": "hash",
+          "optional": false,
+          "type": {
+            "format": "blake3",
+            "kind": "string"
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "EntrySource": {
+      "closed": true,
+      "doc": "One entry point of a shader asset.",
+      "fields": [
+        {
+          "doc": "",
+          "name": "name",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "function",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "stage",
+          "optional": false,
+          "type": {
+            "kind": "named",
+            "name": "Stage"
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "FogSource": {
+      "closed": true,
+      "doc": "Exponential height fog.",
+      "fields": [
+        {
+          "doc": "Extinction per metre at `height` (0 to 1).",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0,
+            "unit": "1/m"
+          },
+          "name": "density",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "doc": "World height in metres where the density is `density`.",
+          "hints": {
+            "unit": "m"
+          },
+          "name": "height",
+          "optional": true,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "doc": "How fast it thins upwards, per metre (0 to 10; 0: uniform).",
+          "hints": {
+            "max": 10.0,
+            "min": 0.0,
+            "unit": "1/m"
+          },
+          "name": "falloff",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "doc": "Linear RGB albedo, each channel in [0, 1].",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0,
+            "widget": "color"
+          },
+          "name": "color",
+          "optional": true,
+          "type": {
+            "kind": "array",
+            "len": 3,
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "Forward scattering towards the sun, -0.99 to 0.99.",
+          "hints": {
+            "max": 0.99,
+            "min": -0.99
+          },
+          "name": "anisotropy",
+          "optional": true,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "FontSource": {
+      "closed": true,
+      "doc": "An intermediate font asset. Field order is the canonical serialization order.",
+      "fields": [
+        {
+          "doc": "",
+          "name": "format",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "schema_version",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "",
+          "name": "guid",
+          "optional": false,
+          "type": {
+            "format": "guid",
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "name",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "notes",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "string"
+            }
+          }
+        },
+        {
+          "doc": "TTF/OTF file, relative to this asset's directory.",
+          "name": "source",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "Em size in pixels the glyphs are rasterized at.",
+          "hints": {
+            "max": 256.0,
+            "min": 8.0,
+            "unit": "px"
+          },
+          "name": "raster_size",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "Distance field range in raster pixels on each side of the edge.",
+          "hints": {
+            "max": 32.0,
+            "min": 1.0,
+            "unit": "px"
+          },
+          "name": "sdf_spread",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "`ascii` (U+0020–U+007E).",
+          "name": "characters",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "extra_characters",
+          "optional": true,
+          "type": {
+            "kind": "string"
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "ImageContainer": {
+      "closed": false,
+      "doc": "",
+      "kind": "enum",
+      "tagging": {
+        "kind": "external"
+      },
+      "variants": [
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "png"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "jpeg"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "tga"
+        }
+      ]
+    },
+    "ImageInfo": {
+      "closed": true,
+      "doc": "What the source image is.",
+      "fields": [
+        {
+          "doc": "",
+          "name": "container",
+          "optional": false,
+          "type": {
+            "kind": "named",
+            "name": "ImageContainer"
+          }
+        },
+        {
+          "doc": "",
+          "name": "width",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "",
+          "name": "height",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "1 (gray), 2 (gray + alpha), 3 (RGB) or 4 (RGBA).",
+          "hints": {
+            "max": 4.0,
+            "min": 1.0
+          },
+          "name": "channels",
+          "optional": false,
+          "type": {
+            "bits": 8,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "Bits per channel.",
+          "name": "bits",
+          "optional": false,
+          "type": {
+            "bits": 8,
+            "kind": "int",
+            "signed": false
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "InstanceFieldSource": {
+      "closed": true,
+      "doc": "Intermediate instance field settings.",
+      "fields": [
+        {
+          "doc": "1 to 4,000,000 instances.",
+          "hints": {
+            "max": 4000000.0,
+            "min": 1.0
+          },
+          "name": "count",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "",
+          "name": "seed",
+          "optional": false,
+          "type": {
+            "bits": 64,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "Average distance between instances in metres (0.1 to 1,000).",
+          "hints": {
+            "max": 1000.0,
+            "min": 0.1,
+            "unit": "m"
+          },
+          "name": "spacing",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "LightFieldSource": {
+      "closed": true,
+      "doc": "A procedural field of point lights.",
+      "fields": [
+        {
+          "doc": "1 to 65,536 lights.",
+          "hints": {
+            "max": 65536.0,
+            "min": 1.0
+          },
+          "name": "count",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "",
+          "name": "seed",
+          "optional": false,
+          "type": {
+            "bits": 64,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "Half the side of the square they are spread over, in metres.",
+          "hints": {
+            "unit": "m"
+          },
+          "name": "extent",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "doc": "Height above the ground plane, in metres.",
+          "hints": {
+            "unit": "m"
+          },
+          "name": "height",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "doc": "",
+          "hints": {
+            "max": 10000000.0,
+            "min": 0.0,
+            "unit": "lm"
+          },
+          "name": "lumens",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "doc": "Distance where each fades out, in metres (more than 0: a field needs ranges to cull).",
+          "hints": {
+            "unit": "m"
+          },
+          "name": "range",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "LightSource": {
+      "closed": true,
+      "doc": "A point light (a spot light with `spot`).",
+      "fields": [
+        {
+          "doc": "",
+          "hints": {
+            "unit": "m"
+          },
+          "name": "position",
+          "optional": false,
+          "type": {
+            "kind": "array",
+            "len": 3,
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "Luminous power in lumens (0 to 10,000,000).",
+          "hints": {
+            "max": 10000000.0,
+            "min": 0.0,
+            "unit": "lm"
+          },
+          "name": "lumens",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "doc": "Linear RGB tint, each channel in [0, 1].",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0,
+            "widget": "color"
+          },
+          "name": "color",
+          "optional": true,
+          "type": {
+            "kind": "array",
+            "len": 3,
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "Distance where it fades out, in metres (0: unlimited).",
+          "hints": {
+            "min": 0.0,
+            "unit": "m"
+          },
+          "name": "range",
+          "optional": true,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "doc": "",
+          "name": "spot",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "named",
+              "name": "SpotSource"
+            }
+          }
+        },
+        {
+          "doc": "Casts shadows (M6.5; a spot light takes one shadow view, a point light six).",
+          "name": "shadows",
+          "optional": true,
+          "type": {
+            "kind": "bool"
+          }
+        },
+        {
+          "doc": "Radius of the emitting sphere in metres, 0 to 10 (soft shadows, M6.6; 0: hard).",
+          "hints": {
+            "max": 10.0,
+            "min": 0.0,
+            "unit": "m"
+          },
+          "name": "radius",
+          "optional": true,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "LightingSource": {
+      "closed": true,
+      "doc": "Intermediate map lighting (photometric units); unset fields keep the engine defaults.",
+      "fields": [
+        {
+          "doc": "Direction towards the sun (any length but zero).",
+          "hints": {
+            "category": "Sun",
+            "widget": "direction"
+          },
+          "name": "sun_direction",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "array",
+              "len": 3,
+              "of": {
+                "bits": 32,
+                "kind": "float"
+              }
+            }
+          }
+        },
+        {
+          "doc": "Sun illuminance in lux (0 to 200,000).",
+          "hints": {
+            "category": "Sun",
+            "max": 200000.0,
+            "min": 0.0,
+            "unit": "lux"
+          },
+          "name": "sun_lux",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "Linear RGB tint, each channel in [0, 1].",
+          "hints": {
+            "category": "Sun",
+            "max": 1.0,
+            "min": 0.0,
+            "widget": "color"
+          },
+          "name": "sun_color",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "array",
+              "len": 3,
+              "of": {
+                "bits": 32,
+                "kind": "float"
+              }
+            }
+          }
+        },
+        {
+          "doc": "Uniform sky luminance in nits (0 to 100,000).",
+          "hints": {
+            "category": "Sky",
+            "max": 100000.0,
+            "min": 0.0,
+            "unit": "nits"
+          },
+          "name": "sky_nits",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "Camera exposure value (-10 to 25).",
+          "hints": {
+            "category": "Exposure",
+            "max": 25.0,
+            "min": -10.0,
+            "unit": "EV"
+          },
+          "name": "ev100",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "The sun's angular diameter in degrees, 0 to 20 (soft shadows, M6.6; the real sun's 0.53\nwhen unset, 0: hard).",
+          "hints": {
+            "category": "Sun",
+            "max": 20.0,
+            "min": 0.0,
+            "unit": "degrees"
+          },
+          "name": "sun_angle_degrees",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "hints": {
+            "category": "Local lights"
+          },
+          "name": "lights",
+          "optional": true,
+          "type": {
+            "kind": "list",
+            "of": {
+              "kind": "named",
+              "name": "LightSource"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "hints": {
+            "category": "Local lights"
+          },
+          "name": "light_field",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "named",
+              "name": "LightFieldSource"
+            }
+          }
+        },
+        {
+          "doc": "A physically based atmosphere (M6.7; `{}` for the Earth's): the sky lights the scene\nand is drawn behind it, and `sun_lux` is the illuminance outside the atmosphere\n(128,000 when unset, about the real sun's).",
+          "hints": {
+            "category": "Sky"
+          },
+          "name": "atmosphere",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "named",
+              "name": "AtmosphereSource"
+            }
+          }
+        },
+        {
+          "doc": "The sun's direction from a time of day (not with `sun_direction`).",
+          "hints": {
+            "category": "Sun"
+          },
+          "name": "time_of_day",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "named",
+              "name": "TimeOfDaySource"
+            }
+          }
+        },
+        {
+          "doc": "Exponential height fog.",
+          "hints": {
+            "category": "Sky"
+          },
+          "name": "fog",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "named",
+              "name": "FogSource"
+            }
+          }
+        },
+        {
+          "doc": "Auto exposure (M6.8; `{}` for the defaults), starting from `ev100`.",
+          "hints": {
+            "category": "Exposure"
+          },
+          "name": "auto_exposure",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "named",
+              "name": "AutoExposureSource"
+            }
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "MapSettingsSource": {
+      "closed": true,
+      "doc": "Intermediate map settings.",
+      "fields": [
+        {
+          "doc": "Linear RGB, each channel in [0, 1].",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0,
+            "widget": "color"
+          },
+          "name": "clear_color",
+          "optional": false,
+          "type": {
+            "kind": "array",
+            "len": 3,
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "Procedural instanced test content (see `fe_asset::map::InstanceFieldSettings`).",
+          "name": "instance_field",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "named",
+              "name": "InstanceFieldSource"
+            }
+          }
+        },
+        {
+          "doc": "Scene assets placed in the map.",
+          "name": "scenes",
+          "optional": true,
+          "type": {
+            "kind": "list",
+            "of": {
+              "kind": "named",
+              "name": "ScenePlacementSource"
+            }
+          }
+        },
+        {
+          "doc": "Sun, sky, exposure and local lights (M6.3).",
+          "name": "lighting",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "named",
+              "name": "LightingSource"
+            }
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "MapSource": {
+      "closed": true,
+      "doc": "An intermediate map file. Field order is the canonical serialization order.",
+      "fields": [
+        {
+          "doc": "",
+          "name": "format",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "schema_version",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "",
+          "name": "guid",
+          "optional": false,
+          "type": {
+            "format": "guid",
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "name",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "notes",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "string"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "settings",
+          "optional": false,
+          "type": {
+            "kind": "named",
+            "name": "MapSettingsSource"
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "MaterialSource": {
+      "closed": true,
+      "doc": "An intermediate material: metallic-roughness PBR (glTF 2.0 semantics), plus an optional\nspecular color and height map for content authored that way. A factor multiplies its\ntexture where both are present.",
+      "fields": [
+        {
+          "doc": "",
+          "name": "format",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "schema_version",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "",
+          "name": "guid",
+          "optional": false,
+          "type": {
+            "format": "guid",
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "name",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "Linear RGBA.",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0,
+            "widget": "color"
+          },
+          "name": "base_color",
+          "optional": false,
+          "type": {
+            "kind": "array",
+            "len": 4,
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0
+          },
+          "name": "metallic",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "doc": "",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0
+          },
+          "name": "roughness",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "doc": "Linear RGB.",
+          "hints": {
+            "min": 0.0,
+            "widget": "color"
+          },
+          "name": "emissive",
+          "optional": false,
+          "type": {
+            "kind": "array",
+            "len": 3,
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "alpha_mode",
+          "optional": false,
+          "type": {
+            "kind": "named",
+            "name": "AlphaMode"
+          }
+        },
+        {
+          "doc": "Alpha below this is discarded (`alpha_mode: mask`).",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0
+          },
+          "name": "alpha_cutoff",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "doc": "",
+          "name": "double_sided",
+          "optional": false,
+          "type": {
+            "kind": "bool"
+          }
+        },
+        {
+          "doc": "",
+          "name": "textures",
+          "optional": false,
+          "type": {
+            "key": {
+              "kind": "named",
+              "name": "TextureSlot"
+            },
+            "kind": "map",
+            "value": {
+              "kind": "named",
+              "name": "TextureBinding"
+            }
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "MeshSource": {
+      "closed": true,
+      "doc": "An intermediate mesh: one vertex buffer and one index buffer (in the bulk sidecar) drawn as\na submesh per material slot.",
+      "fields": [
+        {
+          "doc": "",
+          "name": "format",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "schema_version",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "",
+          "name": "guid",
+          "optional": false,
+          "type": {
+            "format": "guid",
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "name",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "vertex_count",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "",
+          "name": "index_count",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "",
+          "name": "bounds",
+          "optional": false,
+          "type": {
+            "kind": "named",
+            "name": "Bounds"
+          }
+        },
+        {
+          "doc": "Vertex attributes, each a tightly packed array in the bulk sidecar.",
+          "name": "streams",
+          "optional": false,
+          "type": {
+            "kind": "list",
+            "of": {
+              "kind": "named",
+              "name": "Stream"
+            }
+          }
+        },
+        {
+          "doc": "Byte offset of the `u32` triangle-list indices in the bulk sidecar.",
+          "name": "index_offset",
+          "optional": false,
+          "type": {
+            "bits": 64,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "",
+          "name": "submeshes",
+          "optional": false,
+          "type": {
+            "kind": "list",
+            "of": {
+              "kind": "named",
+              "name": "Submesh"
+            }
+          }
+        },
+        {
+          "doc": "Cook the mesh as virtual geometry (M4): a cluster-LOD DAG in the cooked mesh, whose\nregular streams then hold the proxy mesh.",
+          "name": "virtual_geometry",
+          "optional": true,
+          "type": {
+            "kind": "bool"
+          }
+        },
+        {
+          "doc": "Exactly one sidecar: the vertex and index data.",
+          "name": "bulk",
+          "optional": false,
+          "type": {
+            "kind": "list",
+            "of": {
+              "kind": "named",
+              "name": "BulkRef"
+            }
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "NormalGreen": {
+      "closed": false,
+      "doc": "",
+      "kind": "enum",
+      "tagging": {
+        "kind": "external"
+      },
+      "variants": [
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "up"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "down"
+        }
+      ]
+    },
+    "SceneNode": {
+      "closed": true,
+      "doc": "A node; parents come before their children.",
+      "fields": [
+        {
+          "doc": "",
+          "name": "name",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "parent",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "bits": 32,
+              "kind": "int",
+              "signed": false
+            }
+          }
+        },
+        {
+          "doc": "",
+          "hints": {
+            "unit": "m"
+          },
+          "name": "translation",
+          "optional": false,
+          "type": {
+            "kind": "array",
+            "len": 3,
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "Unit quaternion, `[x, y, z, w]`.",
+          "hints": {
+            "widget": "quaternion"
+          },
+          "name": "rotation",
+          "optional": false,
+          "type": {
+            "kind": "array",
+            "len": 4,
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "scale",
+          "optional": false,
+          "type": {
+            "kind": "array",
+            "len": 3,
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "mesh",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "asset": "mesh",
+              "kind": "asset_ref"
+            }
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "ScenePlacementSource": {
+      "closed": true,
+      "doc": "A scene asset placed in a map: its GUID and a transform (uniform scale).",
+      "fields": [
+        {
+          "doc": "",
+          "name": "scene",
+          "optional": false,
+          "type": {
+            "format": "guid",
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "hints": {
+            "unit": "m"
+          },
+          "name": "translation",
+          "optional": true,
+          "type": {
+            "kind": "array",
+            "len": 3,
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "Unit quaternion `[x, y, z, w]`.",
+          "hints": {
+            "widget": "quaternion"
+          },
+          "name": "rotation",
+          "optional": true,
+          "type": {
+            "kind": "array",
+            "len": 4,
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "scale",
+          "optional": true,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "SceneSource": {
+      "closed": true,
+      "doc": "An intermediate scene: a node hierarchy placing meshes (a mesh may be placed many times).",
+      "fields": [
+        {
+          "doc": "",
+          "name": "format",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "schema_version",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "",
+          "name": "guid",
+          "optional": false,
+          "type": {
+            "format": "guid",
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "name",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "nodes",
+          "optional": false,
+          "type": {
+            "kind": "list",
+            "of": {
+              "kind": "named",
+              "name": "SceneNode"
+            }
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "ShaderSource": {
+      "closed": true,
+      "doc": "An intermediate shader asset. Field order is the canonical serialization order.",
+      "fields": [
+        {
+          "doc": "",
+          "name": "format",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "schema_version",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "",
+          "name": "guid",
+          "optional": false,
+          "type": {
+            "format": "guid",
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "name",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "notes",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "string"
+            }
+          }
+        },
+        {
+          "doc": "HLSL file, relative to this asset's directory.",
+          "name": "source",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "features",
+          "optional": true,
+          "type": {
+            "kind": "list",
+            "of": {
+              "kind": "string"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "max_permutations",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "",
+          "name": "entries",
+          "optional": false,
+          "type": {
+            "kind": "list",
+            "of": {
+              "kind": "named",
+              "name": "EntrySource"
+            }
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "SpotSource": {
+      "closed": true,
+      "doc": "A spot light's cone: half-angles in degrees, `0 <= inner <= outer <= 90`.",
+      "fields": [
+        {
+          "doc": "",
+          "hints": {
+            "widget": "direction"
+          },
+          "name": "direction",
+          "optional": false,
+          "type": {
+            "kind": "array",
+            "len": 3,
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "hints": {
+            "max": 90.0,
+            "min": 0.0,
+            "unit": "degrees"
+          },
+          "name": "inner_degrees",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "doc": "",
+          "hints": {
+            "max": 90.0,
+            "min": 0.0,
+            "unit": "degrees"
+          },
+          "name": "outer_degrees",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "Stage": {
+      "closed": false,
+      "doc": "Pipeline stage of an entry point.",
+      "kind": "enum",
+      "tagging": {
+        "kind": "external"
+      },
+      "variants": [
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "compute"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "amplification"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "mesh"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "vertex"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "pixel"
+        }
+      ]
+    },
+    "Stream": {
+      "closed": true,
+      "doc": "One vertex attribute array.",
+      "fields": [
+        {
+          "doc": "",
+          "name": "attribute",
+          "optional": false,
+          "type": {
+            "kind": "named",
+            "name": "Attribute"
+          }
+        },
+        {
+          "doc": "Byte offset in the bulk sidecar (16-byte aligned).",
+          "name": "offset",
+          "optional": false,
+          "type": {
+            "bits": 64,
+            "kind": "int",
+            "signed": false
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "Submesh": {
+      "closed": true,
+      "doc": "A range of the index buffer drawn with one material.",
+      "fields": [
+        {
+          "doc": "Material slot name in the source file (reimport remaps materials by it).",
+          "name": "slot",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "material",
+          "optional": false,
+          "type": {
+            "asset": "material",
+            "kind": "asset_ref"
+          }
+        },
+        {
+          "doc": "",
+          "name": "first_index",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "",
+          "name": "index_count",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "TextureBinding": {
+      "closed": true,
+      "doc": "A texture used by a material.",
+      "fields": [
+        {
+          "doc": "",
+          "name": "texture",
+          "optional": false,
+          "type": {
+            "asset": "texture",
+            "kind": "asset_ref"
+          }
+        },
+        {
+          "doc": "Texture coordinate set (0 or 1).",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0
+          },
+          "name": "uv",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "TextureSettings": {
+      "closed": true,
+      "doc": "How the texture is cooked. User-editable; reimport keeps it.",
+      "fields": [
+        {
+          "doc": "",
+          "name": "usage",
+          "optional": false,
+          "type": {
+            "kind": "named",
+            "name": "TextureUsage"
+          }
+        },
+        {
+          "doc": "",
+          "name": "srgb",
+          "optional": false,
+          "type": {
+            "kind": "bool"
+          }
+        },
+        {
+          "doc": "",
+          "name": "mips",
+          "optional": false,
+          "type": {
+            "kind": "bool"
+          }
+        },
+        {
+          "doc": "Normal maps: which way green points. `up` is the glTF / OpenGL convention the engine\nuses; `down` (DirectX-style) maps are flipped when cooked.",
+          "name": "normal_green",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "named",
+              "name": "NormalGreen"
+            }
+          }
+        },
+        {
+          "doc": "Cook as a virtual texture (M5): tiles streamed on demand. The image must be square, a\npower of two and at least 256 texels across.",
+          "name": "virtual_texture",
+          "optional": true,
+          "type": {
+            "kind": "bool"
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "TextureSlot": {
+      "closed": false,
+      "doc": "What a texture means to a material.",
+      "kind": "enum",
+      "tagging": {
+        "kind": "external"
+      },
+      "variants": [
+        {
+          "doc": "sRGB color, alpha in A.",
+          "kind": "unit",
+          "name": "base_color"
+        },
+        {
+          "doc": "Tangent-space normal map.",
+          "kind": "unit",
+          "name": "normal"
+        },
+        {
+          "doc": "glTF packing: roughness in G, metallic in B.",
+          "kind": "unit",
+          "name": "metallic_roughness"
+        },
+        {
+          "doc": "Roughness in R.",
+          "kind": "unit",
+          "name": "roughness"
+        },
+        {
+          "doc": "Metallic in R.",
+          "kind": "unit",
+          "name": "metallic"
+        },
+        {
+          "doc": "Ambient occlusion in R.",
+          "kind": "unit",
+          "name": "occlusion"
+        },
+        {
+          "doc": "sRGB emissive color.",
+          "kind": "unit",
+          "name": "emissive"
+        },
+        {
+          "doc": "sRGB specular color (F0).",
+          "kind": "unit",
+          "name": "specular"
+        },
+        {
+          "doc": "Height in R (parallax, displacement).",
+          "kind": "unit",
+          "name": "height"
+        }
+      ]
+    },
+    "TextureSource": {
+      "closed": true,
+      "doc": "An intermediate texture: the source image, unchanged, as its bulk sidecar, and the settings\nthe texture processor (M3.3) cooks it with. Reimport keeps the settings.",
+      "fields": [
+        {
+          "doc": "",
+          "name": "format",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "schema_version",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "",
+          "name": "guid",
+          "optional": false,
+          "type": {
+            "format": "guid",
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "name",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "image",
+          "optional": false,
+          "type": {
+            "kind": "named",
+            "name": "ImageInfo"
+          }
+        },
+        {
+          "doc": "",
+          "name": "settings",
+          "optional": false,
+          "type": {
+            "kind": "named",
+            "name": "TextureSettings"
+          }
+        },
+        {
+          "doc": "Exactly one sidecar: the image file.",
+          "name": "bulk",
+          "optional": false,
+          "type": {
+            "kind": "list",
+            "of": {
+              "kind": "named",
+              "name": "BulkRef"
+            }
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "TextureUsage": {
+      "closed": false,
+      "doc": "",
+      "kind": "enum",
+      "tagging": {
+        "kind": "external"
+      },
+      "variants": [
+        {
+          "doc": "Color data (sRGB by default).",
+          "kind": "unit",
+          "name": "color"
+        },
+        {
+          "doc": "Tangent-space normals.",
+          "kind": "unit",
+          "name": "normal"
+        },
+        {
+          "doc": "Linear data: roughness, metallic, occlusion, height, masks.",
+          "kind": "unit",
+          "name": "linear"
+        }
+      ]
+    },
+    "TimeOfDaySource": {
+      "closed": true,
+      "doc": "A time of day: the sun's position for a place, a date and an hour.",
+      "fields": [
+        {
+          "doc": "Degrees north (negative south), -90 to 90.",
+          "hints": {
+            "max": 90.0,
+            "min": -90.0,
+            "unit": "degrees"
+          },
+          "name": "latitude",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "doc": "Day of the year, 1 to 366.",
+          "hints": {
+            "max": 366.0,
+            "min": 1.0
+          },
+          "name": "day",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "doc": "Local solar time in hours, 0 to 24 (12: the sun at its highest).",
+          "hints": {
+            "max": 24.0,
+            "min": 0.0,
+            "unit": "h"
+          },
+          "name": "hour",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "doc": "World heading of north in degrees from -Z towards +X (0: north is -Z, east +X).",
+          "hints": {
+            "unit": "degrees"
+          },
+          "name": "north",
+          "optional": true,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        }
+      ],
+      "kind": "struct"
+    }
+  },
+  "version": 1
+}

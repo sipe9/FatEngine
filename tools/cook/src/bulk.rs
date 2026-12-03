@@ -3,12 +3,13 @@
 //! changed, missing or not-yet-downloaded (Git LFS pointer) sidecar is caught with a clear
 //! error instead of cooking garbage.
 
+use fe_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
 use crate::hash::ContentHash;
 
 /// A sidecar named in an intermediate file's `bulk` list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct BulkRef {
     /// File name, relative to the intermediate file's directory.

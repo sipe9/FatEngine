@@ -306,6 +306,10 @@ _As of 2026-12-03, after M7.3._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-03**: Reflection: `fe_reflect` (D-029, our own instead of `bevy_reflect`), ahead of the editor's inspector and IPC.
+  - **What it does:** `#[derive(Reflect)]` describes a type's JSON form as serde reads and writes it: fields, variants, optional fields, docs and editor hints (range, unit, widget, category). It reads serde's attributes and refuses the ones it doesn't model.
+  - **Applied to:** all seven intermediate formats of the cooker. The generated TypeScript types and inspector schemas are in `editor/schema/` (checked in, tested for staleness).
+  - **Verified:** the descriptions agree with serde both ways, every SampleGame and engine asset fits its description, and every hint range is the cooker's (831 out-of-range probes, all rejected).
 - **2026-12-03**: Editor groundwork: the editor model, `fe_editor_model` ([editor.md](features/editor.md#implemented-groundwork-the-editor-model)), ahead of M9.
   - **Documents:** intermediate assets held as ordered JSON trees and addressed by JSON Pointer. Edits are three invertible ops (replace, insert, remove).
   - **Transactions:** all or nothing across documents, each checked by its document kind. One transaction is one undo step. Continuous edits merge, and dirty tracking follows the saved state through undo.

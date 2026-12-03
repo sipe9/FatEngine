@@ -7,6 +7,7 @@ use fe_asset::map::{
     InstanceFieldSettings, LightFieldSettings, MapAsset, MapAtmosphere, MapAutoExposure, MapFog,
     MapLight, MapLighting, MapSettings, MapSpot, MapTimeOfDay, ScenePlacement,
 };
+use fe_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
 use crate::CookError;
@@ -17,7 +18,7 @@ pub const FORMAT: &str = "fe.map";
 pub const SCHEMA_VERSION: u32 = 1;
 
 /// An intermediate map file. Field order is the canonical serialization order.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct MapSource {
     pub format: String,
@@ -30,10 +31,11 @@ pub struct MapSource {
 }
 
 /// Intermediate map settings.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct MapSettingsSource {
     /// Linear RGB, each channel in [0, 1].
+    #[reflect(min = 0.0, max = 1.0, widget = "color")]
     pub clear_color: [f32; 3],
     /// Procedural instanced test content (see `fe_asset::map::InstanceFieldSettings`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,124 +49,155 @@ pub struct MapSettingsSource {
 }
 
 /// Intermediate map lighting (photometric units); unset fields keep the engine defaults.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct LightingSource {
     /// Direction towards the sun (any length but zero).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(widget = "direction", category = "Sun")]
     pub sun_direction: Option<[f32; 3]>,
     /// Sun illuminance in lux (0 to 200,000).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = 0.0, max = 200000.0, unit = "lux", category = "Sun")]
     pub sun_lux: Option<f32>,
     /// Linear RGB tint, each channel in [0, 1].
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = 0.0, max = 1.0, widget = "color", category = "Sun")]
     pub sun_color: Option<[f32; 3]>,
     /// Uniform sky luminance in nits (0 to 100,000).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = 0.0, max = 100000.0, unit = "nits", category = "Sky")]
     pub sky_nits: Option<f32>,
     /// Camera exposure value (-10 to 25).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = -10.0, max = 25.0, unit = "EV", category = "Exposure")]
     pub ev100: Option<f32>,
     /// The sun's angular diameter in degrees, 0 to 20 (soft shadows, M6.6; the real sun's 0.53
     /// when unset, 0: hard).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = 0.0, max = 20.0, unit = "degrees", category = "Sun")]
     pub sun_angle_degrees: Option<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[reflect(category = "Local lights")]
     pub lights: Vec<LightSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(category = "Local lights")]
     pub light_field: Option<LightFieldSource>,
     /// A physically based atmosphere (M6.7; `{}` for the Earth's): the sky lights the scene
     /// and is drawn behind it, and `sun_lux` is the illuminance outside the atmosphere
     /// (128,000 when unset, about the real sun's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(category = "Sky")]
     pub atmosphere: Option<AtmosphereSource>,
     /// The sun's direction from a time of day (not with `sun_direction`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(category = "Sun")]
     pub time_of_day: Option<TimeOfDaySource>,
     /// Exponential height fog.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(category = "Sky")]
     pub fog: Option<FogSource>,
     /// Auto exposure (M6.8; `{}` for the defaults), starting from `ev100`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(category = "Exposure")]
     pub auto_exposure: Option<AutoExposureSource>,
 }
 
 /// Auto exposure; unset fields keep the engine's defaults.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct AutoExposureSource {
     /// The EV100 range the exposure stays in (-10 to 25; -4 and 20 when unset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = -10.0, max = 25.0, unit = "EV")]
     pub min_ev100: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = -10.0, max = 25.0, unit = "EV")]
     pub max_ev100: Option<f32>,
     /// EV added to the exposure, -10 to 10 (positive: brighter; 0 when unset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = -10.0, max = 10.0, unit = "EV")]
     pub compensation: Option<f32>,
 }
 
 /// The Earth's atmosphere with a few changes; unset fields keep the Earth's.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct AtmosphereSource {
     /// The ground's albedo, each channel in [0, 1] (0.3 when unset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = 0.0, max = 1.0, widget = "color")]
     pub ground_albedo: Option<[f32; 3]>,
     /// Altitude of the world's origin above sea level in metres, 0 to 50,000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = 0.0, max = 50000.0, unit = "m")]
     pub altitude: Option<f32>,
     /// Scales the aerosol (Mie) scattering and absorption, 0 to 20 (1 when unset; more is
     /// hazier).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = 0.0, max = 20.0)]
     pub haze: Option<f32>,
 }
 
 /// A time of day: the sun's position for a place, a date and an hour.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct TimeOfDaySource {
     /// Degrees north (negative south), -90 to 90.
+    #[reflect(min = -90.0, max = 90.0, unit = "degrees")]
     pub latitude: f32,
     /// Day of the year, 1 to 366.
+    #[reflect(min = 1.0, max = 366.0)]
     pub day: f32,
     /// Local solar time in hours, 0 to 24 (12: the sun at its highest).
+    #[reflect(min = 0.0, max = 24.0, unit = "h")]
     pub hour: f32,
     /// World heading of north in degrees from -Z towards +X (0: north is -Z, east +X).
     #[serde(default, skip_serializing_if = "is_zero")]
+    #[reflect(unit = "degrees")]
     pub north: f32,
 }
 
 /// Exponential height fog.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct FogSource {
     /// Extinction per metre at `height` (0 to 1).
+    #[reflect(min = 0.0, max = 1.0, unit = "1/m")]
     pub density: f32,
     /// World height in metres where the density is `density`.
     #[serde(default)]
+    #[reflect(unit = "m")]
     pub height: f32,
     /// How fast it thins upwards, per metre (0 to 10; 0: uniform).
+    #[reflect(min = 0.0, max = 10.0, unit = "1/m")]
     pub falloff: f32,
     /// Linear RGB albedo, each channel in [0, 1].
     #[serde(default = "white")]
+    #[reflect(min = 0.0, max = 1.0, widget = "color")]
     pub color: [f32; 3],
     /// Forward scattering towards the sun, -0.99 to 0.99.
     #[serde(default)]
+    #[reflect(min = -0.99, max = 0.99)]
     pub anisotropy: f32,
 }
 
 /// A point light (a spot light with `spot`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct LightSource {
+    #[reflect(unit = "m")]
     pub position: [f32; 3],
     /// Luminous power in lumens (0 to 10,000,000).
+    #[reflect(min = 0.0, max = 10000000.0, unit = "lm")]
     pub lumens: f32,
     /// Linear RGB tint, each channel in [0, 1].
     #[serde(default = "white")]
+    #[reflect(min = 0.0, max = 1.0, widget = "color")]
     pub color: [f32; 3],
     /// Distance where it fades out, in metres (0: unlimited).
     #[serde(default)]
+    #[reflect(min = 0.0, unit = "m")]
     pub range: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spot: Option<SpotSource>,
@@ -173,6 +206,7 @@ pub struct LightSource {
     pub shadows: bool,
     /// Radius of the emitting sphere in metres, 0 to 10 (soft shadows, M6.6; 0: hard).
     #[serde(default, skip_serializing_if = "is_zero")]
+    #[reflect(min = 0.0, max = 10.0, unit = "m")]
     pub radius: f32,
 }
 
@@ -181,27 +215,35 @@ fn is_zero(v: &f32) -> bool {
 }
 
 /// A spot light's cone: half-angles in degrees, `0 <= inner <= outer <= 90`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct SpotSource {
+    #[reflect(widget = "direction")]
     pub direction: [f32; 3],
+    #[reflect(min = 0.0, max = 90.0, unit = "degrees")]
     pub inner_degrees: f32,
+    #[reflect(min = 0.0, max = 90.0, unit = "degrees")]
     pub outer_degrees: f32,
 }
 
 /// A procedural field of point lights.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct LightFieldSource {
     /// 1 to 65,536 lights.
+    #[reflect(min = 1, max = 65536)]
     pub count: u32,
     pub seed: u64,
     /// Half the side of the square they are spread over, in metres.
+    #[reflect(unit = "m")]
     pub extent: f32,
     /// Height above the ground plane, in metres.
+    #[reflect(unit = "m")]
     pub height: f32,
+    #[reflect(min = 0.0, max = 10000000.0, unit = "lm")]
     pub lumens: f32,
     /// Distance where each fades out, in metres (more than 0: a field needs ranges to cull).
+    #[reflect(unit = "m")]
     pub range: f32,
 }
 
@@ -413,14 +455,16 @@ impl LightingSource {
 }
 
 /// A scene asset placed in a map: its GUID and a transform (uniform scale).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct ScenePlacementSource {
     pub scene: Guid,
     #[serde(default)]
+    #[reflect(unit = "m")]
     pub translation: [f32; 3],
     /// Unit quaternion `[x, y, z, w]`.
     #[serde(default = "identity")]
+    #[reflect(widget = "quaternion")]
     pub rotation: [f32; 4],
     #[serde(default = "one")]
     pub scale: f32,
@@ -435,13 +479,15 @@ fn one() -> f32 {
 }
 
 /// Intermediate instance field settings.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceFieldSource {
     /// 1 to 4,000,000 instances.
+    #[reflect(min = 1, max = 4000000)]
     pub count: u32,
     pub seed: u64,
     /// Average distance between instances in metres (0.1 to 1,000).
+    #[reflect(min = 0.1, max = 1000.0, unit = "m")]
     pub spacing: f32,
 }
 

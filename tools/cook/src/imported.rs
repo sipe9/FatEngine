@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use fe_asset::{AssetRef, Guid};
+use fe_reflect::Reflect;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +44,16 @@ pub enum Material {}
 #[derive(Debug)]
 pub enum Texture {}
 
+impl fe_reflect::AssetKind for Mesh {
+    const NAME: &'static str = "mesh";
+}
+impl fe_reflect::AssetKind for Material {
+    const NAME: &'static str = "material";
+}
+impl fe_reflect::AssetKind for Texture {
+    const NAME: &'static str = "texture";
+}
+
 // ---------------------------------------------------------------------------------------------
 // Mesh
 
@@ -51,7 +62,7 @@ pub const MESH_FORMAT: &str = "fe.mesh";
 
 /// An intermediate mesh: one vertex buffer and one index buffer (in the bulk sidecar) drawn as
 /// a submesh per material slot.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct MeshSource {
     pub format: String,
@@ -83,15 +94,17 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// Axis-aligned bounds of the positions, in metres.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct Bounds {
+    #[reflect(unit = "m")]
     pub min: [f32; 3],
+    #[reflect(unit = "m")]
     pub max: [f32; 3],
 }
 
 /// One vertex attribute array.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct Stream {
     pub attribute: Attribute,
@@ -100,7 +113,9 @@ pub struct Stream {
 }
 
 /// Vertex attributes and their (fixed) element formats.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Reflect,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Attribute {
     /// `f32 x3`, metres.
@@ -129,7 +144,7 @@ impl Attribute {
 }
 
 /// A range of the index buffer drawn with one material.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct Submesh {
     /// Material slot name in the source file (reimport remaps materials by it).
@@ -348,7 +363,7 @@ pub const MATERIAL_FORMAT: &str = "fe.material";
 /// An intermediate material: metallic-roughness PBR (glTF 2.0 semantics), plus an optional
 /// specular color and height map for content authored that way. A factor multiplies its
 /// texture where both are present.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialSource {
     pub format: String,
@@ -356,19 +371,24 @@ pub struct MaterialSource {
     pub guid: Guid,
     pub name: String,
     /// Linear RGBA.
+    #[reflect(min = 0.0, max = 1.0, widget = "color")]
     pub base_color: [f32; 4],
+    #[reflect(min = 0.0, max = 1.0)]
     pub metallic: f32,
+    #[reflect(min = 0.0, max = 1.0)]
     pub roughness: f32,
     /// Linear RGB.
+    #[reflect(min = 0.0, widget = "color")]
     pub emissive: [f32; 3],
     pub alpha_mode: AlphaMode,
     /// Alpha below this is discarded (`alpha_mode: mask`).
+    #[reflect(min = 0.0, max = 1.0)]
     pub alpha_cutoff: f32,
     pub double_sided: bool,
     pub textures: BTreeMap<TextureSlot, TextureBinding>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[serde(rename_all = "snake_case")]
 pub enum AlphaMode {
     Opaque,
@@ -377,7 +397,9 @@ pub enum AlphaMode {
 }
 
 /// What a texture means to a material.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Reflect,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum TextureSlot {
     /// sRGB color, alpha in A.
@@ -445,11 +467,12 @@ impl TextureSlot {
 }
 
 /// A texture used by a material.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct TextureBinding {
     pub texture: AssetRef<Texture>,
     /// Texture coordinate set (0 or 1).
+    #[reflect(min = 0, max = 1)]
     pub uv: u32,
 }
 
@@ -487,7 +510,7 @@ pub const TEXTURE_FORMAT: &str = "fe.texture";
 
 /// An intermediate texture: the source image, unchanged, as its bulk sidecar, and the settings
 /// the texture processor (M3.3) cooks it with. Reimport keeps the settings.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct TextureSource {
     pub format: String,
@@ -501,19 +524,20 @@ pub struct TextureSource {
 }
 
 /// What the source image is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct ImageInfo {
     pub container: ImageContainer,
     pub width: u32,
     pub height: u32,
     /// 1 (gray), 2 (gray + alpha), 3 (RGB) or 4 (RGBA).
+    #[reflect(min = 1, max = 4)]
     pub channels: u8,
     /// Bits per channel.
     pub bits: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageContainer {
     Png,
@@ -533,7 +557,7 @@ impl ImageContainer {
 }
 
 /// How the texture is cooked. User-editable; reimport keeps it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct TextureSettings {
     pub usage: TextureUsage,
@@ -549,7 +573,7 @@ pub struct TextureSettings {
     pub virtual_texture: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[serde(rename_all = "snake_case")]
 pub enum TextureUsage {
     /// Color data (sRGB by default).
@@ -560,7 +584,7 @@ pub enum TextureUsage {
     Linear,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[serde(rename_all = "snake_case")]
 pub enum NormalGreen {
     Up,
@@ -610,7 +634,7 @@ impl TextureSource {
 pub const SCENE_FORMAT: &str = "fe.scene";
 
 /// An intermediate scene: a node hierarchy placing meshes (a mesh may be placed many times).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct SceneSource {
     pub format: String,
@@ -621,14 +645,16 @@ pub struct SceneSource {
 }
 
 /// A node; parents come before their children.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct SceneNode {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<u32>,
+    #[reflect(unit = "m")]
     pub translation: [f32; 3],
     /// Unit quaternion, `[x, y, z, w]`.
+    #[reflect(widget = "quaternion")]
     pub rotation: [f32; 4],
     pub scale: [f32; 3],
     #[serde(default, skip_serializing_if = "Option::is_none")]

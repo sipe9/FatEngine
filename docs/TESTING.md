@@ -141,7 +141,10 @@ These tests enforce the ground rules in [networking.md](features/networking.md) 
 - Unit: frame allocator reset/alignment, pool allocator reuse, memory tracking category totals. [M1]
 - Unit: math (`f64`↔camera-relative `f32` conversions, bounds/frustum intersection vs brute force, packing round trips: octahedral normals, quantization error bounds). [M1]
 - Unit: cvars (set/get/flags, layered config precedence). [M1]
-- Property: reflection serialization round trip (text and binary) for random values of all derived types. Schema migration from every stored old version (fixture files kept in the repo). [M1]
+- Property: reflection serialization round trip (text and binary) for random values of all derived types. Schema migration from every stored old version (fixture files kept in the repo). [M1] Changed by D-029: reflection describes types, and serde serializes them.
+  - ✅ The derive against serde (`engine/reflect/tests/derive.rs`): for types that cover every serde form it models (field attributes, the eight `rename_all` rules, newtypes, transparent, all four enum taggings, recursion), serde accepts the minimal and maximal values. What serde writes passes the strict check, and the description names exactly serde's field and variant names. Checks report wrong kinds, integer widths, missing and unknown fields, out-of-range numbers and unknown variants, with their paths.
+  - ✅ The intermediate formats (`tools/cook/tests/reflect.rs`): the same agreement for all seven formats (map, mesh, material, texture, scene, font, shader). Every SampleGame and engine content asset passes the strict check. Every hint range is the cooker's own: each ranged number in the content, pushed just past its range, is rejected by the cooker (831 probes over 30 of the 38 ranged fields). The generated `editor/schema/assets.d.ts` and `assets.schema.json` are tested for staleness.
+  - Schema migration: still open.
 - Benchmarks: job scheduling overhead, allocator throughput. [M1]
 - Sanitizers: Miri on `unsafe`-heavy core modules (containers, allocators) where feasible. [M1]
 

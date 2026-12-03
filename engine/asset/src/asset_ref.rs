@@ -28,6 +28,13 @@ impl<T> AssetRef<T> {
     }
 }
 
+/// Described as a reference to the asset kind its marker type names.
+impl<T: fe_reflect::AssetKind> fe_reflect::Reflect for AssetRef<T> {
+    fn reflect() -> fe_reflect::Type {
+        fe_reflect::Type::AssetRef { kind: T::NAME }
+    }
+}
+
 // Manual impls: `T` is only a marker and need not implement anything.
 impl<T> Clone for AssetRef<T> {
     fn clone(&self) -> Self {

@@ -451,6 +451,7 @@ dependencies = [
 name = "fe_asset"
 version = "0.1.0"
 dependencies = [
+ "fe_reflect",
  "postcard",
  "serde",
  "serde_json",
@@ -479,6 +480,7 @@ dependencies = [
  "fe_core",
  "fe_ddc",
  "fe_io",
+ "fe_reflect",
  "fe_shader",
  "fe_vgeo_build",
  "fontdue",
@@ -704,6 +706,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "fe_reflect"
+version = "0.1.0"
+dependencies = [
+ "fe_reflect_derive",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fe_reflect_derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "fe_render"
 version = "0.1.0"
 dependencies = [
@@ -745,6 +765,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "fe_gpu_types",
+ "fe_reflect",
  "fe_render",
  "fe_rhi",
  "fe_rhi_d3d12",

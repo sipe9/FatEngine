@@ -52,7 +52,7 @@ FatEngine/
 ├─ engine/                   # runtime crates (ship in the game)
 │  ├─ core/        fe_core        memory, jobs, containers, logging, cvars
 │  ├─ math/        fe_math        glam re-exports, bounds, frustum, camera (M2.7); f64 world types (D-014)
-│  ├─ reflect/     fe_reflect     derive-based reflection + serialization
+│  ├─ reflect/     fe_reflect     #[derive(Reflect)]: descriptions of types' JSON form (D-029)
 │  ├─ platform/    fe_platform    traits + win64 backend (others behind features)
 │  ├─ rhi/         fe_rhi         RHI traits and common types
 │  ├─ rhi_d3d12/   fe_rhi_d3d12
@@ -130,7 +130,7 @@ render snapshot (immutable)         command lists in parallel jobs
 
 | Concern | Approach |
 |---|---|
-| Reflection & serialization | `#[derive(Reflect)]` proc macro in `fe_reflect`: type info for the editor inspector, serialization, Python bindings and diffs |
+| Reflection & serialization | serde reads and writes values (canonical JSON for intermediate data, D-008). `#[derive(Reflect)]` in `fe_reflect` describes the JSON form (fields, variants, docs, editor hints) for the editor inspector, the generated TypeScript, validation and later Python bindings (D-029) |
 | Errors | `thiserror` in libraries and `anyhow` in tools/apps. Runtime panics are reserved for programmer errors |
 | `unsafe` | Allowed in core, RHI, platform and I/O crates only. Every `unsafe` block needs a `// SAFETY:` comment. Higher-level crates use `#![forbid(unsafe_code)]` where feasible |
 | Profiling | Tracy (CPU zones + GPU timestamps), PIX markers on Win64 |

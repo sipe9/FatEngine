@@ -1,0 +1,17 @@
+[package]
+name = "fe_reflect"
+description = "FatEngine reflection (D-029): static descriptions of types' serde JSON form, for the editor inspector, generated TypeScript and validation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+fe_reflect_derive.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true

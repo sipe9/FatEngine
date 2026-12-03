@@ -21,6 +21,7 @@ use std::path::Path;
 use fe_asset::Guid;
 use fe_asset::manifest::AssetKind;
 use fe_asset::shader::{self, ShaderEntry, ShaderLibrary, ShaderStage};
+use fe_reflect::Reflect;
 use fe_shader::{Dxc, EntryRequest, Stage};
 use serde::{Deserialize, Serialize};
 
@@ -37,7 +38,7 @@ pub const PERMUTATION_HARD_CAP: u32 = 64;
 const DDC_BUCKET: &str = "shaders-dxil";
 
 /// An intermediate shader asset. Field order is the canonical serialization order.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct ShaderSource {
     pub format: String,
@@ -55,7 +56,7 @@ pub struct ShaderSource {
 }
 
 /// One entry point of a shader asset.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct EntrySource {
     pub name: String,

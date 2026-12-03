@@ -37,6 +37,14 @@ impl Guid {
     }
 }
 
+impl fe_reflect::Reflect for Guid {
+    fn reflect() -> fe_reflect::Type {
+        fe_reflect::Type::String {
+            format: Some("guid"),
+        }
+    }
+}
+
 impl fmt::Display for Guid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.hyphenated().fmt(f)

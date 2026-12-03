@@ -20,6 +20,7 @@ blake3.workspace = true
 fe_asset.workspace = true
 fe_core.workspace = true
 fe_ddc.workspace = true
+fe_reflect.workspace = true
 fe_io.workspace = true
 fe_shader.workspace = true
 fe_vgeo_build.workspace = true

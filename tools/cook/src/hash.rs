@@ -46,6 +46,14 @@ impl fmt::Debug for ContentHash {
     }
 }
 
+impl fe_reflect::Reflect for ContentHash {
+    fn reflect() -> fe_reflect::Type {
+        fe_reflect::Type::String {
+            format: Some("blake3"),
+        }
+    }
+}
+
 impl Serialize for ContentHash {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.to_hex())

@@ -27,6 +27,7 @@ pub mod processors;
 pub mod project;
 pub mod registry;
 pub mod scene_cook;
+pub mod schema;
 mod session;
 pub mod shader_source;
 pub mod texture_cook;

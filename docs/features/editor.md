@@ -122,7 +122,12 @@
   - Only documents changed since the last autosave are written, merged drags included. Copies of documents that are clean again are removed.
   - Each copy and the manifest is written through a temporary file and a rename, the manifest last, so a crash during an autosave leaves the previous one whole.
   - After a crash, `recoverable(dir)` lists what can be recovered, with a flag for files changed since. `recover()` applies the copy as one undoable transaction, so undo shows the file's own version. `discard_autosave(dir)` clears the folder on a clean exit.
-- **Not done yet:** `fe_reflect` schemas for typed property edits, the IPC layer with its TypeScript codegen, commands exposed as MCP tools, and file-level commands (save, reload, open) for the command surface. The editor still has to supply the autosave timer, its folder (one editor per folder) and the file watcher.
+- **Property schemas (`fe_reflect`, D-029):** the cooker's intermediate formats derive `Reflect`.
+  - `fe_cook::schema::formats()` maps each extension and `format` to its root type.
+  - `editor/schema/assets.d.ts` holds the generated TypeScript types: an interface per struct, a union per enum, docs and hints as JSDoc, and `AssetFormats` keyed by format.
+  - `editor/schema/assets.schema.json` holds the inspector's schemas: field order, docs, optional fields, ranges, units, widgets (`color`, `direction`, `quaternion`), categories, enum variants and asset reference kinds.
+  - Both are checked in and tested for staleness. Ranges are the cooker's own, so the inspector can clamp a slider to exactly what the cooker accepts.
+- **Not done yet:** the IPC layer and the TypeScript types of its messages, the inspector's use of the schemas (and checking edits with `fe_reflect::check` before the cooker's validation), commands exposed as MCP tools, and file-level commands (save, reload, open) for the command surface. The editor still has to supply the autosave timer, its folder (one editor per folder) and the file watcher.
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

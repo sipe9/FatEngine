@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 blake3.workspace = true
+fe_reflect.workspace = true
 fe_gpu_types.workspace = true
 fe_render.workspace = true
 serde.workspace = true

@@ -16,6 +16,7 @@ use std::path::Path;
 use fe_asset::Guid;
 use fe_asset::font::{self, FontAsset, Glyph};
 use fe_asset::manifest::AssetKind;
+use fe_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
 use crate::CookError;
@@ -29,7 +30,7 @@ pub const FONT_SOURCE_EXTENSION: &str = "ffont";
 const ATLAS_WIDTH: u32 = 512;
 
 /// An intermediate font asset. Field order is the canonical serialization order.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct FontSource {
     pub format: String,
@@ -41,8 +42,10 @@ pub struct FontSource {
     /// TTF/OTF file, relative to this asset's directory.
     pub source: String,
     /// Em size in pixels the glyphs are rasterized at.
+    #[reflect(min = 8, max = 256, unit = "px")]
     pub raster_size: u32,
     /// Distance field range in raster pixels on each side of the edge.
+    #[reflect(min = 1, max = 32, unit = "px")]
     pub sdf_spread: u32,
     /// `ascii` (U+0020–U+007E).
     pub characters: String,

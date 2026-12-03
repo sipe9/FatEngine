@@ -13,7 +13,19 @@ use crate::{ShaderError, SourceSet, parse_diagnostics};
 pub const SHADER_MODEL: (u8, u8) = (6, 6);
 
 /// Pipeline stage of an entry point.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    fe_reflect::Reflect,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Stage {
     Compute,
