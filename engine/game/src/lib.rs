@@ -1003,6 +1003,11 @@ pub fn run_in_mode<G: Game>(
             taa: args.taa,
             render_scale: args.render_scale,
             ray_tracing: args.ray_tracing,
+            // RT reflections (M7.7): on with probe GI unless `--reflections` says otherwise.
+            reflections: args
+                .reflections
+                .unwrap_or(args.gi.unwrap_or(args.gi_debug.is_some()))
+                .then(fe_render::reflections::ReflectionSettings::default),
             // GTAO (M7.6): on with probe GI unless `--ao` says otherwise.
             ao: args
                 .ao

@@ -1160,3 +1160,368 @@ void gi_visibility(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, ui
         states[probe].flags = (state.flags & ~GI_PROBE_INACTIVE) | (inside >= GI_INSIDE ? GI_PROBE_INACTIVE : 0);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// RT reflections (M7.7, fe_render::reflections): a ray per half-resolution texel from the
+// surfaces `vis_shade` handed over, hit-shaded through the TLAS, accumulated over frames,
+// filtered in space, then added to the scene colour.
+
+// The surface shading handed over at full-resolution pixel `pixel`: false if none.
+bool reflect_surface(int2 pixel, out float3 position, out float3 n, out float roughness)
+{
+    RWTexture2D<float4> surfaces = ResourceDescriptorHeap[frame.reflect.x];
+    float4 s = surfaces[pixel];
+    n = gi_oct_decode(s.xy);
+    roughness = s.z;
+    position = frame.camera.xyz + pixel_ray(float2(pixel) + 0.5) * s.w;
+    return s.w > 0.0;
+}
+
+// The half-resolution size the rays and the denoisers work at.
+uint2 reflect_half_size()
+{
+    return (uint2(frame.viewport.xy) + 1) / 2;
+}
+
+// Half-resolution texel `texel`'s full-resolution pixel.
+int2 reflect_pixel(uint2 texel)
+{
+    return min(int2(texel * 2), int2(frame.viewport.xy) - 1);
+}
+
+// One thread per half-resolution texel: a direction sampled from the surface's GGX lobe (visible
+// normals), traced through the TLAS; hits shaded as probe rays' are (direct light with shadow
+// rays, emission, the probes' light from around them), misses see the sky (no sun disc: that is
+// the direct light's specular lobe). Pre-exposed radiance and the hit distance (w < 0: no
+// surface).
+[numthreads(8, 8, 1)]
+void rt_reflect(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= reflect_half_size()))
+        return;
+    RWTexture2D<float4> rays = ResourceDescriptorHeap[frame.reflect.z];
+    int2 pixel = reflect_pixel(id.xy);
+    float3 p;
+    float3 n;
+    float roughness;
+    if (!reflect_surface(pixel, p, n, roughness))
+    {
+        rays[id.xy] = float4(0.0, 0.0, 0.0, -1.0);
+        return;
+    }
+    float3 v = normalize(frame.camera.xyz - p);
+    // A normal facing away from the viewer (normal maps, interpolation) reflects about the one
+    // turned just towards it.
+    float n_dot_v = dot(n, v);
+    if (n_dot_v < 1e-3)
+    {
+        n = normalize(n + v * (1e-3 - n_dot_v));
+    }
+    RtRng rng = rt_rng(id.xy, frame.reflect.w >> 8, 0x5245464Cu);
+    float alpha = roughness * roughness;
+    float3 t;
+    float3 b;
+    rt_basis(n, t, b);
+    float3 wo = float3(dot(v, t), dot(v, b), dot(v, n));
+    float3 m = rt_sample_vndf(wo, max(alpha, 1e-4), rng.next2());
+    float3 h = t * m.x + b * m.y + n * m.z;
+    float3 dir = reflect(-v, h);
+    if (dot(dir, n) <= 0.0)
+    {
+        dir = reflect(-v, n);
+    }
+    float3 radiance;
+    float distance;
+    if (!rt_on())
+    {
+        radiance = rt_sky_radiance(dir);
+        distance = 1e4;
+    }
+    else
+    {
+        // The ray cone: two pixels across where it starts, widening with the lobe.
+        float pixel_spread = 2.0 * frame.view_up.w * frame.viewport.w;
+        float width = 2.0 * pixel_spread * length(frame.camera.xyz - p);
+        float spread = pixel_spread + alpha;
+        RtHit hit = rt_trace(rt_offset(p, n), dir, 1e30, width, spread);
+        if (hit.hit)
+        {
+            RtShaded o = rt_shade_hit(hit, dir, width + spread * hit.t, 0.0, frame.rt.w & 0xFF, true, rt_light_random(rng));
+            // Emissive is display-referred on screen: as unexposed light here.
+            radiance = o.lit + o.emissive / max(frame.sun_direction.w, 1e-30);
+            distance = hit.t;
+        }
+        else
+        {
+            radiance = rt_sky_radiance(dir);
+            distance = 1e4;
+        }
+    }
+    radiance *= frame.sun_direction.w;
+    if (any(isnan(radiance)) || any(isinf(radiance)))
+    {
+        radiance = 0.0;
+    }
+    // Half floats: keep it in range.
+    rays[id.xy] = float4(min(radiance, 60000.0), distance);
+}
+
+// The largest luminance the history's second moment takes in (half floats).
+static const float REFLECT_MOMENT_MAX = 200.0;
+
+// The view depth of a position (clip w of the frame's projection).
+float reflect_depth(float3 p)
+{
+    return dot(p - frame.camera.xyz, frame.view_forward.xyz);
+}
+
+// One thread per half-resolution texel: a running mean of the rays up to
+// `frame.reflect_params.w` frames, its history the surface reprojected with the previous camera
+// (bilinear over the texels whose depth agrees), clipped to the new rays' 3 × 3 neighbourhood:
+// their mean ± 1.5 standard deviations (up to 5.5 at the roughness limit), widened by the
+// history's own standard deviation over time (its luminance's second moment). Mirrors' rays
+// agree, so their box stays tight; a glossy lobe's tails come from rare rays that a box of the
+// new rays alone would clip away. Writes the history, and its view depth and moment for the next
+// frame.
+[numthreads(8, 8, 1)]
+void reflect_temporal(uint3 id : SV_DispatchThreadID)
+{
+    uint2 size = reflect_half_size();
+    if (any(id.xy >= size))
+        return;
+    RWTexture2D<float4> rays = ResourceDescriptorHeap[frame.reflect.z];
+    RWTexture2D<float4> history = ResourceDescriptorHeap[frame.reflect_history.x];
+    RWTexture2D<float4> next = ResourceDescriptorHeap[frame.reflect_history.y];
+    RWTexture2D<float4> moments = ResourceDescriptorHeap[frame.reflect_history.z];
+    RWTexture2D<float4> next_moments = ResourceDescriptorHeap[frame.reflect_history.w];
+    float4 current = rays[id.xy];
+    float3 p;
+    float3 n;
+    float roughness;
+    if (current.a < 0.0 || !reflect_surface(reflect_pixel(id.xy), p, n, roughness))
+    {
+        next[id.xy] = 0.0;
+        next_moments[id.xy] = 0.0;
+        return;
+    }
+    float depth = reflect_depth(p);
+    // The new rays around this texel.
+    float3 sum = 0.0;
+    float3 sum2 = 0.0;
+    float count = 0.0;
+    int2 last = int2(size) - 1;
+    for (int y = -1; y <= 1; y++)
+    {
+        for (int x = -1; x <= 1; x++)
+        {
+            float4 r = rays[clamp(int2(id.xy) + int2(x, y), 0, last)];
+            if (r.a >= 0.0)
+            {
+                sum += r.rgb;
+                sum2 += r.rgb * r.rgb;
+                count += 1.0;
+            }
+        }
+    }
+    float3 mean = sum / count;
+    float3 sigma = sqrt(max(sum2 / count - mean * mean, 0.0));
+    // Moments in a range half floats hold.
+    float l = min(rt_luminance(current.rgb), REFLECT_MOMENT_MAX);
+    float3 result = current.rgb;
+    float second = l * l;
+    float frames = 1.0;
+    if ((frame.reflect.w & REFLECT_HISTORY) != 0)
+    {
+        float4 clip = mul(frame.prev_view_projection, float4(p, 1.0));
+        if (clip.w > 0.0)
+        {
+            float2 ndc = clip.xy / clip.w;
+            float2 previous = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * frame.viewport.xy;
+            // Half-resolution texel i holds pixel 2i (centre 2i + 0.5).
+            float2 f = (previous - 0.5) * 0.5;
+            int2 i0 = int2(floor(f));
+            float2 w = f - float2(i0);
+            float4 h = 0.0;
+            float h2 = 0.0;
+            float weight = 0.0;
+            [unroll]
+            for (uint k = 0; k < 4; k++)
+            {
+                int2 o = int2(k & 1, k >> 1);
+                int2 q = i0 + o;
+                if (any(q < 0) || any(q > last))
+                {
+                    continue;
+                }
+                float4 m = moments[q];
+                if (m.x <= 0.0 || abs(m.x - clip.w) > 0.05 * clip.w)
+                {
+                    continue;
+                }
+                float bw = (o.x ? w.x : 1.0 - w.x) * (o.y ? w.y : 1.0 - w.y);
+                h += history[q] * bw;
+                h2 += m.y * bw;
+                weight += bw;
+            }
+            if (weight > 1e-3)
+            {
+                float ratio = frame.reflect_params.z;
+                h /= weight;
+                float3 old = h.rgb * ratio;
+                float old_second = h2 / weight * ratio * ratio;
+                float old_l = min(rt_luminance(old), REFLECT_MOMENT_MAX);
+                // The history's spread over time, as a share of its luminance per channel.
+                float temporal = sqrt(max(old_second - old_l * old_l, 0.0)) / max(old_l, 1e-6);
+                float gamma = 1.5 + 4.0 * saturate(roughness / max(frame.reflect_params.x, 1e-3));
+                float3 box = gamma * sigma + 2.0 * temporal * old;
+                old = clamp(old, mean - box, mean + box);
+                frames = min(h.a + 1.0, frame.reflect_params.w);
+                result = lerp(old, current.rgb, 1.0 / frames);
+                second = lerp(old_second, second, 1.0 / frames);
+            }
+        }
+    }
+    next[id.xy] = float4(result, frames);
+    next_moments[id.xy] = float4(depth, second, 0.0, 0.0);
+}
+
+// One thread per half-resolution texel: the accumulated reflections averaged over the reflected
+// lobe's footprint on the screen (its blur at the rays' mean hit distance seen from the camera,
+// which keeps contacts sharp; none for mirrors; wider while few frames have accumulated), at most
+// 4 texels, each
+// texel weighted by depth (2 % of the distance) and normal (cos^32).
+[numthreads(8, 8, 1)]
+void reflect_spatial(uint3 id : SV_DispatchThreadID)
+{
+    uint2 size = reflect_half_size();
+    if (any(id.xy >= size))
+        return;
+    RWTexture2D<float4> accumulated = ResourceDescriptorHeap[frame.reflect_history.y];
+    RWTexture2D<float4> moments = ResourceDescriptorHeap[frame.reflect_history.w];
+    RWTexture2D<float4> denoised = ResourceDescriptorHeap[frame.reflect_output.x];
+    RWTexture2D<float4> rays = ResourceDescriptorHeap[frame.reflect.z];
+    float4 centre = accumulated[id.xy];
+    float depth = moments[id.xy].x;
+    float3 p;
+    float3 n;
+    float roughness;
+    if (depth <= 0.0 || !reflect_surface(reflect_pixel(id.xy), p, n, roughness))
+    {
+        denoised[id.xy] = centre;
+        return;
+    }
+    int2 last = int2(size) - 1;
+    // The rays' mean hit distance around this texel.
+    float hit = 0.0;
+    float hits = 0.0;
+    for (int hy = -1; hy <= 1; hy++)
+    {
+        for (int hx = -1; hx <= 1; hx++)
+        {
+            float4 r = rays[clamp(int2(id.xy) + int2(hx, hy), 0, last)];
+            if (r.a >= 0.0)
+            {
+                hit += r.a;
+                hits += 1.0;
+            }
+        }
+    }
+    hit = hits > 0.0 ? hit / hits : 0.0;
+    // The lobe's blur as the camera sees it: about alpha radians from the surface, its width at
+    // the hit seen from the camera through the mirror image (distance + hit distance), over a
+    // half-resolution texel's angle. Misses (the sky) blur by the lobe's angle alone.
+    float alpha = roughness * roughness;
+    float view = length(frame.camera.xyz - p);
+    float texel_angle = 4.0 * frame.view_up.w * frame.viewport.w;
+    float footprint = alpha * hit / ((view + hit) * texel_angle);
+    float young = saturate(1.0 - centre.a / 8.0);
+    int radius = int(round(min(0.5 * footprint * (1.0 + young), 4.0)));
+    if (radius == 0)
+    {
+        denoised[id.xy] = centre;
+        return;
+    }
+    float3 sum = 0.0;
+    float weight = 0.0;
+    for (int y = -radius; y <= radius; y++)
+    {
+        for (int x = -radius; x <= radius; x++)
+        {
+            int2 q = int2(id.xy) + int2(x, y);
+            if (any(q < 0) || any(q > last))
+            {
+                continue;
+            }
+            float d = moments[q].x;
+            if (d <= 0.0 || abs(d - depth) > 0.02 * depth)
+            {
+                continue;
+            }
+            float3 qp;
+            float3 qn;
+            float qr;
+            reflect_surface(reflect_pixel(uint2(q)), qp, qn, qr);
+            float w = pow(saturate(dot(n, qn)), 32.0) * exp(-0.5 * float(x * x + y * y) / float(radius * radius));
+            sum += accumulated[q].rgb * w;
+            weight += w;
+        }
+    }
+    denoised[id.xy] = float4(weight > 0.0 ? sum / weight : centre.rgb, centre.a);
+}
+
+// One thread per full-resolution pixel: the denoised reflection upsampled (bilinear, weighted by
+// depth and normal against this pixel's surface) times the weight shading left, added to the
+// scene colour (`params.rt_output`).
+[numthreads(8, 8, 1)]
+void reflect_composite(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)frame.viewport.xy))
+        return;
+    float3 p;
+    float3 n;
+    float roughness;
+    if (!reflect_surface(int2(id.xy), p, n, roughness))
+        return;
+    RWTexture2D<float4> weights = ResourceDescriptorHeap[frame.reflect.y];
+    RWTexture2D<float4> denoised = ResourceDescriptorHeap[frame.reflect_output.x];
+    RWTexture2D<float4> moments = ResourceDescriptorHeap[frame.reflect_history.w];
+    RWTexture2D<float4> scene_color = ResourceDescriptorHeap[params.rt_output];
+    float3 weight = weights[id.xy].rgb;
+    float depth = reflect_depth(p);
+    float2 f = (float2(id.xy) + 0.5 - 0.5) * 0.5;
+    int2 i0 = int2(floor(f));
+    float2 t = f - float2(i0);
+    int2 last = int2(reflect_half_size()) - 1;
+    float3 sum = 0.0;
+    float total = 0.0;
+    float3 nearest = 0.0;
+    float nearest_gap = 1e30;
+    [unroll]
+    for (uint k = 0; k < 4; k++)
+    {
+        int2 o = int2(k & 1, k >> 1);
+        int2 q = clamp(i0 + o, 0, last);
+        float d = moments[q].x;
+        if (d <= 0.0)
+        {
+            continue;
+        }
+        float3 qp;
+        float3 qn;
+        float qr;
+        reflect_surface(reflect_pixel(uint2(q)), qp, qn, qr);
+        float gap = abs(d - depth) / depth;
+        float3 value = denoised[q].rgb;
+        float w = (o.x ? t.x : 1.0 - t.x) * (o.y ? t.y : 1.0 - t.y)
+            * saturate(1.0 - gap * 20.0) * pow(saturate(dot(n, qn)), 8.0);
+        sum += value * w;
+        total += w;
+        if (gap < nearest_gap)
+        {
+            nearest_gap = gap;
+            nearest = value;
+        }
+    }
+    float3 reflection = total > 1e-3 ? sum / total : nearest;
+    scene_color[id.xy] += float4(weight * reflection, 0.0);
+}

@@ -82,6 +82,9 @@ Options:
                         surfaces); turns probe GI on.
   --ao <on|off>         Ground-truth ambient occlusion (GTAO) of the ambient light, on the
                         visibility path (default: on with probe GI).
+  --reflections <on|off>
+                        Ray traced reflections for smooth surfaces, on the visibility path
+                        (default: on with probe GI; turns ray tracing on).
   --atmosphere <on|off> A physically based sky and atmosphere (default: the map's; on gives a
                         map without one the Earth's).
   --fog <on|off>        Height fog (default: the map's; on gives a map without fog a light
@@ -185,6 +188,8 @@ pub struct LaunchArgs {
     pub gi_spacing: Option<f32>,
     /// `--ao`; `None` = on with probe GI.
     pub ao: Option<bool>,
+    /// `--reflections`; `None` = on with probe GI.
+    pub reflections: Option<bool>,
     pub gi_cascades: Option<u32>,
     pub gi_rays: Option<u32>,
     pub gi_debug: Option<String>,
@@ -259,6 +264,7 @@ impl Default for LaunchArgs {
             gi: None,
             gi_spacing: None,
             ao: None,
+            reflections: None,
             gi_cascades: None,
             gi_rays: None,
             gi_debug: None,
@@ -698,6 +704,19 @@ where
                     }
                 });
             }
+            "--reflections" => {
+                let value = value_for("--reflections")?;
+                parsed.reflections = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--reflections".to_owned(),
+                            value,
+                        });
+                    }
+                });
+            }
             "--ao" => {
                 let value = value_for("--ao")?;
                 parsed.ao = Some(match value.as_str() {
@@ -907,6 +926,8 @@ mod tests {
             "irradiance",
             "--ao",
             "off",
+            "--reflections",
+            "on",
         ])
         .expect("valid");
         assert_eq!(
@@ -924,6 +945,8 @@ mod tests {
         );
         assert_eq!(args.gi_cascades, Some(5));
         assert_eq!(args.ao, Some(false));
+        assert_eq!(args.reflections, Some(true));
+        assert!(parse_strs(&["--reflections", "yes"]).is_err());
         assert!(parse_strs(&["--ao", "maybe"]).is_err());
         assert!(parse_strs(&["--gi-spacing", "0"]).is_err());
         assert!(parse_strs(&["--gi-cascades", "7"]).is_err());

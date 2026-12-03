@@ -28,6 +28,26 @@
       "stage": "compute"
     },
     {
+      "name": "rt_reflect",
+      "function": "rt_reflect",
+      "stage": "compute"
+    },
+    {
+      "name": "reflect_temporal",
+      "function": "reflect_temporal",
+      "stage": "compute"
+    },
+    {
+      "name": "reflect_spatial",
+      "function": "reflect_spatial",
+      "stage": "compute"
+    },
+    {
+      "name": "reflect_composite",
+      "function": "reflect_composite",
+      "stage": "compute"
+    },
+    {
       "name": "gi_schedule",
       "function": "gi_schedule",
       "stage": "compute"

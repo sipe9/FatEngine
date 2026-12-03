@@ -59,6 +59,8 @@ pub(crate) struct SceneOptions<'a> {
     pub gi: Option<fe_render::gi::GiSettings>,
     /// `--ao` (M7.6): GTAO's settings (on with probe GI by default).
     pub ao: Option<fe_render::gtao::GtaoSettings>,
+    /// `--reflections` (M7.7): RT reflections' settings (on with probe GI by default).
+    pub reflections: Option<fe_render::reflections::ReflectionSettings>,
 }
 
 /// Consecutive settled frames [`Presenter::settle_streaming`] waits for (the page requests
@@ -218,6 +220,7 @@ impl Presenter {
             ray_tracing,
             gi,
             ao,
+            reflections,
         } = options;
         #[cfg(windows)]
         if let Presenter::Gpu(p) = self {
@@ -271,6 +274,10 @@ impl Presenter {
                 );
             }
             p.set_gtao(ao);
+            p.set_reflections(reflections);
+            if let Some(settings) = reflections {
+                tracing::info!(max_roughness = settings.max_roughness, "rt reflections");
+            }
             if let Some(settings) = ao {
                 tracing::info!(radius = settings.radius, "gtao");
             }

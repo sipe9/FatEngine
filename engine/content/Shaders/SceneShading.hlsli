@@ -59,6 +59,9 @@ static const float INV_PI = 0.318309886183791;
 // relative depth difference when upsampling (none past a twentieth).
 static const uint GTAO_ON = 1;
 static const float GTAO_DEPTH_SHARPNESS = 20.0;
+// RT reflections (M7.7): `frame.reflect.w` flags.
+static const uint REFLECT_ON = 1;
+static const uint REFLECT_HISTORY = 2;
 static const float SHADE_MIN_ROUGHNESS = 0.02;
 static const uint LIGHTING_ENERGY_COMPENSATION = 1;
 // Geometric specular antialiasing (Tokuyoshi & Kaplanyan 2019, as Filament): the screen-space
@@ -873,6 +876,31 @@ float gtao_sample(float2 pixel, float3 world)
     return weight > 1e-3 ? sum / weight : nearest;
 }
 
+// RT reflections (M7.7, fe_render::reflections): on this frame (the visibility path).
+bool reflect_on()
+{
+    return (frame.reflect.w & REFLECT_ON) != 0;
+}
+
+// The share of the ambient specular lobe RT reflections take at perceptual roughness `r`
+// (fe_render::reflections::ReflectionSettings::share): all up to `frame.reflect_params.y`, none
+// from `.x`.
+float reflect_share(float r)
+{
+    if (!reflect_on())
+    {
+        return 0.0;
+    }
+    float range = max(frame.reflect_params.x - frame.reflect_params.y, 1e-4);
+    return saturate((frame.reflect_params.x - r) / range);
+}
+
+// What `shade` leaves for the reflections (zero where they take no share): the weight of the
+// reflected pre-exposed light, the shading normal and the lobe's perceptual roughness.
+static float3 shade_reflection_weight = 0.0;
+static float3 shade_reflection_normal = 0.0;
+static float shade_reflection_roughness = 0.0;
+
 // Jimenez et al.'s fit of ambient occlusion with interreflections, for an albedo.
 float3 gtao_multi_bounce(float ao, float3 albedo)
 {
@@ -911,18 +939,32 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
         }
         return white * frame.sun_direction.w;
     }
+    // RT reflections (M7.7) take this share of the ambient specular lobe.
+    float share = reflect_share(lobe_roughness);
     float3 lit;
+    float specular_ao;
     if (gtao_on())
     {
         // Ambient occlusion (M7.6): the screen's (GTAO) with the material's, the diffuse lobe
         // through the multiple-bounce fit, the specular one through specular occlusion.
         float ao = min(sm.occlusion, gtao_sample(pixel, world));
         float4 occlusion = float4(gtao_multi_bounce(ao, s.diffuse), specular_occlusion(s.n_dot_v, ao, lobe_roughness));
+        specular_ao = occlusion.w;
+        occlusion.w *= 1.0 - share;
         lit = ambient_light(s, lobe_roughness, dfg, world, geometric, true, occlusion);
     }
     else
     {
-        lit = ambient_light(s, lobe_roughness, dfg, world, geometric, true, 1.0) * sm.occlusion;
+        specular_ao = sm.occlusion;
+        lit = ambient_light(s, lobe_roughness, dfg, world, geometric, true, float4(1.0, 1.0, 1.0, 1.0 - share)) * sm.occlusion;
+    }
+    if (share > 0.0)
+    {
+        // What the reflections need (`vis_shade` hands it over): the split-sum weight of the
+        // specular lobe they replace, occluded, then through the atmosphere below.
+        shade_reflection_weight = (s.f0 * dfg.x + s.f90 * dfg.y) * s.compensation * specular_ao * share;
+        shade_reflection_normal = s.n;
+        shade_reflection_roughness = lobe_roughness;
     }
 
     float3 sun = direct_light(s, frame.sun_direction.xyz);
@@ -965,6 +1007,11 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
     }
     // Emissive stays display-referred (not exposed) until materials carry luminance. Then the
     // atmosphere between the camera and the surface, and the fog (M6.7).
+    if (share > 0.0)
+    {
+        // The atmosphere's transmittance (grey: `apply_atmosphere` is affine).
+        shade_reflection_weight *= apply_atmosphere(1.0, world) - apply_atmosphere(0.0, world);
+    }
     return apply_atmosphere(lit * frame.sun_direction.w + sm.emissive, world);
 }
 

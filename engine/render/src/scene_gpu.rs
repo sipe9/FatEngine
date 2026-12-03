@@ -537,6 +537,11 @@ struct Pipelines {
     gi_trace: ComputePipeline,
     gi_irradiance: ComputePipeline,
     gi_visibility: ComputePipeline,
+    /// RT reflections (M7.7): the rays, the temporal and spatial denoisers, the composite.
+    rt_reflect: ComputePipeline,
+    reflect_temporal: ComputePipeline,
+    reflect_spatial: ComputePipeline,
+    reflect_composite: ComputePipeline,
     /// The exposure histogram (M6.8).
     exposure_clear: ComputePipeline,
     exposure_histogram: ComputePipeline,
@@ -638,6 +643,10 @@ impl Pipelines {
             gi_trace: compute("gi_trace")?,
             gi_irradiance: compute("gi_irradiance")?,
             gi_visibility: compute("gi_visibility")?,
+            rt_reflect: compute("rt_reflect")?,
+            reflect_temporal: compute("reflect_temporal")?,
+            reflect_spatial: compute("reflect_spatial")?,
+            reflect_composite: compute("reflect_composite")?,
             exposure_clear: compute("exposure_clear")?,
             exposure_histogram: compute("exposure_histogram")?,
             atmosphere_transmittance: compute("atmosphere_transmittance")?,
@@ -843,6 +852,95 @@ impl GtaoTextures {
             layouts: [TextureLayout::Undefined; 2],
         })
     }
+}
+
+/// RT reflections' textures (M7.7, [`crate::reflections`]), kept across frames: the surfaces
+/// shading hands over and their weights (full resolution), the rays' results, two histories and
+/// their depths (one read, the other written, alternating) and the denoised result (half
+/// resolution), with their UAVs and layouts.
+#[derive(Debug)]
+struct ReflectionTextures {
+    size: (u32, u32),
+    textures: Vec<Texture>,
+    uavs: Vec<Descriptor>,
+    layouts: Vec<TextureLayout>,
+    /// The history written last frame (0 or 1).
+    current: usize,
+    /// The history holds a frame of this view, and the exposure it was made at.
+    valid: bool,
+    exposure: f32,
+    frames: u32,
+}
+
+impl ReflectionTextures {
+    /// Texture indices: surfaces, weights, rays, histories (2), the histories' view depths and
+    /// luminance second moments (2), denoised.
+    const SURFACE: usize = 0;
+    const WEIGHT: usize = 1;
+    const RAYS: usize = 2;
+    const HISTORY: usize = 3;
+    const DEPTH: usize = 5;
+    const DENOISED: usize = 7;
+    const NAMES: [&'static str; 8] = [
+        "reflect surface",
+        "reflect weight",
+        "reflect rays",
+        "reflect history 0",
+        "reflect history 1",
+        "reflect moments 0",
+        "reflect moments 1",
+        "reflect denoised",
+    ];
+
+    fn new(device: &Device, size: (u32, u32)) -> Result<ReflectionTextures> {
+        let usage = TextureUsage {
+            storage: true,
+            sampled: true,
+            ..TextureUsage::default()
+        };
+        let half = crate::gtao::half_size(size);
+        let specs = [
+            (size, Format::Rgba32Float),
+            (size, Format::Rgba32Float),
+            (half, Format::Rgba16Float),
+            (half, Format::Rgba16Float),
+            (half, Format::Rgba16Float),
+            (half, Format::Rgba16Float),
+            (half, Format::Rgba16Float),
+            (half, Format::Rgba16Float),
+        ];
+        let mut textures = Vec::new();
+        let mut uavs = Vec::new();
+        for (i, ((w, h), format)) in specs.into_iter().enumerate() {
+            let name = format!("fe.scene.{}", Self::NAMES[i].replace(' ', "_"));
+            let texture = device.create_texture(w, h, format, usage, &name)?;
+            uavs.push(device.create_texture_uav(&texture)?);
+            textures.push(texture);
+        }
+        Ok(ReflectionTextures {
+            size,
+            textures,
+            uavs,
+            layouts: vec![TextureLayout::Undefined; specs.len()],
+            current: 0,
+            valid: false,
+            exposure: 1.0,
+            frames: 0,
+        })
+    }
+}
+
+/// RT reflections' textures in this frame's graph (M7.7), indexed as [`ReflectionTextures`].
+#[derive(Clone, Copy)]
+struct ReflectionResources {
+    surface: ResourceId,
+    weight: ResourceId,
+    rays: ResourceId,
+    history_read: ResourceId,
+    history_write: ResourceId,
+    depth_read: ResourceId,
+    depth_write: ResourceId,
+    denoised: ResourceId,
 }
 
 /// The instances' previous transforms (M6.8, motion vectors): a [`GpuMotion`] per instance slot,
@@ -1437,6 +1535,8 @@ pub struct SceneFrameData {
     gi: bool,
     /// GTAO this frame (M7.6; visibility path).
     gtao: bool,
+    /// RT reflections this frame (M7.7; visibility path, ray tracing).
+    reflections: bool,
 }
 
 /// Draws a [`Scene`] through the render graph.
@@ -1579,6 +1679,9 @@ pub struct SceneRenderer {
     /// GTAO (M7.6): its settings (none: off) and its textures.
     gtao_settings: Option<crate::gtao::GtaoSettings>,
     gtao: Option<GtaoTextures>,
+    /// RT reflections (M7.7): their settings (none: off) and their textures.
+    reflection_settings: Option<crate::reflections::ReflectionSettings>,
+    reflections: Option<ReflectionTextures>,
 }
 
 /// Probe GI's frame constants (M7.3; `SceneFrame::gi*`), all zero with it off.
@@ -1959,6 +2062,8 @@ impl SceneRenderer {
             gi_cascades_srv,
             gtao_settings: None,
             gtao: None,
+            reflection_settings: None,
+            reflections: None,
         })
     }
 
@@ -2219,6 +2324,23 @@ impl SceneRenderer {
         self.gtao_settings
     }
 
+    /// RT reflections (M7.7, [`crate::reflections`]; the visibility path, without debug
+    /// views): their settings, or `None` to turn them off (the default). Turns ray tracing on.
+    pub fn set_reflections(&mut self, settings: Option<crate::reflections::ReflectionSettings>) {
+        let settings = settings.map(crate::reflections::ReflectionSettings::validated);
+        if settings != self.reflection_settings {
+            self.reflection_settings = settings;
+            if let Some(r) = self.reflections.as_mut() {
+                r.valid = false;
+            }
+        }
+    }
+
+    /// RT reflections' settings, if on.
+    pub fn reflections(&self) -> Option<crate::reflections::ReflectionSettings> {
+        self.reflection_settings
+    }
+
     /// Probe GI's settings this frame: the set ones, or the defaults under the GI debug view.
     fn gi_active(&self) -> Option<crate::gi::GiSettings> {
         self.gi_settings
@@ -2235,7 +2357,10 @@ impl SceneRenderer {
     }
 
     fn ray_tracing_on(&self) -> bool {
-        self.ray_tracing || self.debug_view.ray_traced() || self.gi_active().is_some()
+        self.ray_tracing
+            || self.debug_view.ray_traced()
+            || self.gi_active().is_some()
+            || self.reflection_settings.is_some()
     }
 
     /// The GPU page pool budget for streamed virtual geometry pages, in bytes
@@ -2988,6 +3113,60 @@ impl SceneRenderer {
                 ([0; 4], [0.0; 4])
             }
         };
+        // RT reflections (M7.7): on the visibility path without debug views, through the TLAS;
+        // the history alternates, and is valid while the view's size stays and nothing clears.
+        let reflection_settings = self.reflection_settings.filter(|_| {
+            self.path == ScenePath::Visibility && self.debug_view == DebugView::Off && ray_tracing
+        });
+        let (reflect, reflect_history, reflect_params, reflect_output) = match reflection_settings {
+            Some(settings) => {
+                if self.reflections.as_ref().is_none_or(|r| r.size != size) {
+                    self.reflections = Some(ReflectionTextures::new(device, size)?);
+                }
+                let r = self.reflections.as_mut().expect("made above");
+                let (read, write) = (r.current, 1 - r.current);
+                let valid = r.valid && !clear;
+                let ratio = self.exposure / r.exposure.max(1e-30);
+                r.exposure = self.exposure;
+                r.frames = r.frames.wrapping_add(1);
+                let uav = |i: usize| r.uavs[i].index();
+                let flags = crate::types::REFLECT_ON
+                    | if valid {
+                        crate::types::REFLECT_HISTORY
+                    } else {
+                        0
+                    }
+                    | ((r.frames & 0xff_ffff) << 8);
+                // This frame writes `write`, which the next one reads.
+                r.current = write;
+                r.valid = true;
+                (
+                    [
+                        uav(ReflectionTextures::SURFACE),
+                        uav(ReflectionTextures::WEIGHT),
+                        uav(ReflectionTextures::RAYS),
+                        flags,
+                    ],
+                    [
+                        uav(ReflectionTextures::HISTORY + read),
+                        uav(ReflectionTextures::HISTORY + write),
+                        uav(ReflectionTextures::DEPTH + read),
+                        uav(ReflectionTextures::DEPTH + write),
+                    ],
+                    [
+                        settings.max_roughness,
+                        settings.fade_from,
+                        ratio,
+                        settings.max_frames as f32,
+                    ],
+                    [uav(ReflectionTextures::DENOISED), 0, 0, 0],
+                )
+            }
+            None => {
+                self.reflections = None;
+                ([0; 4], [0; 4], [0.0; 4], [0; 4])
+            }
+        };
         let eye = scene.camera.position;
         let mut frame = SceneFrame {
             view_projection: view_projection.transpose().to_cols_array_2d(),
@@ -3197,6 +3376,10 @@ impl SceneRenderer {
             gi_cascades: gi_constants.cascades,
             ao,
             ao_params,
+            reflect,
+            reflect_history,
+            reflect_params,
+            reflect_output,
         };
         // The reference on the scene (M7.2): accumulates while the view, lights and settings
         // stay, nothing moves and no BLAS or TLAS is built.
@@ -3281,6 +3464,7 @@ impl SceneRenderer {
             ray_tracing,
             gi: gi_on,
             gtao: gtao_settings.is_some(),
+            reflections: reflection_settings.is_some(),
         })
     }
 
@@ -3873,6 +4057,36 @@ impl SceneRenderer {
             }
             _ => None,
         };
+        // RT reflections (M7.7): every texture kept across frames, the history this frame reads
+        // and the one it writes.
+        let reflections = match self.reflections.as_mut() {
+            Some(r) if frame.reflections => {
+                let write = r.current;
+                let read = 1 - write;
+                let mut ids = Vec::with_capacity(r.textures.len());
+                for i in 0..r.textures.len() {
+                    let from = std::mem::replace(&mut r.layouts[i], TextureLayout::UnorderedAccess);
+                    ids.push(graph.import_texture(
+                        ReflectionTextures::NAMES[i],
+                        &r.textures[i],
+                        None,
+                        from,
+                        TextureLayout::UnorderedAccess,
+                    ));
+                }
+                Some(ReflectionResources {
+                    surface: ids[ReflectionTextures::SURFACE],
+                    weight: ids[ReflectionTextures::WEIGHT],
+                    rays: ids[ReflectionTextures::RAYS],
+                    history_read: ids[ReflectionTextures::HISTORY + read],
+                    history_write: ids[ReflectionTextures::HISTORY + write],
+                    depth_read: ids[ReflectionTextures::DEPTH + read],
+                    depth_write: ids[ReflectionTextures::DEPTH + write],
+                    denoised: ids[ReflectionTextures::DENOISED],
+                })
+            }
+            _ => None,
+        };
         // GTAO (M7.6): its raw and blurred textures, written before shading reads them.
         let gtao = match self.gtao.as_mut() {
             Some(t) if frame.gtao => {
@@ -4193,11 +4407,105 @@ impl SceneRenderer {
                     motion: motion.zip(velocity),
                     gi,
                     gtao,
+                    reflections: reflections.map(|r| (r.surface, r.weight)),
                 },
                 size,
                 frame,
                 shadow_inputs,
             );
+            // RT reflections (M7.7): rays from the surfaces shading handed over, hit-shaded
+            // through the TLAS, denoised, then added to the scene colour.
+            if let Some(rr) = reflections {
+                let half = crate::gtao::half_size(size);
+                let half_groups = (half.0.div_ceil(8), half.1.div_ceil(8));
+                let mut trace = graph
+                    .add_pass("rt-reflect")
+                    .texture(rr.surface, TextureUse::Storage)
+                    .texture(rr.weight, TextureUse::Storage)
+                    .texture(rr.rays, TextureUse::Storage)
+                    .buffer(instances, BufferUse::ShaderRead(INSTANCE))
+                    .buffer(meshes, BufferUse::ShaderRead(MESH))
+                    .buffer(vertices, BufferUse::ShaderRead(VERTEX))
+                    .buffer(indices, BufferUse::ShaderRead(INDEX))
+                    .buffer(draws, BufferUse::ShaderRead(DRAW))
+                    .buffer(materials, BufferUse::ShaderRead(MATERIAL))
+                    .virtual_textures(vt);
+                if let Some(tlas) = tlas {
+                    trace = trace.buffer(tlas, BufferUse::AccelerationStructure);
+                }
+                if let Some(atmosphere) = atmosphere {
+                    trace = trace.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
+                }
+                if let Some(g) = gi {
+                    trace = trace
+                        .texture(g.irradiance, TextureUse::Sampled)
+                        .texture(g.visibility, TextureUse::Sampled)
+                        .buffer(g.probes, BufferUse::ShaderRead(GI_PROBE));
+                }
+                trace.execute(move |ctx| {
+                    ctx.cmd.set_compute_pipeline(&pipelines.rt_reflect);
+                    ctx.cmd.set_frame_constants(frame.frame_constants);
+                    constants(
+                        ctx.cmd,
+                        &SceneParams {
+                            instances: ctx.res.buffer_srv(instances, INSTANCE),
+                            meshes: ctx.res.buffer_srv(meshes, MESH),
+                            vertices: ctx.res.buffer_srv(vertices, VERTEX),
+                            draws: ctx.res.buffer_srv(draws, DRAW),
+                            materials: ctx.res.buffer_srv(materials, MATERIAL),
+                            ..base
+                        },
+                    )?;
+                    ctx.cmd.dispatch(half_groups.0, half_groups.1, 1);
+                    Ok(())
+                });
+                graph
+                    .add_pass("reflect-temporal")
+                    .texture(rr.surface, TextureUse::Storage)
+                    .texture(rr.rays, TextureUse::Storage)
+                    .texture(rr.history_read, TextureUse::Storage)
+                    .texture(rr.history_write, TextureUse::Storage)
+                    .texture(rr.depth_read, TextureUse::Storage)
+                    .texture(rr.depth_write, TextureUse::Storage)
+                    .execute(move |ctx| {
+                        ctx.cmd.set_compute_pipeline(&pipelines.reflect_temporal);
+                        ctx.cmd.set_frame_constants(frame.frame_constants);
+                        constants(ctx.cmd, &base)?;
+                        ctx.cmd.dispatch(half_groups.0, half_groups.1, 1);
+                        Ok(())
+                    });
+                graph
+                    .add_pass("reflect-spatial")
+                    .texture(rr.surface, TextureUse::Storage)
+                    .texture(rr.history_write, TextureUse::Storage)
+                    .texture(rr.denoised, TextureUse::Storage)
+                    .execute(move |ctx| {
+                        ctx.cmd.set_compute_pipeline(&pipelines.reflect_spatial);
+                        ctx.cmd.set_frame_constants(frame.frame_constants);
+                        constants(ctx.cmd, &base)?;
+                        ctx.cmd.dispatch(half_groups.0, half_groups.1, 1);
+                        Ok(())
+                    });
+                graph
+                    .add_pass("reflect-composite")
+                    .texture(rr.surface, TextureUse::Storage)
+                    .texture(rr.weight, TextureUse::Storage)
+                    .texture(rr.denoised, TextureUse::Storage)
+                    .texture(scene_color, TextureUse::Storage)
+                    .execute(move |ctx| {
+                        ctx.cmd.set_compute_pipeline(&pipelines.reflect_composite);
+                        ctx.cmd.set_frame_constants(frame.frame_constants);
+                        constants(
+                            ctx.cmd,
+                            &SceneParams {
+                                rt_output: ctx.res.uav(scene_color),
+                                ..base
+                            },
+                        )?;
+                        ctx.cmd.dispatch(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+                        Ok(())
+                    });
+            }
         }
         if !visibility {
             graph
@@ -4693,6 +5001,8 @@ struct VisInputs {
     gi: Option<GiResources>,
     /// GTAO (M7.6): its raw and blurred textures.
     gtao: Option<(ResourceId, ResourceId)>,
+    /// RT reflections (M7.7): the surfaces and weights shading writes.
+    reflections: Option<(ResourceId, ResourceId)>,
 }
 
 /// The hierarchical depth buffer and what it holds.
@@ -4992,6 +5302,11 @@ fn add_visibility_passes<'a>(
     }
     if let Some((_, blurred)) = r.gtao {
         shade = shade.texture(blurred, TextureUse::Sampled);
+    }
+    if let Some((surface, weight)) = r.reflections {
+        shade = shade
+            .texture(surface, TextureUse::Storage)
+            .texture(weight, TextureUse::Storage);
     }
     shade.execute(move |ctx| {
         ctx.cmd.set_compute_pipeline(&vis.shade);

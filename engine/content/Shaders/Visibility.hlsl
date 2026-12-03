@@ -1008,6 +1008,12 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     RWTexture2D<float4> scene_color = ResourceDescriptorHeap[params.scene_color];
     Texture2D<uint2> vis = ResourceDescriptorHeap[params.vis];
     uint2 value = vis.Load(int3(id.xy, 0));
+    if (reflect_on())
+    {
+        // No surface for the reflections unless shading hands one over below.
+        RWTexture2D<float4> surfaces = ResourceDescriptorHeap[frame.reflect.x];
+        surfaces[id.xy] = 0.0;
+    }
     if (value.y == 0)
     {
         scene_color[id.xy] = float4(sky_background(float2(id.xy) + 0.5), 1.0);
@@ -1189,6 +1195,15 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     float4 base = material_base<true>(m, inst.color.rgb, uv);
     SunShadow sun_shadow = { params.shadow_atlas, params.shadow_pages, params.vis };
     scene_color[id.xy] = float4(shade<true>(m, base, world, normal, tangent, uv, variance, centre, sun_shadow), 1.0);
+    if (any(shade_reflection_weight > 0.0))
+    {
+        // RT reflections (M7.7): the surface (normal, roughness, distance) and the weight of its
+        // reflected light.
+        RWTexture2D<float4> surfaces = ResourceDescriptorHeap[frame.reflect.x];
+        RWTexture2D<float4> weights = ResourceDescriptorHeap[frame.reflect.y];
+        surfaces[id.xy] = float4(gi_oct_encode(shade_reflection_normal), shade_reflection_roughness, length(world - frame.camera.xyz));
+        weights[id.xy] = float4(shade_reflection_weight, 0.0);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
