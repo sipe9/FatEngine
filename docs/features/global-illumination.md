@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: [M7 plan](../STATUS.md#m7-plan-global-illumination) (M7.1–M7.5 done of M7.1–M7.9) |
+| **Status** | In progress: [M7 plan](../STATUS.md#m7-plan-global-illumination) (M7.1–M7.6 done of M7.1–M7.9) |
 | **Milestone** | M7 (v1: probe clipmap + reflections) · M11 (v2: final gather, ReSTIR) |
 | **Crates** | `fe_gi` |
 | **Depends on** | [Renderer](renderer.md), [RHI](rhi.md) (ray queries, AS), [Virtual geometry](virtual-geometry.md) (proxy meshes), [Virtual texturing](virtual-texturing.md) (low mips for hit shading), [Lighting & shadows](lighting-and-shadows.md) |
@@ -189,6 +189,25 @@ GI is built in two stages. Each stage ships something usable, and v2 reuses ever
   - **Single cascade:** the M7.3–M7.4 checks pass unchanged with one cascade (uniform sky, furnace, Cornell switch-off at 1.09, ceiling light 1.09).
   - **Unit tests:** every cascade centres on the camera and snaps to its spacing, and slots follow world cells (unique within a grid, the same for a cell in the grid before and after it moves).
 - **Not yet:** a ray budget in rays per frame (the periods set it now), coarse cascades not reaching beyond the finest one's vertical extent (`probes.y` 8 covers 8 m at 1 m spacing), relocation that resets a probe's history when it moves far, and probe classification of empty space (no nearby geometry).
+
+## Implemented (M7.6: GTAO)
+- **Ground-truth ambient occlusion** (`fe_render::gtao`; passes `gtao` and `gtao-blur` on the visibility path, before `vis-shade`): Jimenez et al.'s horizon-based visibility, cosine-weighted, the small-scale occlusion the probes (1 m apart) cannot resolve.
+- **Inputs:** the visibility buffer's depth at half resolution (a texel per 2 × 2 pixels); normals from the neighbouring pixels' positions (on each axis the neighbour nearer in depth).
+- **Horizons:** 2 slices per texel and 8 steps a side by default (`GtaoSettings::slices`, `steps`), out to 1 m (`radius`, at most 15 % of the screen height), occluders fading out from 0.385 of the radius.
+  - **The slices turn uniformly around the view vector**, the measure GTAO's integral assumes, and each is marched along its projection on the screen. Uniform angles on the screen are not uniform around the view vector away from the screen's centre: a plane seen at a grazing angle came out up to 20 % occluded.
+  - **Samples interpolate depth bilinearly between pixels**, which is exact on planes; snapping them to pixel centres moves them off the slice and occludes planes by a few percent. Across a depth edge (a 10 % spread) a sample takes the nearest pixel.
+  - **Noise:** the slices' rotation follows a 4 × 4 pattern and the steps' offset interleaved gradient noise. With TAA both advance each frame, so TAA accumulates them.
+- **Blur:** 5 × 5 texels with weights ½, 1, 1, 1, ½ per axis (exactly one period of the pattern), weighted by depth. One texel's estimate is not clamped before the blur, since clamping biases the mean dark.
+- **Shading:** upsampled bilinearly with depth weights. GTAO combines with the material's occlusion (the smaller of the two) and occludes the ambient light, the sky's or the probes'. The diffuse lobe goes through the multiple-bounce fit (by the surface's diffuse colour) and the specular lobe through specular occlusion (Lagarde). Direct light is not occluded; it has shadows. Ray hits and the forward path take no GTAO.
+- **Settings:** off in the renderer by default (`SceneRenderer::set_gtao`); in the game on with probe GI (`--ao on|off`).
+- **Measured** (RTX 5080, 1080p, probe GI on): `gtao` 0.035 ms on `Sky` (mostly sky) and 0.19 ms on `LightingLab`, plus `gtao-blur` 0.013 ms. `vis-shade` measured 0.67 → 0.82 ms on `LightingLab` with it on, which includes run-to-run variance.
+- **Verified** (`gtao.rs`, on WARP and the RTX 5080):
+  - **An open plane** stays open (mean raw visibility 0.9995).
+  - **A step 0.25 m high**, seen from 1.8 m: the floor in front of it matches the analytic form factor, (1 + x / √(x² + h²)) / 2:
+    - **With 8 slices and 32 steps:** within 0.013 from 2 to 30 cm.
+    - **At the default settings:** brighter by 0.02 to 0.044, never darker. Sparse steps miss some of the wall's top edge; a CPU model of the same sampling gives the same values.
+  - **Shading:** the sky's light near the step falls as the multiple-bounce fit of the form factor says (0.84 against 0.81), and the sun's light does not change at all.
+- **Not yet:** a thickness heuristic (thin occluders occlude as if solid behind), bent normals, GTAO on the forward path, and AO for the specular lobe from probe visibility (M7.7).
 
 ## Key technical challenges
 | Challenge | Plan |

@@ -469,6 +469,9 @@ struct VisPipelines {
     raster: GraphicsPipeline,
     software: ComputePipeline,
     shade: ComputePipeline,
+    /// GTAO (M7.6): the half-resolution horizons and their blur.
+    gtao: ComputePipeline,
+    gtao_blur: ComputePipeline,
     signature: CommandSignature,
     dispatch: CommandSignature,
     digest: [u8; 32],
@@ -506,6 +509,8 @@ impl VisPipelines {
             raster,
             software: compute("vis_sw")?,
             shade: compute("vis_shade")?,
+            gtao: compute("vis_gtao")?,
+            gtao_blur: compute("vis_gtao_blur")?,
             signature: device.create_dispatch_mesh_signature("fe.scene.vis_dispatch")?,
             dispatch: device.create_dispatch_signature("fe.scene.vis_select_dispatch")?,
             digest: library.digest,
@@ -794,6 +799,48 @@ impl Taa {
             exposure: 1.0,
             jitter: [0.0; 2],
             frames: 0,
+        })
+    }
+}
+
+/// GTAO's textures (M7.6, [`crate::gtao`]): the raw and the blurred visibility at half the
+/// render size (visibility in x, view depth in y; 0: background), their views and layouts.
+#[derive(Debug)]
+struct GtaoTextures {
+    size: (u32, u32),
+    raw: Texture,
+    blurred: Texture,
+    raw_uav: Descriptor,
+    blurred_uav: Descriptor,
+    blurred_srv: Descriptor,
+    /// Raw, blurred.
+    layouts: [TextureLayout; 2],
+}
+
+impl GtaoTextures {
+    fn new(device: &Device, size: (u32, u32)) -> Result<GtaoTextures> {
+        let usage = TextureUsage {
+            storage: true,
+            sampled: true,
+            ..TextureUsage::default()
+        };
+        let raw = device.create_texture(
+            size.0,
+            size.1,
+            Format::Rgba16Float,
+            usage,
+            "fe.scene.gtao_raw",
+        )?;
+        let blurred =
+            device.create_texture(size.0, size.1, Format::Rgba16Float, usage, "fe.scene.gtao")?;
+        Ok(GtaoTextures {
+            size,
+            raw_uav: device.create_texture_uav(&raw)?,
+            blurred_uav: device.create_texture_uav(&blurred)?,
+            blurred_srv: device.create_texture_srv(&blurred)?,
+            raw,
+            blurred,
+            layouts: [TextureLayout::Undefined; 2],
         })
     }
 }
@@ -1388,6 +1435,8 @@ pub struct SceneFrameData {
     ray_tracing: bool,
     /// Probe GI this frame (M7.3): the probes are traced and updated, and shading reads them.
     gi: bool,
+    /// GTAO this frame (M7.6; visibility path).
+    gtao: bool,
 }
 
 /// Draws a [`Scene`] through the render graph.
@@ -1527,6 +1576,9 @@ pub struct SceneRenderer {
     gi_updates: u32,
     /// The upload ring viewed as cascade records (M7.5).
     gi_cascades_srv: Descriptor,
+    /// GTAO (M7.6): its settings (none: off) and its textures.
+    gtao_settings: Option<crate::gtao::GtaoSettings>,
+    gtao: Option<GtaoTextures>,
 }
 
 /// Probe GI's frame constants (M7.3; `SceneFrame::gi*`), all zero with it off.
@@ -1905,6 +1957,8 @@ impl SceneRenderer {
             gi_sampler: device.create_sampler(Filter::Linear, AddressMode::Clamp)?,
             gi_updates: 0,
             gi_cascades_srv,
+            gtao_settings: None,
+            gtao: None,
         })
     }
 
@@ -2151,6 +2205,18 @@ impl SceneRenderer {
             self.gi_settings = settings;
             self.gi_state = crate::gi::GiState::default();
         }
+    }
+
+    /// Ground-truth ambient occlusion (M7.6, [`crate::gtao`]; the visibility path): its
+    /// settings, or `None` to turn it off (the default). It occludes the ambient light, the sky's
+    /// or the probes'.
+    pub fn set_gtao(&mut self, settings: Option<crate::gtao::GtaoSettings>) {
+        self.gtao_settings = settings.map(crate::gtao::GtaoSettings::validated);
+    }
+
+    /// GTAO's settings, if on.
+    pub fn gtao(&self) -> Option<crate::gtao::GtaoSettings> {
+        self.gtao_settings
     }
 
     /// Probe GI's settings this frame: the set ones, or the defaults under the GI debug view.
@@ -2889,6 +2955,39 @@ impl SceneRenderer {
         } else {
             self.gi = None;
         }
+        // GTAO (M7.6): on the visibility path, at half the render size; its noise advances each
+        // frame with TAA.
+        let gtao_settings = self
+            .gtao_settings
+            .filter(|_| self.path == ScenePath::Visibility && !self.debug_view.ray_traced());
+        let (ao, ao_params) = match gtao_settings {
+            Some(settings) => {
+                let half = crate::gtao::half_size(size);
+                if self.gtao.as_ref().is_none_or(|t| t.size != half) {
+                    self.gtao = Some(GtaoTextures::new(device, half)?);
+                }
+                let t = self.gtao.as_ref().expect("made above");
+                let noise = self.taa.as_ref().map_or(0, |t| t.frames & 0xff_ffff);
+                (
+                    [
+                        t.blurred_srv.index(),
+                        t.raw_uav.index(),
+                        t.blurred_uav.index(),
+                        crate::types::GTAO_ON | (noise << 8),
+                    ],
+                    [
+                        settings.radius,
+                        settings.max_screen_radius * size.1 as f32,
+                        settings.slices as f32,
+                        settings.steps as f32,
+                    ],
+                )
+            }
+            None => {
+                self.gtao = None;
+                ([0; 4], [0.0; 4])
+            }
+        };
         let eye = scene.camera.position;
         let mut frame = SceneFrame {
             view_projection: view_projection.transpose().to_cols_array_2d(),
@@ -3096,6 +3195,8 @@ impl SceneRenderer {
             gi_rotation2: gi_constants.rotation[2],
             gi_history: gi_constants.history,
             gi_cascades: gi_constants.cascades,
+            ao,
+            ao_params,
         };
         // The reference on the scene (M7.2): accumulates while the view, lights and settings
         // stay, nothing moves and no BLAS or TLAS is built.
@@ -3179,6 +3280,7 @@ impl SceneRenderer {
             output,
             ray_tracing,
             gi: gi_on,
+            gtao: gtao_settings.is_some(),
         })
     }
 
@@ -3771,6 +3873,34 @@ impl SceneRenderer {
             }
             _ => None,
         };
+        // GTAO (M7.6): its raw and blurred textures, written before shading reads them.
+        let gtao = match self.gtao.as_mut() {
+            Some(t) if frame.gtao => {
+                let [raw_from, blurred_from] = std::mem::replace(
+                    &mut t.layouts,
+                    [
+                        TextureLayout::UnorderedAccess,
+                        TextureLayout::ShaderResource,
+                    ],
+                );
+                let raw = graph.import_texture(
+                    "gtao raw",
+                    &t.raw,
+                    None,
+                    raw_from,
+                    TextureLayout::UnorderedAccess,
+                );
+                let blurred = graph.import_texture(
+                    "gtao",
+                    &t.blurred,
+                    None,
+                    blurred_from,
+                    TextureLayout::ShaderResource,
+                );
+                Some((raw, blurred))
+            }
+            _ => None,
+        };
         // Probe GI (M7.3): trace the probes' rays (hit shading through the TLAS, the sky on
         // misses), then update their irradiance and visibility, before shading reads them.
         let gi = match self.gi.as_mut() {
@@ -4062,6 +4192,7 @@ impl SceneRenderer {
                     atmosphere,
                     motion: motion.zip(velocity),
                     gi,
+                    gtao,
                 },
                 size,
                 frame,
@@ -4560,6 +4691,8 @@ struct VisInputs {
     motion: Option<(ResourceId, ResourceId)>,
     /// Probe GI (M7.3): the irradiance and visibility atlases shading reads.
     gi: Option<GiResources>,
+    /// GTAO (M7.6): its raw and blurred textures.
+    gtao: Option<(ResourceId, ResourceId)>,
 }
 
 /// The hierarchical depth buffer and what it holds.
@@ -4786,6 +4919,40 @@ fn add_visibility_passes<'a>(
     let shadow = shadows
         .filter(|_| frame.shadows)
         .map(|s| add_shadow_passes(graph, vis, s, r, l, size, frame));
+    // GTAO (M7.6): the half-resolution horizons from the visibility buffer's depth, then their
+    // blur, before shading reads them.
+    if let Some((raw, blurred)) = r.gtao {
+        let half = crate::gtao::half_size(size);
+        let half_tiles = (half.0.div_ceil(8), half.1.div_ceil(8));
+        graph
+            .add_pass("gtao")
+            .texture(l.vis, TextureUse::Sampled)
+            .texture(raw, TextureUse::Storage)
+            .execute(move |ctx| {
+                ctx.cmd.set_compute_pipeline(&vis.gtao);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                set_vis_constants(
+                    ctx.cmd,
+                    &VisParams {
+                        vis: ctx.res.srv(l.vis),
+                        ..VisParams::default()
+                    },
+                )?;
+                ctx.cmd.dispatch(half_tiles.0, half_tiles.1, 1);
+                Ok(())
+            });
+        graph
+            .add_pass("gtao-blur")
+            .texture(raw, TextureUse::Storage)
+            .texture(blurred, TextureUse::Storage)
+            .execute(move |ctx| {
+                ctx.cmd.set_compute_pipeline(&vis.gtao_blur);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                set_vis_constants(ctx.cmd, &VisParams::default())?;
+                ctx.cmd.dispatch(half_tiles.0, half_tiles.1, 1);
+                Ok(())
+            });
+    }
     let mut shade = graph
         .add_pass("vis-shade")
         .texture(l.vis, TextureUse::Sampled)
@@ -4822,6 +4989,9 @@ fn add_visibility_passes<'a>(
             .texture(g.irradiance, TextureUse::Sampled)
             .texture(g.visibility, TextureUse::Sampled)
             .buffer(g.probes, BufferUse::ShaderRead(GI_PROBE));
+    }
+    if let Some((_, blurred)) = r.gtao {
+        shade = shade.texture(blurred, TextureUse::Sampled);
     }
     shade.execute(move |ctx| {
         ctx.cmd.set_compute_pipeline(&vis.shade);

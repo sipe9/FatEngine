@@ -657,6 +657,14 @@ pub struct SceneFrame {
     /// upload ring), the first record's element, the cascade count, the SRV of the probe states
     /// ([`GpuProbe`], one per probe of every cascade).
     pub gi_cascades: [u32; 4],
+    /// Ground-truth ambient occlusion (M7.6, [`crate::gtao`]; visibility path): the SRV of the
+    /// blurred half-resolution result shading reads, the UAVs of the raw result and of the
+    /// blurred one, flags ([`GTAO_ON`]) with the frame number its noise advances by from bit 8
+    /// (TAA; 0 without).
+    pub ao: [u32; 4],
+    /// The radius occluders count within (metres), the largest radius on screen
+    /// (full-resolution pixels), slices per texel and steps per side (whole numbers).
+    pub ao_params: [f32; 4],
 }
 
 /// One cascade of the probe clipmap (M7.5, `Probes.hlsli`): its grid's first probe as a world
@@ -698,6 +706,9 @@ pub const GI_PROBE_INACTIVE: u32 = 2;
 pub const GI_ON: u32 = 1;
 pub const GI_DEBUG: u32 = 2;
 pub const GI_HISTORY: u32 = 4;
+
+/// `SceneFrame::ao` flags (M7.6): GTAO computed this frame (shading reads it).
+pub const GTAO_ON: u32 = 1;
 
 /// `SceneFrame::rt_light_grid` flags: the grid has cells (some light has a range); some ranged
 /// light reaches past it.

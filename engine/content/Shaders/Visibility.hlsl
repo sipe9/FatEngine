@@ -1190,3 +1190,263 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     SunShadow sun_shadow = { params.shadow_atlas, params.shadow_pages, params.vis };
     scene_color[id.xy] = float4(shade<true>(m, base, world, normal, tangent, uv, variance, centre, sun_shadow), 1.0);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Ground-truth ambient occlusion (M7.6; Jimenez et al. 2016, after XeGTAO)
+
+static const float HALF_PI = 1.5707963267949;
+// Across a depth edge (the four pixels around a sample spread by more than this share of their
+// distance) a sample takes the nearest pixel's depth instead of interpolating.
+static const float GTAO_EDGE = 0.1;
+
+// The world position the visibility buffer shows at full-resolution pixel `px`; false for the
+// background.
+bool vis_world(Texture2D<uint2> vis, int2 px, out float3 world)
+{
+    uint depth = vis.Load(int3(px, 0)).y;
+    float2 centre = float2(px) + 0.5;
+    float2 ndc = float2(centre.x * frame.viewport.z * 2.0 - 1.0, 1.0 - centre.y * frame.viewport.w * 2.0);
+    float4 h = mul(frame.inverse_view_projection, float4(ndc, asfloat(depth), 1.0));
+    world = h.xyz / h.w;
+    return depth != 0;
+}
+
+// The surface normal at pixel `px` (showing `p`) from its neighbours' positions: on each axis
+// the neighbour nearer in depth, so the difference stays on the surface at edges.
+float3 depth_normal(Texture2D<uint2> vis, int2 px, float3 p)
+{
+    int2 last = int2(frame.viewport.xy) - 1;
+    float3 axis[2];
+    [unroll]
+    for (uint a = 0; a < 2; a++)
+    {
+        int2 step = a == 0 ? int2(1, 0) : int2(0, 1);
+        float3 q0;
+        float3 q1;
+        int2 p0 = px - step;
+        int2 p1 = px + step;
+        bool v0 = all(p0 >= 0) && vis_world(vis, p0, q0);
+        bool v1 = all(p1 <= last) && vis_world(vis, p1, q1);
+        float3 d0 = p - q0;
+        float3 d1 = q1 - p;
+        float g0 = v0 ? abs(view_depth(q0) - view_depth(p)) : 1e30;
+        float g1 = v1 ? abs(view_depth(q1) - view_depth(p)) : 1e30;
+        axis[a] = g1 <= g0 ? d1 : d0;
+    }
+    // Screen x right, y down: right × down points away from the camera.
+    float3 n = normalize(cross(axis[1], axis[0]));
+    return dot(n, frame.camera.xyz - p) < 0.0 ? -n : n;
+}
+
+// A 4 × 4 ordered pattern in [0, 1).
+float bayer4(uint2 p)
+{
+    static const float pattern[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+    return pattern[(p.y & 3) * 4 + (p.x & 3)] / 16.0;
+}
+
+// The world position at full-resolution pixel position `q` (not snapped to a pixel centre):
+// reversed depth interpolated bilinearly between the four nearest pixels (exact on a plane), or
+// across a depth edge the nearest pixel's position. False for the background.
+bool vis_world_at(Texture2D<uint2> vis, float2 q, out float3 world)
+{
+    int2 last = int2(frame.viewport.xy) - 1;
+    float2 f = q - 0.5;
+    int2 i0 = int2(floor(f));
+    float2 t = f - float2(i0);
+    float d[4];
+    float lo = 1e30;
+    float hi = 0.0;
+    [unroll]
+    for (uint k = 0; k < 4; k++)
+    {
+        d[k] = asfloat(vis.Load(int3(clamp(i0 + int2(k & 1, k >> 1), 0, last), 0)).y);
+        lo = min(lo, d[k]);
+        hi = max(hi, d[k]);
+    }
+    float depth;
+    float2 at = q;
+    // Reversed depth is near / distance: its relative spread is the distances'.
+    if (lo > 0.0 && hi - lo <= GTAO_EDGE * hi)
+    {
+        depth = lerp(lerp(d[0], d[1], t.x), lerp(d[2], d[3], t.x), t.y);
+    }
+    else
+    {
+        int2 c = clamp(int2(floor(q)), 0, last);
+        depth = asfloat(vis.Load(int3(c, 0)).y);
+        at = float2(c) + 0.5;
+        if (depth <= 0.0)
+        {
+            world = 0.0;
+            return false;
+        }
+    }
+    float2 ndc = float2(at.x * frame.viewport.z * 2.0 - 1.0, 1.0 - at.y * frame.viewport.w * 2.0);
+    float4 h = mul(frame.inverse_view_projection, float4(ndc, depth, 1.0));
+    world = h.xyz / h.w;
+    return true;
+}
+
+// The full-resolution pixel position of a world position.
+float2 screen_position(float3 world)
+{
+    float4 clip = mul(frame.view_projection, float4(world, 1.0));
+    float2 ndc = clip.xy / clip.w;
+    return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * frame.viewport.xy;
+}
+
+// Half resolution, one thread per texel (full-resolution pixel 2i): GTAO's visibility
+// (cosine-weighted, occluders within `frame.ao_params.x` metres, fading out from 0.385 of it;
+// one slice's estimate scatters above 1, so it is not clamped before the blur) and the texel's
+// view depth (0: background) into the raw texture (`frame.ao.y`).
+[numthreads(8, 8, 1)]
+void vis_gtao(uint3 id : SV_DispatchThreadID)
+{
+    uint2 half_size = (uint2(frame.viewport.xy) + 1) / 2;
+    if (any(id.xy >= half_size))
+    {
+        return;
+    }
+    RWTexture2D<float4> raw = ResourceDescriptorHeap[frame.ao.y];
+    Texture2D<uint2> vis = ResourceDescriptorHeap[params.vis];
+    int2 last = int2(frame.viewport.xy) - 1;
+    int2 px = min(int2(id.xy * 2), last);
+    float3 p;
+    if (!vis_world(vis, px, p))
+    {
+        raw[id.xy] = float4(1.0, 0.0, 0.0, 0.0);
+        return;
+    }
+    float depth = view_depth(p);
+    float3 v = normalize(frame.camera.xyz - p);
+    float3 n = depth_normal(vis, px, p);
+    float radius = frame.ao_params.x;
+    // The radius on screen in full-resolution pixels (`frame.lod.x`: pixels per metre at 1 m).
+    float radius_px = min(radius * frame.lod.x / depth, frame.ao_params.y);
+    if (radius_px < 1.0)
+    {
+        raw[id.xy] = float4(1.0, depth, 0.0, 0.0);
+        return;
+    }
+    float falloff_range = 0.615 * radius;
+    float falloff_mul = -1.0 / falloff_range;
+    float falloff_add = (radius - falloff_range) / falloff_range + 1.0;
+    // Noise: the slices' rotation over a 4 × 4 pattern (the blur averages it out), the steps'
+    // offset by interleaved gradient noise; both advance each frame with TAA (`frame.ao.w`).
+    float frame_offset = float(frame.ao.w >> 8);
+    float slice_noise = frac(bayer4(id.xy) + frame_offset * 0.618034);
+    float step_noise = frac(52.9829189 * frac(dot(float2(id.xy) + frame_offset * 5.588238, float2(0.06711056, 0.00583715))));
+    float2 centre = float2(px) + 0.5;
+    // The slices turn uniformly around the view vector (the integral's measure); each is
+    // marched along its direction's projection on the screen (a line through the pixel: the
+    // slice's plane holds the camera).
+    float3 basis_a = normalize(cross(frame.view_up.xyz, v));
+    float3 basis_b = cross(v, basis_a);
+    // Slices per texel (rotated per texel over a 4 × 4 pattern, and per frame with TAA) and
+    // steps per side of each slice.
+    uint slices = max(uint(frame.ao_params.z), 1u);
+    uint steps = max(uint(frame.ao_params.w), 1u);
+    float visibility = 0.0;
+    for (uint s = 0; s < slices; s++)
+    {
+        float phi = (float(s) + slice_noise) * PI / float(slices);
+        float3 dir = basis_a * cos(phi) + basis_b * sin(phi);
+        float2 omega = normalize(screen_position(p + dir * (0.01 * depth)) - centre);
+        float3 slice_axis = cross(dir, v);
+        float3 projected = n - slice_axis * dot(n, slice_axis);
+        float projected_length = length(projected);
+        float cos_n = saturate(dot(projected, v) / max(projected_length, 1e-6));
+        float angle_n = (dot(dir, projected) >= 0.0 ? 1.0 : -1.0) * acos(cos_n);
+        // The horizons start at the tangent plane on either side.
+        float low0 = cos(angle_n + HALF_PI);
+        float low1 = cos(angle_n - HALF_PI);
+        float horizon0 = low0;
+        float horizon1 = low1;
+        for (uint k = 0; k < steps; k++)
+        {
+            float t = (float(k) + step_noise) / float(steps);
+            float2 offset = omega * max(t * t * radius_px, float(k) + 1.0);
+            [unroll]
+            for (uint side = 0; side < 2; side++)
+            {
+                float2 q = centre + (side == 0 ? offset : -offset);
+                float3 sample_p;
+                if (any(q < 0.0) || any(q >= frame.viewport.xy) || !vis_world_at(vis, q, sample_p))
+                {
+                    continue;
+                }
+                float3 delta = sample_p - p;
+                float dist = length(delta);
+                if (dist <= 1e-6)
+                {
+                    continue;
+                }
+                float weight = saturate(dist * falloff_mul + falloff_add);
+                if (side == 0)
+                {
+                    horizon0 = max(horizon0, lerp(low0, dot(delta, v) / dist, weight));
+                }
+                else
+                {
+                    horizon1 = max(horizon1, lerp(low1, dot(delta, v) / dist, weight));
+                }
+            }
+        }
+        // The horizon angles from the view vector (side 0 positive), within the hemisphere.
+        float h0 = -acos(clamp(horizon1, -1.0, 1.0));
+        float h1 = acos(clamp(horizon0, -1.0, 1.0));
+        h0 = angle_n + clamp(h0 - angle_n, -HALF_PI, HALF_PI);
+        h1 = angle_n + clamp(h1 - angle_n, -HALF_PI, HALF_PI);
+        float sin_n = sin(angle_n);
+        float arc0 = (cos_n + 2.0 * h0 * sin_n - cos(2.0 * h0 - angle_n)) * 0.25;
+        float arc1 = (cos_n + 2.0 * h1 * sin_n - cos(2.0 * h1 - angle_n)) * 0.25;
+        visibility += projected_length * (arc0 + arc1);
+    }
+    raw[id.xy] = float4(max(visibility / float(slices), 0.0), depth, 0.0, 0.0);
+}
+
+// Half resolution: the raw visibility averaged over 5 × 5 texels (weights 1/2, 1, 1, 1, 1/2 per
+// axis: one period of the slice pattern), each weighted down as its depth departs from the
+// centre's, into the texture shading reads (`frame.ao.x`, written through `frame.ao.z`).
+[numthreads(8, 8, 1)]
+void vis_gtao_blur(uint3 id : SV_DispatchThreadID)
+{
+    uint2 half_size = (uint2(frame.viewport.xy) + 1) / 2;
+    if (any(id.xy >= half_size))
+    {
+        return;
+    }
+    RWTexture2D<float4> raw = ResourceDescriptorHeap[frame.ao.y];
+    RWTexture2D<float4> blurred = ResourceDescriptorHeap[frame.ao.z];
+    float4 centre = raw[id.xy];
+    if (centre.y <= 0.0)
+    {
+        blurred[id.xy] = float4(1.0, 0.0, 0.0, 0.0);
+        return;
+    }
+    int2 last = int2(half_size) - 1;
+    float sum = 0.0;
+    float weight = 0.0;
+    for (int y = -2; y <= 2; y++)
+    {
+        for (int x = -2; x <= 2; x++)
+        {
+            int2 q = int2(id.xy) + int2(x, y);
+            if (any(q < 0) || any(q > last))
+            {
+                continue;
+            }
+            float4 texel = raw[q];
+            if (texel.y <= 0.0)
+            {
+                continue;
+            }
+            float gap = abs(texel.y - centre.y) / centre.y;
+            float w = (abs(x) == 2 ? 0.5 : 1.0) * (abs(y) == 2 ? 0.5 : 1.0) * saturate(1.0 - gap * GTAO_DEPTH_SHARPNESS);
+            sum += texel.x * w;
+            weight += w;
+        }
+    }
+    blurred[id.xy] = float4(saturate(weight > 0.0 ? sum / weight : centre.x), centre.y, 0.0, 0.0);
+}

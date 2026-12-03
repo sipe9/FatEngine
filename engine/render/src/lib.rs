@@ -17,6 +17,7 @@ pub mod atmosphere;
 pub mod exposure;
 pub mod gi;
 pub mod graph;
+pub mod gtao;
 pub mod lighting;
 pub mod mesh;
 pub mod scene;

@@ -1003,6 +1003,11 @@ pub fn run_in_mode<G: Game>(
             taa: args.taa,
             render_scale: args.render_scale,
             ray_tracing: args.ray_tracing,
+            // GTAO (M7.6): on with probe GI unless `--ao` says otherwise.
+            ao: args
+                .ao
+                .unwrap_or(args.gi.unwrap_or(args.gi_debug.is_some()))
+                .then(fe_render::gtao::GtaoSettings::default),
             // `--gi-debug` turns probe GI on too (unless `--gi off`).
             gi: args.gi.unwrap_or(args.gi_debug.is_some()).then(|| {
                 let defaults = fe_render::gi::GiSettings::default();

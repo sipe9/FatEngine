@@ -57,6 +57,8 @@ pub(crate) struct SceneOptions<'a> {
     pub ray_tracing: Option<bool>,
     /// `--gi` with `--gi-spacing` and `--gi-rays` (M7.3; off by default).
     pub gi: Option<fe_render::gi::GiSettings>,
+    /// `--ao` (M7.6): GTAO's settings (on with probe GI by default).
+    pub ao: Option<fe_render::gtao::GtaoSettings>,
 }
 
 /// Consecutive settled frames [`Presenter::settle_streaming`] waits for (the page requests
@@ -215,6 +217,7 @@ impl Presenter {
             render_scale,
             ray_tracing,
             gi,
+            ao,
         } = options;
         #[cfg(windows)]
         if let Presenter::Gpu(p) = self {
@@ -266,6 +269,10 @@ impl Presenter {
                     rays = settings.rays,
                     "probe gi"
                 );
+            }
+            p.set_gtao(ao);
+            if let Some(settings) = ao {
+                tracing::info!(radius = settings.radius, "gtao");
             }
             let taa = taa.unwrap_or(true);
             p.set_taa(taa);

@@ -80,6 +80,8 @@ Options:
   --gi-rays <N>         Rays each probe traces a frame, 16 to 256 (default 128).
   --gi-debug <VIEW>     Probe GI debug view: irradiance (the probes' light on white diffuse
                         surfaces); turns probe GI on.
+  --ao <on|off>         Ground-truth ambient occlusion (GTAO) of the ambient light, on the
+                        visibility path (default: on with probe GI).
   --atmosphere <on|off> A physically based sky and atmosphere (default: the map's; on gives a
                         map without one the Earth's).
   --fog <on|off>        Height fog (default: the map's; on gives a map without fog a light
@@ -181,6 +183,8 @@ pub struct LaunchArgs {
     /// settings. `--gi-debug`: `irradiance`.
     pub gi: Option<bool>,
     pub gi_spacing: Option<f32>,
+    /// `--ao`; `None` = on with probe GI.
+    pub ao: Option<bool>,
     pub gi_cascades: Option<u32>,
     pub gi_rays: Option<u32>,
     pub gi_debug: Option<String>,
@@ -254,6 +258,7 @@ impl Default for LaunchArgs {
             rt_debug: None,
             gi: None,
             gi_spacing: None,
+            ao: None,
             gi_cascades: None,
             gi_rays: None,
             gi_debug: None,
@@ -693,6 +698,19 @@ where
                     }
                 });
             }
+            "--ao" => {
+                let value = value_for("--ao")?;
+                parsed.ao = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--ao".to_owned(),
+                            value,
+                        });
+                    }
+                });
+            }
             "--gi-spacing" => {
                 let value = value_for("--gi-spacing")?;
                 parsed.gi_spacing = Some(
@@ -887,6 +905,8 @@ mod tests {
             "5",
             "--gi-debug",
             "irradiance",
+            "--ao",
+            "off",
         ])
         .expect("valid");
         assert_eq!(
@@ -903,6 +923,8 @@ mod tests {
             (Some(true), Some(1.5), Some(192), Some("irradiance"))
         );
         assert_eq!(args.gi_cascades, Some(5));
+        assert_eq!(args.ao, Some(false));
+        assert!(parse_strs(&["--ao", "maybe"]).is_err());
         assert!(parse_strs(&["--gi-spacing", "0"]).is_err());
         assert!(parse_strs(&["--gi-cascades", "7"]).is_err());
         assert!(parse_strs(&["--gi-debug", "probes"]).is_err());

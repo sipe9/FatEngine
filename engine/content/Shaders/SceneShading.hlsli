@@ -55,6 +55,10 @@ float4 material_base(GpuMaterial m, float3 tint, SurfaceUv uv)
 // standard material (ReferenceBsdf.hlsl) and written pre-exposed.
 
 static const float INV_PI = 0.318309886183791;
+// GTAO (M7.6): `frame.ao.w` flags, and how fast a half-resolution texel's weight falls with its
+// relative depth difference when upsampling (none past a twentieth).
+static const uint GTAO_ON = 1;
+static const float GTAO_DEPTH_SHARPNESS = 20.0;
 static const float SHADE_MIN_ROUGHNESS = 0.02;
 static const uint LIGHTING_ENERGY_COMPENSATION = 1;
 // Geometric specular antialiasing (Tokuyoshi & Kaplanyan 2019, as Filament): the screen-space
@@ -783,11 +787,11 @@ ShadingSurface shading_surface(SurfaceMaterial sm, float3 v, float normal_varian
 // The sky's light reflected by surface `s`, unoccluded: the lookup table integrates the BRDF
 // over the hemisphere exactly for a uniform sky; an atmosphere's sky (M6.7) is prefiltered
 // around the reflection for the specular lobe (split sum) and projected to irradiance for the
-// diffuse one.
-float3 sky_light(ShadingSurface s, float lobe_roughness, float3 dfg)
+// diffuse one. `ao` scales the diffuse lobe (rgb) and the specular one (w): ambient occlusion.
+float3 sky_light(ShadingSurface s, float lobe_roughness, float3 dfg, float4 ao)
 {
-    float3 sky_specular_weight = (s.f0 * dfg.x + s.f90 * dfg.y) * s.compensation;
-    float3 sky_diffuse_weight = s.diffuse * (1.0 - s.f0 - (s.f90 - s.f0) * dfg.z);
+    float3 sky_specular_weight = (s.f0 * dfg.x + s.f90 * dfg.y) * s.compensation * ao.w;
+    float3 sky_diffuse_weight = s.diffuse * (1.0 - s.f0 - (s.f90 - s.f0) * dfg.z) * ao.rgb;
     float3 sky_specular_l = frame.sky.rgb;
     float3 sky_diffuse_l = frame.sky.rgb;
     if (atmosphere_on())
@@ -806,9 +810,10 @@ float3 sky_light(ShadingSurface s, float lobe_roughness, float3 dfg)
 // diffuse lobe takes the irradiance along the normal; until reflections (M7.7) the specular lobe
 // takes the irradiance along the reflection as its incoming light (blurred, but occluded).
 // Without `history` (ray hits before the probes have any history) the grid's points get no light.
-float3 ambient_light(ShadingSurface s, float lobe_roughness, float3 dfg, float3 world, float3 geometric, bool history)
+// `ao` scales the diffuse lobe (rgb) and the specular one (w).
+float3 ambient_light(ShadingSurface s, float lobe_roughness, float3 dfg, float3 world, float3 geometric, bool history, float4 ao)
 {
-    float3 sky = sky_light(s, lobe_roughness, dfg);
+    float3 sky = sky_light(s, lobe_roughness, dfg, ao);
     if (!gi_on())
     {
         return sky;
@@ -822,10 +827,66 @@ float3 ambient_light(ShadingSurface s, float lobe_roughness, float3 dfg, float3 
     {
         return sky;
     }
-    float3 specular_weight = (s.f0 * dfg.x + s.f90 * dfg.y) * s.compensation;
-    float3 diffuse_weight = s.diffuse * (1.0 - s.f0 - (s.f90 - s.f0) * dfg.z);
+    float3 specular_weight = (s.f0 * dfg.x + s.f90 * dfg.y) * s.compensation * ao.w;
+    float3 diffuse_weight = s.diffuse * (1.0 - s.f0 - (s.f90 - s.f0) * dfg.z) * ao.rgb;
     float3 light = (g.diffuse * diffuse_weight + g.specular * specular_weight) * INV_PI;
     return lerp(sky, light, g.coverage);
+}
+
+// Ground-truth ambient occlusion (M7.6, `vis_gtao`): on when the visibility path computed it
+// this frame.
+bool gtao_on()
+{
+    return (frame.ao.w & GTAO_ON) != 0;
+}
+
+// GTAO's visibility at full-resolution pixel position `pixel` showing `world`: the half-resolution
+// result upsampled bilinearly, each texel weighted down as its depth departs from this pixel's.
+float gtao_sample(float2 pixel, float3 world)
+{
+    Texture2D<float4> ao = ResourceDescriptorHeap[frame.ao.x];
+    float depth = view_depth(world);
+    // Half-resolution texel i holds full-resolution pixel 2i (centre 2i + 0.5).
+    float2 f = (pixel - 0.5) * 0.5;
+    int2 i0 = int2(floor(f));
+    float2 t = f - float2(i0);
+    int2 last = int2((uint2(frame.viewport.xy) + 1) / 2) - 1;
+    float sum = 0.0;
+    float weight = 0.0;
+    float nearest = 1.0;
+    float nearest_gap = 1e30;
+    [unroll]
+    for (uint k = 0; k < 4; k++)
+    {
+        int2 o = int2(k & 1, k >> 1);
+        float4 texel = ao.Load(int3(clamp(i0 + o, 0, last), 0));
+        float gap = texel.y > 0.0 ? abs(texel.y - depth) / depth : 1e30;
+        float w = (o.x ? t.x : 1.0 - t.x) * (o.y ? t.y : 1.0 - t.y) * saturate(1.0 - gap * GTAO_DEPTH_SHARPNESS);
+        sum += texel.x * w;
+        weight += w;
+        if (gap < nearest_gap)
+        {
+            nearest_gap = gap;
+            nearest = texel.x;
+        }
+    }
+    return weight > 1e-3 ? sum / weight : nearest;
+}
+
+// Jimenez et al.'s fit of ambient occlusion with interreflections, for an albedo.
+float3 gtao_multi_bounce(float ao, float3 albedo)
+{
+    float3 a = 2.0404 * albedo - 0.3324;
+    float3 b = -4.7951 * albedo + 0.6417;
+    float3 c = 2.7552 * albedo + 0.6903;
+    return max(ao, ((ao * a + b) * ao + c) * ao);
+}
+
+// Specular occlusion from ambient occlusion (Lagarde and de Rousiers): for perceptual
+// `roughness`, the visibility of the specular lobe around the reflection.
+float specular_occlusion(float n_dot_v, float ao, float roughness)
+{
+    return saturate(pow(abs(n_dot_v + ao), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
 }
 
 // Material shading: `normal_variance` is the screen-space variance of the interpolated world
@@ -850,7 +911,19 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
         }
         return white * frame.sun_direction.w;
     }
-    float3 lit = ambient_light(s, lobe_roughness, dfg, world, geometric, true) * sm.occlusion;
+    float3 lit;
+    if (gtao_on())
+    {
+        // Ambient occlusion (M7.6): the screen's (GTAO) with the material's, the diffuse lobe
+        // through the multiple-bounce fit, the specular one through specular occlusion.
+        float ao = min(sm.occlusion, gtao_sample(pixel, world));
+        float4 occlusion = float4(gtao_multi_bounce(ao, s.diffuse), specular_occlusion(s.n_dot_v, ao, lobe_roughness));
+        lit = ambient_light(s, lobe_roughness, dfg, world, geometric, true, occlusion);
+    }
+    else
+    {
+        lit = ambient_light(s, lobe_roughness, dfg, world, geometric, true, 1.0) * sm.occlusion;
+    }
 
     float3 sun = direct_light(s, frame.sun_direction.xyz);
     if (any(sun > 0.0) && dot(geometric, frame.sun_direction.xyz) > -0.1)
