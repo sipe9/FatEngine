@@ -78,10 +78,6 @@ fn scenario() -> Vec<Step> {
         ),
         Step::Click("open Boot.fmap from the file list", "file:Maps/Boot.fmap"),
         Step::Model("Boot.fmap is open in the model", |m, _| boot(m).map(|_| ())),
-        Step::Click(
-            "expand the tint in the inspector",
-            "toggle:/settings/clear_color",
-        ),
         Step::Type(
             "type a new tint into the inspector",
             "value:/settings/clear_color/0",
@@ -99,8 +95,6 @@ fn scenario() -> Vec<Step> {
             "after the reload the tab still shows unsaved changes",
             r#"!!document.querySelector('[data-fe-id^="tab:"][data-fe-dirty="true"]')"#,
         ),
-        // What is expanded is the UI's own state, which a reload starts over.
-        Step::Click("expand the tint again", "toggle:/settings/clear_color"),
         Step::Page(
             "after the reload the UI shows the edit again",
             r#"document.querySelector('[data-fe-id="value:/settings/clear_color/0"]')?.value === "0.25""#,

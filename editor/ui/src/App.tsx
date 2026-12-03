@@ -7,7 +7,7 @@ import { DocumentTabs } from "./DocumentTabs.tsx";
 import { type Notice, useClient, useEditorState } from "./editor.ts";
 import { baseName, errorText, shortenPaths } from "./text.ts";
 import { FileList } from "./FileList.tsx";
-import { Inspector } from "./Inspector.tsx";
+import { DocumentInspector } from "./inspector/DocumentInspector.tsx";
 import { Toolbar } from "./Toolbar.tsx";
 
 export function App() {
@@ -134,7 +134,7 @@ export function App() {
         {shown === null ? (
           <p className="empty">Open a file from the list to inspect and edit it.</p>
         ) : (
-          <Inspector key={shown.doc} document={shown} selection={state.selection} attempt={attempt} />
+          <DocumentInspector key={shown.doc} document={shown} selection={state.selection} attempt={attempt} />
         )}
       </main>
       <footer className="status" data-fe-id="status">

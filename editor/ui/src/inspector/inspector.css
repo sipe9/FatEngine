@@ -1,0 +1,20 @@
+/* The inspector's own bits; everything else is the kit's. */
+
+.inspector-unset {
+  color: var(--text-off);
+  font-style: italic;
+}
+
+.inspector-more {
+  padding: var(--s1) var(--s2);
+  color: var(--text-off);
+}
+
+/* The "Add…" key menu in a map's header: compact, beside the remove button. */
+.inspector-add-key {
+  width: 132px;
+}
+
+.inspector-add-key .fe-select select {
+  height: 20px;
+}

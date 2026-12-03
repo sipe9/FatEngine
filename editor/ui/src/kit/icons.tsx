@@ -1,0 +1,18 @@
+// The kit's glyphs: drawn on a 16 px grid with 1.5 px strokes in the text colour, so they sit
+// with Atkinson Hyperlegible at 12 px.
+
+export type Glyph = "add" | "remove" | "reset";
+
+const PATHS: Record<Glyph, string> = {
+  add: "M8 3.5v9M3.5 8h9",
+  remove: "M4 4l8 8M12 4l-8 8",
+  reset: "M3.5 8a4.5 4.5 0 1 0 1.4-3.3M3 2.5v3h3",
+};
+
+export function Icon({ glyph, size = 13 }: { glyph: Glyph; size?: number }) {
+  return (
+    <svg viewBox="0 0 16 16" width={size} height={size} aria-hidden="true">
+      <path d={PATHS[glyph]} fill="none" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}

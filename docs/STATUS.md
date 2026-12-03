@@ -59,7 +59,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
 | World streaming & large worlds | [world-streaming.md](features/world-streaming.md) | M8 | ⬜ |
 | Terrain | [terrain.md](features/terrain.md) | M8 | ⬜ |
-| Editor (web UI over Rust core) | [editor.md](features/editor.md) | M9 (UI host spike done in M2.9; the editor model, `fe_editor_model`, and the IPC layer, `fe_editor_ipc`, as groundwork; the app shell's first slice, `fe-editor`) | 🟨 |
+| Editor (web UI over Rust core) | [editor.md](features/editor.md) | M9 (UI host spike done in M2.9; the editor model, `fe_editor_model`, and the IPC layer, `fe_editor_ipc`, as groundwork; the app shell's first slice, `fe-editor`, and its UI kit and schema-driven inspector) | 🟨 |
 | Gameplay framework (ECS, scripting) | [gameplay-framework.md](features/gameplay-framework.md) | M8 / M10 | ⬜ |
 | Physics | [physics.md](features/physics.md) | M10 | ⬜ |
 | Animation | [animation.md](features/animation.md) | M10 | ⬜ |
@@ -315,6 +315,10 @@ _As of 2026-12-03, after M7.3._
   - **UI:** React 19 + Vite (npm, `package-lock.json`), served from `editor/ui/dist` or a dev server with hot reload. It has a file list, document tabs, an inspector that edits values in place, undo, redo and save with shortcuts, and a status bar. Closing with unsaved changes asks first. `fe editor` builds both and runs it.
   - **IPC:** a new `files` request lists what `open` can open.
   - **Verified:** `fe-editor --auto` drives the real UI through a 23-step scenario (open, edit, UI reload, undo, redo, save, a refused edit), checking the model after each step. It is in the `fe ci` smoke suite, and passed 20 of 20 local runs. `fe doctor` now checks npm and the WebView2 runtime.
+- **2026-12-03**: The editor's UI kit and the schema-driven inspector ([editor.md](features/editor.md#implemented-second-slice-the-ui-kit-and-the-schema-driven-inspector)).
+  - **Kit** (`editor/ui/src/kit`): design tokens and one control per kind of data (number with arithmetic and drag to scrub, vector with axis caps, slider, colour, checkbox, text, dropdown), plus rows, sections, panels and buttons, all with one preview/commit/cancel edit contract. `#gallery` shows them without the host.
+  - **Inspector:** laid out from `assets.schema.json` through one table of schema type to control. Categories become sections; optional fields, list items and map entries can be added and removed. A drag is one undo step (merged previews, sealed on release; Escape undoes it).
+  - **Verified:** Node tests (every field of every format gets a real control; the edit binding against a fake core) and the `fe-editor --auto` scenario on the new inspector.
 - **2026-12-03**: Reflection: `fe_reflect` (D-029, our own instead of `bevy_reflect`), ahead of the editor's inspector and IPC.
   - **What it does:** `#[derive(Reflect)]` describes a type's JSON form as serde reads and writes it: fields, variants, optional fields, docs and editor hints (range, unit, widget, category). It reads serde's attributes and refuses the ones it doesn't model.
   - **Applied to:** all seven intermediate formats of the cooker. The generated TypeScript types and inspector schemas are in `editor/schema/` (checked in, tested for staleness).

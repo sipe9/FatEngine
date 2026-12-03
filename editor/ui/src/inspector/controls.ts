@@ -1,0 +1,192 @@
+// The one table that says which kit control edits which kind of data. Every panel that edits
+// schema data goes through `controlFor`, so a float with a range is the same slider
+// everywhere, a colour the same swatch, and so on. Pure: tested under Node.
+
+import type { EnumDef, FieldDef, Hints, Schema, SchemaType, StructDef } from "./schema.ts";
+
+export interface EnumChoice {
+  value: string;
+  doc?: string;
+}
+
+export type Control =
+  | { control: "checkbox" }
+  | { control: "number"; integer: boolean; min?: number; max?: number; unit?: string }
+  | { control: "slider"; integer: boolean; min: number; max: number; unit?: string }
+  | {
+      control: "vector";
+      len: number;
+      integer: boolean;
+      min?: number;
+      max?: number;
+      unit?: string;
+      decimals?: number;
+      labels?: readonly string[];
+    }
+  | { control: "color"; len: number; max: number }
+  | { control: "text"; mono: boolean; readOnly: boolean; asset?: string }
+  | { control: "enum"; options: EnumChoice[] }
+  | { control: "struct"; name: string; def: StructDef }
+  | { control: "tuple"; len: number; of: SchemaType }
+  | { control: "list"; of: SchemaType }
+  | { control: "map"; key: SchemaType; value: SchemaType; keys?: EnumChoice[] }
+  /** No better control: the generic JSON tree. */
+  | { control: "json" };
+
+/** A slider only suits a range a drag can cover; wider ranges get a clamped number field. */
+export const SLIDER_SPAN = 100;
+
+/** `T` from `Option<T>`, and whether the value may be left unset. */
+export function unwrapOption(type: SchemaType, optional = false): { type: SchemaType; optional: boolean } {
+  return type.kind === "option" ? unwrapOption(type.of, true) : { type, optional };
+}
+
+function enumChoices(def: EnumDef): EnumChoice[] | undefined {
+  if (!def.variants.every((v) => v.kind === "unit")) return undefined;
+  return def.variants.map((v) => (v.doc ? { value: v.name, doc: v.doc } : { value: v.name }));
+}
+
+function isNumeric(type: SchemaType): type is { kind: "int"; bits: number; signed: boolean } | { kind: "float"; bits: number } {
+  return type.kind === "int" || type.kind === "float";
+}
+
+/** The control for a value of `type` (options already unwrapped) with the field's hints. */
+export function controlFor(schema: Schema, type: SchemaType, hints: Hints = {}): Control {
+  const { min, max, unit, widget } = hints;
+  const range = { ...(min === undefined ? {} : { min }), ...(max === undefined ? {} : { max }) };
+  const units = unit === undefined ? {} : { unit };
+  switch (type.kind) {
+    case "bool":
+      return { control: "checkbox" };
+    case "int": {
+      const floor = type.signed ? range : { ...range, min: Math.max(0, min ?? 0) };
+      return { control: "number", integer: true, ...floor, ...units };
+    }
+    case "float":
+      if (min !== undefined && max !== undefined && max > min && max - min <= SLIDER_SPAN) {
+        return { control: "slider", integer: false, min, max, ...units };
+      }
+      return { control: "number", integer: false, ...range, ...units };
+    case "string":
+      return { control: "text", mono: type.format !== undefined, readOnly: type.format === "guid" };
+    case "asset_ref":
+      return { control: "text", mono: true, readOnly: false, asset: type.asset };
+    case "array": {
+      const numeric = isNumeric(type.of);
+      if (numeric && widget === "color" && (type.len === 3 || type.len === 4)) {
+        return { control: "color", len: type.len, max: max ?? 1 };
+      }
+      if (numeric && type.len >= 2 && type.len <= 4) {
+        const decimals = widget === "quaternion" ? 4 : widget === "direction" ? 3 : undefined;
+        return {
+          control: "vector",
+          len: type.len,
+          integer: type.of.kind === "int",
+          ...range,
+          ...units,
+          ...(decimals === undefined ? {} : { decimals }),
+        };
+      }
+      return { control: "tuple", len: type.len, of: type.of };
+    }
+    case "list":
+      return { control: "list", of: type.of };
+    case "map": {
+      const keyDef = schema.types[type.key.kind === "named" ? type.key.name : ""];
+      const keys = keyDef?.kind === "enum" ? enumChoices(keyDef) : undefined;
+      return keys === undefined
+        ? { control: "map", key: type.key, value: type.value }
+        : { control: "map", key: type.key, value: type.value, keys };
+    }
+    case "option":
+      return controlFor(schema, type.of, hints);
+    case "named": {
+      const def = schema.types[type.name];
+      if (def?.kind === "struct") return { control: "struct", name: type.name, def };
+      const options = def?.kind === "enum" ? enumChoices(def) : undefined;
+      return options === undefined ? { control: "json" } : { control: "enum", options };
+    }
+  }
+}
+
+/** Fields the user must not change from the inspector: the format id says what the file is. */
+const READ_ONLY_FIELDS = new Set(["format"]);
+
+/** The control for a struct field: its type and hints, with the few fixed exceptions. */
+export function fieldControl(schema: Schema, field: FieldDef): Control {
+  const { type } = unwrapOption(field.type, field.optional);
+  const control = controlFor(schema, type, field.hints);
+  if (READ_ONLY_FIELDS.has(field.name) && control.control === "text") {
+    return { ...control, mono: true, readOnly: true };
+  }
+  return control;
+}
+
+/** A struct's fields in display order: uncategorized first, then each category in the order
+ *  it first appears. */
+export function groupFields(def: StructDef): { category?: string; fields: FieldDef[] }[] {
+  const plain: FieldDef[] = [];
+  const groups = new Map<string, FieldDef[]>();
+  for (const f of def.fields) {
+    const c = f.hints?.category;
+    if (c === undefined) plain.push(f);
+    else groups.set(c, [...(groups.get(c) ?? []), f]);
+  }
+  const out: { category?: string; fields: FieldDef[] }[] = [];
+  if (plain.length > 0) out.push({ fields: plain });
+  for (const [category, fields] of groups) out.push({ category, fields });
+  return out;
+}
+
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+
+/** A valid starting value for `type` (what "Add" puts in): the range's nearest point to zero,
+ *  white for colours, the first variant, required struct fields only. The core still checks
+ *  it against the cooker's rules. */
+export function defaultFor(schema: Schema, type: SchemaType, hints: Hints = {}, depth = 0): Json {
+  const nearZero = () => Math.min(hints.max ?? 0, Math.max(hints.min ?? 0, 0));
+  switch (type.kind) {
+    case "bool":
+      return false;
+    case "int":
+      return Math.round(nearZero());
+    case "float":
+      return nearZero();
+    case "string":
+      return type.format === "guid" ? crypto.randomUUID() : "";
+    case "asset_ref":
+      return "";
+    case "array":
+      if (hints.widget === "color") return Array.from({ length: type.len }, () => hints.max ?? 1);
+      if (hints.widget === "quaternion" && type.len === 4) return [0, 0, 0, 1];
+      if (hints.widget === "direction" && type.len === 3) return [0, -1, 0];
+      return Array.from({ length: type.len }, () => defaultFor(schema, type.of, hints, depth + 1));
+    case "list":
+      return [];
+    case "map":
+      return {};
+    case "option":
+      return defaultFor(schema, type.of, hints, depth);
+    case "named": {
+      const def = schema.types[type.name];
+      if (def === undefined || depth > 16) return null;
+      if (def.kind === "enum") return def.variants[0]?.name ?? null;
+      const out: { [key: string]: Json } = {};
+      for (const f of def.fields) {
+        if (!f.optional) out[f.name] = defaultFor(schema, f.type, f.hints, depth + 1);
+      }
+      return out;
+    }
+  }
+}
+
+/** Words written in capitals in labels. */
+const ACRONYMS = new Set(["uv", "uv0", "uv1", "ev", "ev100", "guid", "id", "lod", "rgb", "hdr", "ior"]);
+
+/** A field name as a label: `sun_angle_degrees` reads "Sun angle degrees", `uv` "UV". */
+export function labelOf(name: string): string {
+  const words = name.split("_").filter((w) => w !== "");
+  return words
+    .map((w, i) => (ACRONYMS.has(w) ? w.toUpperCase() : i === 0 ? w.charAt(0).toUpperCase() + w.slice(1) : w))
+    .join(" ");
+}

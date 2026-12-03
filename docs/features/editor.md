@@ -84,11 +84,11 @@
 
 ## Work breakdown
 0. ✅ **UI host spike (D-018), M2.9:** WebView2 composition prototyped and measured, CEF assessed; recommendation (a) with host-routed viewport input ([spikes/d018-ui-host.md](../spikes/d018-ui-host.md))
-1. App shell: UI host, docking layout, panels, settings, theming, command palette. ✅ First slice ([below](#implemented-first-slice-the-app-shell)): `fe-editor` hosts the React UI in WebView2 composition mode and carries the IPC; a file list, document tabs, an inspector that edits values, undo, redo and save; an automated run that drives the real UI in `fe ci`. Docking, settings, theming and the command palette are next
+1. App shell: UI host, docking layout, panels, settings, theming, command palette. ✅ First slice ([below](#implemented-first-slice-the-app-shell)): `fe-editor` hosts the React UI in WebView2 composition mode and carries the IPC; a file list, document tabs, an inspector that edits values, undo, redo and save; an automated run that drives the real UI in `fe ci`. Second slice ([below](#implemented-second-slice-the-ui-kit-and-the-schema-driven-inspector)): the shared UI kit and the tokens. Docking, settings, theming and the command palette are next
 2. Editor model: documents, commands, transactions, undo/redo (heavily tested) + IPC + TS codegen. ✅ The model (`fe_editor_model`): documents, transactions, undo, selection, autosave and recovery, and reload of files changed on disk. The IPC layer (`fe_editor_ipc`): the messages, a session serving them from the model, their generated TypeScript, and the UI's client and state mirror (`editor/ui/src/ipc`). The app shell (1) carries it over WebView2 messages
 3. Viewport with the runtime renderer + compositing + camera + selection + gizmos
 4. Asset browser + import/reimport + thumbnails
-5. Inspector (reflection-driven)
+5. Inspector (reflection-driven). 🟨 Laid out from the reflected schemas with the kit's controls ([second slice](#implemented-second-slice-the-ui-kit-and-the-schema-driven-inspector)); multi-object editing and asset pickers are next
 6. World editing + outliner + partition minimap + partial loading
 7. PIE + Play → Standalone + live link to editor-standalone clients
 8. Python scripting console + MCP editor tools (commands auto-exposed, UI snapshot, CDP input to the UI)
@@ -155,15 +155,53 @@
 - **What the UI does so far:**
   - A file list of the content folder, grouped by folder, with a filter. Open documents are marked, and unsaved ones show a yellow square.
   - Document tabs. Closing a tab with unsaved changes asks first.
-  - An inspector: the document as a tree. Numbers, strings and booleans edit in place. A value commits on Enter or when focus leaves, and Escape drops it. Each committed value is one `doc.set`, so one undo step. A value the cooker refuses changes nothing, and the status bar says why. Clicking a row selects it in the core.
+  - An inspector laid out from the asset schema ([below](#implemented-second-slice-the-ui-kit-and-the-schema-driven-inspector)). A value the cooker refuses changes nothing, and the status bar says why. Clicking a row selects it in the core.
   - A toolbar with undo and redo (labels in the tooltips), save and save all; Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, Ctrl+S and Ctrl+Shift+S. In a text field, Ctrl+Z and Ctrl+Y stay with the field.
   - Closing the window with unsaved changes asks whether to save them.
 - **Look:** a plain engineering tool. Solid surfaces and high contrast; Atkinson Hyperlegible Next with its Mono for values and paths (the brand typeface, chosen for telling 0/O and 1/l/I apart, as in the dashboard); a 4 px spacing scale; no decorative motion. Brand yellow marks focus, the shown tab and unsaved changes only.
-- **Automated run** (`fe-editor --auto REPORT`, in the `fe ci` smoke suite): the editor copies the project's intermediate assets into a temporary folder and drives the real UI through a scenario, checking the model after each step. The scenario opens `Boot.fmap` from the file list, expands the tint, types a new value, reloads the UI, undoes, redoes, saves (the cooker reads the saved file back), and types a schema version the cooker refuses.
+- **Automated run** (`fe-editor --auto REPORT`, in the `fe ci` smoke suite): the editor copies the project's intermediate assets into a temporary folder and drives the real UI through a scenario, checking the model after each step. The scenario opens `Boot.fmap` from the file list, types a new tint into the colour's red channel, reloads the UI, undoes, redoes, saves (the cooker reads the saved file back), and types a schema version the cooker refuses.
   - Clicks are window mouse messages, so they take the window procedure's forwarding path. Real mouse input is ignored during the run, so a hand on the mouse cannot interfere. Typing is trusted DevTools input (`Input.insertText`, `Input.dispatchKeyEvent`). Scripts only read the page.
   - The run waits for the page's first contentful paint before the first click, since Chromium drops input that comes before it.
   - The report (`test-results/fe-editor/fe-editor-auto.json`) lists each step with its time. A failure adds the status bar's text and the mouse events the page received. A screenshot is saved next to it. Without the WebView2 runtime the check is skipped, except in CI.
-- **Not done yet:** the docking layout (dockview), settings and saved layouts, theming (light, high contrast), the command palette, autosave and crash recovery in the app (the model has them), the file watcher, viewports, and the inspector's use of the property schemas (widgets, ranges, enums).
+- **Not done yet:** the docking layout (dockview), settings and saved layouts, theming (light, high contrast), the command palette, autosave and crash recovery in the app (the model has them), the file watcher and viewports.
+
+## Implemented (second slice): the UI kit and the schema-driven inspector
+Every panel builds from one shared kit (`editor/ui/src/kit`), so fonts, colours, sizes and editing behaviour are polished once. The property controls follow WebModeler's (same author, MIT): arithmetic in number fields, drag to scrub, colour-capped axes.
+
+- **Tokens** (`kit/tokens.css`): every colour, size and font the UI uses. Neutral greys, fields darker than the panel they sit in, brand yellow for focus, the active choice and unsaved state only, axis colours X red, Y green, Z blue, W grey. A theme is a change to this file.
+- **One control per kind of data**, all with the same edit contract: `onEdit(value, phase)` with `preview` while dragging, `commit` when done and `cancel` on Escape.
+  - `NumberField`: type arithmetic (`2*3`, `(1+2)/4`; a leading `*2` or `/2` applies to the current value, `+1` and `-1` are just numbers), commit on Enter or blur. Drag to scrub (Shift slower, Ctrl faster), arrow keys step, Escape restores. Clamped to the range; integers stay whole.
+  - `VectorField`: 2 to 4 number fields with X Y Z W caps; an optional lock makes one axis set them all (scale).
+  - `SliderField`: a fill bar for a range. Drag to set, click to type (arithmetic too), arrow keys step.
+  - `ColorField`: a swatch that opens the system picker (previews while open, commits on close) and R G B (A) channels.
+  - `Checkbox`, `TextField` (draft, Enter or blur commits, Escape drops; a mono variant for ids and paths), `EnumField`.
+  - Structure: `PropertyRow` (label, control, a trailing action slot; the doc is the label's tooltip), `Section` (collapsible; open state kept per key across tab switches), `Panel`, `Button` (default, primary, quiet), `IconButton`.
+  - Every control reports a "mixed" state for multi-selection; nothing feeds it yet.
+- **Gallery:** `#gallery` (for example `http://localhost:5173/#gallery` from `npm run dev`) shows every control in rows, wired to local state, with a log of the edit phases. It needs no host.
+- **The inspector** (`src/inspector`) reads `editor/schema/assets.schema.json` (bundled at build time) and picks the root type from the document's `format` field. `controls.ts` is the one table from schema type to control:
+
+  | Schema | Control |
+  |---|---|
+  | `bool` | checkbox |
+  | `int` | integer number field, clamped (unsigned: from 0) |
+  | `float` with a range up to 100 wide | slider |
+  | other `float` | number field, clamped to the range, with the unit |
+  | array of 3 or 4 numbers with widget `color` | colour field |
+  | array of 2 to 4 numbers | vector field (`direction` and `quaternion` show more decimals; gizmos later) |
+  | `string` | text field; a `guid` is read-only, in mono |
+  | `asset_ref` | the asset's GUID as mono text (a picker later) |
+  | enum of unit variants | dropdown |
+  | struct | a section of its fields; fields with a `category` hint go under a sub-section per category |
+  | list | a section with add and remove per item; an item with a `name` is titled by it |
+  | map with enum keys | a section with an "Add…" menu of the free keys, and remove per entry |
+  | optional, unset | "Not set" with an add button (a default from `defaultFor`: the range's point nearest 0, white for colours, the first variant, the required fields of a struct) |
+  | optional, set | a remove button |
+
+  Field names become labels ("sun_angle_degrees" reads "Sun angle degrees", `uv` reads "UV"); `format` is read-only. A value of an unexpected shape, or a field the schema doesn't know, shows as read-only JSON. A document whose format has no schema falls back to the JSON tree.
+- **Edits** (`inspector/edits.ts`): a typed value or a toggle is one `doc.set`. A drag sends its previews as `execute` with a merge key, so the core merges them into one undo step. While a preview is in flight, newer ones replace the queued one, so a fast drag sends only what the core keeps up with. Commit sends the last value and `seal`s. Escape undoes the step, if a preview made one. Adding uses `doc.set` (a missing field) or `doc.insert` (`-` appends to a list); removing uses `doc.remove`.
+- **The shell** (toolbar, content panel, tabs, status bar) is restyled on the tokens and uses the kit's `Panel` and `Button`.
+- **Verified:** Node tests for the arithmetic, the control table over every field of every format (none falls back to JSON), defaults, labels, and the edit binding against a fake core (merging, collapsing previews, cancel). The `fe-editor --auto` scenario passes on the new inspector, typing into the colour's red channel.
+- **Not done yet:** multi-object editing, asset pickers, direction and rotation gizmos, a property search filter, and dockview panels.
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

@@ -1,6 +1,6 @@
-// A document as a tree of its fields. Leaves edit in place: each committed value is one
-// `doc.set` command, so one undo step, and the core checks it against the cooker's rules
-// (a refused value leaves the document as it was). Clicking a row selects it in the core.
+// A document as a tree of its JSON: the fallback for documents the schema does not describe.
+// Leaves edit in place: each committed value is one `doc.set` command, so one undo step, and
+// the core checks it against the cooker's rules. Clicking a row selects it in the core.
 
 import { type KeyboardEvent, useRef, useState } from "react";
 import type { DocumentState, Item, JsonValue } from "../../schema/ipc";
@@ -58,7 +58,7 @@ function rows(value: JsonValue, path: string, depth: number, expanded: Set<strin
   }
 }
 
-export function Inspector({ document, selection, attempt }: Props) {
+export function JsonTree({ document, selection, attempt }: Props) {
   const client = useClient();
   const [expanded, setExpanded] = useState(() => initialExpansion(document.root));
   const list: (Row | string)[] = [];

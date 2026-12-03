@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { DocumentState, FileEntry } from "../../schema/ipc";
 import { useClient } from "./editor.ts";
+import { Button, Panel } from "./kit/index.ts";
 
 interface Props {
   documents: DocumentState[];
@@ -28,15 +29,17 @@ export function FileList({ documents, onOpen, attempt }: Props) {
   const needle = filter.trim().toLowerCase();
   const shown = (files ?? []).filter((f) => f.name.toLowerCase().includes(needle));
   return (
-    <aside className="files">
-      <div className="panel-head">
-        <span>Content</span>
-        <button type="button" className="quiet" data-fe-id="files:refresh" onClick={() => void refresh()}>
+    <Panel
+      title="Content"
+      className="files"
+      actions={
+        <Button variant="quiet" id="files:refresh" onClick={() => void refresh()}>
           Refresh
-        </button>
-      </div>
+        </Button>
+      }
+    >
       <input
-        className="filter"
+        className="fe-text filter"
         type="search"
         placeholder="Filter files"
         value={filter}
@@ -71,7 +74,7 @@ export function FileList({ documents, onOpen, attempt }: Props) {
           ];
         })}
       </ul>
-    </aside>
+    </Panel>
   );
 }
 

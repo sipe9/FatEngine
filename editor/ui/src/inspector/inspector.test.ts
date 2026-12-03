@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { controlFor, defaultFor, fieldControl, groupFields, labelOf, SLIDER_SPAN, unwrapOption } from "./controls.ts";
+import { Edits } from "./edits.ts";
+import { rootOf, type Schema, type StructDef } from "./schema.ts";
+
+const schema: Schema = JSON.parse(
+  readFileSync(join(import.meta.dirname, "../../../schema/assets.schema.json"), "utf8"),
+);
+
+function struct(name: string): StructDef {
+  const def = schema.types[name];
+  assert.equal(def?.kind, "struct", name);
+  return def as StructDef;
+}
+
+function field(type: string, name: string) {
+  const f = struct(type).fields.find((x) => x.name === name);
+  assert.ok(f, `${type}.${name}`);
+  return f;
+}
+
+test("each kind of data gets its control", () => {
+  const control = (t: string, f: string) => fieldControl(schema, field(t, f));
+  assert.deepEqual(control("MapSettingsSource", "clear_color"), { control: "color", len: 3, max: 1 });
+  assert.deepEqual(control("LightSource", "position"), { control: "vector", len: 3, integer: false, unit: "m" });
+  assert.deepEqual(control("LightSource", "radius"), { control: "slider", integer: false, min: 0, max: 10, unit: "m" });
+  assert.equal(control("LightSource", "shadows").control, "checkbox");
+  assert.deepEqual(control("TextureBinding", "uv"), { control: "number", integer: true, min: 0, max: 1 });
+  assert.deepEqual(control("MapSource", "schema_version"), { control: "number", integer: true, min: 0 });
+  assert.deepEqual(control("MapSource", "guid"), { control: "text", mono: true, readOnly: true });
+  assert.deepEqual(control("MapSource", "format"), { control: "text", mono: true, readOnly: true });
+  assert.deepEqual(control("MapSource", "name"), { control: "text", mono: false, readOnly: false });
+  assert.equal(control("MapSource", "settings").control, "struct");
+  assert.deepEqual(control("TextureBinding", "texture"), { control: "text", mono: true, readOnly: false, asset: "texture" });
+});
+
+test("a range too wide to drag across is a clamped number field, not a slider", () => {
+  const lumens = fieldControl(schema, field("LightSource", "lumens"));
+  assert.deepEqual(lumens, { control: "number", integer: false, min: 0, max: 10_000_000, unit: "lm" });
+  assert.equal(controlFor(schema, { kind: "float", bits: 32 }, { min: 0, max: SLIDER_SPAN }).control, "slider");
+  assert.equal(controlFor(schema, { kind: "float", bits: 32 }, { min: 0, max: SLIDER_SPAN + 1 }).control, "number");
+});
+
+test("enums list their variants, and a map keyed by an enum offers its keys", () => {
+  const alpha = controlFor(schema, { kind: "named", name: "AlphaMode" });
+  assert.deepEqual(alpha, { control: "enum", options: [{ value: "opaque" }, { value: "mask" }, { value: "blend" }] });
+  const textures = fieldControl(schema, struct("MaterialSource").fields.find((f) => f.type.kind === "map") ?? assert.fail());
+  assert.equal(textures.control, "map");
+  assert.ok(textures.control === "map" && textures.keys?.some((k) => k.value === "base_color"));
+});
+
+test("options unwrap to their value's control and say they may be unset", () => {
+  const notes = field("MapSource", "notes");
+  assert.deepEqual(unwrapOption(notes.type, notes.optional), { type: { kind: "string" }, optional: true });
+  assert.deepEqual(unwrapOption({ kind: "bool" }), { type: { kind: "bool" }, optional: false });
+});
+
+test("every field of every format has a control better than the JSON fallback", () => {
+  for (const [name, def] of Object.entries(schema.types)) {
+    if (def.kind !== "struct") continue;
+    for (const f of def.fields) {
+      assert.notEqual(fieldControl(schema, f).control, "json", `${name}.${f.name}`);
+    }
+  }
+});
+
+test("categories group fields after the uncategorized ones, in first-seen order", () => {
+  const lighting = groupFields(struct("LightingSource")).map((g) => g.category);
+  assert.deepEqual(lighting, ["Sun", "Sky", "Exposure", "Local lights"]);
+  const light = groupFields(struct("LightSource"));
+  assert.deepEqual(light.map((g) => g.category), [undefined]);
+  assert.equal(light[0]?.fields.length, struct("LightSource").fields.length);
+});
+
+test("defaults are valid starting values", () => {
+  assert.deepEqual(defaultFor(schema, field("LightSource", "color").type, field("LightSource", "color").hints), [1, 1, 1]);
+  assert.equal(defaultFor(schema, { kind: "float", bits: 32 }, { min: -10, max: -2 }), -2);
+  assert.equal(defaultFor(schema, { kind: "named", name: "AlphaMode" }), "opaque");
+  const light = defaultFor(schema, { kind: "named", name: "LightSource" });
+  assert.deepEqual(Object.keys(light ?? {}).sort(), ["lumens", "position"]);
+});
+
+test("a document's root type comes from its format field", () => {
+  assert.equal(rootOf(schema, { format: "fe.map" }), schema.types.MapSource);
+  assert.equal(rootOf(schema, { format: "fe.nope" }), undefined);
+  assert.equal(rootOf(schema, [1, 2]), undefined);
+});
+
+/** A core that records calls; `refuse` makes execute fail for those values. */
+function fakeCore(refuse: unknown[] = []) {
+  const calls: string[] = [];
+  let release: () => void = () => {};
+  let gate: Promise<void> | null = null;
+  const core = {
+    calls,
+    hold() {
+      gate = new Promise((r) => {
+        release = r;
+      });
+    },
+    release: () => release(),
+    async execute(_command: string, args: unknown, mergeKey?: string) {
+      const value = (args as { value: unknown }).value;
+      calls.push(mergeKey === undefined ? `execute ${value}` : `execute ${value} merge`);
+      if (gate !== null) await gate;
+      if (refuse.includes(value)) throw new Error(`refused ${value}`);
+    },
+    async seal() {
+      calls.push("seal");
+    },
+    async undo() {
+      calls.push("undo");
+    },
+  };
+  return core;
+}
+
+const set = (value: number) => ({ doc: 1, path: "/x", value });
+
+test("a drag is previews merged into one step, sealed by the commit", async () => {
+  const core = fakeCore();
+  const edits = new Edits(core, (e) => assert.fail(String(e)));
+  edits.edit("1/x", "doc.set", set(1), "preview");
+  await edits.idle();
+  edits.edit("1/x", "doc.set", set(2), "preview");
+  edits.edit("1/x", "doc.set", set(3), "commit");
+  await edits.idle();
+  assert.deepEqual(core.calls, ["execute 1 merge", "execute 3 merge", "seal"]);
+});
+
+test("a typed value is one plain execute", async () => {
+  const core = fakeCore();
+  const edits = new Edits(core, (e) => assert.fail(String(e)));
+  edits.edit("1/x", "doc.set", set(5), "commit");
+  await edits.idle();
+  assert.deepEqual(core.calls, ["execute 5"]);
+});
+
+test("previews made while one is in flight collapse to the newest", async () => {
+  const core = fakeCore();
+  const edits = new Edits(core, (e) => assert.fail(String(e)));
+  core.hold();
+  edits.edit("1/x", "doc.set", set(1), "preview");
+  while (core.calls.length === 0) await new Promise((r) => setImmediate(r));
+  for (const v of [2, 3, 4]) edits.edit("1/x", "doc.set", set(v), "preview");
+  core.release();
+  await edits.idle();
+  assert.deepEqual(core.calls, ["execute 1 merge", "execute 4 merge"]);
+});
+
+test("a preview cancelled before it is sent is dropped", async () => {
+  const core = fakeCore();
+  const edits = new Edits(core, (e) => assert.fail(String(e)));
+  edits.edit("1/x", "doc.set", set(1), "preview");
+  edits.edit("1/x", "doc.set", set(0), "cancel");
+  await edits.idle();
+  assert.deepEqual(core.calls, ["seal"]);
+});
+
+test("cancel undoes the previews, and does nothing to undo when none went through", async () => {
+  const core = fakeCore([9]);
+  const errors: unknown[] = [];
+  const edits = new Edits(core, (e) => errors.push(e));
+  edits.edit("1/x", "doc.set", set(1), "preview");
+  await edits.idle();
+  edits.edit("1/x", "doc.set", set(0), "cancel");
+  await edits.idle();
+  assert.deepEqual(core.calls, ["execute 1 merge", "undo"]);
+
+  core.calls.length = 0;
+  edits.edit("1/x", "doc.set", set(9), "preview");
+  await edits.idle();
+  edits.edit("1/x", "doc.set", set(0), "cancel");
+  await edits.idle();
+  assert.deepEqual(core.calls, ["execute 9 merge", "seal"]);
+  assert.equal(errors.length, 1);
+});
+
+test("field names read as labels", () => {
+  assert.equal(labelOf("sun_angle_degrees"), "Sun angle degrees");
+  assert.equal(labelOf("ev100"), "EV100");
+  assert.equal(labelOf("uv"), "UV");
+  assert.equal(labelOf("texture_guid"), "Texture GUID");
+});

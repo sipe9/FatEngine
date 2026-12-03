@@ -1,0 +1,539 @@
+/* Every kit control's look, from the tokens only. Controls are one height (--control) on one
+   row height (--row) so mixed rows line up; fields are darker than the panel they sit in;
+   focus is a yellow outline, nothing else animates. */
+
+/* ---- Fields: number, text, select ---- */
+
+.fe-number,
+.fe-text,
+.fe-select select,
+.fe-slider {
+  height: var(--control);
+  min-width: 0;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--text);
+  font: var(--size) / 1 var(--mono);
+}
+
+.fe-number {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  overflow: hidden;
+  cursor: ew-resize;
+}
+
+.fe-number:hover,
+.fe-text:hover:not(:read-only),
+.fe-select select:hover:not(:disabled),
+.fe-slider:hover:not(.read-only) {
+  border-color: var(--line-strong);
+}
+
+.fe-number:focus-within,
+.fe-text:focus,
+.fe-select select:focus-visible,
+.fe-slider:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+
+/* The input stays transparent: while not typing it shows the value and the scrub cursor. */
+.fe-number-input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  padding: 0 var(--s1) 0 var(--s2);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: inherit;
+  outline: none;
+}
+
+.fe-number-input:focus {
+  cursor: text;
+}
+
+.fe-number-input::placeholder,
+.fe-text::placeholder {
+  color: var(--text-off);
+}
+
+.fe-unit {
+  padding-right: var(--s2);
+  color: var(--text-dim);
+  font-size: var(--size-small);
+  pointer-events: none;
+}
+
+/* Axis caps: a coloured strip with the letter, as in WebModeler and most DCC tools. */
+.fe-axis-label {
+  display: grid;
+  place-items: center;
+  align-self: stretch;
+  width: 16px;
+  flex: none;
+  color: var(--on-accent);
+  font: 700 var(--size-small) / 1 var(--font);
+  pointer-events: none;
+}
+
+.fe-axis-0 .fe-axis-label {
+  background: var(--axis-0);
+}
+.fe-axis-1 .fe-axis-label {
+  background: var(--axis-1);
+}
+.fe-axis-2 .fe-axis-label {
+  background: var(--axis-2);
+}
+.fe-axis-3 .fe-axis-label {
+  background: var(--axis-3);
+}
+
+.fe-number-input:read-only {
+  color: var(--text-dim);
+}
+
+.fe-text {
+  width: 100%;
+  padding: 0 var(--s2);
+  font-family: var(--font);
+}
+
+.fe-text.mono {
+  font-family: var(--mono);
+}
+
+.fe-text:read-only {
+  color: var(--text-dim);
+  background: transparent;
+  border-color: transparent;
+}
+
+.fe-select {
+  position: relative;
+  width: 100%;
+}
+
+.fe-select select {
+  width: 100%;
+  padding: 0 22px 0 var(--s2);
+  font-family: var(--font);
+  appearance: none;
+  cursor: pointer;
+}
+
+.fe-select select:disabled {
+  color: var(--text-dim);
+  cursor: default;
+}
+
+.fe-select-chevron {
+  position: absolute;
+  top: 50%;
+  right: var(--s2);
+  transform: translateY(-50%);
+  color: var(--text-dim);
+  pointer-events: none;
+}
+
+/* ---- Vector and colour rows ---- */
+
+.fe-vector {
+  display: flex;
+  flex: 1 1 0;
+  gap: 2px;
+  min-width: 0;
+}
+
+.fe-lock {
+  display: grid;
+  place-items: center;
+  width: var(--control);
+  height: var(--control);
+  flex: none;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-off);
+  cursor: pointer;
+}
+
+.fe-lock:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.fe-lock.on {
+  color: var(--accent);
+}
+
+.fe-color {
+  display: flex;
+  flex: 1 1 0;
+  gap: var(--s1);
+  min-width: 0;
+}
+
+.fe-swatch {
+  position: relative;
+  width: 28px;
+  height: var(--control);
+  flex: none;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.fe-swatch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.fe-swatch:focus-within {
+  outline: 1px solid var(--accent);
+}
+
+/* ---- Slider ---- */
+
+.fe-slider {
+  position: relative;
+  flex: 1 1 0;
+  overflow: hidden;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.fe-slider.read-only {
+  cursor: default;
+}
+
+.fe-slider-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--raised);
+  border-right: 1px solid var(--line-strong);
+}
+
+.fe-slider-value {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 var(--s2);
+  pointer-events: none;
+}
+
+/* ---- Checkbox ---- */
+
+.fe-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  height: var(--control);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: var(--size) var(--font);
+  cursor: pointer;
+}
+
+.fe-checkbox-box {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  background: var(--field);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  color: var(--on-accent);
+}
+
+.fe-checkbox[aria-checked="true"] .fe-checkbox-box,
+.fe-checkbox[aria-checked="mixed"] .fe-checkbox-box {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.fe-checkbox-dash {
+  width: 8px;
+  height: 2px;
+  background: currentColor;
+}
+
+.fe-checkbox:hover:not(:disabled) .fe-checkbox-box {
+  border-color: var(--text-dim);
+}
+
+.fe-checkbox:focus-visible {
+  outline: none;
+}
+
+.fe-checkbox:focus-visible .fe-checkbox-box {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.fe-checkbox:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* ---- Property rows ---- */
+
+.fe-row {
+  display: grid;
+  grid-template-columns: var(--label) minmax(0, 1fr) 20px;
+  align-items: center;
+  gap: var(--s2);
+  min-height: var(--row);
+  padding: 1px var(--s1) 1px var(--s2);
+}
+
+.fe-row:hover {
+  background: color-mix(in srgb, var(--hover) 35%, transparent);
+}
+
+.fe-row.selected {
+  background: var(--accent-soft);
+}
+
+.fe-row-label {
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: var(--size);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.fe-row-control {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  min-width: 0;
+}
+
+.fe-row-reset {
+  display: grid;
+  place-items: center;
+}
+
+/* ---- Sections ---- */
+
+.fe-section + .fe-section {
+  border-top: 1px solid var(--line);
+}
+
+.fe-section-head {
+  display: flex;
+  align-items: center;
+  min-height: var(--row);
+  padding: 0 var(--s1) 0 var(--s2);
+  background: var(--raised);
+}
+
+.fe-section.nested > .fe-section-head {
+  background: transparent;
+}
+
+.fe-section-toggle {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+  height: var(--row);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: 600 var(--size) var(--font);
+  text-align: left;
+  cursor: pointer;
+}
+
+.fe-section.nested .fe-section-toggle {
+  color: var(--text-dim);
+  font-weight: 400;
+}
+
+.fe-section-toggle:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.fe-caret {
+  flex: none;
+  color: var(--text-dim);
+}
+
+.fe-section-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.fe-section-note {
+  color: var(--text-off);
+  font-weight: 400;
+}
+
+.fe-section-actions {
+  display: flex;
+  gap: 2px;
+}
+
+.fe-section-body {
+  padding: 2px 0;
+}
+
+/* ---- Panels ---- */
+
+.fe-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel);
+}
+
+.fe-panel-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  height: 28px;
+  flex: none;
+  padding: 0 var(--s1) 0 var(--s2);
+  border-bottom: 1px solid var(--line);
+}
+
+.fe-panel-title {
+  flex: 1 1 0;
+  overflow: hidden;
+  color: var(--text-dim);
+  font: 600 var(--size-small) var(--font);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.fe-panel-actions {
+  display: flex;
+  gap: 2px;
+}
+
+.fe-panel-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* ---- Buttons ---- */
+
+.fe-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s1);
+  height: var(--control);
+  padding: 0 var(--s3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--raised);
+  color: var(--text);
+  font: var(--size) var(--font);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.fe-button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.fe-button:active:not(:disabled) {
+  background: var(--pressed);
+}
+
+.fe-button:focus-visible,
+.fe-icon-button:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.fe-button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.fe-button.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 85%, white);
+}
+
+.fe-button.quiet {
+  border-color: transparent;
+  background: transparent;
+  padding: 0 var(--s2);
+}
+
+.fe-button.quiet:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.fe-button:disabled {
+  color: var(--text-off);
+  cursor: default;
+}
+
+.fe-button.primary:disabled {
+  border-color: var(--accent-soft);
+  background: var(--accent-soft);
+  color: var(--text-dim);
+}
+
+.fe-icon-button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.fe-icon-button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.fe-icon-button:disabled {
+  color: var(--text-off);
+  background: none;
+  cursor: default;
+}
+
+/* Three or four fields share a row: less padding so values fit. */
+.fe-vector .fe-number-input {
+  padding: 0 2px 0 var(--s1);
+}
+
+.fe-vector .fe-unit {
+  padding-right: var(--s1);
+}

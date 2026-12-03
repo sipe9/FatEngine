@@ -6,7 +6,11 @@ core sends and asks the core for every change ([docs/features/editor.md](../../d
 
 - `src/ipc/`: the IPC client and state mirror, typed by the generated `../schema/ipc.d.ts`.
 - `src/host.ts`: the bridge to `fe-editor` (`chrome.webview` messages).
-- `src/*.tsx`: the app: toolbar, file list, document tabs, inspector, status bar.
+- `src/kit/`: the shared UI kit: design tokens (`tokens.css`), one control per kind of data,
+  rows, sections, panels and buttons. Build panels from these; `#gallery` shows them all.
+- `src/inspector/`: the inspector, laid out from `../schema/assets.schema.json`; `controls.ts`
+  is the table of schema type to control.
+- `src/*.tsx`: the app: toolbar, file list, document tabs, status bar, the gallery.
 
 Run it with `fe editor` from the repository root: it installs the packages, builds the UI and
 the app, and opens the editor. For hot reload while working on the UI:
@@ -16,6 +20,8 @@ cd editor/ui
 npm run dev                                   # Vite on http://localhost:5173
 fe editor -- --ui-url http://localhost:5173   # from the repository root, in another terminal
 ```
+
+The kit gallery needs no editor: open http://localhost:5173/#gallery in a browser.
 
 `npm run check` type-checks (also run by `fe lint`), `npm test` runs the unit tests under
 Node's type stripping (Node 22.18 or later), and `npm run build` writes `dist/`.

@@ -1,27 +1,5 @@
-/* The editor's look: a plain engineering tool. Solid surfaces, high contrast, one type family
-   (Atkinson Hyperlegible Next, with its Mono for values and paths: chosen for telling 0/O and
-   1/l/I apart), a 4 px spacing scale, no decorative motion. Brand yellow marks focus and
-   unsaved state only. */
-
-:root {
-  --bg: #17191c;
-  --panel: #202327;
-  --raised: #2a2e33;
-  --line: #3a3f46;
-  --text: #eceef1;
-  --dim: #a7adb6;
-  --accent: #ffc400;
-  --accent-text: #141414;
-  --selected: #1f5a94;
-  --error: #ff7a7a;
-  --s1: 4px;
-  --s2: 8px;
-  --s3: 12px;
-  --s4: 16px;
-  --font: "Atkinson Hyperlegible Next Variable", sans-serif;
-  --mono: "Atkinson Hyperlegible Mono Variable", monospace;
-  color-scheme: dark;
-}
+/* The editor shell's layout: toolbar, content list, documents, status bar. Colours, sizes and
+   fonts come from kit/tokens.css; controls are the kit's (kit/kit.css). */
 
 * {
   box-sizing: border-box;
@@ -37,42 +15,49 @@ body,
 body {
   background: var(--bg);
   color: var(--text);
-  font: 13px/1.4 var(--font);
+  font: var(--size) / 1.4 var(--font);
   overflow: hidden;
   user-select: none;
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
   color: inherit;
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+input {
+  user-select: text;
 }
 
 .no-host {
   padding: var(--s4);
-  color: var(--dim);
+  color: var(--text-dim);
 }
 
 code {
   font-family: var(--mono);
 }
 
-/* Layout */
+/* Layout: panels separated by 1 px of --line. */
 
 .shell {
   display: grid;
-  grid-template-columns: 280px 1fr;
-  grid-template-rows: 40px 1fr 26px;
+  grid-template-columns: 260px minmax(0, 1fr);
+  grid-template-rows: 36px minmax(0, 1fr) 24px;
   grid-template-areas:
     "toolbar toolbar"
     "files documents"
     "status status";
+  gap: 1px;
   height: 100%;
+  background: var(--line);
 }
 
 /* Toolbar */
@@ -82,9 +67,8 @@ code {
   display: flex;
   align-items: center;
   gap: var(--s3);
-  padding: 0 var(--s3);
+  padding: 0 var(--s2);
   background: var(--panel);
-  border-bottom: 1px solid var(--line);
 }
 
 .mark {
@@ -98,89 +82,40 @@ code {
 
 .tool-group {
   display: flex;
-  gap: var(--s1);
-}
-
-.toolbar button,
-.panel-head button {
-  height: 28px;
-  padding: 0 var(--s3);
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  cursor: pointer;
-}
-
-.toolbar button:hover:not(:disabled),
-.panel-head button:hover {
-  background: #353a40;
-  border-color: #4a5058;
-}
-
-.toolbar button:active:not(:disabled) {
-  background: #23272b;
-}
-
-.toolbar button:disabled {
-  color: #6c727b;
-  cursor: default;
+  gap: 2px;
 }
 
 .history {
   margin-left: auto;
-  color: var(--dim);
+  color: var(--text-dim);
 }
 
-/* File list */
+/* Content list */
 
 .files {
   grid-area: files;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  background: var(--panel);
-  border-right: 1px solid var(--line);
-}
-
-.panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--s2) var(--s3);
-  font-weight: 700;
-}
-
-.panel-head button.quiet {
-  height: 24px;
-  padding: 0 var(--s2);
-  font-weight: 400;
 }
 
 .filter {
-  margin: 0 var(--s3) var(--s2);
-  padding: var(--s1) var(--s2);
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 3px;
+  margin: var(--s2);
+  width: calc(100% - 2 * var(--s2));
 }
 
 .file-list {
-  flex: 1;
   margin: 0;
   padding: 0 0 var(--s2);
   list-style: none;
-  overflow-y: auto;
 }
 
 .file-list li.dim {
   padding: var(--s1) var(--s3);
+  color: var(--text-dim);
 }
 
 .folder {
-  padding: var(--s2) var(--s3) 2px;
-  color: var(--dim);
-  font-family: var(--mono);
-  font-size: 11.5px;
+  padding: var(--s2) var(--s2) 2px;
+  color: var(--text-off);
+  font: var(--size-small) var(--mono);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -191,7 +126,8 @@ code {
   align-items: center;
   gap: var(--s2);
   width: 100%;
-  padding: 3px var(--s3) 3px var(--s4);
+  min-height: var(--row);
+  padding: 0 var(--s2) 0 var(--s4);
   background: none;
   border: 0;
   text-align: left;
@@ -199,12 +135,11 @@ code {
 }
 
 .file:hover {
-  background: var(--raised);
+  background: var(--hover);
 }
 
 .file-name {
   font-family: var(--mono);
-  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -229,11 +164,13 @@ code {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  background: var(--panel);
 }
 
 .tabs {
   display: flex;
-  background: var(--panel);
+  flex: none;
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
   overflow-x: auto;
 }
@@ -241,75 +178,81 @@ code {
 .tab {
   display: flex;
   align-items: center;
+  height: 28px;
   border-right: 1px solid var(--line);
-  color: var(--dim);
+  color: var(--text-dim);
 }
 
 .tab.shown {
-  background: var(--bg);
+  background: var(--panel);
   color: var(--text);
-  box-shadow: inset 0 -2px 0 var(--accent);
+  box-shadow: inset 0 2px 0 var(--accent);
 }
 
 .tab-label {
   display: flex;
   align-items: center;
   gap: var(--s2);
-  padding: var(--s2) var(--s1) var(--s2) var(--s3);
+  height: 100%;
+  padding: 0 var(--s1) 0 var(--s3);
   background: none;
   border: 0;
   cursor: pointer;
 }
 
 .tab-close {
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   margin-right: var(--s1);
+  padding: 0;
   background: none;
   border: 0;
-  border-radius: 3px;
-  color: var(--dim);
+  border-radius: var(--radius);
+  color: var(--text-dim);
   cursor: pointer;
 }
 
 .tab-close:hover {
-  background: var(--raised);
+  background: var(--hover);
   color: var(--text);
 }
 
 .empty {
   padding: var(--s4);
-  color: var(--dim);
+  color: var(--text-dim);
 }
 
-/* Inspector */
+/* Inspector (the schema-driven one is kit rows and sections) */
 
 .inspector {
   flex: 1;
+  min-height: 0;
   overflow: auto;
-  padding: var(--s1) 0 var(--s4);
+  padding-bottom: var(--s4);
 }
+
+/* The JSON tree, for documents without a schema */
 
 .row {
   display: flex;
   align-items: center;
   gap: var(--s2);
-  min-height: 26px;
+  min-height: var(--row);
   padding-right: var(--s3);
   cursor: default;
 }
 
 .row:hover {
-  background: var(--panel);
+  background: color-mix(in srgb, var(--hover) 35%, transparent);
 }
 
 .row.selected {
-  background: var(--selected);
+  background: var(--accent-soft);
 }
 
 .row.dim,
 .dim {
-  color: var(--dim);
+  color: var(--text-dim);
 }
 
 .toggle {
@@ -318,36 +261,34 @@ code {
   padding: 0;
   background: none;
   border: 0;
-  color: var(--dim);
+  color: var(--text-dim);
   cursor: pointer;
 }
 
 .key {
   flex: none;
   min-width: 140px;
+  color: var(--text-dim);
 }
 
 .key.index {
   min-width: 40px;
-  color: var(--dim);
   font-family: var(--mono);
 }
 
 .summary {
-  color: var(--dim);
+  color: var(--text-off);
 }
 
 .value {
   flex: 1;
   max-width: 420px;
-  height: 22px;
+  height: var(--control);
   padding: 0 var(--s2);
-  background: var(--bg);
+  background: var(--field);
   border: 1px solid var(--line);
-  border-radius: 3px;
+  border-radius: var(--radius);
   font-family: var(--mono);
-  font-size: 12px;
-  user-select: text;
 }
 
 .value.number {
@@ -376,10 +317,9 @@ code {
   align-items: center;
   justify-content: space-between;
   gap: var(--s4);
-  padding: 0 var(--s3);
+  padding: 0 var(--s2);
   background: var(--panel);
-  border-top: 1px solid var(--line);
-  color: var(--dim);
+  color: var(--text-dim);
 }
 
 .status-text {

@@ -1,0 +1,58 @@
+/* The editor's design tokens: every colour, size and font the UI uses comes from here, so
+   panels stay consistent and a theme is a change to this file only.
+
+   Look: a plain engineering tool on neutral greys (after WebModeler's property panels), high
+   contrast, one type family: Atkinson Hyperlegible Next with its Mono for values and paths
+   (the brand typeface, chosen for telling 0/O and 1/l/I apart). Brand yellow marks focus,
+   the active choice and unsaved state only. A 4 px spacing scale; no decorative motion. */
+
+:root {
+  /* Surfaces, darkest to lightest. */
+  --bg: #262626;
+  --field: #1f1f1f;
+  --panel: #303030;
+  --raised: #3a3a3a;
+  --hover: #444444;
+  --pressed: #2a2a2a;
+
+  /* Lines. */
+  --line: #1a1a1a;
+  --line-strong: #4f4f4f;
+
+  /* Text: dim stays at 6:1 or better on --panel. */
+  --text: #e6e6e6;
+  --text-dim: #a8a8a8;
+  --text-off: #6f6f6f;
+
+  /* Brand yellow and what sits on it. */
+  --accent: #ffc400;
+  --accent-soft: #5a4a14;
+  --on-accent: #141414;
+
+  /* Axis caps: X, Y, Z, W (and colour channels R, G, B, A). */
+  --axis-0: #e2564e;
+  --axis-1: #6cae3f;
+  --axis-2: #3f86d6;
+  --axis-3: #8f8f8f;
+
+  --error: #ff7a7a;
+  --error-soft: #4a2626;
+
+  /* Sizes. */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --row: 24px;
+  --control: 22px;
+  --label: 112px;
+  --radius: 3px;
+
+  /* Type. */
+  --font: "Atkinson Hyperlegible Next Variable", sans-serif;
+  --mono: "Atkinson Hyperlegible Mono Variable", monospace;
+  --size: 12px;
+  --size-small: 11px;
+
+  color-scheme: dark;
+}

@@ -8,5 +8,6 @@ export default defineConfig({
   // Relative asset URLs: dist/ is served from https://fe-editor.example/.
   base: "./",
   build: { outDir: "dist", emptyOutDir: true },
-  server: { port: 5173, strictPort: true },
+  // The inspector bundles ../schema/assets.schema.json.
+  server: { port: 5173, strictPort: true, fs: { allow: [".."] } },
 });

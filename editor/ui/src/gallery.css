@@ -1,0 +1,38 @@
+/* The kit gallery's own layout: the details panel beside the log of edit phases. */
+
+.gallery {
+  display: grid;
+  grid-template-columns: minmax(320px, 420px) minmax(0, 1fr);
+  gap: 1px;
+  height: 100%;
+  background: var(--line);
+  font: var(--size) / 1.4 var(--font);
+}
+
+.gallery-buttons {
+  display: flex;
+  gap: var(--s2);
+  padding: var(--s3) var(--s2);
+  border-top: 1px solid var(--line);
+}
+
+.gallery-lines {
+  margin: 0;
+  padding: var(--s2);
+  list-style: none;
+  font: var(--size) / 1.6 var(--mono);
+  color: var(--text-dim);
+}
+
+.gallery-phase {
+  display: inline-block;
+  width: 7ch;
+}
+
+.phase-commit .gallery-phase {
+  color: var(--accent);
+}
+
+.phase-cancel .gallery-phase {
+  color: var(--error);
+}
