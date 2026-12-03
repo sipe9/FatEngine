@@ -1,8 +1,8 @@
 # Project Status
 
-_Last updated: 2026-12-02_
+_Last updated: 2026-12-03_
 
-**Current phase:** M7, global illumination v1: M7.1–M7.5 done, M7.6 (GTAO) next ([plan](#m7-plan-global-illumination)). M6 done and tagged (`milestone-m6`), with its follow-ups ([M6.10–M6.12](#m6-follow-ups-before-m7)).
+**Current phase:** M7, global illumination v1: M7.1–M7.5 done, M7.6 (GTAO) next ([plan](#m7-plan-global-illumination)). M6 done and tagged (`milestone-m6`), with its follow-ups ([M6.10–M6.12](#m6-follow-ups-before-m7)). In parallel, the editor (M9) has its app shell, UI kit and schema-driven inspector ([editor track](#editor-track-where-we-are-and-whats-next)).
 **Primary platform:** Win64 (D3D12)
 **Overall health:** 🟢 On track. M0–M6 are complete and tagged; GitHub CI runs on milestone tags ([sipe9/FatEngine](https://github.com/sipe9/FatEngine/actions)). `fe ci` passes locally at every step.
 
@@ -285,6 +285,26 @@ _As of 2026-12-03, after M7.3._
   - **GitHub CI results for the milestone tags** were not checked from here (`gh` is not authenticated on this machine).
   - **Sky lighting has no occlusion** beyond material occlusion (no sky visibility): interiors are lit by the sky as if outdoors, until GI (M7). Height fog ignores shadows (volumetric fog after M6).
   - **DirectStorage DLL redistribution:** the licence decision is still open (see [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md)); it must be made before shipping a game.
+
+### Editor track: where we are and what's next
+_As of 2026-12-03, after the UI kit and the schema-driven inspector (a7bde54). Details and the full list in [editor.md](features/editor.md#next-steps)._
+- **Working now:**
+  - **The core:** `fe_editor_model` (documents as ordered JSON trees, transactions, undo with merging, selection, autosave and recovery, reload from disk) and `fe_editor_ipc` (messages, a session, generated TypeScript, the UI's client and mirror).
+  - **The app:** `fe editor` runs `fe-editor`, a Win32 window hosting the React UI in WebView2 composition mode, with a content list, document tabs, undo/redo/save, and every format the cooker reads, checked by the cooker's own validation.
+  - **The UI kit:** tokens and one control per kind of data (number with arithmetic and drag to scrub, vector, slider, colour, checkbox, text, dropdown), rows, sections, panels and buttons; `#gallery` shows them.
+  - **The inspector:** laid out from `assets.schema.json` through one table of schema type to control; a drag is one undo step.
+  - **Verified:** `fe-editor --auto` drives the real UI in the `fe ci` smoke suite; Node tests cover the kit's arithmetic, the control table over every format and the edit binding.
+- **Next, in order:**
+  1. **Docking (dockview):** the content list, inspector and a log as dockable panels styled with the tokens; the layout saved per user.
+  2. **Inspector follow-ups:** a property search filter, schema defaults from `fe_reflect` (for reset to default), an asset reference picker by kind, a quaternion shown as Euler angles, and a drag-and-Escape step in the `--auto` scenario.
+  3. **Wire the model's autosave, recovery and file watcher into the app**, and show changes made on disk.
+  4. **Settings, the command palette and a light/high-contrast theme** (a second token set).
+  5. **The viewport (work breakdown 3):** the runtime renderer as a DirectComposition visual under the UI, with camera and selection.
+- **Open items:**
+  - **Cancel by undo leaves a redo entry:** Escape during a drag undoes the merged step, so Redo can bring the drag back. A model-level "abandon step" would avoid it.
+  - **Colours are shown as stored** (linear values, no transfer function), so the swatch looks darker than the value would render; decide whether swatches show sRGB.
+  - **The slider rule** (a float range up to 100 wide gets a slider) is a guess; a `widget = "slider"` hint would make it explicit.
+  - **Line endings:** files written by scripts on this machine can end up CRLF; rustfmt catches Rust files, nothing catches the rest (git normalizes on commit).
 
 ## Top risks
 

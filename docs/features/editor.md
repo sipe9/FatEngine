@@ -203,6 +203,21 @@ Every panel builds from one shared kit (`editor/ui/src/kit`), so fonts, colours,
 - **Verified:** Node tests for the arithmetic, the control table over every field of every format (none falls back to JSON), defaults, labels, and the edit binding against a fake core (merging, collapsing previews, cancel). The `fe-editor --auto` scenario passes on the new inspector, typing into the colour's red channel.
 - **Not done yet:** multi-object editing, asset pickers, direction and rotation gizmos, a property search filter, and dockview panels.
 
+## Next steps
+In order; each is a slice with its own `fe ci --quick` and commit.
+
+1. **Docking layout:** dockview-react with the content list, the inspector (one per document or one following the selection) and an output log as panels. Restyle dockview's tabs and splitters with the tokens. Save the layout per user, with a reset.
+2. **Inspector follow-ups:**
+   - A property search filter over labels and docs (as WebModeler's details panel has).
+   - Defaults in the schema: `fe_reflect` emits each field's default, so rows can offer reset to default (the kit's `PropertyRow` already has the slot).
+   - An asset reference picker: the asset's name and kind instead of a bare GUID, choosing from the registry's assets of that kind.
+   - Quaternions shown and edited as Euler angles; directions with a small gizmo.
+   - Multi-object editing once there is a selection of several objects (the kit's controls already show a mixed state).
+   - A drag-then-Escape step in the `--auto` scenario, so merging and cancel are checked through the real UI.
+3. **Autosave, recovery and the file watcher in the app:** the model has them; the app supplies the timer, the folder and the watcher, and the UI shows recovered documents and changes made on disk.
+4. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set.
+5. **The viewport (work breakdown 3):** the runtime renderer drawing into a DirectComposition visual under the UI, input routed by the host (D-018), camera controls and selection.
+
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.
 - Should each editor document (material editor, etc.) run in-process, or should some tools be separate processes for crash isolation? Leaning towards in-process for v1, with very strict autosave. Note that the browser engine already runs the UI in its own process, so a UI crash can be recovered by reloading it without losing editor state.
