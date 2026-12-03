@@ -1,0 +1,398 @@
+/* The editor's look: a plain engineering tool. Solid surfaces, high contrast, one type family
+   (Atkinson Hyperlegible Next, with its Mono for values and paths: chosen for telling 0/O and
+   1/l/I apart), a 4 px spacing scale, no decorative motion. Brand yellow marks focus and
+   unsaved state only. */
+
+:root {
+  --bg: #17191c;
+  --panel: #202327;
+  --raised: #2a2e33;
+  --line: #3a3f46;
+  --text: #eceef1;
+  --dim: #a7adb6;
+  --accent: #ffc400;
+  --accent-text: #141414;
+  --selected: #1f5a94;
+  --error: #ff7a7a;
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --font: "Atkinson Hyperlegible Next Variable", sans-serif;
+  --mono: "Atkinson Hyperlegible Mono Variable", monospace;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.4 var(--font);
+  overflow: hidden;
+  user-select: none;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.no-host {
+  padding: var(--s4);
+  color: var(--dim);
+}
+
+code {
+  font-family: var(--mono);
+}
+
+/* Layout */
+
+.shell {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  grid-template-rows: 40px 1fr 26px;
+  grid-template-areas:
+    "toolbar toolbar"
+    "files documents"
+    "status status";
+  height: 100%;
+}
+
+/* Toolbar */
+
+.toolbar {
+  grid-area: toolbar;
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: 0 var(--s3);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.mark {
+  display: block;
+}
+
+.product {
+  font-weight: 700;
+  margin-right: var(--s2);
+}
+
+.tool-group {
+  display: flex;
+  gap: var(--s1);
+}
+
+.toolbar button,
+.panel-head button {
+  height: 28px;
+  padding: 0 var(--s3);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.toolbar button:hover:not(:disabled),
+.panel-head button:hover {
+  background: #353a40;
+  border-color: #4a5058;
+}
+
+.toolbar button:active:not(:disabled) {
+  background: #23272b;
+}
+
+.toolbar button:disabled {
+  color: #6c727b;
+  cursor: default;
+}
+
+.history {
+  margin-left: auto;
+  color: var(--dim);
+}
+
+/* File list */
+
+.files {
+  grid-area: files;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--s2) var(--s3);
+  font-weight: 700;
+}
+
+.panel-head button.quiet {
+  height: 24px;
+  padding: 0 var(--s2);
+  font-weight: 400;
+}
+
+.filter {
+  margin: 0 var(--s3) var(--s2);
+  padding: var(--s1) var(--s2);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+
+.file-list {
+  flex: 1;
+  margin: 0;
+  padding: 0 0 var(--s2);
+  list-style: none;
+  overflow-y: auto;
+}
+
+.file-list li.dim {
+  padding: var(--s1) var(--s3);
+}
+
+.folder {
+  padding: var(--s2) var(--s3) 2px;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  padding: 3px var(--s3) 3px var(--s4);
+  background: none;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.file:hover {
+  background: var(--raised);
+}
+
+.file-name {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file.open .file-name {
+  font-weight: 700;
+}
+
+.dirty-mark {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  background: var(--accent);
+}
+
+/* Documents */
+
+.documents {
+  grid-area: documents;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.tabs {
+  display: flex;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  border-right: 1px solid var(--line);
+  color: var(--dim);
+}
+
+.tab.shown {
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.tab-label {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2) var(--s1) var(--s2) var(--s3);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.tab-close {
+  width: 24px;
+  height: 24px;
+  margin-right: var(--s1);
+  background: none;
+  border: 0;
+  border-radius: 3px;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.tab-close:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.empty {
+  padding: var(--s4);
+  color: var(--dim);
+}
+
+/* Inspector */
+
+.inspector {
+  flex: 1;
+  overflow: auto;
+  padding: var(--s1) 0 var(--s4);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 26px;
+  padding-right: var(--s3);
+  cursor: default;
+}
+
+.row:hover {
+  background: var(--panel);
+}
+
+.row.selected {
+  background: var(--selected);
+}
+
+.row.dim,
+.dim {
+  color: var(--dim);
+}
+
+.toggle {
+  flex: none;
+  width: 16px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.key {
+  flex: none;
+  min-width: 140px;
+}
+
+.key.index {
+  min-width: 40px;
+  color: var(--dim);
+  font-family: var(--mono);
+}
+
+.summary {
+  color: var(--dim);
+}
+
+.value {
+  flex: 1;
+  max-width: 420px;
+  height: 22px;
+  padding: 0 var(--s2);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 12px;
+  user-select: text;
+}
+
+.value.number {
+  max-width: 160px;
+}
+
+.value:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.value[aria-invalid="true"] {
+  border-color: var(--error);
+}
+
+.check {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* Status bar */
+
+.status {
+  grid-area: status;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+  padding: 0 var(--s3);
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+}
+
+.status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-text.error {
+  color: var(--error);
+}
+
+.status-counts {
+  flex: none;
+  white-space: nowrap;
+}

@@ -32,7 +32,7 @@ pub mod typescript;
 
 pub use mirror::Mirror;
 pub use protocol::{
-    ClientMessage, DocumentState, ErrorCode, IpcError, PROTOCOL_VERSION, Reply, Request,
+    ClientMessage, DocumentState, ErrorCode, FileEntry, IpcError, PROTOCOL_VERSION, Reply, Request,
     ServerMessage, Snapshot,
 };
 pub use session::{Session, ipc_error, snapshot};

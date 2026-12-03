@@ -7,6 +7,7 @@
 
 import type {
   ErrorCode,
+  FileEntry,
   JsonValue,
   ProtocolVersion,
   Reply,
@@ -144,6 +145,12 @@ export class Client {
 
   async reload(doc: number): Promise<void> {
     expect(await this.request({ type: "reload", doc }), "done");
+  }
+
+  /** The files `open` can open, under the project's content folder. */
+  async files(): Promise<{ root: string | null; files: FileEntry[] }> {
+    const reply = expect(await this.request({ type: "files" }), "files");
+    return { root: reply.root ?? null, files: reply.files };
   }
 
   #mirror(message: ServerMessage): void {

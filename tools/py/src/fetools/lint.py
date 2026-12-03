@@ -103,7 +103,7 @@ def lint(root: Path, project: Project, report: Report) -> None:
         shader.gen_types_check(root),
     )
     ts_check = "editor schema: TypeScript compiles and every asset type-checks (D-029)"
-    ui_check = "editor UI: the IPC client type-checks and its tests pass (D-007)"
+    ui_check = "editor UI: the React app and the IPC client type-check, their tests pass (D-007)"
     if tscheck.tsc() is not None:
         report.add(ts_check, tscheck.check(root, project))
     elif os.environ.get("CI"):

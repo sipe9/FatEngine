@@ -279,6 +279,11 @@ impl EditorModel {
         self.kinds.insert(kind.extension().to_owned(), kind);
     }
 
+    /// A kind is registered for the file's extension, so `open` would try it.
+    pub fn can_open(&self, file: &FilePath) -> bool {
+        self.kind_for(file).is_ok()
+    }
+
     fn kind_for(&self, file: &FilePath) -> Result<Arc<dyn DocumentKind>, EditError> {
         file.extension()
             .and_then(|e| self.kinds.get(e.to_str()?))

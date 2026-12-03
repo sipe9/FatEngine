@@ -19,6 +19,7 @@ members = [
     "engine/automation",
     "engine/mcp",
     "engine/game",
+    "editor/app",
     "editor/ipc",
     "editor/model",
     "tools/cook",
@@ -62,6 +63,7 @@ fe_gpu_types = { path = "engine/gpu_types" }
 fe_gpu_types_derive = { path = "engine/gpu_types_derive" }
 fe_reflect = { path = "engine/reflect" }
 fe_reflect_derive = { path = "engine/reflect_derive" }
+fe_editor_ipc = { path = "editor/ipc" }
 fe_editor_model = { path = "editor/model" }
 fe_shader = { path = "tools/shader" }
 

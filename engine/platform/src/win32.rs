@@ -78,7 +78,9 @@ fn ico_frame(ico: &[u8], size: u32) -> Option<&[u8]> {
 
 /// An `HICON` of the FatEngine icon at the given system metric's size, or a null icon (the
 /// default) if it cannot be made.
-fn app_icon(metric: windows::Win32::UI::WindowsAndMessaging::SYSTEM_METRICS_INDEX) -> HICON {
+pub(crate) fn app_icon(
+    metric: windows::Win32::UI::WindowsAndMessaging::SYSTEM_METRICS_INDEX,
+) -> HICON {
     // SAFETY: reading a system metric has no preconditions.
     let size = unsafe { GetSystemMetrics(metric) }.max(16);
     let Some(frame) = ico_frame(APP_ICON, size.unsigned_abs()) else {

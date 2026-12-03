@@ -68,13 +68,19 @@ def test_an_asset_that_does_not_fit_is_reported(tmp_path: Path) -> None:
 )
 def test_the_ui_checks_pass_and_a_type_error_is_reported(tmp_path: Path) -> None:
     assert tscheck.ui_check(ROOT) == []
+
     # A copy of the UI and its schema, with a type error in the client.
+    # (Not the UI's build; node_modules too, for the packages' types.)
+    def build(folder: str, _: list[str]) -> list[str]:
+        return ["dist"] if Path(folder) == ROOT / tscheck.UI_DIR else []
+
     for rel in (tscheck.UI_DIR, tscheck.SCHEMA_DIR):
-        shutil.copytree(ROOT / rel, tmp_path / rel)
+        shutil.copytree(ROOT / rel, tmp_path / rel, ignore=build)
     client = tmp_path / tscheck.UI_DIR / "src" / "ipc" / "client.ts"
     # Wrong for tsc, harmless when Node runs it (so the tests still pass).
     text = client.read_text("utf-8") + 'export const wrong: number = "x";\n'
     client.write_text(text, encoding="utf-8")
     problems = tscheck.ui_check(tmp_path)
-    assert len(problems) == 1
-    assert "does not type-check" in problems[0]
+    # Both TypeScript projects include the client (the browser code; its tests).
+    assert len(problems) == 2
+    assert all("does not type-check" in p and "client.ts" in p for p in problems)

@@ -94,6 +94,18 @@ export type Event =
   | { event: "history_changed"; undo?: string | null; redo?: string | null }
   | { event: "selection_changed"; selection: Item[] };
 
+/** A file `open` can open. */
+export interface FileEntry {
+  /** Relative to the content folder, with `/` separators (`Maps/Boot.fmap`). */
+  name: string;
+  /**
+   * The path to open: the same text as a document's `file` once it is open.
+   *
+   * @format path
+   */
+  path: string;
+}
+
 /** Why a request failed. */
 export interface IpcError {
   code: ErrorCode;
@@ -138,6 +150,7 @@ export type Op =
  * - `label`: The label undone or redone (`null`: nothing to do).
  * - `doc`
  * - `docs`
+ * - `files`: To `files`: the content folder (`null` when the session has none) and the files in it, sorted by name.
  */
 export type Reply =
   | { kind: "welcome"; protocol: number; snapshot: Snapshot }
@@ -146,7 +159,8 @@ export type Reply =
   | { kind: "done" }
   | { kind: "label"; label?: string | null }
   | { kind: "doc"; doc: number }
-  | { kind: "docs"; docs: number[] };
+  | { kind: "docs"; docs: number[] }
+  | { kind: "files"; root?: string | null; files: FileEntry[] };
 
 /**
  * What the UI asks of the core.
@@ -162,6 +176,7 @@ export type Reply =
  * - `save`
  * - `save_all`: Saves every dirty document (`docs`: the ones saved).
  * - `reload`: Reloads a document from its file as one undoable edit (`done`).
+ * - `files`: The files under the project's content folder that `open` can open (`files`).
  */
 export type Request =
   | { type: "hello"; protocol: number }
@@ -174,7 +189,8 @@ export type Request =
   | { type: "close"; doc: number }
   | { type: "save"; doc: number }
   | { type: "save_all" }
-  | { type: "reload"; doc: number };
+  | { type: "reload"; doc: number }
+  | { type: "files" };
 
 /**
  * A message from the core.

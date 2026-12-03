@@ -128,8 +128,9 @@ test("a mirror that parts from the core asks for a new snapshot", async () => {
   await hello;
   send(c, { type: "events", events: [{ event: "changed", doc: 7, ops: [] }] });
   assert.equal(errors[0]?.name, "MirrorError");
-  assert.equal(c.state, null);
+  const state = () => c.state; // (asserting on c.state itself would narrow it for good)
+  assert.equal(state(), null);
   assert.deepEqual(sent.at(-1)?.request, { type: "snapshot" });
   send(c, { type: "reply", id: sent.at(-1)!.id, reply: { kind: "snapshot", snapshot } });
-  assert.equal(c.state?.documents.size, 1);
+  assert.equal(state()?.documents.size, 1);
 });

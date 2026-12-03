@@ -6,10 +6,12 @@
 //! (and in [`Session::pump`], after work outside requests) and forwards them. Before `hello`
 //! nothing is forwarded, since the snapshot `hello` answers with already holds it all.
 
+use std::path::{Path, PathBuf};
+
 use fe_editor_model::{EditError, EditorModel};
 
 use crate::protocol::{
-    ClientMessage, DocumentState, ErrorCode, IpcError, PROTOCOL_VERSION, Reply, Request,
+    ClientMessage, DocumentState, ErrorCode, FileEntry, IpcError, PROTOCOL_VERSION, Reply, Request,
     ServerMessage, Snapshot,
 };
 
@@ -17,11 +19,22 @@ use crate::protocol::{
 #[derive(Debug, Default)]
 pub struct Session {
     greeted: bool,
+    /// The project's content folder, which `files` lists.
+    content: Option<PathBuf>,
 }
 
 impl Session {
     pub fn new() -> Session {
         Session::default()
+    }
+
+    /// A session whose `files` request lists this folder.
+    pub fn with_content(dir: impl AsRef<Path>) -> Session {
+        let dir = dir.as_ref();
+        Session {
+            greeted: false,
+            content: Some(std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())),
+        }
     }
 
     /// The UI has said hello with a matching protocol.
@@ -74,6 +87,7 @@ impl Session {
                 )))
             }
             _ if !self.greeted => Err(protocol_error("the first request must be hello".into())),
+            Request::Files => files(model, self.content.as_deref()).map_err(|e| ipc_error(&e)),
             request => run(model, request).map_err(|e| ipc_error(&e)),
         };
         let mut out = self.pump(model);
@@ -105,7 +119,7 @@ impl Session {
 
 fn run(model: &mut EditorModel, request: Request) -> Result<Reply, EditError> {
     Ok(match request {
-        Request::Hello { .. } => unreachable!("handled by the session"),
+        Request::Hello { .. } | Request::Files => unreachable!("handled by the session"),
         Request::Snapshot => Reply::Snapshot {
             snapshot: snapshot(model),
         },
@@ -149,6 +163,41 @@ fn run(model: &mut EditorModel, request: Request) -> Result<Reply, EditError> {
             model.reload(doc)?;
             Reply::Done
         }
+    })
+}
+
+/// The files under `root` the model can open, by name.
+fn files(model: &EditorModel, root: Option<&Path>) -> Result<Reply, EditError> {
+    fn walk(
+        model: &EditorModel,
+        dir: &Path,
+        prefix: &str,
+        out: &mut Vec<FileEntry>,
+    ) -> Result<(), EditError> {
+        let io = |error| EditError::Io {
+            file: dir.to_path_buf(),
+            error,
+        };
+        for entry in std::fs::read_dir(dir).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            let path = entry.path();
+            let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            if entry.file_type().map_err(io)?.is_dir() {
+                walk(model, &path, &format!("{name}/"), out)?;
+            } else if model.can_open(&path) {
+                out.push(FileEntry { name, path });
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    if let Some(root) = root {
+        walk(model, root, "", &mut files)?;
+        files.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    Ok(Reply::Files {
+        root: root.map(Path::to_path_buf),
+        files,
     })
 }
 

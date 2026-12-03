@@ -33,6 +33,16 @@ pub use surface::{
     HeadlessSurface, PlatformError, RawSurfaceHandle, Surface, WindowConfig, WindowMode,
 };
 
+/// The FatEngine icon for a window fe_platform does not create itself (the editor's): an
+/// `HICON` at the size of `metric` (`SM_CXICON` or `SM_CXSMICON`), or a null icon if it
+/// cannot be made.
+#[cfg(windows)]
+pub fn app_icon(
+    metric: windows::Win32::UI::WindowsAndMessaging::SYSTEM_METRICS_INDEX,
+) -> windows::Win32::UI::WindowsAndMessaging::HICON {
+    win32::app_icon(metric)
+}
+
 /// Creates a native window on the current thread (which then owns it and must pump it).
 pub fn create_window(
     config: &WindowConfig,

@@ -69,6 +69,8 @@ pub enum Request {
     Reload {
         doc: DocId,
     },
+    /// The files under the project's content folder that `open` can open (`files`).
+    Files,
 }
 
 /// A message from the core.
@@ -118,6 +120,21 @@ pub enum Reply {
     Docs {
         docs: Vec<DocId>,
     },
+    /// To `files`: the content folder (`null` when the session has none) and the files in it,
+    /// sorted by name.
+    Files {
+        root: Option<PathBuf>,
+        files: Vec<FileEntry>,
+    },
+}
+
+/// A file `open` can open.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct FileEntry {
+    /// Relative to the content folder, with `/` separators (`Maps/Boot.fmap`).
+    pub name: String,
+    /// The path to open: the same text as a document's `file` once it is open.
+    pub path: PathBuf,
 }
 
 /// The core's state, as the UI mirrors it.

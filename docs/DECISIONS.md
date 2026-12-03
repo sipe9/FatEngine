@@ -63,7 +63,7 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
   - The **UI** (`editor/ui`, TypeScript + React + Vite) holds no authoritative state. It sends commands and renders the state the core sends back.
   - IPC: typed messages. TypeScript types are **generated from Rust** (`fe_reflect` → `.d.ts`), so the two sides cannot drift apart. Bulk data (thumbnails, previews) is served through a custom URL scheme (`fe://`).
   - **Viewports** are native D3D12 swapchains rendered by the engine and composited with the web UI. The UI never renders 3D.
-- **Costs we accept:** a third language (TypeScript, limited to the UI) and a web toolchain (Node/pnpm) in the editor build. Viewport/UI compositing also needs careful engineering (D-018).
+- **Costs we accept:** a third language (TypeScript, limited to the UI) and a web toolchain (Node and npm; pnpm was the plan, npm ships with Node) in the editor build. Viewport/UI compositing also needs careful engineering (D-018).
 - **Rejected:** egui (fast to build, but limited in widget richness, theming and the polished UX we want); Slint (declarative and good, but a much smaller ecosystem, with no mature docking or node graph components); Qt (professional, but Rust bindings are clumsy and it adds licensing considerations).
 
 ## D-019: Three run modes, with packaged and editor-standalone tested from day one — **Accepted** (2026-11-29)

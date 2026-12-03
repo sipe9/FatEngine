@@ -1,0 +1,18 @@
+{
+  // What runs under Node: the IPC client's tests, the replay script (editor/ipc's tests run
+  // it) and the Vite config.
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "target": "es2022",
+    "lib": ["es2022"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "types": ["node"],
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "noUncheckedIndexedAccess": true
+  },
+  "include": ["src/**/*.test.ts", "src/ipc/replay.ts", "vite.config.ts", "../schema/ipc.d.ts"]
+}

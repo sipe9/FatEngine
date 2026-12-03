@@ -6,7 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from fetools import dstorage, gpu, proc, shader, tscheck
+from fetools import dstorage, editor_app, gpu, proc, shader, tscheck
+from fetools.errors import FeError
 from fetools.tomlutil import table
 
 
@@ -35,6 +36,36 @@ def _version(cmd: list[str]) -> tuple[bool, str]:
     result = proc.capture(cmd)
     first = (result.stdout or result.stderr).strip().splitlines()
     return result.returncode == 0, first[0] if first else "no output"
+
+
+def _npm() -> tuple[bool, str]:
+    try:
+        return _version([str(editor_app.npm()), "--version"])
+    except FeError as e:
+        return False, str(e)
+
+
+# The Evergreen WebView2 runtime's client id (EdgeUpdate), per machine or per user.
+_WEBVIEW2_CLIENT = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+
+
+def _webview2() -> tuple[bool, str]:
+    import winreg  # noqa: PLC0415 - Windows only
+
+    places = [
+        (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\{_WEBVIEW2_CLIENT}"),
+        (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\{_WEBVIEW2_CLIENT}"),
+        (winreg.HKEY_CURRENT_USER, rf"Software\{_WEBVIEW2_CLIENT}"),
+    ]
+    for hive, key in places:
+        try:
+            with winreg.OpenKey(hive, key) as k:
+                version, _ = winreg.QueryValueEx(k, "pv")
+        except OSError:
+            continue
+        if isinstance(version, str) and version not in ("", "0.0.0.0"):
+            return True, version
+    return False, "not installed (https://developer.microsoft.com/microsoft-edge/webview2/)"
 
 
 def _node() -> tuple[bool, str]:
@@ -105,6 +136,7 @@ def checks(root: Path) -> list[Check]:
         ("git-lfs repo hooks", False, lambda: _lfs_hooks(root)),
         ("cargo-deny (lint; required in CI)", False, lambda: _version(["cargo-deny", "--version"])),
         ("node 22.18+ (editor UI and its tests; required in CI)", False, _node),
+        ("npm (the editor UI's packages; required in CI)", False, _npm),
         (
             "tsc (editor schema check; required in CI)",
             False,
@@ -116,6 +148,7 @@ def checks(root: Path) -> list[Check]:
             ("MSVC C++ build tools", True, _msvc),
             ("Windows SDK", True, _windows_sdk),
             ("DXC shader compiler (D-005)", True, shader.doctor_check),
+            ("WebView2 runtime (fe-editor, D-018; required in CI)", False, _webview2),
         ]
     results: list[Check] = []
     for name, required, fn in table:

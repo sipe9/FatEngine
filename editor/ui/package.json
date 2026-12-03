@@ -1,10 +1,25 @@
 {
   "name": "fe-editor-ui",
   "private": true,
-  "description": "FatEngine editor UI (D-007). For now the IPC client and state mirror (src/ipc), plain TypeScript run by Node's type stripping, with no dependencies.",
+  "description": "FatEngine editor UI (D-007): React + TypeScript, built with Vite and hosted by fe-editor in WebView2. src/ipc is the IPC client and state mirror.",
   "type": "module",
   "scripts": {
-    "check": "tsc -p .",
+    "dev": "vite",
+    "build": "vite build",
+    "check": "tsc -p . && tsc -p tsconfig.node.json",
     "test": "node --test --test-timeout=20000 \"src/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@fontsource-variable/atkinson-hyperlegible-mono": "^5.3.0",
+    "@fontsource-variable/atkinson-hyperlegible-next": "^5.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "vite": "^8.4.1"
   }
 }

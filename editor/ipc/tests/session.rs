@@ -95,6 +95,66 @@ fn hello_comes_first_and_checks_the_protocol() {
 }
 
 #[test]
+fn files_lists_what_open_can_open_by_the_path_documents_will_have() {
+    let dir = tempfile::tempdir().unwrap();
+    let content = dir.path().join("Content");
+    std::fs::create_dir_all(content.join("Maps/Sub")).unwrap();
+    std::fs::write(content.join("Maps/Sub/B.fthing"), thing(GUIDS[1])).unwrap();
+    std::fs::write(content.join("A.fthing"), thing(GUIDS[0])).unwrap();
+    std::fs::write(content.join("Maps/notes.txt"), "not an asset").unwrap();
+    let mut m = model();
+
+    // Without a content folder: no root, no files.
+    let mut s = Session::new();
+    hello(&mut s, &mut m);
+    let out = send(&mut s, &mut m, 2, json!({"type": "files"}));
+    assert!(
+        matches!(&out[..], [ServerMessage::Reply { reply: Reply::Files { root: None, files }, .. }] if files.is_empty()),
+        "{out:?}"
+    );
+
+    // Sorted by name, other files left out; an entry opens as a document with its path.
+    let mut s = Session::with_content(&content);
+    hello(&mut s, &mut m);
+    let out = send(&mut s, &mut m, 3, json!({"type": "files"}));
+    let [
+        ServerMessage::Reply {
+            reply: Reply::Files { root, files },
+            ..
+        },
+    ] = out.as_slice()
+    else {
+        panic!("not files: {out:?}");
+    };
+    assert_eq!(root.as_deref(), Some(content.as_path()));
+    let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["A.fthing", "Maps/Sub/B.fthing"]);
+    let out = send(
+        &mut s,
+        &mut m,
+        4,
+        json!({"type": "open", "file": files[1].path}),
+    );
+    let Some(ServerMessage::Reply {
+        reply: Reply::Doc { doc },
+        ..
+    }) = out.last()
+    else {
+        panic!("not opened: {out:?}");
+    };
+    assert_eq!(m.file(*doc).unwrap(), files[1].path);
+
+    // A folder that cannot be read is an io error.
+    let mut s = Session::with_content(dir.path().join("Missing"));
+    hello(&mut s, &mut m);
+    let out = send(&mut s, &mut m, 5, json!({"type": "files"}));
+    assert!(
+        matches!(&out[..], [.., ServerMessage::Error { error, .. }] if error.code == ErrorCode::Io),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn events_come_before_the_reply_and_errors_name_what_failed() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("A.fthing");

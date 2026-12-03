@@ -1,20 +1,21 @@
 {
-  // Type-checked by `fe lint` (tsc -p editor/ui). Code is run by Node's type stripping, so
-  // only erasable syntax. Tests and the replay script use Node's own modules, which have no
-  // types here until the UI takes on its npm dependencies (@types/node): Node runs them,
-  // tsc does not check them.
+  // The UI's browser code, type-checked by `fe lint` (with tsconfig.node.json for the tests,
+  // the replay script and the Vite config). Vite builds it; the IPC client's tests run it
+  // under Node's type stripping, so only erasable syntax.
   "compilerOptions": {
     "strict": true,
     "noEmit": true,
     "target": "es2022",
-    "lib": ["es2022"],
+    "lib": ["es2022", "dom"],
     "module": "esnext",
     "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "types": ["vite/client"],
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
     "noUncheckedIndexedAccess": true
   },
-  "include": ["src/**/*.ts", "../schema/ipc.d.ts"],
+  "include": ["src/**/*.ts", "src/**/*.tsx", "../schema/ipc.d.ts"],
   "exclude": ["src/**/*.test.ts", "src/ipc/replay.ts"]
 }

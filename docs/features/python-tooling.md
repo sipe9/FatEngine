@@ -20,7 +20,8 @@
 ## Design
 - **Environment:** Python 3.12+, managed by **uv** (lockfile committed). Lint and format with **ruff**, type-check with **pyright** (strict for `fetools`), test with **pytest**.
 - **CLI (`fe`):**
-  - `fe build [--config dev|release|shipping] [--platform win64]`: wraps `cargo` with the right features and profiles, and builds the editor UI (`pnpm` + Vite) when the editor is a target
+  - `fe build [--config dev|release|shipping] [--platform win64]`: wraps `cargo` with the right features and profiles
+  - `fe editor [-- fe-editor args]`: builds the editor's web UI (`npm ci` when needed, then Vite) and `fe-editor`, and runs it on the project. `-- --ui-url http://localhost:5173` loads the UI from `npm run dev` in `editor/ui`, with hot reload
   - `fe setup`: installs the toolchains, runs `git lfs install`, and checks LFS hooks and locking config
   - `fe build --target editor|standalone`: the standalone target is always a separate Cargo invocation, followed by the dependency firewall check ([build-targets.md](build-targets.md))
   - `fe run <app> [args]`: runs the game, editor or samples with standard dev flags

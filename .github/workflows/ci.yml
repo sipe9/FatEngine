@@ -54,8 +54,10 @@ jobs:
         with:
           tool: cargo-deny
 
-      # The editor UI's TypeScript runs under Node's type stripping (22.18+), and the
-      # generated editor schema and the UI are type-checked (D-007, D-029).
+      # The editor UI's TypeScript runs under Node's type stripping (22.18+), its npm packages
+      # install with `npm ci` (fe lint), and the generated editor schema and the UI are
+      # type-checked (D-007, D-029). The runner image has the WebView2 runtime fe-editor's
+      # automated run needs.
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -68,6 +70,15 @@ jobs:
 
       - name: Lint + tests
         run: ./fe.cmd ci
+
+      - name: Upload the editor's automated run (report and screenshot)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fe-editor-auto
+          path: test-results/fe-editor/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload staged builds
         if: always()

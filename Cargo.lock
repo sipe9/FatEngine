@@ -513,6 +513,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fe_editor"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "fe_cook",
+ "fe_editor_ipc",
+ "fe_editor_model",
+ "fe_platform",
+ "serde_json",
+ "tempfile",
+ "webview2-com",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "fe_editor_ipc"
 version = "0.1.0"
 dependencies = [

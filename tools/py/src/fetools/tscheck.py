@@ -6,9 +6,9 @@ values each fails to compile, so the check is not vacuous.
 The Rust side keeps the file up to date (`cargo test -p fe_cook --test reflect`); this proves
 the TypeScript the editor UI will import accepts exactly the data the cooker does.
 
-`ui_check` does the same for the UI's own code (`editor/ui`): its IPC client compiles against
-the generated messages (`editor/schema/ipc.d.ts`) and its tests pass under Node, which runs
-TypeScript by stripping the types (Node 22.18 or later)."""
+`ui_check` does the same for the UI's own code (`editor/ui`, React): it compiles against the
+generated messages (`editor/schema/ipc.d.ts`) and its npm packages' types, and its tests pass
+under Node, which runs TypeScript by stripping the types (Node 22.18 or later)."""
 
 import json
 import re
@@ -17,7 +17,7 @@ import tempfile
 from pathlib import Path
 from typing import cast
 
-from fetools import proc
+from fetools import editor_app, proc
 from fetools.errors import FeError
 from fetools.project import Project
 
@@ -55,15 +55,22 @@ def node() -> Path | None:
 
 
 def ui_check(root: Path) -> list[str]:
-    """Problems with the UI's code, if any: `tsc -p editor/ui` and its Node tests."""
+    """Problems with the UI's code, if any: its two TypeScript projects (the browser code;
+    what runs under Node) and its Node tests. Installs its npm packages first if needed."""
     compiler, runtime = tsc(), node()
     if compiler is None or runtime is None:
         return ["tsc and node are needed (npm install -g typescript)"]
     ui = root / UI_DIR
+    try:
+        editor_app.ensure_ui_packages(root)
+    except FeError as e:
+        return [str(e)]
     problems: list[str] = []
-    result = proc.capture([str(compiler), "-p", str(ui)], cwd=root)
-    if result.returncode != 0:
-        problems.append("editor/ui does not type-check:\n" + result.stdout.strip())
+    for config in ("tsconfig.json", "tsconfig.node.json"):
+        result = proc.capture([str(compiler), "-p", str(ui / config)], cwd=root)
+        if result.returncode != 0:
+            output = result.stdout.strip()
+            problems.append(f"editor/ui ({config}) does not type-check:\n{output}")
     # A test that awaits forever fails after 20 s; the whole run gives up after 120 s.
     tests = [str(runtime), "--test", "--test-timeout=20000", "src/**/*.test.ts"]
     try:

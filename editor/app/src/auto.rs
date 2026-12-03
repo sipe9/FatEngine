@@ -1,0 +1,525 @@
+//! `--auto`: drives the real UI through a scenario on a copy of the project's content and
+//! checks the model after each step. Clicks are window mouse messages (the path real input
+//! takes: the window procedure forwards them to WebView2), typing is trusted DevTools input,
+//! and scripts only read the page (and record the mouse events it gets). The report lists each step with its
+//! time and, for a failure, why.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use fe_cook::MapSource;
+use fe_editor_model::{DocId, EditorModel};
+use serde_json::{Value, json};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+};
+
+use crate::BoxError;
+use crate::host::{Host, Pending, WM_AUTO_MOUSE};
+
+/// How long one step may wait for what it expects.
+const STEP_TIMEOUT: Duration = Duration::from_secs(20);
+/// Between polls of the page or the model.
+const POLL: Duration = Duration::from_millis(50);
+
+const BOOT: &str = "Maps/Boot.fmap";
+const TINT: &str = "/settings/clear_color/0";
+
+/// A check of the model and the content folder.
+type Check = fn(&EditorModel, &Path) -> Result<(), String>;
+
+enum Step {
+    /// Waits until a page expression is true.
+    Page(&'static str, &'static str),
+    /// Clicks the element with this `data-fe-id`.
+    Click(&'static str, &'static str),
+    /// Clicks a field, selects its text, types over it and presses Enter.
+    Type(&'static str, &'static str, &'static str),
+    /// Waits until the model passes the check.
+    Model(&'static str, Check),
+    /// Reloads the UI: it says hello again, and the state is the core's.
+    Reload(&'static str),
+    /// Saves a screenshot of the page next to the report.
+    Screenshot(&'static str),
+}
+
+impl Step {
+    fn what(&self) -> &'static str {
+        match self {
+            Step::Page(w, _)
+            | Step::Click(w, _)
+            | Step::Type(w, _, _)
+            | Step::Model(w, _)
+            | Step::Reload(w)
+            | Step::Screenshot(w) => w,
+        }
+    }
+}
+
+fn scenario() -> Vec<Step> {
+    vec![
+        // Chromium drops input that comes before a page's first paint. The page also records
+        // the mouse events it gets, for the report of a failure.
+        Step::Page(
+            "the UI has painted, said hello and lists the content",
+            r#"(() => {
+                if (!window.feMouse) {
+                    window.feMouse = [];
+                    for (const kind of ["mousedown", "mouseup", "click"]) {
+                        document.addEventListener(kind, (e) => window.feMouse.push(
+                            [kind, e.clientX, e.clientY, e.target?.closest?.("[data-fe-id]")?.dataset.feId ?? null]), true);
+                    }
+                }
+                return performance.getEntriesByType("paint").some((p) => p.name === "first-contentful-paint")
+                    && !!document.querySelector('[data-fe-id="file:Maps/Boot.fmap"]');
+            })()"#,
+        ),
+        Step::Click("open Boot.fmap from the file list", "file:Maps/Boot.fmap"),
+        Step::Model("Boot.fmap is open in the model", |m, _| boot(m).map(|_| ())),
+        Step::Click(
+            "expand the tint in the inspector",
+            "toggle:/settings/clear_color",
+        ),
+        Step::Type(
+            "type a new tint into the inspector",
+            "value:/settings/clear_color/0",
+            "0.25",
+        ),
+        Step::Model("the edit reached the model", |m, _| {
+            expect_tint(m, 0.25, true)
+        }),
+        Step::Page(
+            "the tab shows unsaved changes",
+            r#"!!document.querySelector('[data-fe-id^="tab:"][data-fe-dirty="true"]')"#,
+        ),
+        Step::Reload("reload the UI"),
+        Step::Page(
+            "after the reload the tab still shows unsaved changes",
+            r#"!!document.querySelector('[data-fe-id^="tab:"][data-fe-dirty="true"]')"#,
+        ),
+        // What is expanded is the UI's own state, which a reload starts over.
+        Step::Click("expand the tint again", "toggle:/settings/clear_color"),
+        Step::Page(
+            "after the reload the UI shows the edit again",
+            r#"document.querySelector('[data-fe-id="value:/settings/clear_color/0"]')?.value === "0.25""#,
+        ),
+        Step::Click("click Undo", "toolbar:undo"),
+        Step::Model(
+            "undo restored the value and the document is clean",
+            |m, content| {
+                let disk = MapSource::load(&content.join(BOOT)).map_err(|e| e.to_string())?;
+                expect_tint(m, disk.settings.clear_color[0], false)
+            },
+        ),
+        Step::Page(
+            "the inspector shows the restored value",
+            r#"document.querySelector('[data-fe-id="value:/settings/clear_color/0"]')?.value === "0.05""#,
+        ),
+        Step::Click("click Redo", "toolbar:redo"),
+        Step::Model("redo applied the edit again", |m, _| {
+            expect_tint(m, 0.25, true)
+        }),
+        Step::Click("click Save", "toolbar:save"),
+        Step::Model(
+            "the file on disk has the edit, as the cooker reads it",
+            |m, content| {
+                expect_tint(m, 0.25, false)?;
+                let disk = MapSource::load(&content.join(BOOT)).map_err(|e| e.to_string())?;
+                match disk.settings.clear_color[0] {
+                    0.25 => Ok(()),
+                    v => Err(format!("the saved tint is {v}")),
+                }
+            },
+        ),
+        Step::Page(
+            "the status bar says it saved",
+            r#"document.querySelector('[data-fe-id="status:notice"]')?.textContent === "Saved Boot.fmap""#,
+        ),
+        Step::Type(
+            "type a schema version the cooker refuses",
+            "value:/schema_version",
+            "99",
+        ),
+        Step::Page(
+            "the status bar shows the refusal and the field its old value",
+            r#"(() => {
+                const notice = document.querySelector('[data-fe-id="status:notice"]');
+                const field = document.querySelector('[data-fe-id="value:/schema_version"]');
+                return notice?.classList.contains("error") === true && field?.value === "1";
+            })()"#,
+        ),
+        Step::Model("the refused edit changed nothing", |m, _| {
+            let doc = boot(m)?;
+            let version = m
+                .get(doc, "/schema_version")
+                .map_err(|e| e.to_string())?
+                .and_then(|n| n.as_u64());
+            match (version, m.is_dirty(doc)) {
+                (Some(1), Ok(false)) => Ok(()),
+                other => Err(format!("schema_version and dirty: {other:?}")),
+            }
+        }),
+        Step::Screenshot("screenshot"),
+    ]
+}
+
+fn boot(m: &EditorModel) -> Result<DocId, String> {
+    m.documents()
+        .into_iter()
+        .find(|&d| m.file(d).is_ok_and(|f| f.ends_with(BOOT)))
+        .ok_or_else(|| "Boot.fmap is not open".to_owned())
+}
+
+/// The tint (an `f32` in the cooker, so compared as one) and whether the map is dirty.
+fn expect_tint(m: &EditorModel, value: f32, dirty: bool) -> Result<(), String> {
+    let doc = boot(m)?;
+    let tint = m
+        .get(doc, TINT)
+        .map_err(|e| e.to_string())?
+        .and_then(|n| n.as_f64())
+        .map(|v| v as f32);
+    let is_dirty = m.is_dirty(doc).map_err(|e| e.to_string())?;
+    if tint == Some(value) && is_dirty == dirty {
+        Ok(())
+    } else {
+        Err(format!(
+            "tint {tint:?} dirty {is_dirty}, expected {value} dirty {dirty}"
+        ))
+    }
+}
+
+/// A script that finds an element by `data-fe-id`: its centre in CSS pixels and the
+/// device pixel ratio, or null.
+fn locate(target: &str) -> String {
+    let selector = serde_json::to_string(&format!("[data-fe-id={}]", json!(target)))
+        .expect("a string serializes");
+    format!(
+        "(() => {{ const e = document.querySelector({selector}); if (!e) return null; \
+         e.scrollIntoView({{block: 'nearest'}}); const r = e.getBoundingClientRect(); \
+         if (r.width === 0 || r.height === 0) return null; \
+         return {{x: r.x + r.width / 2, y: r.y + r.height / 2, dpr: devicePixelRatio}}; }})()"
+    )
+}
+
+pub(crate) struct Auto {
+    report: PathBuf,
+    content: PathBuf,
+    steps: Vec<Step>,
+    index: usize,
+    /// Progress within a step that takes several calls.
+    phase: u32,
+    /// Where the click in progress is, in window pixels.
+    at: (i32, i32),
+    pending: Option<Pending>,
+    step_started: Instant,
+    next_try: Instant,
+    /// Why the current step is not done yet.
+    waiting_on: Option<String>,
+    results: Vec<Value>,
+    failed: bool,
+    screenshot: Option<PathBuf>,
+    /// After a failure: what the page showed (its status bar, the mouse events it got).
+    diagnosis: Option<Value>,
+}
+
+/// What one tick of a step came to.
+enum Tick {
+    Done,
+    /// Try again after the poll interval (why not yet).
+    Retry(String),
+    /// Waiting on a call that has not completed.
+    Busy,
+    Fail(String),
+}
+
+impl Auto {
+    pub(crate) fn new(report: PathBuf, content: PathBuf) -> Auto {
+        Auto {
+            report,
+            content,
+            steps: scenario(),
+            index: 0,
+            phase: 0,
+            at: (0, 0),
+            pending: None,
+            step_started: Instant::now(),
+            next_try: Instant::now(),
+            waiting_on: None,
+            results: Vec::new(),
+            failed: false,
+            screenshot: None,
+            diagnosis: None,
+        }
+    }
+
+    /// Advances the scenario; false when it has ended (passed or failed).
+    pub(crate) fn step(&mut self, host: &mut Host) -> bool {
+        if self.failed {
+            return self.diagnose(host);
+        }
+        if self.index >= self.steps.len() {
+            return false;
+        }
+        if Instant::now() < self.next_try {
+            return true;
+        }
+        let tick = self.tick(host);
+        let what = self.steps[self.index].what();
+        let ms = self.step_started.elapsed().as_secs_f64() * 1000.0;
+        match tick {
+            Tick::Busy => {}
+            Tick::Retry(why) => {
+                if self.step_started.elapsed() > STEP_TIMEOUT {
+                    self.fail(what, ms, format!("timed out: {why}"));
+                } else {
+                    self.waiting_on = Some(why);
+                    self.next_try = Instant::now() + POLL;
+                }
+            }
+            Tick::Fail(why) => self.fail(what, ms, why),
+            Tick::Done => {
+                println!("fe-editor --auto: [PASS] {what} ({ms:.0} ms)");
+                self.results
+                    .push(json!({"step": what, "ok": true, "ms": ms.round()}));
+                self.index += 1;
+                self.phase = 0;
+                self.waiting_on = None;
+                self.step_started = Instant::now();
+            }
+        }
+        self.failed || self.index < self.steps.len()
+    }
+
+    /// After a failure: reads the page's state and takes a screenshot (bounded by the step
+    /// timeout); false when done.
+    fn diagnose(&mut self, host: &Host) -> bool {
+        if self.step_started.elapsed() > STEP_TIMEOUT {
+            return false;
+        }
+        if self.diagnosis.is_none() {
+            let js = r#"({
+                status: document.querySelector('[data-fe-id="status:notice"]')?.textContent ?? null,
+                mouse: window.feMouse ?? null,
+                focus: document.hasFocus(),
+            })"#;
+            match self.call(|| host.script(js)) {
+                None => {}
+                Some(result) => {
+                    self.diagnosis = Some(result.unwrap_or_else(Value::String));
+                }
+            }
+            return true;
+        }
+        match self.call(|| host.devtools("Page.captureScreenshot", &json!({"format": "png"}))) {
+            None => true,
+            Some(Ok(v)) => {
+                let _ = self.save_screenshot(&v);
+                false
+            }
+            Some(Err(_)) => false,
+        }
+    }
+
+    fn fail(&mut self, what: &str, ms: f64, why: String) {
+        println!("fe-editor --auto: [FAIL] {what}: {why}");
+        self.results
+            .push(json!({"step": what, "ok": false, "ms": ms.round(), "error": why}));
+        self.failed = true;
+        self.pending = None;
+        self.step_started = Instant::now();
+    }
+
+    /// The result of the pending call, once it has completed (and clears it).
+    fn take(&mut self) -> Option<Result<Value, String>> {
+        let done = self.pending.as_ref()?.borrow_mut().take()?;
+        self.pending = None;
+        Some(done.and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string())))
+    }
+
+    /// Runs `call` once, then reports its result when it completes.
+    fn call(&mut self, call: impl FnOnce() -> Pending) -> Option<Result<Value, String>> {
+        if self.pending.is_none() {
+            self.pending = Some(call());
+        }
+        self.take()
+    }
+
+    fn tick(&mut self, host: &mut Host) -> Tick {
+        let step = &self.steps[self.index];
+        match *step {
+            Step::Page(_, expr) => match self.call(|| host.script(expr)) {
+                None => Tick::Busy,
+                Some(Ok(Value::Bool(true))) => Tick::Done,
+                Some(Ok(v)) => Tick::Retry(format!("the page says {v}")),
+                Some(Err(e)) => Tick::Fail(e),
+            },
+            Step::Click(_, target) => self.click(host, target, 0),
+            Step::Type(_, target, text) => self.type_text(host, target, text),
+            Step::Model(_, check) => match check(&host.model, &self.content) {
+                Ok(()) => Tick::Done,
+                Err(why) => Tick::Retry(why),
+            },
+            Step::Reload(_) => match self.phase {
+                // Mark the page, reload, and wait for a page without the mark.
+                0 => match self.call(|| host.script("window.feAutoMark = 1; true")) {
+                    None => Tick::Busy,
+                    Some(Err(e)) => Tick::Fail(e),
+                    Some(Ok(_)) => {
+                        // SAFETY: valid webview on its UI thread.
+                        if let Err(e) = unsafe { host.webview.Reload() } {
+                            return Tick::Fail(e.to_string());
+                        }
+                        self.phase = 1;
+                        Tick::Retry("reloading".into())
+                    }
+                },
+                _ => match self.call(|| {
+                    host.script(
+                        "typeof window.feAutoMark === 'undefined' && document.readyState === 'complete'",
+                    )
+                }) {
+                    None => Tick::Busy,
+                    Some(Ok(Value::Bool(true))) => Tick::Done,
+                    Some(Ok(_)) => Tick::Retry("the old page is still there".into()),
+                    Some(Err(e)) => Tick::Fail(e),
+                },
+            },
+            Step::Screenshot(_) => {
+                match self.call(|| host.devtools("Page.captureScreenshot", &json!({"format": "png"})))
+                {
+                    None => Tick::Busy,
+                    Some(Err(e)) => Tick::Fail(e),
+                    Some(Ok(v)) => match self.save_screenshot(&v) {
+                        Ok(()) => Tick::Done,
+                        Err(e) => Tick::Fail(e.to_string()),
+                    },
+                }
+            }
+        }
+    }
+
+    /// Finds the element and clicks its centre: a move, a press and a release, a poll apart,
+    /// through the window procedure. Uses phases 0 to 3 (`self.phase` relative to `base`).
+    fn click(&mut self, host: &Host, target: &str, base: u32) -> Tick {
+        let post = |msg: u32, keys: usize, at: (i32, i32)| {
+            let lparam = LPARAM((((at.1 & 0xFFFF) << 16) | (at.0 & 0xFFFF)) as isize);
+            let wparam = WPARAM(((msg as usize) << 16) | keys);
+            // SAFETY: our own window.
+            let _ = unsafe { PostMessageW(Some(host.hwnd), WM_AUTO_MOUSE, wparam, lparam) };
+        };
+        match self.phase - base {
+            0 => match self.call(|| host.script(&locate(target))) {
+                None => Tick::Busy,
+                Some(Err(e)) => Tick::Fail(e),
+                Some(Ok(Value::Null)) => Tick::Retry(format!("no element {target}")),
+                Some(Ok(at)) => {
+                    let dpr = at["dpr"].as_f64().unwrap_or(1.0);
+                    let x = (at["x"].as_f64().unwrap_or(0.0) * dpr).round() as i32;
+                    let y = (at["y"].as_f64().unwrap_or(0.0) * dpr).round() as i32;
+                    self.at = (x, y);
+                    post(WM_MOUSEMOVE, 0, self.at);
+                    self.phase += 1;
+                    Tick::Retry("moved".into())
+                }
+            },
+            1 => {
+                post(WM_LBUTTONDOWN, 0x0001, self.at);
+                self.phase += 1;
+                Tick::Retry("pressed".into())
+            }
+            _ => {
+                post(WM_LBUTTONUP, 0, self.at);
+                Tick::Done
+            }
+        }
+    }
+
+    fn type_text(&mut self, host: &Host, target: &str, text: &str) -> Tick {
+        let key = |kind: &str| {
+            json!({
+                "type": kind, "key": "Enter", "code": "Enter",
+                "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13,
+            })
+        };
+        let result = match self.phase {
+            0..=2 => match self.click(host, target, 0) {
+                Tick::Done => {
+                    self.phase = 3;
+                    return Tick::Retry("clicked".into());
+                }
+                other => return other,
+            },
+            // The click focused the field: select its text to type over it.
+            3 => {
+                let selector = serde_json::to_string(target).expect("a string serializes");
+                let js = format!(
+                    "(() => {{ const e = document.activeElement; \
+                     if (!e || e.dataset.feId !== {selector}) return false; e.select(); return true; }})()"
+                );
+                match self.call(|| host.script(&js)) {
+                    Some(Ok(Value::Bool(false))) => {
+                        return Tick::Retry(format!("{target} has no focus"));
+                    }
+                    other => other,
+                }
+            }
+            4 => self.call(|| host.devtools("Input.insertText", &json!({"text": text}))),
+            5 => self.call(|| host.devtools("Input.dispatchKeyEvent", &key("keyDown"))),
+            _ => self.call(|| host.devtools("Input.dispatchKeyEvent", &key("keyUp"))),
+        };
+        match result {
+            None => Tick::Busy,
+            Some(Err(e)) => Tick::Fail(e),
+            Some(Ok(_)) if self.phase >= 6 => Tick::Done,
+            Some(Ok(_)) => {
+                self.phase += 1;
+                Tick::Busy
+            }
+        }
+    }
+
+    fn save_screenshot(&mut self, result: &Value) -> Result<(), BoxError> {
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(result["data"].as_str().ok_or("no screenshot data")?)?;
+        let path = self.report.with_extension("png");
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, png)?;
+        self.screenshot = Some(path);
+        Ok(())
+    }
+
+    /// Writes the report; returns the exit code (0: every step passed).
+    pub(crate) fn finish(self, host: &Host) -> Result<i32, BoxError> {
+        let passed = !self.failed && self.index >= self.steps.len();
+        let mut steps = self.results;
+        if !passed && !self.failed {
+            let what = self.steps.get(self.index).map_or("", Step::what);
+            steps.push(json!({
+                "step": what, "ok": false,
+                "error": format!("the window closed first ({})", self.waiting_on.unwrap_or_default()),
+            }));
+        }
+        let report = json!({
+            "passed": passed,
+            "webview2": host.webview2_version,
+            "steps": steps,
+            "screenshot": self.screenshot,
+            "page_after_failure": self.diagnosis,
+        });
+        if let Some(dir) = self.report.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&self.report, format!("{:#}\n", report))?;
+        println!(
+            "fe-editor --auto: {} ({} steps); report written to {}",
+            if passed { "passed" } else { "FAILED" },
+            self.steps.len(),
+            self.report.display()
+        );
+        Ok(if passed { 0 } else { 1 })
+    }
+}

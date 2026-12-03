@@ -20,6 +20,7 @@ from fetools import (
     cargo,
     cook,
     dstorage,
+    editor_app,
     firewall,
     golden,
     mcpclient,
@@ -651,7 +652,9 @@ def firewall_suite(ctx: Context, report: Report) -> None:
 
 
 def smoke(ctx: Context, report: Report, mode: Mode) -> None:
-    """Boot the game in each run mode and check clean exits and clean failures."""
+    """Boot the game in each run mode and check clean exits and clean failures; drive the
+    editor's UI."""
+    _smoke_editor_app(ctx, report)
     editor_sig = packaged_sig = None
     if mode in (Mode.EDITOR_STANDALONE, Mode.ALL):
         editor_sig = _smoke_editor_standalone(ctx, report)
@@ -670,6 +673,22 @@ def smoke(ctx: Context, report: Report, mode: Mode) -> None:
             "smoke: parity: editor-standalone and packaged load the same map and shader bytecode",
             problems,
         )
+
+
+def _smoke_editor_app(ctx: Context, report: Report) -> None:
+    """fe-editor drives its own UI through a scenario (on a copy of the content). The report
+    and a screenshot are kept in test-results/fe-editor."""
+    out = ctx.root / "test-results" / "fe-editor"
+    out.mkdir(parents=True, exist_ok=True)
+    problems = editor_app.smoke_problems(ctx.root, ctx.project.dir, out)
+    name = (
+        "smoke: fe-editor drives its UI: open a map, edit, reload the UI, undo, redo, save, a "
+        "refused edit (D-018)"
+    )
+    if problems is None:
+        print(f"[skip] {name}: the WebView2 runtime is not installed (required in CI)", flush=True)
+    else:
+        report.add(name, problems)
 
 
 REQUIRED_SHADERS = (

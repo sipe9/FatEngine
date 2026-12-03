@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Groundwork: the editor model (`fe_editor_model`, [below](#implemented-groundwork-the-editor-model)) and the IPC layer (`fe_editor_ipc`, [below](#implemented-groundwork-the-ipc-layer)) |
+| **Status** | Groundwork: the editor model (`fe_editor_model`, [below](#implemented-groundwork-the-editor-model)), the IPC layer (`fe_editor_ipc`, [below](#implemented-groundwork-the-ipc-layer)) and the app shell's first slice (`fe-editor`, [below](#implemented-first-slice-the-app-shell)) |
 | **Milestone** | M9 (v1). Small viewers/tools come earlier, as needed |
 | **Crates** | `fe_editor` (app + UI host), `fe_editor_model` (documents, commands, undo), `fe_editor_ipc` (messages + TS codegen), `fe_editor_viewport` |
 | **Frontend** | `editor/ui`: TypeScript + React + Vite (D-007) |
@@ -84,8 +84,8 @@
 
 ## Work breakdown
 0. ✅ **UI host spike (D-018), M2.9:** WebView2 composition prototyped and measured, CEF assessed; recommendation (a) with host-routed viewport input ([spikes/d018-ui-host.md](../spikes/d018-ui-host.md))
-1. App shell: UI host, docking layout, panels, settings, theming, command palette
-2. Editor model: documents, commands, transactions, undo/redo (heavily tested) + IPC + TS codegen. ✅ The model (`fe_editor_model`): documents, transactions, undo, selection, autosave and recovery, and reload of files changed on disk. The IPC layer (`fe_editor_ipc`): the messages, a session serving them from the model, their generated TypeScript, and the UI's client and state mirror (`editor/ui/src/ipc`). The transport (WebView2 messages) comes with the app shell (1)
+1. App shell: UI host, docking layout, panels, settings, theming, command palette. ✅ First slice ([below](#implemented-first-slice-the-app-shell)): `fe-editor` hosts the React UI in WebView2 composition mode and carries the IPC; a file list, document tabs, an inspector that edits values, undo, redo and save; an automated run that drives the real UI in `fe ci`. Docking, settings, theming and the command palette are next
+2. Editor model: documents, commands, transactions, undo/redo (heavily tested) + IPC + TS codegen. ✅ The model (`fe_editor_model`): documents, transactions, undo, selection, autosave and recovery, and reload of files changed on disk. The IPC layer (`fe_editor_ipc`): the messages, a session serving them from the model, their generated TypeScript, and the UI's client and state mirror (`editor/ui/src/ipc`). The app shell (1) carries it over WebView2 messages
 3. Viewport with the runtime renderer + compositing + camera + selection + gizmos
 4. Asset browser + import/reimport + thumbnails
 5. Inspector (reflection-driven)
@@ -132,7 +132,7 @@
 ## Implemented (groundwork): the IPC layer
 `fe_editor_ipc` (`editor/ipc`) is what the UI and the core say to each other. Each message is one JSON object sent as text. It knows no transport: the app shell will carry it over WebView2's `postMessage` (D-018), and tests carry it directly.
 
-- **Requests** (UI to core) carry an id the UI picks: `hello`, `snapshot`, `execute` (a command, optionally merging with a `merge_key`), `seal`, `undo`, `redo`, `open`, `close`, `save`, `save_all` and `reload`.
+- **Requests** (UI to core) carry an id the UI picks: `hello`, `snapshot`, `execute` (a command, optionally merging with a `merge_key`), `seal`, `undo`, `redo`, `open`, `close`, `save`, `save_all`, `reload` and `files` (the files under the project's content folder that `open` can open, each with the path its document will have).
 - **The core replies** to each request, or sends an error with a code, a message and the document and path it concerns. A failed request changes nothing.
 - **The core forwards the model's events**, and the events a request caused come before its reply. When the UI sees a reply, its copy of the state already includes what the request did.
 - **The events are a complete log.** `opened` carries the file and its tree, and `history_changed` carries the undo and redo labels. A snapshot plus the events after it rebuilds the core's state with nothing else to ask for.
@@ -143,7 +143,27 @@
   - `client.ts` sends requests, resolves each with its reply (or rejects with the error), and keeps the mirror. When an event doesn't fit the mirror, it reports the error and asks for a new snapshot.
   - `mirror.ts` applies events to an immutable state. Untouched documents and subtrees stay the same objects, so React can compare them by identity.
   - One difference from the core: JavaScript objects list integer-like keys (`"0"`, `"10"`) first, so field order can differ there. The values are the same.
-- **Not done yet:** the WebView2 transport (with the app shell), notices of files changed on disk (the host will push `disk_changes`), creating documents from the UI, and more than one UI per model (the session is the model's only event consumer).
+- **Not done yet:** notices of files changed on disk (the host will push `disk_changes`), creating documents from the UI, and more than one UI per model (the session is the model's only event consumer).
+
+## Implemented (first slice): the app shell
+`fe_editor` (`editor/app`) builds `fe-editor`, the editor's executable (Win64; elsewhere it exits with an error). `fe editor` builds the UI and the app and runs it on the project.
+
+- **The window** is the D-018 spike's host: one Win32 window with no redirection bitmap, holding a DirectComposition tree whose top visual is a WebView2 composition controller. Viewports will be visuals under it. The window forwards mouse input to WebView2 (cursor shape included); keyboard and IME work natively. It has the FatEngine icon (`fe_platform::app_icon`).
+- **The UI** (`editor/ui`) is React 19 + TypeScript, built by Vite into `editor/ui/dist`, which WebView2 serves from a virtual host (`https://fe-editor.example/`). `fe editor -- --ui-url http://localhost:5173` loads it from `npm run dev` instead, with hot reload. The npm packages are pinned by `package-lock.json`; `fe lint` installs them with `npm ci` when they are missing or stale.
+- **The IPC transport:** the UI posts each request as a string (`chrome.webview.postMessage`); the host hands it to the `fe_editor_ipc` session and posts back the events and the reply. Each loop the host also forwards events from work outside requests (`Session::pump`). Reloading the page (F5) says hello again and loses nothing, since the core holds the state.
+- **Document kinds:** every format the cooker reads (`fe_cook::schema::formats()`) is a `TypedKind` over the cooker's own source type and validation, so the editor never holds a file the cooker would reject.
+- **What the UI does so far:**
+  - A file list of the content folder, grouped by folder, with a filter. Open documents are marked, and unsaved ones show a yellow square.
+  - Document tabs. Closing a tab with unsaved changes asks first.
+  - An inspector: the document as a tree. Numbers, strings and booleans edit in place. A value commits on Enter or when focus leaves, and Escape drops it. Each committed value is one `doc.set`, so one undo step. A value the cooker refuses changes nothing, and the status bar says why. Clicking a row selects it in the core.
+  - A toolbar with undo and redo (labels in the tooltips), save and save all; Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, Ctrl+S and Ctrl+Shift+S. In a text field, Ctrl+Z and Ctrl+Y stay with the field.
+  - Closing the window with unsaved changes asks whether to save them.
+- **Look:** a plain engineering tool. Solid surfaces and high contrast; Atkinson Hyperlegible Next with its Mono for values and paths (the brand typeface, chosen for telling 0/O and 1/l/I apart, as in the dashboard); a 4 px spacing scale; no decorative motion. Brand yellow marks focus, the shown tab and unsaved changes only.
+- **Automated run** (`fe-editor --auto REPORT`, in the `fe ci` smoke suite): the editor copies the project's intermediate assets into a temporary folder and drives the real UI through a scenario, checking the model after each step. The scenario opens `Boot.fmap` from the file list, expands the tint, types a new value, reloads the UI, undoes, redoes, saves (the cooker reads the saved file back), and types a schema version the cooker refuses.
+  - Clicks are window mouse messages, so they take the window procedure's forwarding path. Real mouse input is ignored during the run, so a hand on the mouse cannot interfere. Typing is trusted DevTools input (`Input.insertText`, `Input.dispatchKeyEvent`). Scripts only read the page.
+  - The run waits for the page's first contentful paint before the first click, since Chromium drops input that comes before it.
+  - The report (`test-results/fe-editor/fe-editor-auto.json`) lists each step with its time. A failure adds the status bar's text and the mouse events the page received. A screenshot is saved next to it. Without the WebView2 runtime the check is skipped, except in CI.
+- **Not done yet:** the docking layout (dockview), settings and saved layouts, theming (light, high contrast), the command palette, autosave and crash recovery in the app (the model has them), the file watcher, viewports, and the inspector's use of the property schemas (widgets, ranges, enums).
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

@@ -12,6 +12,7 @@ from fetools import (
     ddc,
     doctor,
     dstorage,
+    editor_app,
     fuzz,
     gpu,
     importer,
@@ -33,6 +34,29 @@ DEFAULT_PROJECT = "SampleGame"
 
 def _add_project(p: argparse.ArgumentParser) -> None:
     p.add_argument("--project", default=DEFAULT_PROJECT, help="game project under projects/")
+
+
+def _add_run_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    """`fe build`, `fe run` and `fe editor`."""
+    _add_build_args(add_parser("build", help="build a game project"))
+
+    run = add_parser("run", help="build and run (standalone targets run from the staged build)")
+    _add_build_args(run)
+    run.add_argument(
+        "game_args", nargs=argparse.REMAINDER, help="arguments after -- go to the game"
+    )
+
+    editor_p = add_parser(
+        "editor",
+        help="build and run the editor (fe-editor): its web UI (npm + Vite) and the app",
+    )
+    _add_project(editor_p)
+    editor_p.add_argument(
+        "editor_args",
+        nargs=argparse.REMAINDER,
+        help="arguments after -- go to fe-editor (--ui-url http://localhost:5173: the UI from "
+        "`npm run dev` in editor/ui, with hot reload)",
+    )
 
 
 def _add_build_args(p: argparse.ArgumentParser, default_target: str = "editor") -> None:
@@ -119,14 +143,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="arguments after -- go to fe-gpu (--json, --gpu <adapter>, --gpu-debug <level>)",
     )
 
-    _add_build_args(sub.add_parser("build", help="build a game project"))
-
-    run = sub.add_parser("run", help="build and run (standalone targets run from the staged build)")
-    _add_build_args(run)
-    run.add_argument(
-        "game_args", nargs=argparse.REMAINDER, help="arguments after -- go to the game"
-    )
-
+    _add_run_parsers(sub.add_parser)
     _add_content_parsers(sub.add_parser)
 
     pkg = sub.add_parser("package", help="build, cook and stage a packaged build")
@@ -342,6 +359,9 @@ def dispatch(args: argparse.Namespace) -> int:
         return shader.run(root, _game_args(args.shader_args))
     if command == "gpu":
         return gpu.report(root, _game_args(args.gpu_args))
+    if command == "editor":
+        proj = project.load(root, args.project)
+        return editor_app.run(root, proj.dir, _game_args(args.editor_args))
     if command == "build":
         exe = cargo.build(_spec(args), project.load(root, args.project), target_root(root))
         print(exe)

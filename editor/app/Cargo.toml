@@ -1,0 +1,32 @@
+[package]
+name = "fe_editor"
+description = "FatEngine editor: the fe-editor app. A Win32 window hosting the web UI (editor/ui) in WebView2 composition mode (D-018), serving the editor IPC (fe_editor_ipc) from the editor model. Editor crate: never in packaged builds."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fe-editor"
+path = "src/main.rs"
+
+[dependencies]
+fe_cook.workspace = true
+fe_editor_ipc.workspace = true
+fe_editor_model.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+base64.workspace = true
+fe_platform.workspace = true
+webview2-com = "0.39"
+windows = { workspace = true, features = [
+    "Win32_Graphics_DirectComposition",
+    "Win32_System_Com",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+windows-core = "0.62"
+
+[lints]
+workspace = true
