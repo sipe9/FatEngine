@@ -145,3 +145,39 @@ fn a_map_edit_saves_in_schema_order_and_the_cooker_reads_it() {
         "undone back to the original text"
     );
 }
+
+#[test]
+fn a_map_survives_a_crash_through_autosave_and_reloads_from_disk() {
+    let dir = tempfile::tempdir().expect("dir");
+    let file = dir.path().join("Boot.fmap");
+    let saves = dir.path().join("Autosave");
+    std::fs::copy(content().join("Maps/Boot.fmap"), &file).expect("copy");
+    let original = std::fs::read_to_string(&file).unwrap();
+
+    let mut m = model();
+    let doc = m.open(&file).expect("open");
+    m.transact("Tint", |tx| tx.set(doc, "/settings/clear_color/2", 0.75f32))
+        .unwrap();
+    assert_eq!(m.autosave(&saves).unwrap(), 1);
+    let edited = m.text(doc).unwrap();
+    drop(m);
+
+    let found = fe_editor_model::recoverable(&saves).unwrap();
+    assert_eq!(found.len(), 1);
+    let mut m = model();
+    let doc = m.recover(&found[0]).expect("recover");
+    assert_eq!(m.text(doc).unwrap(), edited);
+    m.save(doc).unwrap();
+    let saved = MapSource::load(&file).expect("the cooker reads it");
+    assert_eq!(saved.settings.clear_color[2], 0.75);
+
+    // The file is put back by another tool (a revert in source control): reloaded as an
+    // undoable edit, which the cooker's rules check like any other.
+    std::fs::write(&file, &original).unwrap();
+    assert!(m.disk_change(doc).unwrap().is_some());
+    m.reload(doc).expect("reload");
+    assert_eq!(m.text(doc).unwrap(), original);
+    assert!(!m.is_dirty(doc).unwrap());
+    m.undo().unwrap();
+    assert_eq!(m.text(doc).unwrap(), edited);
+}

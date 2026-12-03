@@ -514,6 +514,7 @@ dependencies = [
 name = "fe_editor_model"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "fe_asset",
  "fe_cook",
  "serde",

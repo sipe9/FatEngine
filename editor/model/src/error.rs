@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use crate::model::DocId;
 use crate::op::OpError;
-use crate::path::PathError;
+use crate::path::{Path, PathError};
 
 /// An editor operation failed. Failed transactions change nothing.
 #[derive(Debug)]
@@ -22,6 +22,11 @@ pub enum EditError {
         message: String,
     },
     UnknownDocument(DocId),
+    /// No node at a path that must name one (a selection item).
+    NotFound {
+        doc: DocId,
+        path: Path,
+    },
     /// No document kind is registered for the file's extension.
     UnknownKind(PathBuf),
     Io {
@@ -53,6 +58,7 @@ impl fmt::Display for EditError {
                 write!(f, "{}: {message}", file.display())
             }
             EditError::UnknownDocument(doc) => write!(f, "{doc} is not open"),
+            EditError::NotFound { doc, path } => write!(f, "{doc}: nothing at '{path}'"),
             EditError::UnknownKind(file) => {
                 write!(f, "{}: no editor for this file type", file.display())
             }

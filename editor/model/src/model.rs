@@ -11,6 +11,11 @@
 //!   saved state makes it clean again.
 //! - **Events:** every change is queued as an [`Event`] (the ops applied, per document), the
 //!   state diffs the UI and scripts follow ([`EditorModel::drain_events`]).
+//! - **Selection** ([`crate::selection`]) is changed by transactions too, restored by undo and
+//!   redo, and kept valid as ops move or remove what it points at.
+//! - **Files on disk:** the model remembers the bytes it last read or wrote per document, so
+//!   it can tell which files changed under it ([`EditorModel::disk_changes`]); reloading one
+//!   ([`EditorModel::reload`]) is an undoable transaction of the diff.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -19,11 +24,13 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::diff::diff;
 use crate::error::EditError;
 use crate::kind::DocumentKind;
 use crate::node::Node;
 use crate::op::Op;
 use crate::path::{Path, PathError};
+use crate::selection::{self, Item};
 
 /// An open document, for the life of the model (ids are not reused).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -60,6 +67,20 @@ pub enum Event {
     },
     /// What undo and redo would do changed.
     HistoryChanged,
+    /// The selection changed (by a transaction, an edit moving or removing what it pointed
+    /// at, undo, redo or closing a document); the whole new selection.
+    SelectionChanged {
+        selection: Vec<Item>,
+    },
+}
+
+/// How a document's file differs from what the model last read or wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskChange {
+    /// Different bytes (or, for a document never saved, a file that appeared).
+    Modified,
+    Deleted,
 }
 
 /// Text or a parsed path, for the editing calls.
@@ -88,23 +109,30 @@ impl AsPath for Path {
 /// Undo entries kept by default (the oldest go first).
 pub const DEFAULT_HISTORY_LIMIT: usize = 1000;
 
-struct Document {
-    file: PathBuf,
-    kind: Arc<dyn DocumentKind>,
-    root: Node,
+pub(crate) struct Document {
+    pub(crate) file: PathBuf,
+    pub(crate) kind: Arc<dyn DocumentKind>,
+    pub(crate) root: Node,
     /// The history entries that made the current state, oldest first; 0 is the state the
     /// document was opened or created in.
     states: Vec<u64>,
     /// The state last saved (or opened from disk); `None` for a new, never saved document.
     saved: Option<u64>,
+    /// The hash of the file's bytes as the model last read or wrote them; `None` until the
+    /// document is first saved.
+    pub(crate) disk: Option<blake3::Hash>,
+    /// Counts every change to the content (merged edits included).
+    pub(crate) revision: u64,
+    /// The revision last written by autosave (`None`: nothing autosaved since it was clean).
+    pub(crate) autosaved: Option<u64>,
 }
 
 impl Document {
-    fn state(&self) -> u64 {
+    pub(crate) fn state(&self) -> u64 {
         *self.states.last().expect("a document always has a state")
     }
 
-    fn dirty(&self) -> bool {
+    pub(crate) fn dirty(&self) -> bool {
         self.saved != Some(self.state())
     }
 }
@@ -121,6 +149,9 @@ struct Entry {
     label: String,
     merge_key: Option<String>,
     ops: Vec<Applied>,
+    /// The selection before the entry's first transaction and after its last.
+    selection_before: Vec<Item>,
+    selection_after: Vec<Item>,
 }
 
 impl Entry {
@@ -177,7 +208,7 @@ struct Command {
 /// and everything else (UI, scripts, agents) reaches it through commands.
 pub struct EditorModel {
     kinds: BTreeMap<String, Arc<dyn DocumentKind>>,
-    docs: BTreeMap<DocId, Document>,
+    pub(crate) docs: BTreeMap<DocId, Document>,
     next_doc: u32,
     undo: Vec<Entry>,
     redo: Vec<Entry>,
@@ -187,6 +218,7 @@ pub struct EditorModel {
     history_limit: usize,
     events: Vec<Event>,
     commands: BTreeMap<String, Command>,
+    selection: Vec<Item>,
 }
 
 impl fmt::Debug for EditorModel {
@@ -197,6 +229,7 @@ impl fmt::Debug for EditorModel {
             .field("undo", &self.undo.len())
             .field("redo", &self.redo.len())
             .field("commands", &self.commands.len())
+            .field("selection", &self.selection.len())
             .finish_non_exhaustive()
     }
 }
@@ -221,6 +254,7 @@ impl EditorModel {
             history_limit: DEFAULT_HISTORY_LIMIT,
             events: Vec::new(),
             commands: BTreeMap::new(),
+            selection: Vec::new(),
         };
         crate::builtin::register(&mut model);
         model
@@ -253,11 +287,9 @@ impl EditorModel {
             file: file.clone(),
             error,
         })?;
-        let root = Node::parse(&text).map_err(|e| EditError::Parse {
-            file: file.clone(),
-            message: e.0,
-        })?;
-        self.add(file, kind, root, Some(0))
+        let root = parse(&file, &text)?;
+        let disk = blake3::hash(text.as_bytes());
+        self.add(file, kind, root, Some(disk))
     }
 
     /// A new document for `file` (not written until saved): dirty from the start.
@@ -280,7 +312,7 @@ impl EditorModel {
         file: PathBuf,
         kind: Arc<dyn DocumentKind>,
         root: Node,
-        saved: Option<u64>,
+        disk: Option<blake3::Hash>,
     ) -> Result<DocId, EditError> {
         kind.check(&root, &file)
             .map_err(|message| EditError::Invalid {
@@ -297,7 +329,10 @@ impl EditorModel {
                 kind,
                 root,
                 states: vec![0],
-                saved,
+                saved: disk.map(|_| 0),
+                disk,
+                revision: 0,
+                autosaved: None,
             },
         );
         self.events.push(Event::Opened { doc });
@@ -319,6 +354,7 @@ impl EditorModel {
         let d = self.docs.get_mut(&doc).expect("checked above");
         let was_dirty = d.dirty();
         d.saved = Some(d.state());
+        d.disk = Some(blake3::hash(text.as_bytes()));
         self.merge_open = false;
         self.events.push(Event::Saved { doc });
         if was_dirty {
@@ -362,6 +398,9 @@ impl EditorModel {
         self.merge_open = false;
         self.events.push(Event::Closed { doc });
         self.events.push(Event::HistoryChanged);
+        let before = self.selection.clone();
+        self.selection.retain(|i| i.doc != doc);
+        self.selection_changed(&before);
         Ok(())
     }
 
@@ -427,7 +466,7 @@ impl EditorModel {
         label: &str,
         edit: impl FnOnce(&mut Transaction<'_>) -> Result<R, EditError>,
     ) -> Result<R, EditError> {
-        self.run(label, None, edit)
+        self.run(label, None, None, edit)
     }
 
     /// As [`EditorModel::transact`], merged into the previous entry if that one has the same
@@ -439,7 +478,7 @@ impl EditorModel {
         key: &str,
         edit: impl FnOnce(&mut Transaction<'_>) -> Result<R, EditError>,
     ) -> Result<R, EditError> {
-        self.run(label, Some(key), edit)
+        self.run(label, Some(key), None, edit)
     }
 
     /// Ends merging: the next transaction starts a new entry (the end of a drag).
@@ -447,14 +486,19 @@ impl EditorModel {
         self.merge_open = false;
     }
 
+    /// Runs a transaction. `saves`: the document's new state is what its file holds (a
+    /// reload), so it ends clean.
     fn run<R>(
         &mut self,
         label: &str,
         merge_key: Option<&str>,
+        saves: Option<DocId>,
         edit: impl FnOnce(&mut Transaction<'_>) -> Result<R, EditError>,
     ) -> Result<R, EditError> {
+        let selection_before = self.selection.clone();
         let mut tx = Transaction {
             docs: &mut self.docs,
+            selection: &mut self.selection,
             applied: Vec::new(),
         };
         let result = edit(&mut tx);
@@ -463,10 +507,12 @@ impl EditorModel {
             Ok(v) => v,
             Err(e) => {
                 rollback(&mut self.docs, &applied);
+                self.selection = selection_before;
                 return Err(e);
             }
         };
         if applied.is_empty() {
+            self.selection_changed(&selection_before);
             return Ok(value);
         }
         let touched = unique_docs(applied.iter().map(|a| a.doc));
@@ -475,6 +521,7 @@ impl EditorModel {
             if let Err(message) = d.kind.check(&d.root, &d.file) {
                 let file = d.file.clone();
                 rollback(&mut self.docs, &applied);
+                self.selection = selection_before;
                 return Err(EditError::Invalid {
                     doc: Some(*doc),
                     file,
@@ -482,7 +529,7 @@ impl EditorModel {
                 });
             }
         }
-        self.record(label, merge_key, applied, &touched);
+        self.record(label, merge_key, saves, applied, &touched, selection_before);
         Ok(value)
     }
 
@@ -490,8 +537,10 @@ impl EditorModel {
         &mut self,
         label: &str,
         merge_key: Option<&str>,
+        saves: Option<DocId>,
         applied: Vec<Applied>,
         touched: &[DocId],
+        selection_before: Vec<Item>,
     ) {
         let dirty_before: Vec<bool> = touched.iter().map(|d| self.docs[d].dirty()).collect();
         let changes = group_by_doc(applied.iter().map(|a| (a.doc, a.forward.clone())));
@@ -514,6 +563,7 @@ impl EditorModel {
                 }
             }
             entry.ops.extend(applied);
+            entry.selection_after = self.selection.clone();
         } else {
             let id = self.next_entry;
             self.next_entry += 1;
@@ -525,19 +575,53 @@ impl EditorModel {
                 label: label.to_owned(),
                 merge_key: merge_key.map(str::to_owned),
                 ops: applied,
+                selection_before: selection_before.clone(),
+                selection_after: self.selection.clone(),
             });
             if self.undo.len() > self.history_limit {
                 let excess = self.undo.len() - self.history_limit;
                 self.undo.drain(..excess);
             }
         }
+        for doc in touched {
+            self.docs.get_mut(doc).expect("touched").revision += 1;
+        }
+        if let Some(doc) = saves {
+            let d = self.docs.get_mut(&doc).expect("touched");
+            d.saved = Some(d.state());
+        }
         self.merge_open = merge_key.is_some();
         self.redo.clear();
         for (doc, ops) in changes {
             self.events.push(Event::Changed { doc, ops });
         }
+        self.selection_changed(&selection_before);
         self.push_dirty_changes(touched, &dirty_before);
         self.events.push(Event::HistoryChanged);
+    }
+
+    /// Queues [`Event::SelectionChanged`] if the selection is not `before`.
+    fn selection_changed(&mut self, before: &[Item]) {
+        if self.selection != before {
+            self.events.push(Event::SelectionChanged {
+                selection: self.selection.clone(),
+            });
+        }
+    }
+
+    /// Makes `items` the selection, less what no longer exists (an entry's snapshot).
+    fn restore_selection(&mut self, items: &[Item]) {
+        let before = std::mem::take(&mut self.selection);
+        self.selection = items
+            .iter()
+            .filter(|i| {
+                self.docs
+                    .get(&i.doc)
+                    .is_some_and(|d| d.root.get(&i.path).is_some())
+            })
+            .cloned()
+            .collect();
+        self.selection_changed(&before);
     }
 
     fn push_dirty_changes(&mut self, docs: &[DocId], before: &[bool]) {
@@ -580,13 +664,15 @@ impl EditorModel {
             entry.ops[i].forward = forward;
         }
         for doc in &docs {
-            let states = &mut self.docs.get_mut(doc).expect("open").states;
-            debug_assert_eq!(states.last(), Some(&entry.id));
-            states.pop();
+            let d = self.docs.get_mut(doc).expect("open");
+            debug_assert_eq!(d.states.last(), Some(&entry.id));
+            d.states.pop();
+            d.revision += 1;
         }
         for (doc, ops) in changes {
             self.events.push(Event::Changed { doc, ops });
         }
+        self.restore_selection(&entry.selection_before);
         self.push_dirty_changes(&docs, &dirty_before);
         self.events.push(Event::HistoryChanged);
         let label = entry.label.clone();
@@ -622,11 +708,14 @@ impl EditorModel {
             entry.ops[i].inverse = inverse;
         }
         for doc in &docs {
-            self.docs.get_mut(doc).expect("open").states.push(entry.id);
+            let d = self.docs.get_mut(doc).expect("open");
+            d.states.push(entry.id);
+            d.revision += 1;
         }
         for (doc, ops) in changes {
             self.events.push(Event::Changed { doc, ops });
         }
+        self.restore_selection(&entry.selection_after);
         self.push_dirty_changes(&docs, &dirty_before);
         self.events.push(Event::HistoryChanged);
         let label = entry.label.clone();
@@ -649,6 +738,8 @@ impl EditorModel {
         self.undo.clear();
         self.redo.clear();
         self.events.push(Event::HistoryChanged);
+        let selection = self.selection.clone();
+        self.restore_selection(&selection);
         EditError::HistoryMismatch(error)
     }
 
@@ -724,8 +815,97 @@ impl EditorModel {
             .ok_or_else(|| EditError::UnknownCommand(name.to_owned()))?;
         let handler = command.handler.clone();
         let label = command.info.label.clone();
-        self.run(&label, key, |tx| handler(tx, arguments))
+        self.run(&label, key, None, |tx| handler(tx, arguments))
     }
+
+    // ----------------------------------------------------------------------------------
+    // Selection
+
+    /// The selection, in order; the last item is the primary one.
+    pub fn selection(&self) -> &[Item] {
+        &self.selection
+    }
+
+    /// Replaces the selection (each item must name an existing node). Not an undo step.
+    pub fn select(&mut self, items: impl IntoIterator<Item = Item>) -> Result<(), EditError> {
+        self.transact("Select", |tx| tx.select(items))
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Files on disk
+
+    /// How a document's file differs from what the model last read or wrote (`None`: it
+    /// does not). The editor asks when its file watcher reports the file; saving from the
+    /// model itself is not a change.
+    pub fn disk_change(&self, doc: DocId) -> Result<Option<DiskChange>, EditError> {
+        let d = self.doc(doc)?;
+        match std::fs::read(&d.file) {
+            Ok(bytes) => Ok((d.disk != Some(blake3::hash(&bytes))).then_some(DiskChange::Modified)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok(d.disk.map(|_| DiskChange::Deleted))
+            }
+            Err(error) => Err(EditError::Io {
+                file: d.file.clone(),
+                error,
+            }),
+        }
+    }
+
+    /// Every open document whose file changed on disk.
+    pub fn disk_changes(&self) -> Result<Vec<(DocId, DiskChange)>, EditError> {
+        let mut out = Vec::new();
+        for doc in self.docs.keys() {
+            if let Some(change) = self.disk_change(*doc)? {
+                out.push((*doc, change));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Replaces a document's content with its file's, as one undoable transaction of the
+    /// difference (`Reload <file name>`): unsaved edits are discarded, but undo brings them
+    /// back (and leaves the document dirty, as it then differs from the file). The file must
+    /// pass the document's kind; otherwise nothing changes. Afterwards the document is clean.
+    pub fn reload(&mut self, doc: DocId) -> Result<(), EditError> {
+        let d = self.doc(doc)?;
+        let file = d.file.clone();
+        let text = std::fs::read_to_string(&file).map_err(|error| EditError::Io {
+            file: file.clone(),
+            error,
+        })?;
+        let root = parse(&file, &text)?;
+        let ops = diff(&d.root, &root);
+        let was_dirty = d.dirty();
+        if ops.is_empty() {
+            let d = self.docs.get_mut(&doc).expect("checked above");
+            d.saved = Some(d.state());
+            d.disk = Some(blake3::hash(text.as_bytes()));
+            self.merge_open = false;
+            if was_dirty {
+                self.events.push(Event::DirtyChanged { doc, dirty: false });
+            }
+            return Ok(());
+        }
+        let label = format!("Reload {}", file_name(&file));
+        self.run(&label, None, Some(doc), |tx| {
+            ops.into_iter().try_for_each(|op| tx.apply(doc, op))
+        })?;
+        self.docs.get_mut(&doc).expect("open").disk = Some(blake3::hash(text.as_bytes()));
+        Ok(())
+    }
+}
+
+pub(crate) fn parse(file: &FilePath, text: &str) -> Result<Node, EditError> {
+    Node::parse(text).map_err(|e| EditError::Parse {
+        file: file.to_path_buf(),
+        message: e.0,
+    })
+}
+
+pub(crate) fn file_name(file: &FilePath) -> String {
+    file.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file.display().to_string())
 }
 
 /// Undoes `applied` (in reverse).
@@ -742,11 +922,11 @@ fn rollback(docs: &mut BTreeMap<DocId, Document>, applied: &[Applied]) {
 }
 
 /// The path made absolute (not canonicalized: the file may not exist yet).
-fn absolute(file: &FilePath) -> PathBuf {
+pub(crate) fn absolute(file: &FilePath) -> PathBuf {
     std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf())
 }
 
-fn write_atomically(file: &FilePath, text: &str) -> Result<(), EditError> {
+pub(crate) fn write_atomically(file: &FilePath, text: &str) -> Result<(), EditError> {
     let io = |error| EditError::Io {
         file: file.to_path_buf(),
         error,
@@ -767,6 +947,7 @@ fn write_atomically(file: &FilePath, text: &str) -> Result<(), EditError> {
 /// The edits of one transaction. Reads see the edits made so far.
 pub struct Transaction<'a> {
     docs: &'a mut BTreeMap<DocId, Document>,
+    selection: &'a mut Vec<Item>,
     applied: Vec<Applied>,
 }
 
@@ -805,6 +986,7 @@ impl Transaction<'_> {
         let inverse = op
             .apply(&mut d.root)
             .map_err(|error| EditError::Op { doc, error })?;
+        selection::rebase(self.selection, doc, &op, &inverse, &d.root);
         self.applied.push(Applied {
             doc,
             forward: op,
@@ -875,5 +1057,51 @@ impl Transaction<'_> {
                 },
             ),
         }
+    }
+
+    /// The selection as the transaction has it so far.
+    pub fn selection(&self) -> &[Item] {
+        self.selection
+    }
+
+    /// Replaces the selection. Every item must name an existing node; a repeated item keeps
+    /// its last place (the last item is the primary one).
+    pub fn select(&mut self, items: impl IntoIterator<Item = Item>) -> Result<(), EditError> {
+        let mut out: Vec<Item> = Vec::new();
+        for item in items {
+            self.check_item(&item)?;
+            out.retain(|i| *i != item);
+            out.push(item);
+        }
+        *self.selection = out;
+        Ok(())
+    }
+
+    /// Adds an item to the selection as its primary one (moving it there if it was already
+    /// selected).
+    pub fn add_to_selection(&mut self, item: Item) -> Result<(), EditError> {
+        self.check_item(&item)?;
+        self.selection.retain(|i| *i != item);
+        self.selection.push(item);
+        Ok(())
+    }
+
+    /// Takes an item out of the selection (nothing if it was not selected).
+    pub fn deselect(&mut self, item: &Item) {
+        self.selection.retain(|i| i != item);
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection.clear();
+    }
+
+    fn check_item(&self, item: &Item) -> Result<(), EditError> {
+        if self.document(item.doc)?.root.get(&item.path).is_none() {
+            return Err(EditError::NotFound {
+                doc: item.doc,
+                path: item.path.clone(),
+            });
+        }
+        Ok(())
     }
 }

@@ -8,6 +8,10 @@
 //! format, usually a [`TypedKind`] over the cooker's source type, so edits are checked by the
 //! same validation the cooker applies.
 //!
+//! Besides edits the model keeps the selection ([`selection`]), notices files changed on disk
+//! and reloads them as undoable edits, and autosaves dirty documents for crash recovery
+//! ([`autosave`]).
+//!
 //! ```
 //! use std::sync::Arc;
 //! use fe_editor_model::{EditorModel, JsonKind, Node};
@@ -26,22 +30,29 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+pub mod autosave;
 pub mod builtin;
+mod diff;
 mod error;
 mod kind;
 mod model;
 mod node;
 mod op;
 mod path;
+pub mod selection;
 
+pub use autosave::{Recoverable, discard_autosave, recoverable};
+pub use diff::diff;
 pub use error::EditError;
 pub use kind::{DocumentKind, JsonKind, TypedKind, Validate, check_header};
 pub use model::{
-    AsPath, CommandInfo, DEFAULT_HISTORY_LIMIT, DocId, EditorModel, Event, Handler, Transaction,
+    AsPath, CommandInfo, DEFAULT_HISTORY_LIMIT, DiskChange, DocId, EditorModel, Event, Handler,
+    Transaction,
 };
 pub use node::{Node, NodeError, Object};
 pub use op::{Op, OpError};
 pub use path::{Path, PathError};
+pub use selection::Item;
 
 #[cfg(test)]
 mod tests;

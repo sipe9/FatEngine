@@ -7,6 +7,12 @@
 //! | `doc.insert` | `doc`, `path`, `value` | null |
 //! | `doc.remove` | `doc`, `path` | the removed value |
 //! | `doc.apply` | `doc`, `ops` (a list of [`Op`]s) | null |
+//! | `selection.set` | `items` (a list of `{doc, path}`) | the selection |
+//! | `selection.add` | `doc`, `path` | the selection |
+//! | `selection.remove` | `doc`, `path` | the selection |
+//! | `selection.clear` | none | the selection |
+//!
+//! The selection commands change no document, so they leave no undo entry.
 
 use std::sync::Arc;
 
@@ -15,6 +21,7 @@ use crate::model::{CommandInfo, DocId, EditorModel};
 use crate::node::Node;
 use crate::op::Op;
 use crate::path::Path;
+use crate::selection::Item;
 
 pub(crate) fn register(model: &mut EditorModel) {
     let info = |name: &str, label: &str, description: &str, arguments: &str| CommandInfo {
@@ -82,6 +89,64 @@ pub(crate) fn register(model: &mut EditorModel) {
                 tx.apply(doc, op)?;
             }
             Ok(Node::Null)
+        }),
+    );
+    let selection = |tx: &crate::model::Transaction<'_>| {
+        Node::from_serialize(tx.selection()).expect("a selection serializes")
+    };
+    model.register_command(
+        info(
+            "selection.set",
+            "Select",
+            "Replaces the selection; the last item is the primary one. Returns the selection.",
+            "items: [{doc: document id, path: JSON Pointer}]",
+        ),
+        Arc::new(move |tx, args| {
+            let a = Arguments::new("selection.set", args)?;
+            let items: Vec<Item> = a
+                .value("items")?
+                .to_typed()
+                .map_err(|e| a.bad(format!("items: {e}")))?;
+            tx.select(items)?;
+            Ok(selection(tx))
+        }),
+    );
+    model.register_command(
+        info(
+            "selection.add",
+            "Select",
+            "Adds a node to the selection as the primary one. Returns the selection.",
+            "doc: document id; path: JSON Pointer",
+        ),
+        Arc::new(move |tx, args| {
+            let a = Arguments::new("selection.add", args)?;
+            tx.add_to_selection(Item::new(a.doc()?, a.path("path")?))?;
+            Ok(selection(tx))
+        }),
+    );
+    model.register_command(
+        info(
+            "selection.remove",
+            "Deselect",
+            "Takes a node out of the selection. Returns the selection.",
+            "doc: document id; path: JSON Pointer",
+        ),
+        Arc::new(move |tx, args| {
+            let a = Arguments::new("selection.remove", args)?;
+            tx.deselect(&Item::new(a.doc()?, a.path("path")?));
+            Ok(selection(tx))
+        }),
+    );
+    model.register_command(
+        info(
+            "selection.clear",
+            "Deselect All",
+            "Empties the selection. Returns the (empty) selection.",
+            "none",
+        ),
+        Arc::new(move |tx, _| {
+            tx.clear_selection();
+            Ok(selection(tx))
         }),
     );
 }

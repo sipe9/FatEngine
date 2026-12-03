@@ -311,6 +311,10 @@ _As of 2026-12-03, after M7.3._
   - **Transactions:** all or nothing across documents, each checked by its document kind. One transaction is one undo step. Continuous edits merge, and dirty tracking follows the saved state through undo.
   - **Kinds and commands:** document kinds over the cooker's source types, so the editor validates as the cooker does. Named commands with JSON arguments, and ordered change events for the UI.
   - **Verified:** a randomized edit/undo/redo walk checked against snapshots, and every SampleGame intermediate asset opening and saving byte-identical. Map edits save in schema order, and edits the cooker would reject are rolled back.
+  - **Added the same day:** selection, reloading files changed on disk, and autosave with crash recovery.
+    - Selection is restored by undo and kept valid as edits move what it points at.
+    - Reloads and recoveries apply a structural diff as one undoable transaction, so undo brings back discarded edits and shows the file's own version.
+    - Autosave writes dirty documents to a separate folder, never to the user's files.
 - **2026-12-03**: M7.5 done: the probe clipmap ([global-illumination.md](features/global-illumination.md#implemented-m75-the-clipmap)).
   - **Cascades and scrolling:** `GiSettings::cascades` grids, spacing doubling per level, each centred on the camera. A probe's slot is its world cell modulo the grid size; a persistent per-probe state (`GpuProbe`: cell, update count, offset, flags) tells a slot that just entered the grid to start over. Per-probe running means replace the grid's.
   - **Schedule:** a `gi-schedule` pass updates cascade k every 2^k frames, plus entering, changing and young probes; unscheduled probes return early (deterministic).

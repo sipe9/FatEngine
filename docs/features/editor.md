@@ -85,7 +85,7 @@
 ## Work breakdown
 0. ✅ **UI host spike (D-018), M2.9:** WebView2 composition prototyped and measured, CEF assessed; recommendation (a) with host-routed viewport input ([spikes/d018-ui-host.md](../spikes/d018-ui-host.md))
 1. App shell: UI host, docking layout, panels, settings, theming, command palette
-2. Editor model: documents, commands, transactions, undo/redo (heavily tested) + IPC + TS codegen. 🟨 The model is done (`fe_editor_model`); selection, autosave, IPC and TypeScript codegen are open
+2. Editor model: documents, commands, transactions, undo/redo (heavily tested) + IPC + TS codegen. 🟨 The model is done (`fe_editor_model`): documents, transactions, undo, selection, autosave and recovery, and reload of files changed on disk. IPC and TypeScript codegen are open
 3. Viewport with the runtime renderer + compositing + camera + selection + gizmos
 4. Asset browser + import/reimport + thumbnails
 5. Inspector (reflection-driven)
@@ -108,7 +108,21 @@
 - **Commands:** commands are registered by name, with an undo label, a description and their arguments (JSON in, JSON out), and each runs as one transaction. This is the surface the UI, Python and MCP tools will call. The built-in commands are `doc.set`, `doc.insert`, `doc.remove` and `doc.apply` (a list of ops).
 - **Events:** `opened`, `closed`, `changed` (the applied ops, per document), `saved`, `dirty_changed` and `history_changed`, in order, from `drain_events()`. They serialize for IPC.
 - **Closing** a document drops its history: entries that touched it, and every entry older than one it shared with other documents, since those could no longer be undone in order.
-- **Not done yet:** selection (and whether it's undoable), autosave and crash recovery, reloading files changed on disk, `fe_reflect` schemas for typed property edits, the IPC layer with its TypeScript codegen, and commands exposed as MCP tools.
+- **Selection** is a list of nodes in documents (`{doc, path}`); the last item is the primary one, the inspector's focus and the gizmo pivot.
+  - Changing only the selection leaves no undo step. Each history entry remembers the selection before and after it, so undoing a delete selects the restored thing again.
+  - Transactions change documents and the selection together (duplicate, then select the copies), and a failed one restores both.
+  - Ops keep selected paths valid: an array insert before a selected element shifts its index, and a removal deselects what it removed. Closing a document deselects what was in it.
+  - The commands are `selection.set`, `selection.add`, `selection.remove` and `selection.clear`. Changes produce a `selection_changed` event.
+- **Files changed on disk:** the model remembers a hash of each file as it last read or wrote it.
+  - `disk_changes()` reports files that were modified or deleted. The editor calls it when its file watcher fires; the model's own saves don't count as changes.
+  - `reload(doc)` applies a structural diff of the file as one undoable transaction (`Reload Boot.fmap`), so only what changed reaches the UI and the selection survives in untouched parts. The document is clean afterwards.
+  - Reloading discards unsaved edits, but undo brings them back. A file the document's kind rejects is not loaded.
+- **Autosave and crash recovery** never touch the user's files, which are under source control.
+  - `autosave(dir)` (the editor calls it on a timer) writes the canonical text of each dirty document into an autosave folder, with a manifest naming its file and the disk version the changes were made on.
+  - Only documents changed since the last autosave are written, merged drags included. Copies of documents that are clean again are removed.
+  - Each copy and the manifest is written through a temporary file and a rename, the manifest last, so a crash during an autosave leaves the previous one whole.
+  - After a crash, `recoverable(dir)` lists what can be recovered, with a flag for files changed since. `recover()` applies the copy as one undoable transaction, so undo shows the file's own version. `discard_autosave(dir)` clears the folder on a clean exit.
+- **Not done yet:** `fe_reflect` schemas for typed property edits, the IPC layer with its TypeScript codegen, commands exposed as MCP tools, and file-level commands (save, reload, open) for the command surface. The editor still has to supply the autosave timer, its folder (one editor per folder) and the file watcher.
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

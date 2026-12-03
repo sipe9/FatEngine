@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::{DocId, EditError, EditorModel, Event, JsonKind, Node, Op, Path};
+use crate::{DiskChange, DocId, EditError, EditorModel, Event, Item, JsonKind, Node, Op, Path};
 
 const GUID_A: &str = "d6eaf7e1-21bb-4cc1-b6b4-7c95d4fb8be5";
 const GUID_B: &str = "5c0e41a2-1f6b-4a43-9d0e-6a4f2b8c7d11";
@@ -359,7 +359,19 @@ fn builtin_commands_edit_by_path() {
     assert_eq!(m.history(), ["Set Value"]);
 
     let names: Vec<_> = m.commands().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["doc.apply", "doc.insert", "doc.remove", "doc.set"]);
+    assert_eq!(
+        names,
+        [
+            "doc.apply",
+            "doc.insert",
+            "doc.remove",
+            "doc.set",
+            "selection.add",
+            "selection.clear",
+            "selection.remove",
+            "selection.set"
+        ]
+    );
     assert!(matches!(
         m.execute("nope", &Node::Null),
         Err(EditError::UnknownCommand(_))
@@ -435,8 +447,9 @@ fn saving_writes_canonical_text_and_opening_reads_it() {
     ));
 }
 
-/// A deterministic random walk of edits, undos and redos on two documents, checked against
-/// the snapshots each history position must reproduce.
+/// A deterministic random walk of edits, selections, undos and redos on two documents,
+/// checked against the snapshots each history position must reproduce. Inserted values are
+/// unique, so a selected element can be followed by its value through the edits.
 #[test]
 fn random_edits_undo_and_redo_to_their_snapshots() {
     struct Rng(u64);
@@ -453,34 +466,63 @@ fn random_edits_undo_and_redo_to_their_snapshots() {
     }
 
     let (mut m, a, b) = model();
+    // Every entry stays (the limit has its own test), so history length counts entries.
+    m.set_history_limit(usize::MAX);
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-    // snapshots[i] = (a, b) after i undoable steps; `at` is the current position.
-    let mut snapshots = vec![(m.root(a).unwrap().clone(), m.root(b).unwrap().clone())];
+    let content = |m: &EditorModel| (m.root(a).unwrap().clone(), m.root(b).unwrap().clone());
+    let value_of = |m: &EditorModel, item: &Item| m.get(item.doc, &item.path).unwrap().cloned();
+    // snapshots[i] = (a, b) after i undoable steps; selections[i] = the selection before and
+    // after entry i (what undo and redo restore). `at` is the current position.
+    let mut snapshots = vec![content(&m)];
+    let mut selections: Vec<(Vec<Item>, Vec<Item>)> = vec![(Vec::new(), Vec::new())];
     let mut at = 0usize;
-    let snapshot = |m: &EditorModel| (m.root(a).unwrap().clone(), m.root(b).unwrap().clone());
+    let mut unique = 0u64;
 
-    for step in 0..2000 {
-        match rng.below(10) {
+    for step in 0..3000 {
+        match rng.below(11) {
             0 | 1 => {
                 let undone = m.undo().unwrap();
                 assert_eq!(undone.is_some(), at > 0, "step {step}");
-                at = at.saturating_sub(1);
+                if undone.is_some() {
+                    assert_eq!(m.selection(), selections[at].0, "step {step}");
+                    at -= 1;
+                }
             }
             2 => {
                 let redone = m.redo().unwrap();
                 assert_eq!(redone.is_some(), at + 1 < snapshots.len(), "step {step}");
                 if redone.is_some() {
                     at += 1;
+                    assert_eq!(m.selection(), selections[at].1, "step {step}");
                 }
+            }
+            3 => {
+                // Select an element of either document (or nothing): not an undo step.
+                let doc = if rng.below(2) == 0 { a } else { b };
+                let len = m
+                    .get(doc, "/items")
+                    .unwrap()
+                    .and_then(Node::as_array)
+                    .map_or(0, Vec::len);
+                let pick = rng.below(len + 1);
+                let item = (pick < len)
+                    .then(|| Item::new(doc, Path::parse(&format!("/items/{pick}")).unwrap()));
+                let redo = m.redo_label().map(str::to_owned);
+                m.select(item).unwrap();
+                assert_eq!(m.redo_label(), redo.as_deref(), "selecting keeps redo");
             }
             _ => {
                 let ops = 1 + rng.below(3);
                 let mut picks = Vec::new();
                 for _ in 0..ops {
-                    picks.push((rng.below(2), rng.below(6), rng.next() % 100));
+                    unique += 1;
+                    picks.push((rng.below(2), rng.below(6), rng.next() % 100, unique));
                 }
+                let before = m.selection().to_vec();
+                let values: Vec<_> = before.iter().map(|i| value_of(&m, i)).collect();
+                let history = m.history().len();
                 let result = m.transact("Random", |tx| {
-                    for (which, kind, v) in &picks {
+                    for (which, kind, v, u) in &picks {
                         let doc = if *which == 0 { a } else { b };
                         let len = tx
                             .get(doc, "/items")?
@@ -488,9 +530,11 @@ fn random_edits_undo_and_redo_to_their_snapshots() {
                             .map_or(0, Vec::len);
                         match kind {
                             0 => tx.set(doc, "/size", *v)?,
-                            1 => {
-                                tx.insert(doc, &format!("/items/{}", *v as usize % (len + 1)), *v)?
-                            }
+                            1 => tx.insert(
+                                doc,
+                                &format!("/items/{}", *v as usize % (len + 1)),
+                                format!("u{u}"),
+                            )?,
                             2 if len > 0 => {
                                 tx.remove(doc, &format!("/items/{}", *v as usize % len))?
                             }
@@ -505,23 +549,325 @@ fn random_edits_undo_and_redo_to_their_snapshots() {
                     }
                     Ok(())
                 });
-                if result.is_ok() && snapshot(&m) != snapshots[at] {
+                if result.is_err() {
+                    assert_eq!(m.selection(), before, "step {step}: rolled back");
+                }
+                // What is still selected is the same element; what was removed is not.
+                if m.selection().len() == before.len() {
+                    let now: Vec<_> = m.selection().iter().map(|i| value_of(&m, i)).collect();
+                    assert_eq!(now, values, "step {step}");
+                } else {
+                    assert!(m.selection().is_empty(), "step {step}");
+                }
+                if m.history().len() > history {
                     snapshots.truncate(at + 1);
-                    snapshots.push(snapshot(&m));
+                    selections.truncate(at + 1);
+                    snapshots.push(content(&m));
+                    selections.push((before, m.selection().to_vec()));
                     at += 1;
-                } else if result.is_ok() {
-                    // Changed and changed back within the transaction: still an entry.
-                    if m.history().len() > at {
-                        snapshots.truncate(at + 1);
-                        snapshots.push(snapshot(&m));
-                        at += 1;
-                    }
                 }
             }
         }
         assert_eq!(m.history().len(), at, "step {step}");
-        assert_eq!(snapshot(&m), snapshots[at], "step {step}");
+        assert_eq!(content(&m), snapshots[at], "step {step}");
     }
     while m.undo().unwrap().is_some() {}
-    assert_eq!(snapshot(&m), snapshots[0]);
+    assert_eq!(content(&m), snapshots[0]);
+}
+
+fn item(doc: DocId, path: &str) -> Item {
+    Item::new(doc, Path::parse(path).unwrap())
+}
+
+#[test]
+fn the_selection_follows_edits_and_undo_restores_it() {
+    let (mut m, a, b) = model();
+    m.select([item(a, "/items/1"), item(b, "/nested")])
+        .expect("select");
+    assert!(m.history().is_empty(), "selecting is not an undo step");
+    assert_eq!(
+        m.drain_events(),
+        [Event::SelectionChanged {
+            selection: vec![item(a, "/items/1"), item(b, "/nested")]
+        }]
+    );
+
+    // An insert before the selected element moves it along.
+    m.transact("Insert", |tx| tx.insert(a, "/items/0", "z"))
+        .unwrap();
+    assert_eq!(m.selection(), [item(a, "/items/2"), item(b, "/nested")]);
+    assert!(m.drain_events().contains(&Event::SelectionChanged {
+        selection: vec![item(a, "/items/2"), item(b, "/nested")]
+    }));
+    // Removing it deselects it; undo brings it back selected.
+    m.transact("Delete", |tx| tx.remove(a, "/items/2")).unwrap();
+    assert_eq!(m.selection(), [item(b, "/nested")]);
+    m.undo().unwrap();
+    assert_eq!(m.selection(), [item(a, "/items/2"), item(b, "/nested")]);
+    m.redo().unwrap();
+    assert_eq!(m.selection(), [item(b, "/nested")]);
+
+    // A transaction changes documents and the selection together, or neither.
+    m.transact("Duplicate", |tx| {
+        tx.insert(a, "/items/-", "copy")?;
+        tx.select([item(a, "/items/2")])
+    })
+    .unwrap();
+    assert_eq!(m.selection(), [item(a, "/items/2")]);
+    m.undo().unwrap();
+    assert_eq!(m.selection(), [item(b, "/nested")]);
+    let e = m
+        .transact("Broken", |tx| {
+            tx.clear_selection();
+            tx.remove(a, "/missing")
+        })
+        .unwrap_err();
+    assert!(matches!(e, EditError::Op { .. }));
+    assert_eq!(m.selection(), [item(b, "/nested")], "rolled back");
+
+    // Only existing nodes can be selected; a repeated item keeps its last place.
+    assert!(matches!(
+        m.select([item(a, "/nothing")]),
+        Err(EditError::NotFound { .. })
+    ));
+    assert!(matches!(
+        m.select([item(DocId(99), "")]),
+        Err(EditError::UnknownDocument(_))
+    ));
+    m.select([item(a, ""), item(b, ""), item(a, "")]).unwrap();
+    assert_eq!(m.selection(), [item(b, ""), item(a, "")]);
+
+    // Closing a document deselects what was in it.
+    m.drain_events();
+    m.close(a).unwrap();
+    assert_eq!(m.selection(), [item(b, "")]);
+    assert!(m.drain_events().contains(&Event::SelectionChanged {
+        selection: vec![item(b, "")]
+    }));
+}
+
+#[test]
+fn selection_commands() {
+    let (mut m, a, _) = model();
+    let d = a.0;
+    let run = |m: &mut EditorModel, name: &str, args: String| {
+        m.execute(name, &Node::parse(&args).unwrap())
+            .unwrap()
+            .to_compact_text()
+    };
+    assert_eq!(
+        run(
+            &mut m,
+            "selection.set",
+            format!(r#"{{"items": [{{"doc": {d}, "path": "/items/0"}}]}}"#)
+        ),
+        format!(r#"[{{"doc":{d},"path":"/items/0"}}]"#)
+    );
+    run(
+        &mut m,
+        "selection.add",
+        format!(r#"{{"doc": {d}, "path": "/size"}}"#),
+    );
+    assert_eq!(m.selection(), [item(a, "/items/0"), item(a, "/size")]);
+    run(
+        &mut m,
+        "selection.remove",
+        format!(r#"{{"doc": {d}, "path": "/items/0"}}"#),
+    );
+    assert_eq!(m.selection(), [item(a, "/size")]);
+    assert_eq!(run(&mut m, "selection.clear", "{}".into()), "[]");
+    assert!(m.history().is_empty());
+    let e = m
+        .execute(
+            "selection.set",
+            &Node::parse(r#"{"items": [{"doc": "x"}]}"#).unwrap(),
+        )
+        .unwrap_err();
+    assert!(matches!(e, EditError::BadArguments { .. }), "{e}");
+}
+
+/// A saved `fthing` file opened in a fresh model.
+fn opened(dir: &std::path::Path) -> (EditorModel, DocId, std::path::PathBuf) {
+    let file = dir.join("T.fthing");
+    std::fs::write(&file, thing(GUID_A).to_canonical_text()).unwrap();
+    let mut m = EditorModel::new();
+    m.register_kind(Arc::new(JsonKind::new("fthing", "fe.thing")));
+    let doc = m.open(&file).unwrap();
+    m.drain_events();
+    (m, doc, file)
+}
+
+/// `thing` with `size` set (as another tool would write it).
+fn thing_sized(size: u32) -> String {
+    let mut t = thing(GUID_A);
+    *t.get_mut(&Path::parse("/size").unwrap()).unwrap() = Node::from(size);
+    t.to_canonical_text()
+}
+
+#[test]
+fn files_changed_on_disk_reload_as_undoable_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut m, doc, file) = opened(dir.path());
+    assert_eq!(m.disk_change(doc).unwrap(), None);
+    m.transact("Edit", |tx| tx.set(doc, "/size", 2u32)).unwrap();
+    m.save(doc).unwrap();
+    assert_eq!(m.disk_change(doc).unwrap(), None, "our own save");
+
+    // Changed by another tool while clean: reload, and the document is clean.
+    std::fs::write(&file, thing_sized(7)).unwrap();
+    assert_eq!(m.disk_change(doc).unwrap(), Some(DiskChange::Modified));
+    assert_eq!(m.disk_changes().unwrap(), [(doc, DiskChange::Modified)]);
+    m.select([item(doc, "/items/1")]).unwrap();
+    m.drain_events();
+    m.reload(doc).expect("reload");
+    assert_eq!(size(&m, doc), 7);
+    assert!(!m.is_dirty(doc).unwrap());
+    assert_eq!(m.disk_change(doc).unwrap(), None);
+    assert_eq!(m.undo_label(), Some("Reload T.fthing"));
+    assert_eq!(
+        m.selection(),
+        [item(doc, "/items/1")],
+        "untouched parts stay selected"
+    );
+    let events = m.drain_events();
+    assert!(
+        events.contains(&Event::Changed {
+            doc,
+            ops: vec![Op::Replace {
+                path: Path::parse("/size").unwrap(),
+                value: 7u32.into()
+            }]
+        }),
+        "only the difference: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::DirtyChanged { .. }))
+    );
+    // Undo goes back to the version before the reload, which the file no longer holds.
+    m.undo().unwrap();
+    assert_eq!(size(&m, doc), 2);
+    assert!(m.is_dirty(doc).unwrap());
+    m.redo().unwrap();
+    assert!(!m.is_dirty(doc).unwrap());
+
+    // Changed while dirty: reloading discards the edits, undo brings them back.
+    m.transact("Mine", |tx| tx.set(doc, "/nested/x", 9u32))
+        .unwrap();
+    std::fs::write(&file, thing_sized(8)).unwrap();
+    m.reload(doc).unwrap();
+    assert_eq!(size(&m, doc), 8);
+    assert_eq!(m.get(doc, "/nested/x").unwrap(), Some(&Node::from(0.5)));
+    assert!(!m.is_dirty(doc).unwrap());
+    m.undo().unwrap();
+    assert_eq!(m.get(doc, "/nested/x").unwrap(), Some(&Node::from(9u32)));
+    assert_eq!(size(&m, doc), 7);
+    m.redo().unwrap();
+
+    // The same content in another layout: nothing to apply, no history entry.
+    let history = m.history().len();
+    std::fs::write(&file, m.root(doc).unwrap().to_compact_text()).unwrap();
+    assert_eq!(m.disk_change(doc).unwrap(), Some(DiskChange::Modified));
+    m.reload(doc).unwrap();
+    assert_eq!(m.history().len(), history);
+    assert_eq!(m.disk_change(doc).unwrap(), None);
+
+    // A file its kind rejects is not loaded.
+    std::fs::write(&file, r#"{"format": "fe.map"}"#).unwrap();
+    assert!(matches!(m.reload(doc), Err(EditError::Invalid { .. })));
+    assert_eq!(size(&m, doc), 8);
+    std::fs::write(&file, "{ broken").unwrap();
+    assert!(matches!(m.reload(doc), Err(EditError::Parse { .. })));
+
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(m.disk_change(doc).unwrap(), Some(DiskChange::Deleted));
+    assert!(matches!(m.reload(doc), Err(EditError::Io { .. })));
+
+    // A document never saved: no change until a file appears.
+    let new = m
+        .create(dir.path().join("N.fthing"), thing(GUID_B))
+        .unwrap();
+    assert_eq!(m.disk_change(new).unwrap(), None);
+    std::fs::write(dir.path().join("N.fthing"), "{}").unwrap();
+    assert_eq!(m.disk_change(new).unwrap(), Some(DiskChange::Modified));
+}
+
+#[test]
+fn autosave_keeps_dirty_documents_for_recovery() {
+    use crate::autosave::{discard_autosave, recoverable};
+    let dir = tempfile::tempdir().unwrap();
+    let saves = dir.path().join("Autosave");
+    let (mut m, doc, file) = opened(dir.path());
+    assert_eq!(m.autosave(&saves).unwrap(), 0, "nothing dirty");
+    assert!(recoverable(&saves).unwrap().is_empty());
+
+    m.transact("Edit", |tx| tx.set(doc, "/size", 5u32)).unwrap();
+    let new_file = dir.path().join("New.fthing");
+    let new = m.create(&new_file, thing(GUID_B)).unwrap();
+    assert_eq!(m.autosave(&saves).unwrap(), 2);
+    assert_eq!(m.autosave(&saves).unwrap(), 0, "already up to date");
+    m.transact("Edit", |tx| tx.set(doc, "/size", 6u32)).unwrap();
+    assert_eq!(m.autosave(&saves).unwrap(), 1, "only what changed");
+    // A drag merging into one undo entry is still a change to autosave.
+    for v in [10u32, 11] {
+        m.transact_merging("Drag", "drag", |tx| tx.set(doc, "/size", v))
+            .unwrap();
+        assert_eq!(m.autosave(&saves).unwrap(), 1, "merged edit {v}");
+    }
+    m.transact("Edit", |tx| tx.set(doc, "/size", 6u32)).unwrap();
+    m.autosave(&saves).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        thing(GUID_A).to_canonical_text(),
+        "the file is untouched"
+    );
+
+    // The editor crashes; the next session finds both documents.
+    let crashed = (m.text(doc).unwrap(), m.text(new).unwrap());
+    drop(m);
+    let found = recoverable(&saves).unwrap();
+    assert_eq!(found.len(), 2);
+    let found_file = found.iter().find(|r| r.file == file).unwrap();
+    let found_new = found.iter().find(|r| r.file == new_file).unwrap();
+    assert!(!found_file.new && !found_file.disk_changed);
+    assert!(found_new.new && !found_new.disk_changed);
+
+    let mut m = EditorModel::new();
+    m.register_kind(Arc::new(JsonKind::new("fthing", "fe.thing")));
+    let doc = m.recover(found_file).expect("recover");
+    let new = m.recover(found_new).expect("recover new");
+    assert_eq!((m.text(doc).unwrap(), m.text(new).unwrap()), crashed);
+    assert!(m.is_dirty(doc).unwrap() && m.is_dirty(new).unwrap());
+    // Recovery is an edit: undo shows the file's version.
+    assert_eq!(m.undo_label(), Some("Recover T.fthing"));
+    m.undo().unwrap();
+    assert_eq!(size(&m, doc), 1);
+    assert!(!m.is_dirty(doc).unwrap());
+    m.redo().unwrap();
+
+    // Copies follow the documents: saved, undone to clean or closed, they go.
+    m.autosave(&saves).unwrap();
+    m.save(doc).unwrap();
+    m.autosave(&saves).unwrap();
+    let left = recoverable(&saves).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].file, new_file);
+    m.close(new).unwrap();
+    m.autosave(&saves).unwrap();
+    assert!(recoverable(&saves).unwrap().is_empty());
+    assert_eq!(
+        std::fs::read_dir(&saves).unwrap().count(),
+        0,
+        "nothing left behind"
+    );
+
+    // A file changed after the autosave is flagged; discarding clears the folder.
+    m.transact("Edit", |tx| tx.set(doc, "/size", 3u32)).unwrap();
+    m.autosave(&saves).unwrap();
+    std::fs::write(&file, thing_sized(42)).unwrap();
+    assert!(recoverable(&saves).unwrap()[0].disk_changed);
+    discard_autosave(&saves).unwrap();
+    assert!(recoverable(&saves).unwrap().is_empty());
+    assert_eq!(std::fs::read_dir(&saves).unwrap().count(), 0);
 }
