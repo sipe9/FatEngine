@@ -90,6 +90,8 @@ pub enum Type {
     },
     Struct(&'static StructInfo),
     Enum(&'static EnumInfo),
+    /// Any JSON value (a document tree, a command's arguments): no shape to describe.
+    Json,
 }
 
 impl Type {

@@ -37,6 +37,20 @@ def _version(cmd: list[str]) -> tuple[bool, str]:
     return result.returncode == 0, first[0] if first else "no output"
 
 
+def _node() -> tuple[bool, str]:
+    """Node runs the UI's TypeScript by stripping types, on by default from 22.18."""
+    ok, detail = _version(["node", "--version"])
+    if not ok:
+        return ok, detail
+    try:
+        major, minor = (int(p) for p in detail.lstrip("v").split(".")[:2])
+    except ValueError:
+        return False, f"unreadable version {detail!r}"
+    if (major, minor) < (22, 18):
+        return False, f"{detail}: 22.18 or later runs TypeScript"
+    return True, detail
+
+
 def _vswhere() -> Path:
     return _program_files_x86() / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
 
@@ -90,7 +104,7 @@ def checks(root: Path) -> list[Check]:
         ("git-lfs", True, lambda: _version(["git", "lfs", "version"])),
         ("git-lfs repo hooks", False, lambda: _lfs_hooks(root)),
         ("cargo-deny (lint; required in CI)", False, lambda: _version(["cargo-deny", "--version"])),
-        ("node (editor UI, M9)", False, lambda: _version(["node", "--version"])),
+        ("node 22.18+ (editor UI and its tests; required in CI)", False, _node),
         (
             "tsc (editor schema check; required in CI)",
             False,

@@ -203,6 +203,7 @@ impl Checker {
                 )),
             },
             Type::Enum(info) => self.variant(info, v),
+            Type::Json => {}
         }
     }
 
@@ -415,6 +416,7 @@ fn build(ty: Type, full: bool, hints: &Hints, depth: u32) -> Value {
             _ => String::new(),
         }),
         Type::AssetRef { .. } => Value::from(SAMPLE_GUID),
+        Type::Json => Value::Null,
         Type::Option(inner) if full => next(inner(), hints),
         Type::Option(_) => Value::Null,
         Type::List(inner) if full => Value::Array(vec![next(inner(), hints)]),

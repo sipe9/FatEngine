@@ -18,7 +18,8 @@
 //!
 //! A type reference is `{"kind": ...}`: `bool`, `int` (`signed`, `bits`), `float` (`bits`),
 //! `string` (`format`), `asset_ref` (`asset`), `option` / `list` (`of`), `array` (`of`,
-//! `len`), `map` (`key`, `value`), or `named` (`name`, a key of `types`).
+//! `len`), `map` (`key`, `value`), `json` (any value), or `named` (`name`, a key of
+//! `types`).
 
 use serde_json::{Map, Value, json};
 
@@ -155,5 +156,6 @@ pub fn type_json(ty: Type) -> Value {
         }
         Type::Struct(s) => json!({"kind": "named", "name": s.name}),
         Type::Enum(e) => json!({"kind": "named", "name": e.name}),
+        Type::Json => json!({"kind": "json"}),
     }
 }

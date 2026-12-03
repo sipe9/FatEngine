@@ -61,3 +61,20 @@ def test_an_asset_that_does_not_fit_is_reported(tmp_path: Path) -> None:
     problems = tscheck.check(root, project)
     assert len(problems) == 1
     assert "do not type-check" in problems[0]
+
+
+@pytest.mark.skipif(
+    tscheck.tsc() is None or tscheck.node() is None, reason="tsc or node not installed"
+)
+def test_the_ui_checks_pass_and_a_type_error_is_reported(tmp_path: Path) -> None:
+    assert tscheck.ui_check(ROOT) == []
+    # A copy of the UI and its schema, with a type error in the client.
+    for rel in (tscheck.UI_DIR, tscheck.SCHEMA_DIR):
+        shutil.copytree(ROOT / rel, tmp_path / rel)
+    client = tmp_path / tscheck.UI_DIR / "src" / "ipc" / "client.ts"
+    # Wrong for tsc, harmless when Node runs it (so the tests still pass).
+    text = client.read_text("utf-8") + 'export const wrong: number = "x";\n'
+    client.write_text(text, encoding="utf-8")
+    problems = tscheck.ui_check(tmp_path)
+    assert len(problems) == 1
+    assert "does not type-check" in problems[0]

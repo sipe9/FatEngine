@@ -121,6 +121,15 @@ impl Serialize for Path {
     }
 }
 
+/// A JSON Pointer string.
+impl fe_reflect::Reflect for Path {
+    fn reflect() -> fe_reflect::Type {
+        fe_reflect::Type::String {
+            format: Some("json-pointer"),
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for Path {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Path, D::Error> {
         let text = String::deserialize(deserializer)?;

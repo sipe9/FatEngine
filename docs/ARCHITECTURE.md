@@ -80,8 +80,9 @@ FatEngine/
 ├─ editor/
 │  ├─ app/         fe_editor      editor executable, UI host, viewport compositing
 │  ├─ model/       fe_editor_model documents, commands, undo, scripting API
-│  ├─ ipc/         fe_editor_ipc  message types + TypeScript codegen
-│  └─ ui/          (TypeScript)   React + Vite frontend (pnpm workspace)
+│  ├─ ipc/         fe_editor_ipc  messages, session, state mirror + TypeScript codegen
+│  ├─ schema/      (generated)    assets.d.ts, assets.schema.json, ipc.d.ts (D-029)
+│  └─ ui/          (TypeScript)   React + Vite frontend; src/ipc: IPC client + state mirror
 ├─ projects/
 │  └─ SampleGame/            # dummy game project: own workspace, uses public engine API,
 │                            # tested in editor + standalone mode (D-019)

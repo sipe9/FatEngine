@@ -4,7 +4,11 @@ type-checks against its format's type (`AssetFormats["fe.map"]`, ...), and a set
 values each fails to compile, so the check is not vacuous.
 
 The Rust side keeps the file up to date (`cargo test -p fe_cook --test reflect`); this proves
-the TypeScript the editor UI will import accepts exactly the data the cooker does."""
+the TypeScript the editor UI will import accepts exactly the data the cooker does.
+
+`ui_check` does the same for the UI's own code (`editor/ui`): its IPC client compiles against
+the generated messages (`editor/schema/ipc.d.ts`) and its tests pass under Node, which runs
+TypeScript by stripping the types (Node 22.18 or later)."""
 
 import json
 import re
@@ -14,9 +18,11 @@ from pathlib import Path
 from typing import cast
 
 from fetools import proc
+from fetools.errors import FeError
 from fetools.project import Project
 
 SCHEMA_DIR = Path("editor") / "schema"
+UI_DIR = Path("editor") / "ui"
 
 # Values the types must reject, one per line of `bad.ts`, each after `base: Map`.
 WRONG_VALUES: tuple[tuple[str, str], ...] = (
@@ -41,6 +47,33 @@ _ERROR_LINE = re.compile(r"^bad\.ts\((\d+),\d+\): error", re.MULTILINE)
 def tsc() -> Path | None:
     found = shutil.which("tsc")
     return Path(found) if found else None
+
+
+def node() -> Path | None:
+    found = shutil.which("node")
+    return Path(found) if found else None
+
+
+def ui_check(root: Path) -> list[str]:
+    """Problems with the UI's code, if any: `tsc -p editor/ui` and its Node tests."""
+    compiler, runtime = tsc(), node()
+    if compiler is None or runtime is None:
+        return ["tsc and node are needed (npm install -g typescript)"]
+    ui = root / UI_DIR
+    problems: list[str] = []
+    result = proc.capture([str(compiler), "-p", str(ui)], cwd=root)
+    if result.returncode != 0:
+        problems.append("editor/ui does not type-check:\n" + result.stdout.strip())
+    # A test that awaits forever fails after 20 s; the whole run gives up after 120 s.
+    tests = [str(runtime), "--test", "--test-timeout=20000", "src/**/*.test.ts"]
+    try:
+        result = proc.capture(tests, cwd=ui, timeout=120)
+    except FeError as e:
+        return [*problems, f"editor/ui tests: {e}"]
+    if result.returncode != 0:
+        output = (result.stdout + result.stderr).strip().splitlines()
+        problems.append("editor/ui tests fail:\n" + "\n".join(output[-40:]))
+    return problems
 
 
 def assets(root: Path, project: Project, formats: set[str]) -> list[tuple[Path, dict[str, object]]]:

@@ -19,6 +19,7 @@ members = [
     "engine/automation",
     "engine/mcp",
     "engine/game",
+    "editor/ipc",
     "editor/model",
     "tools/cook",
     "tools/ddc",
@@ -61,6 +62,7 @@ fe_gpu_types = { path = "engine/gpu_types" }
 fe_gpu_types_derive = { path = "engine/gpu_types_derive" }
 fe_reflect = { path = "engine/reflect" }
 fe_reflect_derive = { path = "engine/reflect_derive" }
+fe_editor_model = { path = "editor/model" }
 fe_shader = { path = "tools/shader" }
 
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }

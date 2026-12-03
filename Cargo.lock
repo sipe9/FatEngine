@@ -513,12 +513,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "fe_editor_ipc"
+version = "0.1.0"
+dependencies = [
+ "fe_editor_model",
+ "fe_reflect",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "fe_editor_model"
 version = "0.1.0"
 dependencies = [
  "blake3",
  "fe_asset",
  "fe_cook",
+ "fe_reflect",
  "serde",
  "serde_json",
  "tempfile",

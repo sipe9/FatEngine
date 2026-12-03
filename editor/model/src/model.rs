@@ -22,6 +22,7 @@ use std::fmt;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
 
+use fe_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
 use crate::diff::diff;
@@ -33,7 +34,9 @@ use crate::path::{Path, PathError};
 use crate::selection::{self, Item};
 
 /// An open document, for the life of the model (ids are not reused).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Reflect,
+)]
 #[serde(transparent)]
 pub struct DocId(pub u32);
 
@@ -44,11 +47,19 @@ impl fmt::Display for DocId {
 }
 
 /// Something that happened to the model, in order.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+///
+/// The events are a complete log: from a snapshot of the documents, the selection and the
+/// undo labels, applying the events that followed it gives the model's state, with nothing
+/// else to ask for. That is what the editor UI mirrors (`fe_editor_ipc`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
+    /// A document was opened or created (clean; a created one is followed by `dirty_changed`).
     Opened {
         doc: DocId,
+        file: PathBuf,
+        /// Its content as opened.
+        root: Node,
     },
     Closed {
         doc: DocId,
@@ -65,8 +76,11 @@ pub enum Event {
         doc: DocId,
         dirty: bool,
     },
-    /// What undo and redo would do changed.
-    HistoryChanged,
+    /// What undo and redo would do changed (or may have): their labels now.
+    HistoryChanged {
+        undo: Option<String>,
+        redo: Option<String>,
+    },
     /// The selection changed (by a transaction, an edit moving or removing what it pointed
     /// at, undo, redo or closing a document); the whole new selection.
     SelectionChanged {
@@ -75,7 +89,7 @@ pub enum Event {
 }
 
 /// How a document's file differs from what the model last read or wrote.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[serde(rename_all = "snake_case")]
 pub enum DiskChange {
     /// Different bytes (or, for a document never saved, a file that appeared).
@@ -188,7 +202,7 @@ pub type Handler =
     Arc<dyn Fn(&mut Transaction<'_>, &Node) -> Result<Node, EditError> + Send + Sync>;
 
 /// A named, scriptable edit: what the UI, Python and MCP tools call.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 pub struct CommandInfo {
     /// Dotted name (`doc.set`).
     pub name: String,
@@ -335,7 +349,12 @@ impl EditorModel {
                 autosaved: None,
             },
         );
-        self.events.push(Event::Opened { doc });
+        let d = &self.docs[&doc];
+        self.events.push(Event::Opened {
+            doc,
+            file: d.file.clone(),
+            root: d.root.clone(),
+        });
         Ok(doc)
     }
 
@@ -397,7 +416,7 @@ impl EditorModel {
         self.redo.retain(|e| !e.docs().contains(&doc));
         self.merge_open = false;
         self.events.push(Event::Closed { doc });
-        self.events.push(Event::HistoryChanged);
+        self.history_changed();
         let before = self.selection.clone();
         self.selection.retain(|i| i.doc != doc);
         self.selection_changed(&before);
@@ -597,7 +616,15 @@ impl EditorModel {
         }
         self.selection_changed(&selection_before);
         self.push_dirty_changes(touched, &dirty_before);
-        self.events.push(Event::HistoryChanged);
+        self.history_changed();
+    }
+
+    /// Queues [`Event::HistoryChanged`] with the labels undo and redo have now.
+    fn history_changed(&mut self) {
+        self.events.push(Event::HistoryChanged {
+            undo: self.undo_label().map(str::to_owned),
+            redo: self.redo_label().map(str::to_owned),
+        });
     }
 
     /// Queues [`Event::SelectionChanged`] if the selection is not `before`.
@@ -674,9 +701,9 @@ impl EditorModel {
         }
         self.restore_selection(&entry.selection_before);
         self.push_dirty_changes(&docs, &dirty_before);
-        self.events.push(Event::HistoryChanged);
         let label = entry.label.clone();
         self.redo.push(entry);
+        self.history_changed();
         Ok(Some(label))
     }
 
@@ -717,9 +744,9 @@ impl EditorModel {
         }
         self.restore_selection(&entry.selection_after);
         self.push_dirty_changes(&docs, &dirty_before);
-        self.events.push(Event::HistoryChanged);
         let label = entry.label.clone();
         self.undo.push(entry);
+        self.history_changed();
         Ok(Some(label))
     }
 
@@ -737,7 +764,7 @@ impl EditorModel {
         }
         self.undo.clear();
         self.redo.clear();
-        self.events.push(Event::HistoryChanged);
+        self.history_changed();
         let selection = self.selection.clone();
         self.restore_selection(&selection);
         EditError::HistoryMismatch(error)

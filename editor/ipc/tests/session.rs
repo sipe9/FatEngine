@@ -1,0 +1,569 @@
+//! A UI's session against the editor model: the protocol's rules, and a random walk of
+//! requests, outside changes, UI reloads and bad messages after which the mirror rebuilt
+//! from the messages must equal the model, after every step. The walk's transcript is then
+//! replayed through the TypeScript mirror (`editor/ui/src/ipc/replay.ts`) under Node.
+
+use std::path::{Path as FilePath, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use fe_editor_ipc::{
+    ErrorCode, Mirror, PROTOCOL_VERSION, Reply, ServerMessage, Session, Snapshot, snapshot,
+};
+use fe_editor_model::{EditorModel, JsonKind, Node, Path};
+use serde_json::{Value, json};
+
+const GUIDS: [&str; 4] = [
+    "d6eaf7e1-21bb-4cc1-b6b4-7c95d4fb8be5",
+    "2b7f3c1a-9e4d-4c8b-a1f2-3d5e6f708192",
+    "8c1d2e3f-4a5b-4c6d-9e7f-801a2b3c4d5e",
+    "f1e2d3c4-b5a6-4978-8a9b-0c1d2e3f4a5b",
+];
+
+fn thing(guid: &str) -> String {
+    format!(
+        r#"{{"format": "fe.thing", "schema_version": 1, "guid": "{guid}", "size": 1, "items": ["a", "b"], "nested": {{"x": 0.5}}}}"#
+    )
+}
+
+fn model() -> EditorModel {
+    let mut m = EditorModel::new();
+    m.register_kind(Arc::new(JsonKind::new("fthing", "fe.thing")));
+    m
+}
+
+/// Sends `request` as message `id`; returns what came back, parsed.
+fn send(s: &mut Session, m: &mut EditorModel, id: u64, request: Value) -> Vec<ServerMessage> {
+    let text = json!({"id": id, "request": request}).to_string();
+    s.handle_text(m, &text)
+        .iter()
+        .map(|t| serde_json::from_str(t).expect("the core sends messages"))
+        .collect()
+}
+
+fn hello(s: &mut Session, m: &mut EditorModel) -> Snapshot {
+    match send(
+        s,
+        m,
+        1,
+        json!({"type": "hello", "protocol": PROTOCOL_VERSION}),
+    )
+    .as_slice()
+    {
+        [
+            ServerMessage::Reply {
+                reply: Reply::Welcome { snapshot, .. },
+                ..
+            },
+        ] => snapshot.clone(),
+        other => panic!("not a welcome: {other:?}"),
+    }
+}
+
+#[test]
+fn hello_comes_first_and_checks_the_protocol() {
+    let mut m = model();
+    let mut s = Session::new();
+    let error = |out: &[ServerMessage]| match out {
+        [ServerMessage::Error { id, error }] => (*id, error.code),
+        other => panic!("not an error: {other:?}"),
+    };
+    let out = send(&mut s, &mut m, 7, json!({"type": "undo"}));
+    assert_eq!(error(&out), (Some(7), ErrorCode::Protocol));
+    let out = send(&mut s, &mut m, 8, json!({"type": "hello", "protocol": 99}));
+    assert_eq!(error(&out), (Some(8), ErrorCode::Protocol));
+    assert!(!s.greeted());
+    let snapshot = hello(&mut s, &mut m);
+    assert!(snapshot.documents.is_empty());
+    assert!(snapshot.commands.iter().any(|c| c.name == "doc.set"));
+    assert!(s.greeted());
+    // Text that is not a request: an error with its id when it has one.
+    let mut bad = |text: &str| s.handle_text(&mut m, text);
+    let out = bad("not json");
+    assert!(
+        out[0].contains(r#""id":null"#) && out[0].contains("bad_message"),
+        "{out:?}"
+    );
+    let out = bad(r#"{"id": 3, "request": {"type": "fly"}}"#);
+    assert!(
+        out[0].contains(r#""id":3"#) && out[0].contains("bad_message"),
+        "{out:?}"
+    );
+    // Unknown fields are refused (serde lets them through on unit variants such as `undo`).
+    let out = bad(r#"{"id": 4, "request": {"type": "close", "doc": 1, "extra": 1}}"#);
+    assert!(out[0].contains("bad_message"), "{out:?}");
+}
+
+#[test]
+fn events_come_before_the_reply_and_errors_name_what_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("A.fthing");
+    std::fs::write(&file, thing(GUIDS[0])).unwrap();
+    let mut m = model();
+    let mut s = Session::new();
+    hello(&mut s, &mut m);
+    let out = send(&mut s, &mut m, 2, json!({"type": "open", "file": file}));
+    let [
+        ServerMessage::Events { events },
+        ServerMessage::Reply { id: 2, reply },
+    ] = out.as_slice()
+    else {
+        panic!("{out:?}")
+    };
+    let Reply::Doc { doc } = reply else {
+        panic!("{reply:?}")
+    };
+    assert!(
+        matches!(&events[0], fe_editor_model::Event::Opened { doc: d, root, .. } if d == doc && root.get(&Path::parse("/size").unwrap()).is_some())
+    );
+
+    let set = json!({"type": "execute", "command": "doc.set",
+        "arguments": {"doc": doc, "path": "/size", "value": 2}});
+    let out = send(&mut s, &mut m, 3, set);
+    assert!(matches!(
+        out.as_slice(),
+        [
+            ServerMessage::Events { .. },
+            ServerMessage::Reply { id: 3, .. }
+        ]
+    ));
+
+    // A failed edit changes nothing: no events, and the error names the document and path.
+    let insert = json!({"type": "execute", "command": "doc.insert",
+        "arguments": {"doc": doc, "path": "/items/9", "value": 1}});
+    let out = send(&mut s, &mut m, 4, insert);
+    let [ServerMessage::Error { id: Some(4), error }] = out.as_slice() else {
+        panic!("{out:?}")
+    };
+    assert_eq!(error.code, ErrorCode::Op);
+    assert_eq!(error.doc, Some(*doc));
+    assert_eq!(error.path, Some(Path::parse("/items/9").unwrap()));
+    let out = send(&mut s, &mut m, 5, json!({"type": "close", "doc": 99}));
+    assert!(
+        matches!(&out[..], [ServerMessage::Error { error, .. }] if error.code == ErrorCode::UnknownDocument)
+    );
+
+    // Changes outside requests come through `pump`; a UI that says hello again starts over.
+    m.transact("Script", |tx| tx.set(*doc, "/size", 3u32))
+        .unwrap();
+    assert!(matches!(
+        s.pump(&mut m).as_slice(),
+        [ServerMessage::Events { .. }]
+    ));
+    assert!(s.pump(&mut m).is_empty());
+    m.transact("Script", |tx| tx.set(*doc, "/size", 4u32))
+        .unwrap();
+    let again = hello(&mut s, &mut m);
+    assert_eq!(again.undo.as_deref(), Some("Script"));
+    assert!(s.pump(&mut m).is_empty(), "the snapshot held those events");
+}
+
+// ----------------------------------------------------------------------------------------
+// The random walk
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len())]
+    }
+}
+
+/// Field names, some that need escaping in a pointer, some integer-like (JavaScript orders
+/// those first), and one that must stay a field in JavaScript.
+const KEYS: [&str; 8] = ["a", "b", "c", "0", "10", "x~y", "p/q", "__proto__"];
+
+fn random_value(rng: &mut Rng, depth: u32) -> Value {
+    match rng.below(if depth >= 2 { 5 } else { 7 }) {
+        0 => Value::Null,
+        1 => json!(rng.chance(50)),
+        2 => json!(rng.below(1000) as i64 - 500),
+        3 => json!((rng.below(10_000) as f64) / 64.0 - 20.0),
+        4 => json!(format!("s{}", rng.below(100))),
+        5 => Value::Array(
+            (0..rng.below(4))
+                .map(|_| random_value(rng, depth + 1))
+                .collect(),
+        ),
+        _ => {
+            let mut object = serde_json::Map::new();
+            for _ in 0..rng.below(4) {
+                object.insert(rng.pick(&KEYS).to_string(), random_value(rng, depth + 1));
+            }
+            Value::Object(object)
+        }
+    }
+}
+
+/// A path to some node of `root` (any depth, the root included), or (`missing`) one that
+/// is not there.
+fn random_path(rng: &mut Rng, root: &Node, missing: bool) -> Path {
+    let mut path = Path::root();
+    let mut node = root;
+    loop {
+        let children: Vec<String> = match node {
+            Node::Object(o) => o.keys().map(str::to_owned).collect(),
+            Node::Array(a) => (0..a.len()).map(|i| i.to_string()).collect(),
+            _ => Vec::new(),
+        };
+        if children.is_empty() || rng.chance(30) {
+            break;
+        }
+        let token = rng.pick(&children).clone();
+        node = node.child(&token).expect("listed");
+        path = path.child(token);
+    }
+    if missing {
+        path = path.child(format!("missing{}", rng.below(3)));
+    }
+    path
+}
+
+/// A path at which to insert into some container of `root`: a new field, or an array index
+/// (`-`, in range, or past the end).
+fn insert_path(rng: &mut Rng, root: &Node) -> Path {
+    for _ in 0..8 {
+        let parent = random_path(rng, root, false);
+        match root.get(&parent) {
+            Some(Node::Object(_)) => return parent.child(*rng.pick(&KEYS)),
+            Some(Node::Array(a)) => {
+                let token = match rng.below(4) {
+                    0 => "-".to_owned(),
+                    1 => (a.len() + 1).to_string(),
+                    _ => rng.below(a.len() + 1).to_string(),
+                };
+                return parent.child(token);
+            }
+            _ => {}
+        }
+    }
+    Path::root().child("c")
+}
+
+/// The walk's state: the core (model and session), what it sent, and the mirror of it.
+struct Walk {
+    _dir: tempfile::TempDir,
+    files: Vec<PathBuf>,
+    model: EditorModel,
+    session: Session,
+    mirror: Mirror,
+    next_id: u64,
+    /// Every text the core sent, in order.
+    messages: Vec<String>,
+    /// The core's snapshot after a message (its index), where the mirror must match it.
+    checkpoints: Vec<(usize, Snapshot)>,
+}
+
+impl Walk {
+    fn new() -> Walk {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let files: Vec<PathBuf> = GUIDS
+            .iter()
+            .enumerate()
+            .map(|(i, guid)| {
+                let file = dir.path().join(format!("T{i}.fthing"));
+                std::fs::write(&file, thing(guid)).expect("write");
+                file
+            })
+            .collect();
+        let mut model = model();
+        model.set_history_limit(64);
+        Walk {
+            _dir: dir,
+            files,
+            model,
+            session: Session::new(),
+            mirror: Mirror::default(),
+            next_id: 1,
+            messages: Vec::new(),
+            checkpoints: Vec::new(),
+        }
+    }
+
+    fn take(&mut self, texts: Vec<String>) {
+        for text in texts {
+            let message: ServerMessage =
+                serde_json::from_str(&text).expect("the core sends messages");
+            self.mirror
+                .receive(&message)
+                .expect("the mirror follows the core");
+            self.messages.push(text);
+        }
+    }
+
+    fn text(&mut self, text: &str) {
+        let out = self.session.handle_text(&mut self.model, text);
+        self.take(out);
+    }
+
+    fn request(&mut self, request: Value) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.text(&json!({"id": id, "request": request}).to_string());
+    }
+
+    fn execute(&mut self, command: &str, arguments: Value) {
+        self.request(json!({"type": "execute", "command": command, "arguments": arguments}));
+    }
+
+    fn pump(&mut self) {
+        let out = self.session.pump_text(&mut self.model);
+        self.take(out);
+    }
+
+    /// The mirror equals the model (field order included); recorded for the replay.
+    fn check(&mut self, step: usize) {
+        if !self.session.greeted() {
+            return;
+        }
+        let core = snapshot(&self.model);
+        assert_eq!(
+            self.mirror.snapshot(),
+            core,
+            "step {step}: the mirror parted from the core"
+        );
+        if let Some(last) = self.messages.len().checked_sub(1)
+            && self
+                .checkpoints
+                .last()
+                .is_none_or(|(after, _)| *after != last)
+        {
+            self.checkpoints.push((last, core));
+        }
+    }
+
+    fn open_docs(&self) -> Vec<fe_editor_model::DocId> {
+        self.model.documents()
+    }
+
+    fn transcript(&self) -> Value {
+        json!({
+            "messages": self.messages,
+            "checkpoints": self.checkpoints.iter()
+                .map(|(after, snapshot)| json!({"after": after, "snapshot": snapshot}))
+                .collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// One random step of what a UI, scripts and the file system do to the core.
+fn step(w: &mut Walk, rng: &mut Rng) {
+    let docs = w.open_docs();
+    let doc = (!docs.is_empty()).then(|| *rng.pick(&docs));
+    let root = |w: &Walk, doc| w.model.root(doc).expect("open").clone();
+    let roll = rng.below(100);
+    match (roll, doc) {
+        (0..30, Some(doc)) => {
+            let root = root(w, doc);
+            let missing = rng.chance(15);
+            let path = random_path(rng, &root, missing);
+            // Now and then a header field, which the kind's check refuses to break.
+            let path = if rng.chance(5) {
+                Path::parse("/format").unwrap()
+            } else {
+                path
+            };
+            let value = random_value(rng, 0);
+            w.execute("doc.set", json!({"doc": doc, "path": path, "value": value}));
+        }
+        (30..42, Some(doc)) => {
+            let path = insert_path(rng, &root(w, doc));
+            let value = random_value(rng, 1);
+            w.execute(
+                "doc.insert",
+                json!({"doc": doc, "path": path, "value": value}),
+            );
+        }
+        (42..50, Some(doc)) => {
+            let missing = rng.chance(10);
+            let path = random_path(rng, &root(w, doc), missing);
+            w.execute("doc.remove", json!({"doc": doc, "path": path}));
+        }
+        (50..55, Some(doc)) => {
+            // A field inserted at a position, through `doc.apply`.
+            let root = root(w, doc);
+            let fields = root.as_object().map_or(0, |o| o.len());
+            let op = json!({"op": "insert", "path": format!("/k{}", rng.below(4)),
+                "value": random_value(rng, 1), "at": rng.below(fields + 2)});
+            w.execute("doc.apply", json!({"doc": doc, "ops": [op]}));
+        }
+        (55..62, Some(doc)) => {
+            // A drag: merging edits until sealed.
+            let value = rng.below(100);
+            w.request(
+                json!({"type": "execute", "command": "doc.set", "merge_key": "drag",
+                "arguments": {"doc": doc, "path": "/size", "value": value}}),
+            );
+            if rng.chance(30) {
+                w.request(json!({"type": "seal"}));
+            }
+        }
+        (62..67, _) => w.request(json!({"type": "undo"})),
+        (67..72, _) => w.request(json!({"type": "redo"})),
+        (72..78, Some(doc)) => {
+            let root = root(w, doc);
+            let item = |rng: &mut Rng| json!({"doc": doc, "path": random_path(rng, &root, false)});
+            match rng.below(4) {
+                0 => {
+                    let items: Vec<Value> = (0..rng.below(3) + 1).map(|_| item(rng)).collect();
+                    w.execute("selection.set", json!({"items": items}));
+                }
+                1 => {
+                    let i = item(rng);
+                    w.execute("selection.add", i);
+                }
+                2 => {
+                    let i = item(rng);
+                    w.execute("selection.remove", i);
+                }
+                _ => w.execute("selection.clear", json!({})),
+            }
+        }
+        (78..80, Some(doc)) => w.request(json!({"type": "save", "doc": doc})),
+        (80..82, _) => w.request(json!({"type": "save_all"})),
+        (82..84, Some(doc)) => w.request(json!({"type": "close", "doc": doc})),
+        (84..87, _) | (_, None) => {
+            let file = rng.pick(&w.files).clone();
+            w.request(json!({"type": "open", "file": file}));
+        }
+        (87..91, Some(doc)) => {
+            // The file changes on disk (an external tool, a source control update), then
+            // the UI asks for a reload. Sometimes into something the kind refuses.
+            let file = w.model.file(doc).expect("open").to_path_buf();
+            let i = w
+                .files
+                .iter()
+                .position(|f| same_file(f, &file))
+                .expect("a walk file");
+            let text = match rng.below(6) {
+                0 => "{ not json".to_owned(),
+                1 => thing("00000000-0000-0000-0000-000000000000"),
+                _ => {
+                    let mut value: Value = serde_json::from_str(&thing(GUIDS[i])).unwrap();
+                    value[*rng.pick(&KEYS)] = random_value(rng, 0);
+                    value.to_string()
+                }
+            };
+            std::fs::write(&file, text).expect("write");
+            w.request(json!({"type": "reload", "doc": doc}));
+        }
+        (91..94, Some(doc)) => {
+            // A script edits the model directly; the host pumps its events.
+            let value = random_value(rng, 0);
+            let _ = w.model.transact("Script", |tx| {
+                tx.set(doc, "/script", Node::from_serialize(&value).unwrap())
+            });
+            w.pump();
+        }
+        (94..97, _) => {
+            let id = w.next_id;
+            w.next_id += 1;
+            let bad = [
+                "not json".to_owned(),
+                format!(r#"{{"id": {id}}}"#),
+                format!(r#"{{"id": {id}, "request": {{"type": "fly"}}}}"#),
+                format!(r#"{{"id": {id}, "request": {{"type": "execute", "command": "nope"}}}}"#),
+                format!(r#"{{"id": {id}, "request": {{"type": "close", "doc": 999}}}}"#),
+                format!(
+                    r#"{{"id": {id}, "request": {{"type": "execute", "command": "doc.set", "arguments": 5}}}}"#
+                ),
+            ];
+            let text = rng.pick(&bad).clone();
+            w.text(&text);
+        }
+        (97..98, _) => w.request(json!({"type": "snapshot"})),
+        _ => {
+            // The UI reloads; now and then a stale UI with another protocol tries first.
+            if rng.chance(30) {
+                w.request(json!({"type": "hello", "protocol": PROTOCOL_VERSION + 1}));
+            }
+            w.request(json!({"type": "hello", "protocol": PROTOCOL_VERSION}));
+        }
+    }
+}
+
+fn same_file(a: &FilePath, b: &FilePath) -> bool {
+    std::path::absolute(a).ok() == std::path::absolute(b).ok()
+}
+
+/// The walk: 2,000 steps from a fresh core, checked after each.
+fn walk() -> Walk {
+    let mut w = Walk::new();
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    w.request(json!({"type": "hello", "protocol": PROTOCOL_VERSION}));
+    for file in w.files.clone() {
+        w.request(json!({"type": "open", "file": file}));
+    }
+    w.check(0);
+    for i in 1..=2000 {
+        step(&mut w, &mut rng);
+        w.check(i);
+    }
+    w
+}
+
+#[test]
+fn the_mirror_follows_a_random_session() {
+    let w = walk();
+    // The walk reached the corners it is for.
+    let all = w.messages.join("\n");
+    for needle in [
+        r#""event":"opened""#,
+        r#""event":"closed""#,
+        r#""event":"saved""#,
+        r#""event":"selection_changed""#,
+        r#""kind":"welcome""#,
+        r#""code":"invalid""#,
+        r#""code":"op""#,
+        r#""code":"parse""#,
+        r#""code":"bad_message""#,
+        r#""code":"protocol""#,
+        r#""label":"Reload "#,
+        r#""label":"Script""#,
+        r#""at":"#,
+    ] {
+        assert!(all.contains(needle), "the walk never sent {needle}");
+    }
+}
+
+/// The same session through the TypeScript client and mirror. Needs Node (24 or later, which
+/// runs TypeScript): skipped without it, except in CI.
+#[test]
+fn the_typescript_mirror_follows_the_same_session() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let replay = root.join("editor/ui/src/ipc/replay.ts");
+    let w = walk();
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("transcript.json");
+    std::fs::write(&transcript, w.transcript().to_string()).unwrap();
+    let output = match Command::new("node").arg(&replay).arg(&transcript).output() {
+        Ok(output) => output,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() => {
+            eprintln!("skipped: node not found");
+            return;
+        }
+        Err(e) => panic!("node: {e}"),
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "the TypeScript mirror:\n{stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains(&format!("{} checkpoints", w.checkpoints.len())),
+        "{stdout}"
+    );
+}

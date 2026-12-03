@@ -1,0 +1,20 @@
+{
+  // Type-checked by `fe lint` (tsc -p editor/ui). Code is run by Node's type stripping, so
+  // only erasable syntax. Tests and the replay script use Node's own modules, which have no
+  // types here until the UI takes on its npm dependencies (@types/node): Node runs them,
+  // tsc does not check them.
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "target": "es2022",
+    "lib": ["es2022"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "noUncheckedIndexedAccess": true
+  },
+  "include": ["src/**/*.ts", "../schema/ipc.d.ts"],
+  "exclude": ["src/**/*.test.ts", "src/ipc/replay.ts"]
+}

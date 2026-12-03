@@ -427,3 +427,51 @@ fn typescript_and_schema_follow_the_descriptions() {
         json!({"kind": "internal", "tag": "type"})
     );
 }
+
+/// A message carrying any JSON (a document tree, a command's arguments).
+#[derive(Reflect, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Carrier {
+    name: String,
+    value: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extra: Option<Vec<Value>>,
+}
+
+#[test]
+fn any_json_is_described_as_json() {
+    agrees::<Carrier>();
+    let any = [
+        json!(null),
+        json!(true),
+        json!(-1.5),
+        json!("x"),
+        json!([1, {"a": []}]),
+    ];
+    for v in any {
+        let carrier = json!({"name": "n", "value": v, "extra": [v]});
+        assert_eq!(check_strict(Carrier::reflect(), &carrier), Ok(()));
+    }
+    assert!(check(Carrier::reflect(), &json!({"name": "n"})).is_err());
+
+    let mut r = Registry::new();
+    r.add(Carrier::reflect()).unwrap();
+    let ts = fe_reflect::typescript::generate(&r, "Generated for a test.");
+    for line in [
+        "// Generated for a test.\n\n/** Any JSON value. */\nexport type JsonValue = null | boolean",
+        "  value: JsonValue;",
+        "  extra?: JsonValue[] | null;",
+    ] {
+        assert!(ts.contains(line), "missing:\n{line}\n\nin:\n{ts}");
+    }
+    let schema = fe_reflect::schema::to_json(&r);
+    assert_eq!(
+        schema["types"]["Carrier"]["fields"][1]["type"],
+        json!({"kind": "json"})
+    );
+
+    // Types without any JSON do not declare it.
+    let mut plain = Registry::new();
+    plain.add(Plain::reflect()).unwrap();
+    assert!(!fe_reflect::typescript::generate(&plain, "x").contains("JsonValue"));
+}

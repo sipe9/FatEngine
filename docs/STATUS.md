@@ -59,7 +59,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
 | World streaming & large worlds | [world-streaming.md](features/world-streaming.md) | M8 | ⬜ |
 | Terrain | [terrain.md](features/terrain.md) | M8 | ⬜ |
-| Editor (web UI over Rust core) | [editor.md](features/editor.md) | M9 (UI host spike done in M2.9; the editor model, `fe_editor_model`, as groundwork) | 🟨 |
+| Editor (web UI over Rust core) | [editor.md](features/editor.md) | M9 (UI host spike done in M2.9; the editor model, `fe_editor_model`, and the IPC layer, `fe_editor_ipc`, as groundwork) | 🟨 |
 | Gameplay framework (ECS, scripting) | [gameplay-framework.md](features/gameplay-framework.md) | M8 / M10 | ⬜ |
 | Physics | [physics.md](features/physics.md) | M10 | ⬜ |
 | Animation | [animation.md](features/animation.md) | M10 | ⬜ |
@@ -306,6 +306,10 @@ _As of 2026-12-03, after M7.3._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-03**: Editor groundwork: the IPC layer, `fe_editor_ipc` ([editor.md](features/editor.md#implemented-groundwork-the-ipc-layer)).
+  - **Messages:** JSON requests from the UI (`hello`, `execute`, `undo`, `open`, `save`, ...), and replies and the model's events from the core, with the events a request caused before its reply. The events are now a complete log: a snapshot plus the events after it rebuilds the state.
+  - **TypeScript:** `editor/schema/ipc.d.ts` is generated from the Rust message types (`fe_reflect` gained `Type::Json`). The UI's client and state mirror are in `editor/ui/src/ipc`, plain TypeScript that Node runs directly.
+  - **Verified:** a random 2,000-step session, with its Rust mirror equal to the model after every step and the same session replayed through the TypeScript mirror under Node. `fe lint` type-checks the UI and runs its tests (Node 22.18 or later; CI sets up Node 24).
 - **2026-12-03**: Reflection: `fe_reflect` (D-029, our own instead of `bevy_reflect`), ahead of the editor's inspector and IPC.
   - **What it does:** `#[derive(Reflect)]` describes a type's JSON form as serde reads and writes it: fields, variants, optional fields, docs and editor hints (range, unit, widget, category). It reads serde's attributes and refuses the ones it doesn't model.
   - **Applied to:** all seven intermediate formats of the cooker. The generated TypeScript types and inspector schemas are in `editor/schema/` (checked in, tested for staleness).

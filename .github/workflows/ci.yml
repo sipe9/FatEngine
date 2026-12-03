@@ -54,7 +54,12 @@ jobs:
         with:
           tool: cargo-deny
 
-      # The generated editor schema is type-checked (D-029). Hosted runners have Node.
+      # The editor UI's TypeScript runs under Node's type stripping (22.18+), and the
+      # generated editor schema and the UI are type-checked (D-007, D-029).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
       - name: TypeScript compiler
         run: npm install -g typescript@7
 

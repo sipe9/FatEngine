@@ -24,6 +24,13 @@ pub enum Node {
     Object(Object),
 }
 
+/// Any JSON value.
+impl fe_reflect::Reflect for Node {
+    fn reflect() -> fe_reflect::Type {
+        fe_reflect::Type::Json
+    }
+}
+
 /// An object's fields, in order. Keys are unique.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Object {

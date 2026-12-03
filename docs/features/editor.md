@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Groundwork: the editor model (`fe_editor_model`, [below](#implemented-groundwork-the-editor-model)) |
+| **Status** | Groundwork: the editor model (`fe_editor_model`, [below](#implemented-groundwork-the-editor-model)) and the IPC layer (`fe_editor_ipc`, [below](#implemented-groundwork-the-ipc-layer)) |
 | **Milestone** | M9 (v1). Small viewers/tools come earlier, as needed |
 | **Crates** | `fe_editor` (app + UI host), `fe_editor_model` (documents, commands, undo), `fe_editor_ipc` (messages + TS codegen), `fe_editor_viewport` |
 | **Frontend** | `editor/ui`: TypeScript + React + Vite (D-007) |
@@ -85,7 +85,7 @@
 ## Work breakdown
 0. ✅ **UI host spike (D-018), M2.9:** WebView2 composition prototyped and measured, CEF assessed; recommendation (a) with host-routed viewport input ([spikes/d018-ui-host.md](../spikes/d018-ui-host.md))
 1. App shell: UI host, docking layout, panels, settings, theming, command palette
-2. Editor model: documents, commands, transactions, undo/redo (heavily tested) + IPC + TS codegen. 🟨 The model is done (`fe_editor_model`): documents, transactions, undo, selection, autosave and recovery, and reload of files changed on disk. IPC and TypeScript codegen are open
+2. Editor model: documents, commands, transactions, undo/redo (heavily tested) + IPC + TS codegen. ✅ The model (`fe_editor_model`): documents, transactions, undo, selection, autosave and recovery, and reload of files changed on disk. The IPC layer (`fe_editor_ipc`): the messages, a session serving them from the model, their generated TypeScript, and the UI's client and state mirror (`editor/ui/src/ipc`). The transport (WebView2 messages) comes with the app shell (1)
 3. Viewport with the runtime renderer + compositing + camera + selection + gizmos
 4. Asset browser + import/reimport + thumbnails
 5. Inspector (reflection-driven)
@@ -106,7 +106,7 @@
 - **Dirty tracking:** each document keeps the stack of history entries behind its current state. It's dirty when the top isn't the state it was saved at, so undoing back to the saved state makes it clean again. New documents are dirty until saved. Saving writes the kind's canonical text through a temporary file and a rename.
 - **Kinds:** `JsonKind` checks the D-008 header (`format`, `schema_version`, a non-nil `guid`). `TypedKind<T>` parses into the cooker's source type (`MapSource`, `MaterialSource`, ...), runs the cooker's validation and saves through the type (schema field order, short `f32` text). The editor never holds or saves an asset the cooker would reject.
 - **Commands:** commands are registered by name, with an undo label, a description and their arguments (JSON in, JSON out), and each runs as one transaction. This is the surface the UI, Python and MCP tools will call. The built-in commands are `doc.set`, `doc.insert`, `doc.remove` and `doc.apply` (a list of ops).
-- **Events:** `opened`, `closed`, `changed` (the applied ops, per document), `saved`, `dirty_changed` and `history_changed`, in order, from `drain_events()`. They serialize for IPC.
+- **Events:** `opened` (with the file and its tree), `closed`, `changed` (the applied ops, per document), `saved`, `dirty_changed`, `history_changed` (with the undo and redo labels) and `selection_changed`, in order, from `drain_events()`. They are a complete log: a snapshot plus the events after it gives the model's state. They serialize for IPC.
 - **Closing** a document drops its history: entries that touched it, and every entry older than one it shared with other documents, since those could no longer be undone in order.
 - **Selection** is a list of nodes in documents (`{doc, path}`); the last item is the primary one, the inspector's focus and the gizmo pivot.
   - Changing only the selection leaves no undo step. Each history entry remembers the selection before and after it, so undoing a delete selects the restored thing again.
@@ -127,7 +127,23 @@
   - `editor/schema/assets.d.ts` holds the generated TypeScript types: an interface per struct, a union per enum, docs and hints as JSDoc, and `AssetFormats` keyed by format.
   - `editor/schema/assets.schema.json` holds the inspector's schemas: field order, docs, optional fields, ranges, units, widgets (`color`, `direction`, `quaternion`), categories, enum variants and asset reference kinds.
   - Both are checked in and tested for staleness. `fe lint` type-checks the TypeScript with `tsc --strict` against every asset. Ranges are the cooker's own, so the inspector can clamp a slider to exactly what the cooker accepts.
-- **Not done yet:** the IPC layer and the TypeScript types of its messages, the inspector's use of the schemas (and checking edits with `fe_reflect::check` before the cooker's validation), commands exposed as MCP tools, and file-level commands (save, reload, open) for the command surface. The editor still has to supply the autosave timer, its folder (one editor per folder) and the file watcher.
+- **Not done yet:** the inspector's use of the schemas (and checking edits with `fe_reflect::check` before the cooker's validation), commands exposed as MCP tools, and file-level commands (save, reload, open) for the command surface. The editor still has to supply the autosave timer, its folder (one editor per folder) and the file watcher.
+
+## Implemented (groundwork): the IPC layer
+`fe_editor_ipc` (`editor/ipc`) is what the UI and the core say to each other. Each message is one JSON object sent as text. It knows no transport: the app shell will carry it over WebView2's `postMessage` (D-018), and tests carry it directly.
+
+- **Requests** (UI to core) carry an id the UI picks: `hello`, `snapshot`, `execute` (a command, optionally merging with a `merge_key`), `seal`, `undo`, `redo`, `open`, `close`, `save`, `save_all` and `reload`.
+- **The core replies** to each request, or sends an error with a code, a message and the document and path it concerns. A failed request changes nothing.
+- **The core forwards the model's events**, and the events a request caused come before its reply. When the UI sees a reply, its copy of the state already includes what the request did.
+- **The events are a complete log.** `opened` carries the file and its tree, and `history_changed` carries the undo and redo labels. A snapshot plus the events after it rebuilds the core's state with nothing else to ask for.
+- **`hello` comes first.** It checks the protocol version and answers with the snapshot. A UI that reloads says hello again and starts over, so a crashed UI loses nothing (the core holds the state).
+- **Changes outside requests** (a script, the file watcher's reload) reach the UI when the host calls `Session::pump`.
+- **Generated TypeScript:** the message types derive `Reflect`, and `editor/schema/ipc.d.ts` is generated from them (checked in, tested for staleness). `fe_reflect` gained `Type::Json` (`JsonValue` in TypeScript) for document trees and command arguments.
+- **The UI's end** (`editor/ui/src/ipc`, plain TypeScript with no npm dependencies yet):
+  - `client.ts` sends requests, resolves each with its reply (or rejects with the error), and keeps the mirror. When an event doesn't fit the mirror, it reports the error and asks for a new snapshot.
+  - `mirror.ts` applies events to an immutable state. Untouched documents and subtrees stay the same objects, so React can compare them by identity.
+  - One difference from the core: JavaScript objects list integer-like keys (`"0"`, `"10"`) first, so field order can differ there. The values are the same.
+- **Not done yet:** the WebView2 transport (with the app shell), notices of files changed on disk (the host will push `disk_changes`), creating documents from the UI, and more than one UI per model (the session is the model's only event consumer).
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 blake3.workspace = true
 fe_asset.workspace = true
+fe_reflect.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

@@ -10,6 +10,7 @@
 //!   change documents and the selection together (duplicate, then select the copies), all or
 //!   nothing.
 
+use fe_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
 use crate::model::DocId;
@@ -18,7 +19,7 @@ use crate::op::Op;
 use crate::path::Path;
 
 /// A selected node.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Reflect)]
 pub struct Item {
     pub doc: DocId,
     pub path: Path,

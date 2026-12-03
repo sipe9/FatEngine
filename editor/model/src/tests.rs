@@ -210,7 +210,10 @@ fn events_follow_every_change() {
                     value: 3u32.into()
                 }],
             },
-            Event::HistoryChanged,
+            Event::HistoryChanged {
+                undo: Some("Edit".into()),
+                redo: None,
+            },
         ]
     );
     m.undo().unwrap();
@@ -236,7 +239,10 @@ fn events_follow_every_change() {
                     value: 1u32.into()
                 }],
             },
-            Event::HistoryChanged,
+            Event::HistoryChanged {
+                undo: None,
+                redo: Some("Edit".into()),
+            },
         ]
     );
     // Events serialize for the UI.

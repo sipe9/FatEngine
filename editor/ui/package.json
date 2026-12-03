@@ -1,0 +1,10 @@
+{
+  "name": "fe-editor-ui",
+  "private": true,
+  "description": "FatEngine editor UI (D-007). For now the IPC client and state mirror (src/ipc), plain TypeScript run by Node's type stripping, with no dependencies.",
+  "type": "module",
+  "scripts": {
+    "check": "tsc -p .",
+    "test": "node --test --test-timeout=20000 \"src/**/*.test.ts\""
+  }
+}

@@ -60,6 +60,12 @@ impl Reflect for PathBuf {
     }
 }
 
+impl Reflect for serde_json::Value {
+    fn reflect() -> Type {
+        Type::Json
+    }
+}
+
 impl<T: Reflect> Reflect for Option<T> {
     fn reflect() -> Type {
         Type::Option(T::reflect)

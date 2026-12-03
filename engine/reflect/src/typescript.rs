@@ -1,7 +1,7 @@
 //! TypeScript declarations of a registry's types, for the editor UI: an interface per struct,
 //! a union per enum, doc comments and hints as JSDoc, and `AssetFormats` mapping each root
-//! key (asset format) to its type. The output is deterministic, so a checked-in copy can be
-//! tested for staleness.
+//! key (asset format) to its type, and `JsonValue` when a type holds any JSON. The output is
+//! deterministic, so a checked-in copy can be tested for staleness.
 
 use std::fmt::Write as _;
 
@@ -15,8 +15,15 @@ pub fn generate(registry: &Registry, header: &str) -> String {
         writeln!(out, "// {line}").unwrap();
     }
     out.push('\n');
+    let json = registry.types().any(holds_json) || registry.roots().any(|(_, t)| reaches_json(t));
+    if json {
+        out.push_str(JSON_VALUE);
+    }
     let roots: Vec<_> = registry.roots().collect();
     if !roots.is_empty() {
+        if json {
+            out.push('\n');
+        }
         out.push_str(
             "/** The root type of each asset format. */\nexport interface AssetFormats {\n",
         );
@@ -33,6 +40,34 @@ pub fn generate(registry: &Registry, header: &str) -> String {
         }
     }
     out
+}
+
+/// The declaration of [`Type::Json`]'s TypeScript type.
+const JSON_VALUE: &str = "/** Any JSON value. */
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+";
+
+/// A named type has a field or variant of any JSON (the named types it holds are in the
+/// registry too, so they are looked at on their own).
+fn holds_json(named: Named) -> bool {
+    match named {
+        Named::Struct(s) => s.fields.iter().any(|f| reaches_json(f.ty())),
+        Named::Enum(e) => e.variants.iter().any(|v| match v.kind {
+            VariantKind::Unit => false,
+            VariantKind::Newtype(t) => reaches_json(t()),
+            VariantKind::Struct(fields) => fields.iter().any(|f| reaches_json(f.ty())),
+        }),
+    }
+}
+
+/// `ty` is any JSON, or a container of it (not looking into named types).
+fn reaches_json(ty: Type) -> bool {
+    match ty {
+        Type::Json => true,
+        Type::Option(inner) | Type::List(inner) | Type::Array(inner, _) => reaches_json(inner()),
+        Type::Map { key, value } => reaches_json(key()) || reaches_json(value()),
+        _ => false,
+    }
 }
 
 fn structure(out: &mut String, s: &StructInfo) {
@@ -144,6 +179,7 @@ pub fn ts_type(ty: Type) -> String {
         },
         Type::Struct(s) => s.name.to_owned(),
         Type::Enum(e) => e.name.to_owned(),
+        Type::Json => "JsonValue".to_owned(),
     }
 }
 

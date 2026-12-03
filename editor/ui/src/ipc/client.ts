@@ -1,0 +1,190 @@
+// The UI's end of the editor IPC (fe_editor_ipc): sends requests, matches replies to them,
+// and keeps a mirror of the core's state from the events. It knows no transport: give it a
+// function that sends text, and hand it every text the core sends.
+//
+// The core sends the events a request caused before its reply, so when a request's promise
+// resolves, `state` already includes what it did.
+
+import type {
+  ErrorCode,
+  JsonValue,
+  ProtocolVersion,
+  Reply,
+  Request,
+  ServerMessage,
+} from "../../../schema/ipc";
+import { MirrorError, receive, type State } from "./mirror.ts";
+
+/** The protocol this client speaks (the type fails to compile when the core's changes). */
+export const PROTOCOL: ProtocolVersion = 1;
+
+/** A request the core refused (it changed nothing). */
+export class IpcRequestError extends Error {
+  name = "IpcRequestError";
+  readonly code: ErrorCode;
+  readonly doc: number | null;
+  readonly path: string | null;
+
+  constructor(code: ErrorCode, message: string, doc: number | null, path: string | null) {
+    super(message);
+    this.code = code;
+    this.doc = doc;
+    this.path = path;
+  }
+}
+
+interface Pending {
+  resolve: (reply: Reply) => void;
+  reject: (error: Error) => void;
+}
+
+export class Client {
+  readonly #send: (text: string) => void;
+  #nextId = 1;
+  readonly #pending = new Map<number, Pending>();
+  #state: State | null = null;
+  readonly #listeners = new Set<(state: State) => void>();
+  readonly #errorListeners = new Set<(error: Error) => void>();
+
+  constructor(send: (text: string) => void) {
+    this.#send = send;
+  }
+
+  /** The mirrored state (`null` until `hello` is answered). */
+  get state(): State | null {
+    return this.#state;
+  }
+
+  /** Calls `listener` with each new state; returns the unsubscribe function. */
+  subscribe(listener: (state: State) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /**
+   * Calls `listener` with errors that belong to no request: a message the core could not
+   * read, or a mirror that parted from the core (the client asks for a new snapshot).
+   */
+  onError(listener: (error: Error) => void): () => void {
+    this.#errorListeners.add(listener);
+    return () => this.#errorListeners.delete(listener);
+  }
+
+  /** Takes in a text the core sent. */
+  receive(text: string): void {
+    const message = JSON.parse(text) as ServerMessage;
+    this.#mirror(message);
+    if (message.type === "reply") {
+      this.#settle(message.id)?.resolve(message.reply);
+    } else if (message.type === "error") {
+      const e = message.error;
+      const error = new IpcRequestError(e.code, e.message, e.doc ?? null, e.path ?? null);
+      const pending = message.id === null || message.id === undefined ? undefined : this.#settle(message.id);
+      if (pending === undefined) {
+        this.#report(error);
+      } else {
+        pending.reject(error);
+      }
+    }
+  }
+
+  /** Sends a request; resolves with its reply, rejects with an `IpcRequestError`. */
+  request(request: Request): Promise<Reply> {
+    const id = this.#nextId++;
+    return new Promise((resolve, reject) => {
+      this.#pending.set(id, { resolve, reject });
+      this.#send(JSON.stringify({ id, request }));
+    });
+  }
+
+  /** The first request: checks the protocol and fills the mirror. */
+  async hello(): Promise<State> {
+    await this.request({ type: "hello", protocol: PROTOCOL });
+    return this.#state as State;
+  }
+
+  /** Runs a command; resolves with its result. */
+  async execute(command: string, args: JsonValue = {}, mergeKey?: string): Promise<JsonValue> {
+    const request: Request = mergeKey === undefined
+      ? { type: "execute", command, arguments: args }
+      : { type: "execute", command, arguments: args, merge_key: mergeKey };
+    return expect(await this.request(request), "value").value;
+  }
+
+  async seal(): Promise<void> {
+    expect(await this.request({ type: "seal" }), "done");
+  }
+
+  /** Resolves with the label undone (`null`: nothing to undo). */
+  async undo(): Promise<string | null> {
+    return expect(await this.request({ type: "undo" }), "label").label ?? null;
+  }
+
+  async redo(): Promise<string | null> {
+    return expect(await this.request({ type: "redo" }), "label").label ?? null;
+  }
+
+  /** Opens a file (or finds it open); resolves with its document id. */
+  async open(file: string): Promise<number> {
+    return expect(await this.request({ type: "open", file }), "doc").doc;
+  }
+
+  async close(doc: number): Promise<void> {
+    expect(await this.request({ type: "close", doc }), "done");
+  }
+
+  async save(doc: number): Promise<void> {
+    expect(await this.request({ type: "save", doc }), "done");
+  }
+
+  /** Resolves with the documents saved. */
+  async saveAll(): Promise<number[]> {
+    return expect(await this.request({ type: "save_all" }), "docs").docs;
+  }
+
+  async reload(doc: number): Promise<void> {
+    expect(await this.request({ type: "reload", doc }), "done");
+  }
+
+  #mirror(message: ServerMessage): void {
+    let next: State | null;
+    try {
+      next = receive(this.#state, message);
+    } catch (e) {
+      if (!(e instanceof MirrorError)) {
+        throw e;
+      }
+      // Parted from the core: start over from a fresh snapshot.
+      this.#state = null;
+      this.#report(e);
+      this.request({ type: "snapshot" }).catch((error: Error) => this.#report(error));
+      return;
+    }
+    if (next !== this.#state && next !== null) {
+      this.#state = next;
+      for (const listener of this.#listeners) {
+        listener(next);
+      }
+    }
+  }
+
+  #settle(id: number): Pending | undefined {
+    const pending = this.#pending.get(id);
+    this.#pending.delete(id);
+    return pending;
+  }
+
+  #report(error: Error): void {
+    for (const listener of this.#errorListeners) {
+      listener(error);
+    }
+  }
+}
+
+/** The reply, which must be of `kind`. */
+function expect<K extends Reply["kind"]>(reply: Reply, kind: K): Extract<Reply, { kind: K }> {
+  if (reply.kind !== kind) {
+    throw new IpcRequestError("bad_message", `expected a '${kind}' reply, got '${reply.kind}'`, null, null);
+  }
+  return reply as Extract<Reply, { kind: K }>;
+}

@@ -5,13 +5,14 @@
 
 use std::fmt;
 
+use fe_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
 use crate::node::{Node, index_token};
 use crate::path::Path;
 
 /// One change to a document.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
     /// Replaces the node at `path`, which must exist (the root included).

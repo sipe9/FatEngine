@@ -103,10 +103,17 @@ def lint(root: Path, project: Project, report: Report) -> None:
         shader.gen_types_check(root),
     )
     ts_check = "editor schema: TypeScript compiles and every asset type-checks (D-029)"
+    ui_check = "editor UI: the IPC client type-checks and its tests pass (D-007)"
     if tscheck.tsc() is not None:
         report.add(ts_check, tscheck.check(root, project))
     elif os.environ.get("CI"):
         report.add(ts_check, ["tsc is required in CI but not installed"])
     else:
         print("[skip] tsc not installed (npm install -g typescript; required in CI)", flush=True)
+    if tscheck.tsc() is not None and tscheck.node() is not None:
+        report.add(ui_check, tscheck.ui_check(root))
+    elif os.environ.get("CI"):
+        report.add(ui_check, ["tsc and node are required in CI"])
+    else:
+        print("[skip] editor UI check: needs tsc and node (required in CI)", flush=True)
     report.add("git-lfs hygiene", lfs.check(root))
