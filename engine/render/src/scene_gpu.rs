@@ -54,12 +54,12 @@ use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
     ATMOSPHERE_FOG, ATMOSPHERE_ON, CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE, DrawArgs,
-    GI_DEBUG, GI_HISTORY, GI_ON, GpuBvhNode, GpuChunk, GpuDraw, GpuInstance, GpuLight, GpuMaterial,
-    GpuMesh, GpuMotion, GpuShadowView, GpuVCluster, GpuVirtualTexture, InstanceUpdate,
-    LIGHTING_ENERGY_COMPENSATION, MAX_HZB_LEVELS, MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS,
-    NO_TEXTURE, RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED, RT_REFERENCE_PIXEL_CENTER,
-    SHADOW_VIEW_RESET, SceneFrame, SceneParams, SceneVertex, ShadowParams, VSM_LEVELS, VSM_PAGE,
-    VSM_PAGES, VT_TEXTURE_FLAG, VisCluster, VisParams,
+    GI_DEBUG, GI_HISTORY, GI_ON, GpuBvhNode, GpuChunk, GpuDraw, GpuGiCascade, GpuInstance,
+    GpuLight, GpuMaterial, GpuMesh, GpuMotion, GpuProbe, GpuShadowView, GpuVCluster,
+    GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, MAX_HZB_LEVELS,
+    MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED,
+    RT_REFERENCE_PIXEL_CENTER, SHADOW_VIEW_RESET, SceneFrame, SceneParams, SceneVertex,
+    ShadowParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster, VisParams,
 };
 
 /// Shader library of the GPU scene.
@@ -528,6 +528,7 @@ struct Pipelines {
     rt_shading: ComputePipeline,
     rt_reference: ComputePipeline,
     /// Probe GI (M7.3): tracing the probes' rays, updating their irradiance and visibility.
+    gi_schedule: ComputePipeline,
     gi_trace: ComputePipeline,
     gi_irradiance: ComputePipeline,
     gi_visibility: ComputePipeline,
@@ -628,6 +629,7 @@ impl Pipelines {
             rt_debug: compute("rt_debug")?,
             rt_shading: compute("rt_shading")?,
             rt_reference: compute("rt_reference")?,
+            gi_schedule: compute("gi_schedule")?,
             gi_trace: compute("gi_trace")?,
             gi_irradiance: compute("gi_irradiance")?,
             gi_visibility: compute("gi_visibility")?,
@@ -1523,6 +1525,8 @@ pub struct SceneRenderer {
     gi_state: crate::gi::GiState,
     gi_sampler: Descriptor,
     gi_updates: u32,
+    /// The upload ring viewed as cascade records (M7.5).
+    gi_cascades_srv: Descriptor,
 }
 
 /// Probe GI's frame constants (M7.3; `SceneFrame::gi*`), all zero with it off.
@@ -1535,6 +1539,7 @@ struct GiConstants {
     params: [f32; 4],
     rotation: [[f32; 4]; 3],
     history: [u32; 4],
+    cascades: [u32; 4],
 }
 
 /// The probes of probe GI on the GPU (M7.3, `fe_render::gi`): the irradiance and visibility
@@ -1556,6 +1561,11 @@ struct ProbeVolume {
     history_uav: Descriptor,
     /// Irradiance, visibility, rays, history.
     layouts: [TextureLayout; 4],
+    /// Every probe's state (M7.5, `GpuProbe`), kept across frames, and its views and access.
+    probes: Buffer,
+    probes_srv: Descriptor,
+    probes_uav: Descriptor,
+    probes_state: BufferAccess,
 }
 
 impl ProbeVolume {
@@ -1570,7 +1580,17 @@ impl ProbeVolume {
         };
         let irradiance = texture(settings.irradiance_size(), "fe.scene.gi_irradiance")?;
         let visibility = texture(settings.visibility_size(), "fe.scene.gi_visibility")?;
-        let rays = texture((settings.rays, settings.probe_count()), "fe.scene.gi_rays")?;
+        let rays = texture((settings.rays, settings.total_probes()), "fe.scene.gi_rays")?;
+        // Probe states start zeroed: a stored cell of (0, 0, 0) with no updates, so a probe
+        // there starts with a running mean as a fresh one does.
+        let probes = upload_static(
+            device,
+            &vec![0u8; settings.total_probes() as usize * GpuProbe::SIZE],
+            "fe.scene.gi_probes",
+        )?;
+        let probe_view = BufferView::Structured {
+            stride: GpuProbe::SIZE as u32,
+        };
         let (w, h) = settings.irradiance_size();
         let history = device.create_texture(
             w,
@@ -1595,6 +1615,10 @@ impl ProbeVolume {
             rays,
             history,
             layouts: [TextureLayout::Undefined; 4],
+            probes_srv: device.create_buffer_srv(&probes, probe_view)?,
+            probes_uav: device.create_buffer_uav(&probes, probe_view)?,
+            probes,
+            probes_state: BufferAccess::ShaderRead,
         })
     }
 }
@@ -1725,6 +1749,12 @@ impl SceneRenderer {
             "fe.scene.draw_signature",
         )?;
         let ring = UploadRing::new(device, RING_BYTES, "fe.scene.upload")?;
+        let gi_cascades_srv = device.create_buffer_srv(
+            ring.buffer(),
+            BufferView::Structured {
+                stride: GpuGiCascade::SIZE as u32,
+            },
+        )?;
         let lights_srv = device.create_buffer_srv(
             ring.buffer(),
             BufferView::Structured {
@@ -1874,6 +1904,7 @@ impl SceneRenderer {
             gi_state: crate::gi::GiState::default(),
             gi_sampler: device.create_sampler(Filter::Linear, AddressMode::Clamp)?,
             gi_updates: 0,
+            gi_cascades_srv,
         })
     }
 
@@ -2781,8 +2812,31 @@ impl SceneRenderer {
                 }
             };
             let volume = self.gi.insert(volume);
-            let origin = self.gi_state.place(scene.camera.position, &settings);
-            let first = origin.as_vec3() * settings.spacing;
+            // The cascades around the camera (the grids scroll: the probes keep their slots).
+            let records: Vec<GpuGiCascade> = self
+                .gi_state
+                .place(scene.camera.position, &settings)
+                .iter()
+                .enumerate()
+                .map(|(k, origin)| GpuGiCascade {
+                    origin: origin.to_array(),
+                    spacing: settings.cascade_spacing(k as u32),
+                    first_probe: k as u32 * settings.probe_count(),
+                    period: settings.period(k as u32),
+                    reserved: [0; 2],
+                })
+                .collect();
+            let (probes_srv, probes_uav) = (volume.probes_srv.index(), volume.probes_uav.index());
+            let (irradiance_srv, visibility_srv) =
+                (volume.irradiance_srv.index(), volume.visibility_srv.index());
+            let (rays_uav, irradiance_uav, visibility_uav, history_uav) = (
+                volume.rays_uav.index(),
+                volume.irradiance_uav.index(),
+                volume.visibility_uav.index(),
+                volume.history_uav.index(),
+            );
+            let first_cascade =
+                self.ring_elements(device, bytes_of(&records), GpuGiCascade::SIZE)?;
             let rotation = crate::gi::ray_rotation(self.gi_updates);
             let row = |i: usize| {
                 let r = rotation.row(i);
@@ -2790,8 +2844,8 @@ impl SceneRenderer {
             };
             gi_constants = GiConstants {
                 gi: [
-                    volume.irradiance_srv.index(),
-                    volume.visibility_srv.index(),
+                    irradiance_srv,
+                    visibility_srv,
                     self.gi_sampler.index(),
                     GI_ON
                         | if self.debug_view == DebugView::Gi {
@@ -2805,27 +2859,30 @@ impl SceneRenderer {
                             0
                         },
                 ],
-                origin: [first.x, first.y, first.z, settings.spacing],
+                // The finest cascade's spacing (the per-cascade origins are in the records).
+                origin: [0.0, 0.0, 0.0, settings.spacing],
                 probes: [
                     settings.probes[0],
                     settings.probes[1],
                     settings.probes[2],
                     settings.rays,
                 ],
-                update: [
-                    volume.rays_uav.index(),
-                    volume.irradiance_uav.index(),
-                    volume.visibility_uav.index(),
-                    self.gi_updates,
-                ],
+                update: [rays_uav, irradiance_uav, visibility_uav, self.gi_updates],
                 params: [
-                    self.gi_state.hysteresis(&settings),
-                    settings.max_distance(),
+                    settings.hysteresis,
+                    // Misses' distance in spacings (each cascade scales it by its spacing).
+                    3f32.sqrt() * 1.5,
                     crate::gi::NORMAL_BIAS,
                     crate::gi::VIEW_BIAS,
                 ],
                 rotation: [row(0), row(1), row(2)],
-                history: [volume.history_uav.index(), 0, 0, 0],
+                history: [history_uav, probes_uav, 0, 0],
+                cascades: [
+                    self.gi_cascades_srv.index(),
+                    first_cascade,
+                    settings.cascades,
+                    probes_srv,
+                ],
             };
             self.gi_state.updates = self.gi_state.updates.saturating_add(1);
             self.gi_updates = self.gi_updates.wrapping_add(1);
@@ -3038,6 +3095,7 @@ impl SceneRenderer {
             gi_rotation1: gi_constants.rotation[1],
             gi_rotation2: gi_constants.rotation[2],
             gi_history: gi_constants.history,
+            gi_cascades: gi_constants.cascades,
         };
         // The reference on the scene (M7.2): accumulates while the view, lights and settings
         // stay, nothing moves and no BLAS or TLAS is built.
@@ -3754,11 +3812,30 @@ impl SceneRenderer {
                     history_from,
                     TextureLayout::UnorderedAccess,
                 );
-                let probes = volume.settings.probe_count();
+                let probe_states = graph.import_buffer(
+                    "gi probes",
+                    &volume.probes,
+                    std::mem::replace(&mut volume.probes_state, BufferAccess::ShaderRead),
+                    BufferAccess::ShaderRead,
+                );
+                let probes = volume.settings.total_probes();
                 let rays_per_probe = volume.settings.rays;
+                // Which probes update this frame (M7.5): every unscheduled probe's groups return
+                // at once in the passes after.
+                graph
+                    .add_pass("gi-schedule")
+                    .buffer(probe_states, BufferUse::Storage(GI_PROBE))
+                    .execute(move |ctx| {
+                        ctx.cmd.set_compute_pipeline(&pipelines.gi_schedule);
+                        ctx.cmd.set_frame_constants(frame.frame_constants);
+                        constants(ctx.cmd, &base)?;
+                        ctx.cmd.dispatch(probes.div_ceil(64), 1, 1);
+                        Ok(())
+                    });
                 let mut trace = graph
                     .add_pass("gi-trace")
                     .texture(rays, TextureUse::Storage)
+                    .buffer(probe_states, BufferUse::ShaderRead(GI_PROBE))
                     .buffer(instances, BufferUse::ShaderRead(INSTANCE))
                     .buffer(meshes, BufferUse::ShaderRead(MESH))
                     .buffer(vertices, BufferUse::ShaderRead(VERTEX))
@@ -3796,7 +3873,8 @@ impl SceneRenderer {
                     let mut pass = graph
                         .add_pass(name)
                         .texture(rays, TextureUse::Storage)
-                        .texture(atlas, TextureUse::Storage);
+                        .texture(atlas, TextureUse::Storage)
+                        .buffer(probe_states, BufferUse::Storage(GI_PROBE));
                     if name == "gi-irradiance" {
                         pass = pass.texture(history, TextureUse::Storage);
                     }
@@ -3808,7 +3886,11 @@ impl SceneRenderer {
                         Ok(())
                     });
                 }
-                Some((irradiance, visibility))
+                Some(GiResources {
+                    irradiance,
+                    visibility,
+                    probes: probe_states,
+                })
             }
             _ => None,
         };
@@ -4016,10 +4098,11 @@ impl SceneRenderer {
             if let Some(atmosphere) = atmosphere {
                 scene_pass = scene_pass.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
             }
-            if let Some((irradiance, visibility)) = gi {
+            if let Some(g) = gi {
                 scene_pass = scene_pass
-                    .texture(irradiance, TextureUse::Sampled)
-                    .texture(visibility, TextureUse::Sampled);
+                    .texture(g.irradiance, TextureUse::Sampled)
+                    .texture(g.visibility, TextureUse::Sampled)
+                    .buffer(g.probes, BufferUse::ShaderRead(GI_PROBE));
             }
             // With TAA (M6.12): the velocity as a second render target, from the previous
             // transforms.
@@ -4476,7 +4559,7 @@ struct VisInputs {
     /// With TAA (M6.8): the previous transforms and the velocity texture shading writes.
     motion: Option<(ResourceId, ResourceId)>,
     /// Probe GI (M7.3): the irradiance and visibility atlases shading reads.
-    gi: Option<(ResourceId, ResourceId)>,
+    gi: Option<GiResources>,
 }
 
 /// The hierarchical depth buffer and what it holds.
@@ -4535,6 +4618,18 @@ const ARGS: BufferView = BufferView::Structured {
 const U32: BufferView = BufferView::Structured { stride: 4 };
 const F32: BufferView = BufferView::Structured { stride: 4 };
 const F32X4: BufferView = BufferView::Structured { stride: 16 };
+const GI_PROBE: BufferView = BufferView::Structured {
+    stride: GpuProbe::SIZE as u32,
+};
+
+/// Probe GI's resources in the graph that shading reads (M7.3, M7.5): the atlases and the probe
+/// states (relocated positions, inactive probes).
+#[derive(Clone, Copy)]
+struct GiResources {
+    irradiance: ResourceId,
+    visibility: ResourceId,
+    probes: ResourceId,
+}
 const MOTION: BufferView = BufferView::Structured {
     stride: GpuMotion::SIZE as u32,
 };
@@ -4722,10 +4817,11 @@ fn add_visibility_passes<'a>(
             .buffer(motion, BufferUse::ShaderRead(MOTION))
             .texture(velocity, TextureUse::Storage);
     }
-    if let Some((irradiance, visibility)) = r.gi {
+    if let Some(g) = r.gi {
         shade = shade
-            .texture(irradiance, TextureUse::Sampled)
-            .texture(visibility, TextureUse::Sampled);
+            .texture(g.irradiance, TextureUse::Sampled)
+            .texture(g.visibility, TextureUse::Sampled)
+            .buffer(g.probes, BufferUse::ShaderRead(GI_PROBE));
     }
     shade.execute(move |ctx| {
         ctx.cmd.set_compute_pipeline(&vis.shade);

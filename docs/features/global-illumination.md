@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: [M7 plan](../STATUS.md#m7-plan-global-illumination) (M7.1–M7.4 done of M7.1–M7.9) |
+| **Status** | In progress: [M7 plan](../STATUS.md#m7-plan-global-illumination) (M7.1–M7.5 done of M7.1–M7.9) |
 | **Milestone** | M7 (v1: probe clipmap + reflections) · M11 (v2: final gather, ReSTIR) |
 | **Crates** | `fe_gi` |
 | **Depends on** | [Renderer](renderer.md), [RHI](rhi.md) (ray queries, AS), [Virtual geometry](virtual-geometry.md) (proxy meshes), [Virtual texturing](virtual-texturing.md) (low mips for hit shading), [Lighting & shadows](lighting-and-shadows.md) |
@@ -107,7 +107,7 @@ GI is built in two stages. Each stage ships something usable, and v2 reuses ever
 
 ## Implemented (M7.3: one probe cascade)
 - **Probes** (`fe_render::gi`, `Engine/Shaders/Probes.hlsli`; `SceneRenderer::set_gi`, `--gi on`, off by default, turns ray tracing on):
-  - **The grid:** `GiSettings::probes` probes (24 × 12 × 24 by default) `spacing` metres apart (2 m), placed around the camera on multiples of the spacing. When the camera crosses a cell the grid moves and the probes start over; the clipmap scrolls them instead (M7.5).
+  - **The grid:** `GiSettings::probes` probes (24 × 12 × 24 by default in M7.3; M7.5 changed the defaults) `spacing` metres apart (2 m), placed around the camera on multiples of the spacing. When the camera crosses a cell the grid moves and the probes start over; the clipmap scrolls them instead (M7.5).
   - **Storage:** each probe's irradiance (lux, octahedral, 8 × 8 texels) and visibility (mean and mean squared distance, 16 × 16), each tile with a one-texel border copied across the octahedron's edges so bilinear filtering wraps, in two half-float atlases. **Decision (the open question):** octahedral irradiance rather than spherical harmonics. Glossy lookups come from RT reflections (M7.7), not from the probes.
 - **Each frame** (graph passes `gi-trace`, `gi-irradiance`, `gi-visibility`, before shading):
   - **Tracing:** every probe traces `rays` rays (128 by default) with inline ray queries. The rays are a spherical Fibonacci set turned by a random rotation each frame.
@@ -156,6 +156,39 @@ GI is built in two stages. Each stage ships something usable, and v2 reuses ever
 
   - **Ceiling light:** the Cornell box lit only by its own emissive ceiling light, after 64 frames, against the full reference (2,048 samples): mean ratio 1.08, median block error 13 %, 90th percentile 28 %.
 - **Findings:** [research/gi-m7.4.md](../research/gi-m7.4.md) (how the detection was arrived at).
+
+## Implemented (M7.5: the clipmap)
+- **Cascades** (`GiSettings::cascades`, 4 by default, at most 6; `--gi-cascades`): grids of `probes` probes each (16 × 8 × 16 by default), cascade k's probes `spacing` · 2^k apart (1 m by default: 16 m across for the finest cascade, 128 m for the fourth). Each grid is centred on the camera and snapped to its own spacing. The probe states and the atlases hold every cascade (cascade k's tiles are rows `probes.z · k` onwards). Each frame's cascade records (origin cell, spacing, period: `GpuGiCascade`) go through the upload ring.
+- **Scrolling:** a probe's storage slot is its world cell modulo the grid size (`gi::storage_coord`). As the camera moves, the probes that stay keep their slots, tiles and history. Each slot's state (`GpuProbe`, a persistent buffer) records the cell it holds, so a slot whose cell differs has just entered the grid and starts over: offset 0, a running mean from its first update. The CPU tracks nothing per probe, and M7.3's whole-grid reset is gone.
+- **Per-probe hysteresis:** each probe's own update count gives its running mean (`gi_probe_hysteresis`), in place of one count for the whole grid. Shading skips a probe until its first update in its new cell.
+- **The schedule** (pass `gi-schedule`, a thread per probe; `GiSettings::period`): cascade k's probes update every 2^k frames, staggered by slot, so a frame updates about 1.9 grids' worth of probes for four cascades. Probes that just entered the grid update every frame, as do probes whose light changed at their last update (M7.4's per-probe detector) and probes in their first frames. Inactive probes update eight times less often. Unscheduled probes' groups return at once in the trace and update passes; every probe is dispatched, so results stay deterministic.
+- **Relocation** (in `gi_visibility`, DDGI):
+  - **Inside geometry** (at least a quarter of a probe's rays hit back faces): the probe moves out through the nearest back face, plus 0.2 spacings.
+  - **Near a surface** (within 0.2 spacings): it moves away from the nearest surface.
+  - **Limits:** at most 0.45 spacings from its cell per axis. Tracing and shading use the moved position (`gi_probe_world`).
+- **Inactive probes:** a probe still inside geometry after relocation is flagged inactive. Shading skips it (as M7.3 already skipped probes inside geometry), and it updates less often.
+- **Shading across cascades** (`gi_light`): the finest cascade that covers a point gives its light, blended into the next coarser one over its edge cell, and past the coarsest one's edge into the sky. Ray hits read the probes the same way, so a far hit takes its bounce light from a coarse cascade.
+- **Measured** (RTX 5080, 1080p, the default four cascades, 8,192 probes, about 3,840 updated a frame):
+
+  | Map | Schedule | Trace | Irradiance | Visibility |
+  |---|---|---|---|---|
+  | `Sky` | 0.003 ms | 0.10 ms | 0.085 ms | 0.13 ms |
+  | `VGeoField` | 0.003 ms | 0.36 ms | 0.083 ms | 0.13 ms |
+  | `LightingLab` (1,000 lights at the hits) | 0.003 ms | 0.59 ms | 0.072 ms | 0.12 ms |
+
+  M7.4's single cascade of 6,912 probes, every probe every frame, cost about 0.37 ms on `Sky`.
+- **Verified** (`gi_clipmap.rs`; unit tests in `fe_render::gi`):
+  - **Scrolling:** after the camera crosses one cell of the finest cascade, every slot holds its cell, the probes that stayed keep their update counts, and exactly the entering slab (4 × 8 probes) starts over. The coarser cascades, whose cells the camera did not leave, keep everything.
+  - **The schedule:** with nothing changing, cascades 0 to 3 update exactly 256, 128, 64 and 32 of their 256 probes a frame.
+  - **Thin walls:** a closed room whose walls and roof are 0.1 m thick (a tenth of the probe spacing), under a sky of 1 nit, stays at 0.70 % of the open ground's light inside on the RTX 5080. On WARP it is 4.7 %: its acceleration structures let some rays through thin slabs' edges, so the limit there is 6 % (2 % on hardware).
+    - **Grid extent matters:** the finest cascade must cover the room. With a grid only 4 probes high, the floor and the roof shaded from the 2 m cascade, whose probes straddle the walls, and 47 % leaked.
+  - **An outdoor scale:** a 40 m wall 60 m away shades the ground at its foot, seen from 20 m up, 23 to 34 m off (probes 8 × 8 × 8 from 2 m).
+    - **Four cascades:** within 9 % of the reference (1.09 on the RTX, 1.02 on WARP).
+    - **One cascade:** that ground is left open to the sky (1.27 and 1.18).
+  - **Temporal stability:** a converged static view (sky light around boxes on the ground, which the probes darken by 24 %) changes by 0.18 % of its light from one frame to the next (0.38 % on WARP).
+  - **Single cascade:** the M7.3–M7.4 checks pass unchanged with one cascade (uniform sky, furnace, Cornell switch-off at 1.09, ceiling light 1.09).
+  - **Unit tests:** every cascade centres on the camera and snaps to its spacing, and slots follow world cells (unique within a grid, the same for a cell in the grid before and after it moves).
+- **Not yet:** a ray budget in rays per frame (the periods set it now), coarse cascades not reaching beyond the finest one's vertical extent (`probes.y` 8 covers 8 m at 1 m spacing), relocation that resets a probe's history when it moves far, and probe classification of empty space (no nearby geometry).
 
 ## Key technical challenges
 | Challenge | Plan |

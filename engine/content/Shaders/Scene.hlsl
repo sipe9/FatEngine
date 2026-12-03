@@ -745,6 +745,48 @@ void rt_reference(uint3 id : SV_DispatchThreadID)
 // Probe GI (M7.3, Probes.hlsli; fe_render::gi): trace each probe's rays, then blend their light
 // and distances into the probe's irradiance and visibility.
 
+// The probe states for updating (the GI passes that write them).
+RWStructuredBuffer<GpuProbe> gi_states_rw()
+{
+    return ResourceDescriptorHeap[frame.gi_history.y];
+}
+
+// Whether probe `index` (its state `state`) is updated this frame.
+bool gi_scheduled(GpuProbe state)
+{
+    return (state.flags & GI_PROBE_SCHEDULED) != 0;
+}
+
+// A probe's hysteresis this update: a running mean over its own updates since it entered the grid
+// (a slot whose state holds another cell starts over), up to the settings' (fe_render::gi::
+// GiState::hysteresis). 0: the stored values are not read.
+float gi_probe_hysteresis(GpuProbe state, int3 cell)
+{
+    float n = all(state.cell == cell) ? float(state.updates) : 0.0;
+    return min(frame.gi_params.x, n / (n + 1.0));
+}
+
+// The clipmap's schedule (M7.5): a thread per probe of every cascade marks it for this frame's
+// update if it just entered the grid (its state holds another cell), its light changed at its
+// last update, or its turn came: cascade k's probes every `period` frames, staggered by slot;
+// probes inside geometry eight times less often.
+[numthreads(64, 1, 1)]
+void gi_schedule(uint3 id : SV_DispatchThreadID)
+{
+    uint probe = id.x;
+    if (probe >= gi_probes_per_cascade() * gi_cascade_count())
+        return;
+    RWStructuredBuffer<GpuProbe> states = gi_states_rw();
+    GpuProbe state = states[probe];
+    GpuGiCascade c = gi_cascade(gi_probe_cascade(probe));
+    int3 cell = gi_slot_cell(c, gi_probe_slot(probe));
+    bool fresh = any(state.cell != cell) || state.updates == 0;
+    uint period = c.period * ((state.flags & GI_PROBE_INACTIVE) != 0 ? 8 : 1);
+    uint turn = (frame.gi_update.w + probe * 7919u) % period;
+    bool scheduled = fresh || state.changed != 0 || turn == 0;
+    states[probe].flags = (state.flags & ~GI_PROBE_SCHEDULED) | (scheduled ? GI_PROBE_SCHEDULED : 0);
+}
+
 // A thread per (ray, probe). Each ray's radiance (luminance, unexposed, scaled by
 // GI_STORE_SCALE) and distance go to the rays texture: a hit's light back along the ray (hit
 // shading with the probes' light from earlier frames, M7.4, plus its emission), the sky on a miss
@@ -756,10 +798,10 @@ void gi_trace(uint3 id : SV_DispatchThreadID)
 {
     uint ray = id.x;
     uint probe = id.y;
-    if (ray >= frame.gi_probes.w)
+    if (ray >= frame.gi_probes.w || !gi_scheduled(gi_probe_state(probe)))
         return;
     RWTexture2D<float4> rays = ResourceDescriptorHeap[frame.gi_update.x];
-    float3 origin = gi_probe_position(gi_probe_coord(probe));
+    float3 origin = gi_probe_position(probe);
     float3 direction = gi_ray_direction(ray);
     float4 result = float4(rt_sky_radiance(direction) * GI_STORE_SCALE, GI_MISS_DISTANCE);
     if (rt_on())
@@ -810,7 +852,7 @@ void gi_write_tile(RWTexture2D<float4> atlas, uint probe, uint texels, uint thre
 {
     GroupMemoryBarrierWithGroupSync();
     uint tile = texels + 2;
-    uint2 corner = gi_probe_tile(gi_probe_coord(probe)) * tile;
+    uint2 corner = gi_tile_of(probe) * tile;
     for (uint i = thread; i < tile * tile; i += threads)
     {
         uint2 t = uint2(i % tile, i / tile);
@@ -882,6 +924,13 @@ void gi_irradiance(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, ui
 {
     uint probe = group.x;
     const uint threads = GI_IRRADIANCE_TEXELS * GI_IRRADIANCE_TEXELS;
+    RWStructuredBuffer<GpuProbe> states = gi_states_rw();
+    GpuProbe state = states[probe];
+    if (!gi_scheduled(state))
+        return;
+    uint k = gi_probe_cascade(probe);
+    GpuGiCascade cascade = gi_cascade(k);
+    int3 cell = gi_slot_cell(cascade, gi_probe_slot(probe));
     gi_load_rays(probe, index, threads);
     uint2 interior = thread.xy + 1;
     float3 dir = gi_texel_direction(interior, GI_IRRADIANCE_TEXELS);
@@ -916,15 +965,18 @@ void gi_irradiance(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, ui
     float variance = valid_splits > 0.0 ? dot(d2, 1.0) / (4.0 * valid_splits) : 0.0;
     RWTexture2D<float4> atlas = ResourceDescriptorHeap[frame.gi_update.y];
     RWTexture2D<uint> history = ResourceDescriptorHeap[frame.gi_history.x];
-    uint2 texel = gi_probe_tile(gi_probe_coord(probe)) * (GI_IRRADIANCE_TEXELS + 2) + interior;
-    float h = frame.gi_params.x;
+    uint2 texel = gi_tile_of(probe) * (GI_IRRADIANCE_TEXELS + 2) + interior;
+    float h = gi_probe_hysteresis(state, cell);
     float3 result = e;
     float2 stats = float2(sqrt(variance), 0.0);
     uint parity = frame.gi_update.w & 1;
-    uint2 tile_corner = gi_probe_tile(gi_probe_coord(probe)) * (GI_IRRADIANCE_TEXELS + 2);
-    // This frame's statistics go to `corner`, last frame's are read from `previous_corner`.
+    uint2 tile_corner = gi_tile_of(probe) * (GI_IRRADIANCE_TEXELS + 2);
+    // The probe's latest statistics are at `own`; a copy for the neighbours goes to `corner`
+    // (this frame's parity), and they read the other parity's (last frame's or older).
+    uint2 own = tile_corner + uint2(2, 0);
     uint2 corner = tile_corner + uint2(parity, 0);
     uint2 previous_corner = tile_corner + uint2(1 - parity, 0);
+    bool changed = false;
     // After a reset (h = 0) the stored values are not read: they may be anything.
     if (h > 0.0)
     {
@@ -944,7 +996,7 @@ void gi_irradiance(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, ui
         float probe_now = gi_shared_light[0].x * inv;
         float probe_before = gi_shared_light[0].y * inv;
         float probe_variance = valid_splits > 0.0 ? dot(probe_d * probe_d, 1.0) / (4.0 * GI_SPLITS) : 0.0;
-        uint probe_word = history[previous_corner];
+        uint probe_word = history[own];
         float probe_running = f16tof32(probe_word);
         float probe_delta = probe_now - probe_before;
         float probe_drift = lerp(probe_delta, f16tof32(probe_word >> 16), GI_DRIFT_HYSTERESIS);
@@ -959,12 +1011,18 @@ void gi_irradiance(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, ui
         float2 neighbour = 0.0;
         if (index < 27)
         {
-            int3 o = int3(gi_probe_coord(probe)) + int3(index % 3, (index / 3) % 3, index / 9) - 1;
-            if (all(o >= 0) && all(o < int3(gi_probe_count())))
+            // Neighbours in this cascade's grid that hold their cell (not just entered).
+            int3 o = cell + int3(index % 3, (index / 3) % 3, index / 9) - 1;
+            int3 local = o - cascade.origin;
+            if (all(local >= 0) && all(local < int3(gi_probe_count())))
             {
-                uint w = history[gi_probe_tile(uint3(o)) * (GI_IRRADIANCE_TEXELS + 2) + uint2(1 - parity, 0)];
-                float sigma = f16tof32(w);
-                neighbour = sigma > 0.0 ? float2(f16tof32(w >> 16), sigma * sigma) : 0.0;
+                uint3 slot = gi_storage(o);
+                if (all(states[gi_probe_index(k, slot)].cell == o))
+                {
+                    uint w = history[gi_probe_tile(k, slot) * (GI_IRRADIANCE_TEXELS + 2) + uint2(1 - parity, 0)];
+                    float sigma = f16tof32(w);
+                    neighbour = sigma > 0.0 ? float2(f16tof32(w >> 16), sigma * sigma) : 0.0;
+                }
             }
         }
         GroupMemoryBarrierWithGroupSync();
@@ -975,21 +1033,36 @@ void gi_irradiance(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, ui
         if (index == 0)
         {
             float2 probe_stats = float2(sqrt(lerp(probe_variance, probe_running * probe_running, GI_NOISE_HYSTERESIS)), probe_drift);
-            history[corner] = f32tof16(probe_stats.x) | (f32tof16(probe_stats.y) << 16);
+            uint word_out = f32tof16(probe_stats.x) | (f32tof16(probe_stats.y) << 16);
+            history[own] = word_out;
+            history[corner] = word_out;
         }
+        // The probe's own change (not its neighbourhood's) schedules it again next frame.
+        changed = probe_change > GI_CHANGE_FROM;
         float adapted = h * (1.0 - smoothstep(GI_CHANGE_FROM, GI_CHANGE_TO, change));
         result = lerp(e, previous, adapted);
         stats = float2(sqrt(lerp(variance, running * running, GI_NOISE_HYSTERESIS)), drift);
     }
     history[texel] = f32tof16(stats.x) | (f32tof16(stats.y) << 16);
-    if (h <= 0.0 && index == 0)
+    if (index == 0)
     {
-        history[corner] = 0;
-        history[previous_corner] = 0;
+        if (h <= 0.0)
+        {
+            history[own] = 0;
+            history[corner] = 0;
+            history[previous_corner] = 0;
+        }
+        // A probe that just started is updated again next frame (its running mean).
+        states[probe].changed = (changed || h <= 0.0) ? 1 : 0;
     }
     gi_shared_texels[thread.y * GI_IRRADIANCE_TEXELS + thread.x] = float4(result, 1.0);
     gi_write_tile(atlas, probe, GI_IRRADIANCE_TEXELS, index, threads);
 }
+
+// Relocation (M7.5): how close to a surface a probe may be, and how far it may move from its
+// cell (per axis), in its cascade's spacings.
+static const float GI_RELOCATE_NEAR = 0.2;
+static const float GI_RELOCATE_MAX = 0.45;
 
 // The visibility lobe: cos^50 around a texel's direction, nothing past cos 0.8 (where it is
 // below 1.5e-5).
@@ -1004,10 +1077,16 @@ void gi_visibility(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, ui
 {
     uint probe = group.x;
     const uint threads = GI_VISIBILITY_TEXELS * GI_VISIBILITY_TEXELS;
+    RWStructuredBuffer<GpuProbe> states = gi_states_rw();
+    GpuProbe state = states[probe];
+    if (!gi_scheduled(state))
+        return;
+    GpuGiCascade cascade = gi_cascade(gi_probe_cascade(probe));
+    int3 cell = gi_slot_cell(cascade, gi_probe_slot(probe));
     gi_load_rays(probe, index, threads);
     uint2 interior = thread.xy + 1;
     float3 dir = gi_texel_direction(interior, GI_VISIBILITY_TEXELS);
-    float max_distance = frame.gi_params.y;
+    float max_distance = frame.gi_params.y * cascade.spacing;
     float2 sum = 0.0;
     float weight = 0.0;
     uint backfaces = 0;
@@ -1027,9 +1106,57 @@ void gi_visibility(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, ui
     float2 m = weight > 0.0 ? sum / weight : float2(max_distance, max_distance * max_distance);
     float3 v = float3(m, float(backfaces) / float(frame.gi_probes.w));
     RWTexture2D<float4> atlas = ResourceDescriptorHeap[frame.gi_update.z];
-    uint2 texel = gi_probe_tile(gi_probe_coord(probe)) * (GI_VISIBILITY_TEXELS + 2) + interior;
-    float h = frame.gi_params.x;
+    uint2 texel = gi_tile_of(probe) * (GI_VISIBILITY_TEXELS + 2) + interior;
+    float h = gi_probe_hysteresis(state, cell);
     float3 previous = h > 0.0 ? atlas[texel].rgb : v;
     gi_shared_texels[thread.y * GI_VISIBILITY_TEXELS + thread.x] = float4(lerp(v, previous, h), 1.0);
     gi_write_tile(atlas, probe, GI_VISIBILITY_TEXELS, index, threads);
+    if (index == 0)
+    {
+        // Relocation (M7.5, DDGI): a probe inside geometry (its rays see back faces) moves out
+        // through the nearest back face; one closer than GI_RELOCATE_NEAR spacings to a surface
+        // moves away from it; at most GI_RELOCATE_MAX spacings from its cell per axis. A probe
+        // still inside is inactive: shading skips it, and it is updated less often.
+        bool same = all(state.cell == cell);
+        float3 offset = same ? state.offset : 0.0;
+        float spacing = cascade.spacing;
+        float back_distance = 1e30;
+        float3 back_dir = 0.0;
+        float front_distance = 1e30;
+        float3 front_dir = 0.0;
+        for (uint r = 0; r < frame.gi_probes.w; r++)
+        {
+            float a = gi_shared_rays[r].a;
+            float3 d = gi_shared_directions[r].xyz;
+            if (a < 0.0)
+            {
+                // Back faces are stored at minus a fifth of their distance (`gi_trace`).
+                float t = -a * 5.0;
+                if (t < back_distance)
+                {
+                    back_distance = t;
+                    back_dir = d;
+                }
+            }
+            else if (a < front_distance)
+            {
+                front_distance = a;
+                front_dir = d;
+            }
+        }
+        float inside = float(backfaces) / float(frame.gi_probes.w);
+        if (inside >= GI_INSIDE)
+        {
+            offset += back_dir * (back_distance + GI_RELOCATE_NEAR * spacing);
+        }
+        else if (front_distance < GI_RELOCATE_NEAR * spacing)
+        {
+            offset -= front_dir * (GI_RELOCATE_NEAR * spacing - front_distance);
+        }
+        offset = clamp(offset, -GI_RELOCATE_MAX * spacing, GI_RELOCATE_MAX * spacing);
+        states[probe].offset = offset;
+        states[probe].updates = (same ? state.updates : 0) + 1;
+        states[probe].cell = cell;
+        states[probe].flags = (state.flags & ~GI_PROBE_INACTIVE) | (inside >= GI_INSIDE ? GI_PROBE_INACTIVE : 0);
+    }
 }

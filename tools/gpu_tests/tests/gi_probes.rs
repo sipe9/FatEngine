@@ -37,10 +37,16 @@ const STORE_SCALE: f32 = 1.0 / 1024.0;
 /// `Probes.hlsli`'s `GI_INSIDE`.
 const INSIDE: f32 = 0.25;
 
-/// The irradiance tile of probe `(x, y, z)` in a captured atlas: its texels (border included)
-/// as RGBA, the stored scale taken out of RGB.
-fn probe_tile(atlas: &common::rt::Image, settings: &GiSettings, coord: [u32; 3]) -> Vec<[f32; 4]> {
-    atlas_tile(atlas, settings, coord, IRRADIANCE_TEXELS)
+/// The irradiance tile of the finest cascade's probe `(x, y, z)` (from its grid's first probe)
+/// for a camera at `camera`, in a captured atlas: its texels (border included) as RGBA, the
+/// stored scale taken out of RGB.
+fn probe_tile(
+    atlas: &common::rt::Image,
+    settings: &GiSettings,
+    camera: Vec3,
+    coord: [u32; 3],
+) -> Vec<[f32; 4]> {
+    atlas_tile(atlas, settings, camera, coord, IRRADIANCE_TEXELS)
         .into_iter()
         .map(|t| {
             [
@@ -53,24 +59,30 @@ fn probe_tile(atlas: &common::rt::Image, settings: &GiSettings, coord: [u32; 3])
         .collect()
 }
 
-/// The visibility tile of probe `(x, y, z)` in a captured atlas (border included).
+/// The visibility tile of the finest cascade's probe `(x, y, z)` (border included).
 fn visibility_tile(
     atlas: &common::rt::Image,
     settings: &GiSettings,
+    camera: Vec3,
     coord: [u32; 3],
 ) -> Vec<[f32; 4]> {
-    atlas_tile(atlas, settings, coord, VISIBILITY_TEXELS)
+    atlas_tile(atlas, settings, camera, coord, VISIBILITY_TEXELS)
 }
 
+/// The tile of the finest cascade's probe `(x, y, z)` in its grid (its slot: its world cell
+/// modulo the grid size).
 fn atlas_tile(
     atlas: &common::rt::Image,
     settings: &GiSettings,
+    camera: Vec3,
     [x, y, z]: [u32; 3],
     texels_per_side: u32,
 ) -> Vec<[f32; 4]> {
     let ((width, _), texels) = atlas;
     let tile = texels_per_side + 2;
-    let (column, row) = (x + settings.probes[0] * y, z);
+    let cell = fe_render::gi::grid_origin(camera, settings, 0)
+        + fe_math::glam::IVec3::new(x as i32, y as i32, z as i32);
+    let [column, row] = fe_render::gi::probe_tile(cell, 0, settings);
     let mut out = Vec::new();
     for ty in 0..tile {
         for tx in 0..tile {
@@ -82,7 +94,7 @@ fn atlas_tile(
 
 /// The grid position of probe `(x, y, z)` for a camera at `camera`.
 fn probe_position(settings: &GiSettings, camera: Vec3, [x, y, z]: [u32; 3]) -> Vec3 {
-    let origin = fe_render::gi::grid_origin(camera, settings);
+    let origin = fe_render::gi::grid_origin(camera, settings, 0);
     (origin.as_vec3() + Vec3::new(x as f32, y as f32, z as f32)) * settings.spacing
 }
 
@@ -116,6 +128,7 @@ fn a_uniform_sky_gives_every_probe_its_irradiance() {
     let settings = GiSettings {
         probes: [4, 3, 5],
         spacing: 1.5,
+        cascades: 1,
         rays: 64,
         hysteresis: 0.9,
     };
@@ -126,11 +139,12 @@ fn a_uniform_sky_gives_every_probe_its_irradiance() {
     assert_eq!(p.gi_updates(), 4);
     drop(p);
     assert_eq!(images[0].0, settings.irradiance_size());
-    let max_distance = settings.max_distance();
+    let max_distance = settings.max_distance(0);
+    let camera = scene.camera.position;
     for z in 0..settings.probes[2] {
         for y in 0..settings.probes[1] {
             for x in 0..settings.probes[0] {
-                for t in probe_tile(&images[0], &settings, [x, y, z]) {
+                for t in probe_tile(&images[0], &settings, camera, [x, y, z]) {
                     for c in 0..3 {
                         let want = std::f32::consts::PI * sky[c];
                         assert!(
@@ -139,7 +153,7 @@ fn a_uniform_sky_gives_every_probe_its_irradiance() {
                         );
                     }
                 }
-                for t in visibility_tile(&images[1], &settings, [x, y, z]) {
+                for t in visibility_tile(&images[1], &settings, camera, [x, y, z]) {
                     assert_eq!(t[2], 0.0, "probe ({x}, {y}, {z}) is not inside anything");
                 }
             }
@@ -238,6 +252,7 @@ fn an_emissive_white_furnace_converges_to_its_prediction_and_goes_dark() {
     let settings = GiSettings {
         probes: [12, 12, 12],
         spacing: 1.0,
+        cascades: 1,
         rays: 64,
         hysteresis: 0.97,
     };
@@ -262,8 +277,8 @@ fn an_emissive_white_furnace_converges_to_its_prediction_and_goes_dark() {
         for y in 0..12 {
             for x in 0..12 {
                 let at = probe_position(&settings, camera, [x, y, z]);
-                let tile = probe_tile(&images[0], &settings, [x, y, z]);
-                let visibility = visibility_tile(&images[1], &settings, [x, y, z]);
+                let tile = probe_tile(&images[0], &settings, camera, [x, y, z]);
+                let visibility = visibility_tile(&images[1], &settings, camera, [x, y, z]);
                 if at.abs().max_element() < half {
                     inside += 1;
                     // (WARP's acceleration structures may let a ray through a corner.)
@@ -421,6 +436,7 @@ fn the_cornell_box_bounces_match_the_reference_after_a_light_goes_off() {
     let settings = GiSettings {
         probes: [12, 12, 16],
         spacing,
+        cascades: 1,
         rays: 64,
         hysteresis: 0.97,
     };
@@ -539,6 +555,7 @@ fn the_cornell_box_ceiling_light_lights_it_through_the_probes() {
     let settings = GiSettings {
         probes: [12, 12, 16],
         spacing,
+        cascades: 1,
         rays: 64,
         hysteresis: 0.97,
     };

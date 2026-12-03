@@ -287,7 +287,7 @@ struct SceneParams
     uint rt_output; // offset 124
 };
 
-// 1216 bytes
+// 1232 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -358,6 +358,7 @@ struct SceneFrame
     float4 gi_rotation1; // offset 1168
     float4 gi_rotation2; // offset 1184
     uint4 gi_history; // offset 1200
+    uint4 gi_cascades; // offset 1216
 };
 
 // 64 bytes
@@ -392,6 +393,27 @@ struct GpuMotion
     float3x4 transform; // offset 0
     uint frame; // offset 48
     uint3 reserved; // offset 52
+};
+
+// 32 bytes
+struct GpuGiCascade
+{
+    int3 origin; // offset 0
+    float spacing; // offset 12
+    uint first_probe; // offset 16
+    uint period; // offset 20
+    uint2 reserved; // offset 24
+};
+
+// 48 bytes
+struct GpuProbe
+{
+    float3 offset; // offset 0
+    uint updates; // offset 12
+    int3 cell; // offset 16
+    uint flags; // offset 28
+    uint changed; // offset 32
+    uint3 reserved; // offset 36
 };
 
 // 124 bytes

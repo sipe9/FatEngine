@@ -28,6 +28,11 @@
       "stage": "compute"
     },
     {
+      "name": "gi_schedule",
+      "function": "gi_schedule",
+      "stage": "compute"
+    },
+    {
       "name": "gi_trace",
       "function": "gi_trace",
       "stage": "compute"

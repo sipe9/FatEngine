@@ -434,13 +434,14 @@ Reproducible by construction: every input that affects timing is fixed and recor
 - Golden: volumetric fog with shadowed lights. [M6]
 
 ## Global illumination
-- Unit: probe clipmap addressing, scrolling (probe indices remain consistent when the camera moves), irradiance encoding round trip. [M7]
+- ✅ Unit (M7.5, `fe_render::gi`): probe clipmap addressing (every cascade centred and snapped; slots unique within a grid and kept for a cell while it moves), octahedral encoding round trip. [M7]
+- ✅ GPU functional (M7.5, `gi_clipmap.rs`): scrolling keeps the probes that stay (only the entering slab starts over); the schedule updates cascade k's probes one frame in 2^k (exactly, in a steady scene); an outdoor scale (a far wall's shade through four cascades within 9 % of the reference, one cascade leaves it open). [M7]
 - GPU functional: probe update for an analytic scene (uniform sky, no geometry → the expected irradiance within tolerance; white furnace inside a closed box → energy converges as expected). [M7]
 - **Ground truth comparison:** Cornell box, interior with a small window (leak test), and an outdoor scene. The converged GI result is compared to the reference path tracer, with FLIP thresholds per tier. [M7]
 - ✅ GPU functional (M7.4, `gi_probes.rs`): bounces converge in the emissive furnace to π·Le / (1 − ρ) within 0.8 % and it goes dark when the emission stops; the Cornell box's own ceiling light lights it through the probes (mean ratio 1.08 against the full reference). [M7]
 - ✅ **Dynamic response** (M7.4): a Cornell box light switched off, 16 frames later, against the reference with the light that stayed on (mean ratio 1.08, median block error 9.9 %). The budget follows the bounce feedback (about four frames to within 15 % even without history) and the probes' noise. [M7]
-- **Leak test:** a thin-wall scene with bright exterior and dark interior. Interior luminance must stay below the threshold. [M7]
-- **Temporal stability:** a static scene with a static camera → frame-to-frame FLIP variance below the threshold (no flicker or crawling). [M7]
+- ✅ **Leak test** (M7.5): a closed room with walls a tenth of the probe spacing thick under a bright sky: inside at 0.70 % of the open ground's light on an RTX 5080 (limit 2 %), 4.7 % on WARP, whose acceleration structures let rays through thin slabs' edges (limit 6 %). [M7]
+- ✅ **Temporal stability** (M7.5): a converged static view, which the probes darken by 24 %, changes by 0.18 % of its light from frame to frame (0.38 % on WARP; limit 1 %). [M7]
 - ✅ TLAS management (M7.1, `rt_scene.rs` and `fe_render::rt_scene` unit tests): the RT debug view hits the instance a CPU ray cast through the same triangles hits at every pixel away from silhouettes, and covers what the raster covers, on both scene paths (boxes, a ground quad, a virtual geometry proxy; compacted BLASes). The instance budget keeps the nearest instances (gathered over frames past the budget), the BLAS memory budget evicts the BLASes unused for longest, and the TLAS is kept, refitted and built as instances stay, move and come. Meshes get a BLAS the frame an instance of theirs is selected (within 2M triangles a frame). [M7]
 - ✅ Hit shading and the reference on the scene (M7.2, `rt_hit.rs` and `fe_render::rt_lights` unit tests):
   - Hit shading of primary rays matches the forward raster's shading of the same frame within 1 % + 0.001 away from edges: textures with mips, glossy metal, emissive, an alpha-tested hole, a uniform sky, point and spot lights.

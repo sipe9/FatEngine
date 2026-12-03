@@ -1008,6 +1008,7 @@ pub fn run_in_mode<G: Game>(
                 let defaults = fe_render::gi::GiSettings::default();
                 fe_render::gi::GiSettings {
                     spacing: args.gi_spacing.unwrap_or(defaults.spacing),
+                    cascades: args.gi_cascades.unwrap_or(defaults.cascades),
                     rays: args.gi_rays.unwrap_or(defaults.rays),
                     ..defaults
                 }

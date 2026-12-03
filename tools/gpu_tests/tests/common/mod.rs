@@ -262,6 +262,7 @@ pub fn scene_library() -> ShaderLibrary {
             ("rt_debug", Stage::Compute, ShaderStage::Compute),
             ("rt_shading", Stage::Compute, ShaderStage::Compute),
             ("rt_reference", Stage::Compute, ShaderStage::Compute),
+            ("gi_schedule", Stage::Compute, ShaderStage::Compute),
             ("gi_trace", Stage::Compute, ShaderStage::Compute),
             ("gi_irradiance", Stage::Compute, ShaderStage::Compute),
             ("gi_visibility", Stage::Compute, ShaderStage::Compute),

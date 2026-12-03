@@ -651,9 +651,46 @@ pub struct SceneFrame {
     pub gi_rotation1: [f32; 4],
     pub gi_rotation2: [f32; 4],
     /// The update's history of each irradiance texel (M7.4, adaptive hysteresis): the UAV of
-    /// its drift and noise (two halves per texel); unused.
+    /// its drift and noise (two halves per texel); the UAV of the probe states (M7.5); unused.
     pub gi_history: [u32; 4],
+    /// The clipmap (M7.5): bindless SRV of the cascades' [`GpuGiCascade`] records (over the
+    /// upload ring), the first record's element, the cascade count, the SRV of the probe states
+    /// ([`GpuProbe`], one per probe of every cascade).
+    pub gi_cascades: [u32; 4],
 }
+
+/// One cascade of the probe clipmap (M7.5, `Probes.hlsli`): its grid's first probe as a world
+/// cell (in this cascade's spacings), the spacing in metres, its first probe's index among all
+/// cascades' probes, and how many frames apart each probe is updated.
+#[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
+#[repr(C)]
+pub struct GpuGiCascade {
+    pub origin: [i32; 3],
+    pub spacing: f32,
+    pub first_probe: u32,
+    pub period: u32,
+    pub reserved: [u32; 2],
+}
+
+/// A probe's state (M7.5), kept across frames by its storage slot: the offset relocation moved
+/// it by (metres), its updates since it started (its running mean), the world cell it holds
+/// (another cell: it just entered the grid and starts over), [`GI_PROBE_SCHEDULED`] |
+/// [`GI_PROBE_INACTIVE`], and whether its light changed at its last update (scheduled again).
+#[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
+#[repr(C)]
+pub struct GpuProbe {
+    pub offset: [f32; 3],
+    pub updates: u32,
+    pub cell: [i32; 3],
+    pub flags: u32,
+    pub changed: u32,
+    pub reserved: [u32; 3],
+}
+
+/// `GpuProbe::flags`: updated this frame; inside geometry (its rays see back faces: shading skips
+/// it, and it is updated less often).
+pub const GI_PROBE_SCHEDULED: u32 = 1;
+pub const GI_PROBE_INACTIVE: u32 = 2;
 
 /// `SceneFrame::gi` flags: probe GI lights shading; the GI debug view (the probes' irradiance on
 /// white surfaces); the atlases hold earlier frames' probes (M7.4: the probe rays' hits read them,
@@ -964,6 +1001,8 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<GpuLight>(),
         info::<GpuShadowView>(),
         info::<GpuMotion>(),
+        info::<GpuGiCascade>(),
+        info::<GpuProbe>(),
         info::<ShadowParams>(),
         info::<LayoutProbe>(),
         info::<RefPass>(),

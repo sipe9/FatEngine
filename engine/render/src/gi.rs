@@ -1,10 +1,19 @@
-//! Probe GI (M7.3, [global-illumination.md](../../../docs/features/global-illumination.md)): one
-//! cascade of irradiance probes on a grid around the camera, updated by ray tracing every frame
+//! Probe GI (M7.3–M7.5, [global-illumination.md](../../../docs/features/global-illumination.md)):
+//! a clipmap of irradiance probe grids around the camera, updated by ray tracing
 //! (`Engine/Shaders/Probes.hlsli`, `gi_*` entries of `Scene.hlsl`).
 //!
-//! - **Probes:** a grid of [`GiSettings::probes`] probes [`GiSettings::spacing`] metres apart,
-//!   placed around the camera on multiples of the spacing ([`grid_origin`]). When the camera
-//!   crosses a cell the grid moves and the probes start over (the clipmap scrolls them, M7.5).
+//! - **Cascades** (M7.5): [`GiSettings::cascades`] grids of [`GiSettings::probes`] probes each,
+//!   cascade `k` [`GiSettings::spacing`] · 2^k metres apart, each centred on the camera on
+//!   multiples of its spacing ([`grid_origin`]).
+//! - **Scrolling:** a probe's storage slot is its world cell modulo the grid size
+//!   ([`storage_coord`]), so as the camera moves the probes that stay keep their slots and their
+//!   history; a slot whose stored cell differs from the cell it now stands for has just entered
+//!   the grid and starts over (`GpuProbe::cell`).
+//! - **Updates:** cascade `k`'s probes are updated every [`GiSettings::period`]`(k)` frames (2^k),
+//!   staggered by slot; probes just entered and probes whose light changed every frame.
+//! - **Relocation:** a probe whose rays see back faces moves out through the nearest one, a probe
+//!   close to a surface moves away from it (at most 0.45 spacings); probes still inside geometry
+//!   are inactive (shading skips them, they are updated less often).
 //! - **Tracing:** each probe traces [`GiSettings::rays`] rays a frame with inline ray queries: a
 //!   spherical Fibonacci set ([`ray_direction`]) turned by a random rotation each frame
 //!   ([`ray_rotation`]). Hits are shaded as `RtHit.hlsli`'s hit shading (direct light with shadow
@@ -13,7 +22,8 @@
 //! - **Storage:** each probe's irradiance (lux, octahedral, [`IRRADIANCE_TEXELS`]² texels) and
 //!   visibility (mean and mean squared distance, [`VISIBILITY_TEXELS`]²), with a one-texel border
 //!   copied across the octahedron's edges ([`border_source`]) so hardware bilinear filtering
-//!   wraps. A probe's tiles are at column `x + probes.x · y`, row `z` of two atlases.
+//!   wraps. A probe in slot `(x, y, z)` of cascade `k` has its tiles at column `x + probes.x · y`,
+//!   row `z + probes.z · k` of two atlases ([`probe_tile`]).
 //! - **Update:** the new frame's estimate blended with the stored one by the hysteresis; after a
 //!   reset the first frames are a running mean ([`GiState::hysteresis`]).
 //! - **Shading:** the eight probes around a point, weighted trilinearly, by the direction to the
@@ -29,8 +39,10 @@ pub const IRRADIANCE_TEXELS: u32 = 8;
 pub const VISIBILITY_TEXELS: u32 = 16;
 /// The most rays a probe traces a frame (`Probes.hlsli`'s `GI_MAX_RAYS`).
 pub const MAX_RAYS: u32 = 256;
-/// The most probes in the grid (rows of the ray texture).
-pub const MAX_PROBES: u32 = 16_384;
+/// The most probes of every cascade together (rows of the ray texture).
+pub const MAX_PROBES: u32 = 32_768;
+/// The most cascades.
+pub const MAX_CASCADES: u32 = 6;
 /// The widest atlas (texels).
 const MAX_ATLAS: u32 = 16_384;
 /// How far shading moves a point off its surface before it looks up the probes, along the
@@ -42,10 +54,12 @@ pub const VIEW_BIAS: f32 = 0.2;
 /// Settings of probe GI ([`crate::scene_gpu::SceneRenderer::set_gi`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GiSettings {
-    /// Probes along x, y (up) and z.
+    /// Probes along x, y (up) and z, in each cascade.
     pub probes: [u32; 3],
-    /// Metres between neighbouring probes.
+    /// Metres between neighbouring probes of the finest cascade (each coarser one doubles it).
     pub spacing: f32,
+    /// Cascades (1 to [`MAX_CASCADES`]).
+    pub cascades: u32,
     /// Rays each probe traces a frame (at most [`MAX_RAYS`]).
     pub rays: u32,
     /// The share of a probe's previous value each update keeps (0: only this frame's rays).
@@ -55,8 +69,9 @@ pub struct GiSettings {
 impl Default for GiSettings {
     fn default() -> Self {
         GiSettings {
-            probes: [24, 12, 24],
-            spacing: 2.0,
+            probes: [16, 8, 16],
+            spacing: 1.0,
+            cascades: 4,
             rays: 128,
             hysteresis: 0.97,
         }
@@ -64,15 +79,17 @@ impl Default for GiSettings {
 }
 
 impl GiSettings {
-    /// The settings made valid: at least 2 probes along each axis, the grid and its atlases
-    /// within their limits, 16 to [`MAX_RAYS`] rays, a positive spacing, hysteresis in [0, 1).
+    /// The settings made valid: 1 to [`MAX_CASCADES`] cascades, at least 2 probes along each
+    /// axis, the grids and their atlases within their limits, 16 to [`MAX_RAYS`] rays, a positive
+    /// spacing, hysteresis in [0, 1).
     pub fn validated(self) -> GiSettings {
+        let cascades = self.cascades.clamp(1, MAX_CASCADES);
         let mut probes = self.probes.map(|n| n.clamp(2, 256));
-        // The visibility atlas is the wider: x · y tiles across, z down.
+        // The visibility atlas is the larger: x · y tiles across, z · cascades down.
         let tile = VISIBILITY_TEXELS + 2;
         while probes[0] * probes[1] * tile > MAX_ATLAS
-            || probes[2] * tile > MAX_ATLAS
-            || probes.iter().product::<u32>() > MAX_PROBES
+            || probes[2] * cascades * tile > MAX_ATLAS
+            || probes.iter().product::<u32>() * cascades > MAX_PROBES
         {
             let largest = (0..3).max_by_key(|&i| probes[i]).unwrap_or(0);
             probes[largest] -= 1;
@@ -84,41 +101,80 @@ impl GiSettings {
             } else {
                 1.0
             },
+            cascades,
             rays: self.rays.clamp(16, MAX_RAYS),
             hysteresis: self.hysteresis.clamp(0.0, 0.999),
         }
     }
 
-    /// Probes in the grid.
+    /// Probes in one cascade.
     pub fn probe_count(&self) -> u32 {
         self.probes.iter().product()
     }
 
+    /// Probes of every cascade.
+    pub fn total_probes(&self) -> u32 {
+        self.probe_count() * self.cascades
+    }
+
+    /// Metres between cascade `k`'s probes.
+    pub fn cascade_spacing(&self, k: u32) -> f32 {
+        self.spacing * (1u32 << k) as f32
+    }
+
+    /// Frames between updates of cascade `k`'s probes (2^k): the coarse cascades change slowly
+    /// as the camera moves, and the near ones decide most of what is seen.
+    pub fn period(&self, k: u32) -> u32 {
+        1 << k
+    }
+
     /// The irradiance atlas's size in texels.
     pub fn irradiance_size(&self) -> (u32, u32) {
-        atlas_size(self.probes, IRRADIANCE_TEXELS)
+        atlas_size(self.probes, self.cascades, IRRADIANCE_TEXELS)
     }
 
     /// The visibility atlas's size in texels.
     pub fn visibility_size(&self) -> (u32, u32) {
-        atlas_size(self.probes, VISIBILITY_TEXELS)
+        atlas_size(self.probes, self.cascades, VISIBILITY_TEXELS)
     }
 
-    /// The distance visibility saturates at: misses count as this far (metres).
-    pub fn max_distance(&self) -> f32 {
-        self.spacing * 3f32.sqrt() * 1.5
+    /// The distance visibility saturates at in cascade `k`: misses count as this far (metres).
+    pub fn max_distance(&self, k: u32) -> f32 {
+        self.cascade_spacing(k) * 3f32.sqrt() * 1.5
     }
 }
 
-fn atlas_size(probes: [u32; 3], texels: u32) -> (u32, u32) {
+fn atlas_size(probes: [u32; 3], cascades: u32, texels: u32) -> (u32, u32) {
     let tile = texels + 2;
-    (probes[0] * probes[1] * tile, probes[2] * tile)
+    (probes[0] * probes[1] * tile, probes[2] * cascades * tile)
 }
 
-/// The grid coordinates (in spacings) of the first probe for a camera at `camera`: the grid
-/// centred on the camera's cell.
-pub fn grid_origin(camera: Vec3, settings: &GiSettings) -> IVec3 {
-    let cell = (camera / settings.spacing).floor().as_ivec3();
+/// The storage slot of world cell `cell` in a grid of `probes`: the cell modulo the grid size, so
+/// a probe keeps its slot while the grid scrolls (`Probes.hlsli`'s `gi_storage`).
+pub fn storage_coord(cell: IVec3, probes: [u32; 3]) -> [u32; 3] {
+    let n = IVec3::new(probes[0] as i32, probes[1] as i32, probes[2] as i32);
+    let s = cell.rem_euclid(n);
+    [s.x as u32, s.y as u32, s.z as u32]
+}
+
+/// The atlas tile (column, row) of world cell `cell` in cascade `k`.
+pub fn probe_tile(cell: IVec3, k: u32, settings: &GiSettings) -> [u32; 2] {
+    let [x, y, z] = storage_coord(cell, settings.probes);
+    [x + settings.probes[0] * y, z + settings.probes[2] * k]
+}
+
+/// The index of world cell `cell`'s probe in cascade `k` among every cascade's probes (its row
+/// in the ray texture, its probe state).
+pub fn probe_index(cell: IVec3, k: u32, settings: &GiSettings) -> u32 {
+    let [x, y, z] = storage_coord(cell, settings.probes);
+    let [nx, ny, _] = settings.probes;
+    k * settings.probe_count() + x + nx * (y + ny * z)
+}
+
+/// The world cell (in cascade `k`'s spacings) of cascade `k`'s first probe for a camera at
+/// `camera`: the grid centred on the camera's cell.
+pub fn grid_origin(camera: Vec3, settings: &GiSettings, k: u32) -> IVec3 {
+    let cell = (camera / settings.cascade_spacing(k)).floor().as_ivec3();
     let half = IVec3::new(
         settings.probes[0] as i32,
         settings.probes[1] as i32,
@@ -210,29 +266,28 @@ pub fn texel_direction(texel: [u32; 2], texels: u32) -> Vec3 {
     oct_decode(e)
 }
 
-/// What the probes hold from frame to frame: where the grid was and how many updates it has
-/// had since it started over.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// What the probes hold from frame to frame: where each cascade's grid is and how many frames
+/// they have been updated since they started (the probes' own states keep the rest).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GiState {
-    pub origin: Option<IVec3>,
+    pub origins: Vec<IVec3>,
     pub updates: u32,
 }
 
 impl GiState {
-    /// Places the grid for a camera at `camera`: a new origin starts the probes over.
-    pub fn place(&mut self, camera: Vec3, settings: &GiSettings) -> IVec3 {
-        let origin = grid_origin(camera, settings);
-        if self.origin != Some(origin) {
-            self.origin = Some(origin);
-            self.updates = 0;
-        }
-        origin
+    /// Places every cascade for a camera at `camera` (the grids scroll: probes keep their slots).
+    pub fn place(&mut self, camera: Vec3, settings: &GiSettings) -> &[IVec3] {
+        self.origins = (0..settings.cascades)
+            .map(|k| grid_origin(camera, settings, k))
+            .collect();
+        &self.origins
     }
 
-    /// This update's hysteresis: a running mean until the settings' hysteresis is reached
-    /// (the first update after a reset takes only its own rays).
-    pub fn hysteresis(&self, settings: &GiSettings) -> f32 {
-        let n = self.updates as f32;
+    /// A probe's hysteresis after `n` updates of its own: a running mean until the settings'
+    /// hysteresis is reached (its first update takes only its own rays; `Scene.hlsl`'s
+    /// `gi_probe_hysteresis`).
+    pub fn hysteresis(n: u32, settings: &GiSettings) -> f32 {
+        let n = n as f32;
         (n / (n + 1.0)).min(settings.hysteresis)
     }
 }
@@ -334,29 +389,61 @@ mod tests {
     }
 
     #[test]
-    fn the_grid_centres_on_the_camera_and_snaps() {
+    fn every_cascade_centres_on_the_camera_and_snaps() {
         let s = GiSettings::default();
-        let o = grid_origin(Vec3::new(0.5, 0.5, 0.5), &s);
-        let first = o.as_vec3() * s.spacing;
-        let last = (o + IVec3::new(23, 11, 23)).as_vec3() * s.spacing;
         let camera = Vec3::splat(0.5);
-        assert!(first.cmplt(camera).all() && last.cmpgt(camera).all());
-        let centre = (first + last) * 0.5;
-        assert!(centre.distance(camera) < s.spacing * 1.5, "{centre}");
-        // Moving within a cell keeps the grid.
-        assert_eq!(grid_origin(Vec3::new(1.9, 1.9, 1.9), &s), o);
-        assert_ne!(grid_origin(Vec3::new(2.1, 0.5, 0.5), &s), o);
-        let mut state = GiState::default();
-        state.place(camera, &s);
-        assert_eq!(state.hysteresis(&s), 0.0);
-        state.updates = 1;
-        assert_eq!(state.hysteresis(&s), 0.5);
-        state.updates = 1000;
-        assert_eq!(state.hysteresis(&s), s.hysteresis);
-        state.place(camera + Vec3::X * 0.1, &s);
-        assert_eq!(state.updates, 1000);
-        state.place(camera + Vec3::X * 2.0, &s);
-        assert_eq!(state.updates, 0);
+        for k in 0..s.cascades {
+            let spacing = s.cascade_spacing(k);
+            assert_eq!(spacing, s.spacing * (1 << k) as f32);
+            let o = grid_origin(camera, &s, k);
+            let first = o.as_vec3() * spacing;
+            let n = IVec3::new(s.probes[0] as i32, s.probes[1] as i32, s.probes[2] as i32);
+            let last = (o + n - IVec3::ONE).as_vec3() * spacing;
+            assert!(first.cmplt(camera).all() && last.cmpgt(camera).all());
+            let centre = (first + last) * 0.5;
+            assert!(centre.distance(camera) < spacing * 1.5, "{centre}");
+            // Moving within a cell keeps the grid; crossing one moves it.
+            assert_eq!(grid_origin(camera + Vec3::splat(spacing * 0.4), &s, k), o);
+            assert_ne!(grid_origin(camera + Vec3::X * spacing, &s, k), o);
+        }
+        assert_eq!(GiState::hysteresis(0, &s), 0.0);
+        assert_eq!(GiState::hysteresis(1, &s), 0.5);
+        assert_eq!(GiState::hysteresis(1000, &s), s.hysteresis);
+    }
+
+    /// Scrolling: a cell keeps its slot while the grid moves, and the slots of a grid's cells are
+    /// all different.
+    #[test]
+    fn slots_follow_world_cells() {
+        let s = GiSettings::default();
+        let o = grid_origin(Vec3::ZERO, &s, 1);
+        let moved = o + IVec3::new(3, -1, 2);
+        let n = IVec3::new(s.probes[0] as i32, s.probes[1] as i32, s.probes[2] as i32);
+        let mut seen = std::collections::HashSet::new();
+        for z in 0..n.z {
+            for y in 0..n.y {
+                for x in 0..n.x {
+                    let cell = moved + IVec3::new(x, y, z);
+                    assert!(seen.insert(probe_index(cell, 1, &s)), "{cell}");
+                    let index = probe_index(cell, 1, &s);
+                    assert!((s.probe_count()..2 * s.probe_count()).contains(&index));
+                    let [col, row] = probe_tile(cell, 1, &s);
+                    assert!(col < s.probes[0] * s.probes[1]);
+                    assert!((s.probes[2]..2 * s.probes[2]).contains(&row));
+                }
+            }
+        }
+        // A cell in both grids has the same slot in both.
+        let shared = o + IVec3::new(5, 2, 7);
+        assert!((shared - moved).cmpge(IVec3::ZERO).all());
+        assert_eq!(
+            storage_coord(shared, s.probes),
+            storage_coord(shared + n, s.probes)
+        );
+        assert_eq!(
+            storage_coord(IVec3::new(-1, 0, 0), s.probes),
+            [s.probes[0] - 1, 0, 0]
+        );
     }
 
     #[test]
@@ -364,11 +451,13 @@ mod tests {
         let s = GiSettings {
             probes: [64, 64, 64],
             spacing: -1.0,
+            cascades: 9,
             rays: 4096,
             hysteresis: 2.0,
         }
         .validated();
-        assert!(s.probe_count() <= MAX_PROBES);
+        assert_eq!(s.cascades, MAX_CASCADES);
+        assert!(s.total_probes() <= MAX_PROBES);
         assert!(s.visibility_size().0 <= MAX_ATLAS && s.visibility_size().1 <= MAX_ATLAS);
         assert_eq!(s.rays, MAX_RAYS);
         assert!(s.spacing > 0.0 && s.hysteresis < 1.0);

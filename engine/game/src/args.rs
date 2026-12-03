@@ -72,10 +72,11 @@ Options:
                         colour per instance), shading (primary rays shaded as ray hits are)
                         or reference (the reference path tracer on the scene, accumulating
                         while nothing changes); turns ray tracing on.
-  --gi <on|off>         Probe GI: a grid of irradiance probes around the camera, ray traced
-                        every frame, lights shading in place of the sky (default off; turns
-                        ray tracing on).
-  --gi-spacing <METRES> Metres between probes (default 2).
+  --gi <on|off>         Probe GI: a clipmap of irradiance probe grids around the camera, ray
+                        traced, lights shading in place of the sky (default off; turns ray
+                        tracing on).
+  --gi-spacing <METRES> Metres between the finest cascade's probes (default 1).
+  --gi-cascades <N>     Probe cascades, each twice as coarse, 1 to 6 (default 4).
   --gi-rays <N>         Rays each probe traces a frame, 16 to 256 (default 128).
   --gi-debug <VIEW>     Probe GI debug view: irradiance (the probes' light on white diffuse
                         surfaces); turns probe GI on.
@@ -176,10 +177,11 @@ pub struct LaunchArgs {
     /// `--ray-tracing`; `None` = off. `--rt-debug`: `instances`, `shading` or `reference`.
     pub ray_tracing: Option<bool>,
     pub rt_debug: Option<String>,
-    /// `--gi`; `None` = off. `--gi-spacing`, `--gi-rays`: the probes' settings. `--gi-debug`:
-    /// `irradiance`.
+    /// `--gi`; `None` = off. `--gi-spacing`, `--gi-cascades`, `--gi-rays`: the probes'
+    /// settings. `--gi-debug`: `irradiance`.
     pub gi: Option<bool>,
     pub gi_spacing: Option<f32>,
+    pub gi_cascades: Option<u32>,
     pub gi_rays: Option<u32>,
     pub gi_debug: Option<String>,
     /// `--atmosphere`, `--fog`; `None` = the map's.
@@ -252,6 +254,7 @@ impl Default for LaunchArgs {
             rt_debug: None,
             gi: None,
             gi_spacing: None,
+            gi_cascades: None,
             gi_rays: None,
             gi_debug: None,
             atmosphere: None,
@@ -704,6 +707,19 @@ where
                 );
             }
             "--gi-rays" => parsed.gi_rays = Some(number("--gi-rays", value_for("--gi-rays")?)?),
+            "--gi-cascades" => {
+                let value = value_for("--gi-cascades")?;
+                parsed.gi_cascades = Some(
+                    value
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| (1..=6).contains(n))
+                        .ok_or_else(|| ArgError::InvalidValue {
+                            flag: "--gi-cascades".to_owned(),
+                            value,
+                        })?,
+                );
+            }
             "--gi-debug" => {
                 let value = value_for("--gi-debug")?;
                 if value != "irradiance" {
@@ -867,6 +883,8 @@ mod tests {
             "1.5",
             "--gi-rays",
             "192",
+            "--gi-cascades",
+            "5",
             "--gi-debug",
             "irradiance",
         ])
@@ -884,7 +902,9 @@ mod tests {
             ),
             (Some(true), Some(1.5), Some(192), Some("irradiance"))
         );
+        assert_eq!(args.gi_cascades, Some(5));
         assert!(parse_strs(&["--gi-spacing", "0"]).is_err());
+        assert!(parse_strs(&["--gi-cascades", "7"]).is_err());
         assert!(parse_strs(&["--gi-debug", "probes"]).is_err());
         assert_eq!(args.capture_frames, Some(PathBuf::from("frames")));
         assert_eq!(args.shadow_pool_mib, Some(96));

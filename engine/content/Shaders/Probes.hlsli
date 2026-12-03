@@ -1,18 +1,22 @@
-// Probe GI (M7.3, M7.4, global-illumination.md; fe_render::gi): one cascade of irradiance probes
-// on a grid around the camera. Each probe stores irradiance (lux, octahedral, 8 × 8 texels) and
-// visibility (mean and mean squared distance, 16 × 16; blue the share of its rays that hit back
-// faces) in two atlases, each tile with a one-texel border copied across the octahedron's edges
-// so bilinear filtering wraps; probe (x, y, z) has its tiles at column x + probes.x · y, row z.
+// Probe GI (M7.3–M7.5, global-illumination.md; fe_render::gi): a clipmap of irradiance probe
+// grids around the camera, cascade k's probes spacing · 2^k apart. Each probe stores irradiance
+// (lux, octahedral, 8 × 8 texels) and visibility (mean and mean squared distance, 16 × 16; blue
+// the share of its rays that hit back faces) in two atlases, each tile with a one-texel border
+// copied across the octahedron's edges so bilinear filtering wraps. A probe's storage slot is its
+// world cell modulo the grid size (the grids scroll, the probes stay in their slots); slot
+// (x, y, z) of cascade k has its tiles at column x + probes.x · y, row z + probes.z · k.
 // Irradiance is stored scaled by GI_STORE_SCALE (half floats).
 //
-// Needs `frame` (SceneFrame: gi, gi_origin, gi_probes, gi_update, gi_params, gi_rotation*) and
-// PI (SceneShading.hlsli). Shading reads the probes with `gi_light`; Scene.hlsl's `gi_*` entries
-// trace and update them.
+// Needs `frame` (SceneFrame: gi*, gi_cascades) and PI (SceneShading.hlsli). Shading reads the
+// probes with `gi_light`; Scene.hlsl's `gi_*` entries schedule, trace and update them.
 
 static const uint GI_ON = 1;
 static const uint GI_DEBUG = 2;
 // The atlases hold the probes from earlier frames (M7.4: ray hits read them for more bounces).
 static const uint GI_HISTORY = 4;
+// GpuProbe::flags (fe_render::types): updated this frame; inside geometry.
+static const uint GI_PROBE_SCHEDULED = 1;
+static const uint GI_PROBE_INACTIVE = 2;
 static const uint GI_IRRADIANCE_TEXELS = 8;
 static const uint GI_VISIBILITY_TEXELS = 16;
 static const uint GI_MAX_RAYS = 256;
@@ -33,22 +37,89 @@ uint3 gi_probe_count()
     return frame.gi_probes.xyz;
 }
 
-// Probe `index` (x fastest, then y, then z) as grid coordinates.
-uint3 gi_probe_coord(uint index)
+uint gi_probes_per_cascade()
 {
     uint3 n = gi_probe_count();
-    return uint3(index % n.x, (index / n.x) % n.y, index / (n.x * n.y));
+    return n.x * n.y * n.z;
 }
 
-float3 gi_probe_position(uint3 coord)
+uint gi_cascade_count()
 {
-    return frame.gi_origin.xyz + float3(coord) * frame.gi_origin.w;
+    return frame.gi_cascades.z;
+}
+
+GpuGiCascade gi_cascade(uint k)
+{
+    StructuredBuffer<GpuGiCascade> cascades = ResourceDescriptorHeap[frame.gi_cascades.x];
+    return cascades[frame.gi_cascades.y + k];
+}
+
+// A probe's state for reading (shading) and for updating (the GI passes).
+GpuProbe gi_probe_state(uint probe)
+{
+    StructuredBuffer<GpuProbe> states = ResourceDescriptorHeap[frame.gi_cascades.w];
+    return states[probe];
+}
+
+// The storage slot of a world cell: the cell modulo the grid size (fe_render::gi::storage_coord).
+uint3 gi_storage(int3 cell)
+{
+    int3 n = int3(gi_probe_count());
+    return uint3(((cell % n) + n) % n);
+}
+
+// The world cell a slot of cascade `c` stands for this frame: the one inside the grid.
+int3 gi_slot_cell(GpuGiCascade c, uint3 slot)
+{
+    int3 n = int3(gi_probe_count());
+    return c.origin + (((int3(slot) - c.origin) % n) + n) % n;
+}
+
+// Probe `index` among every cascade's probes: its cascade and slot (x fastest, then y, then z).
+uint gi_probe_cascade(uint index)
+{
+    return index / gi_probes_per_cascade();
+}
+
+uint3 gi_probe_slot(uint index)
+{
+    uint3 n = gi_probe_count();
+    uint i = index % gi_probes_per_cascade();
+    return uint3(i % n.x, (i / n.x) % n.y, i / (n.x * n.y));
+}
+
+uint gi_probe_index(uint k, uint3 slot)
+{
+    uint3 n = gi_probe_count();
+    return k * gi_probes_per_cascade() + slot.x + n.x * (slot.y + n.y * slot.z);
 }
 
 // A probe's tile in the atlases (column, row).
-uint2 gi_probe_tile(uint3 coord)
+uint2 gi_probe_tile(uint k, uint3 slot)
 {
-    return uint2(coord.x + gi_probe_count().x * coord.y, coord.z);
+    uint3 n = gi_probe_count();
+    return uint2(slot.x + n.x * slot.y, slot.z + n.z * k);
+}
+
+uint2 gi_tile_of(uint index)
+{
+    return gi_probe_tile(gi_probe_cascade(index), gi_probe_slot(index));
+}
+
+// Where a probe is: its world cell, moved by relocation if its state holds this cell (a slot whose
+// state holds another cell has just entered the grid: no offset yet).
+float3 gi_probe_world(GpuGiCascade c, int3 cell, GpuProbe state)
+{
+    float3 p = float3(cell) * c.spacing;
+    return all(state.cell == cell) ? p + state.offset : p;
+}
+
+// Probe `index`'s cascade, world cell and position this frame.
+float3 gi_probe_position(uint index)
+{
+    GpuGiCascade c = gi_cascade(gi_probe_cascade(index));
+    int3 cell = gi_slot_cell(c, gi_probe_slot(index));
+    return gi_probe_world(c, cell, gi_probe_state(index));
 }
 
 // A unit direction's point on the octahedral square [-1, 1]² (fe_render::gi::oct_encode).
@@ -101,12 +172,12 @@ float3 gi_texel_direction(uint2 texel, uint texels)
     return gi_oct_decode((float2(texel - 1) + 0.5) / float(texels) * 2.0 - 1.0);
 }
 
-// Where direction `d` of the probe at `coord` is in an atlas of `texels` tiles (texture
-// coordinates).
-float2 gi_atlas_uv(uint3 coord, float3 d, uint texels, float2 atlas_size)
+// Where direction `d` of the probe whose tile is `tile` is in an atlas of `texels` tiles
+// (texture coordinates).
+float2 gi_atlas_uv(uint2 tile, float3 d, uint texels, float2 atlas_size)
 {
     float2 e = gi_oct_encode(d);
-    float2 texel = float2(gi_probe_tile(coord) * (texels + 2)) + 1.0 + (e * 0.5 + 0.5) * float(texels);
+    float2 texel = float2(tile * (texels + 2)) + 1.0 + (e * 0.5 + 0.5) * float(texels);
     return texel / atlas_size;
 }
 
@@ -124,8 +195,9 @@ float3 gi_ray_direction(uint i)
 }
 
 // The probes' light at a surface point: irradiance (lux) for the diffuse lobe (along the normal)
-// and the specular one (along the reflection), and how much the grid covers the point (1 a cell
-// inside the grid, fading to 0 at its edge, where the caller uses the sky's light).
+// and the specular one (along the reflection), and how much the clipmap covers the point (1
+// inside the finest cascade that reaches it, fading to 0 past the coarsest one's edge, where the
+// caller uses the sky's light).
 struct GiLight
 {
     float3 diffuse;
@@ -133,53 +205,66 @@ struct GiLight
     float coverage;
 };
 
-// How much the grid covers the point `p` biased as `gi_light` does: 1 a cell inside the grid,
-// fading to 0 at its edge.
-float gi_coverage(float3 p, float3 geometric, float3 v)
+// How much cascade `c` covers the point `p` biased as `gi_light` does (in its own spacings): 1 a
+// cell inside its grid, fading to 0 at its edge.
+float gi_cascade_coverage(GpuGiCascade c, float3 p, float3 geometric, float3 v)
 {
-    float spacing = frame.gi_origin.w;
-    float3 biased = p + (geometric * frame.gi_params.z + v * frame.gi_params.w) * spacing;
-    float3 grid = (biased - frame.gi_origin.xyz) / spacing;
+    float3 biased = p + (geometric * frame.gi_params.z + v * frame.gi_params.w) * c.spacing;
+    float3 grid = biased / c.spacing - float3(c.origin);
     float3 inside = min(grid, float3(gi_probe_count() - 1) - grid);
     return saturate(min(inside.x, min(inside.y, inside.z)));
 }
 
-// The eight probes around `p` (DDGI, Majercik et al. 2019): the point is biased off the surface
-// along the geometric normal and towards the viewer `v`; each probe is weighted trilinearly, by
-// the direction to it against the normal `n` (wrapped, so probes behind still count a little),
-// and by visibility: Chebyshev's bound on the chance that the probe sees the point, from the mean
-// and mean squared distance the probe sees in that direction. Small weights are crushed (light
-// from probes behind walls). Probes inside geometry count for nothing; if all eight are, the
-// point is not covered.
-GiLight gi_light(float3 p, float3 geometric, float3 n, float3 v, float3 r)
+// How much the clipmap covers the point: the cascades' coverage together.
+float gi_coverage(float3 p, float3 geometric, float3 v)
+{
+    float open = 1.0;
+    for (uint k = 0; k < gi_cascade_count() && open > 0.0; k++)
+    {
+        open *= 1.0 - gi_cascade_coverage(gi_cascade(k), p, geometric, v);
+    }
+    return 1.0 - open;
+}
+
+// The eight probes of cascade `k` around `p` (DDGI, Majercik et al. 2019): the point is biased off
+// the surface along the geometric normal and towards the viewer `v`; each probe is weighted
+// trilinearly, by the direction to it against the normal `n` (wrapped, so probes behind still
+// count a little), and by visibility: Chebyshev's bound on the chance that the probe sees the
+// point, from the mean and mean squared distance the probe sees in that direction. Small weights
+// are crushed (light from probes behind walls). Probes inside geometry count for nothing; if all
+// eight are, the cascade does not cover the point.
+GiLight gi_cascade_light(uint k, float3 p, float3 geometric, float3 n, float3 v, float3 r)
 {
     GiLight o;
     o.diffuse = 0.0;
     o.specular = 0.0;
-    o.coverage = 0.0;
-    float spacing = frame.gi_origin.w;
-    uint3 count = gi_probe_count();
-    float3 biased = p + (geometric * frame.gi_params.z + v * frame.gi_params.w) * spacing;
-    float3 grid = (biased - frame.gi_origin.xyz) / spacing;
-    float3 inside = min(grid, float3(count - 1) - grid);
-    o.coverage = saturate(min(inside.x, min(inside.y, inside.z)));
+    GpuGiCascade c = gi_cascade(k);
+    o.coverage = gi_cascade_coverage(c, p, geometric, v);
     if (o.coverage <= 0.0)
     {
         return o;
     }
+    uint3 count = gi_probe_count();
+    float spacing = c.spacing;
+    float3 biased = p + (geometric * frame.gi_params.z + v * frame.gi_params.w) * spacing;
+    float3 grid = biased / spacing - float3(c.origin);
     int3 base = clamp(int3(floor(grid)), 0, int3(count) - 2);
     float3 alpha = saturate(grid - float3(base));
     Texture2D<float4> irradiance = ResourceDescriptorHeap[frame.gi.x];
     Texture2D<float4> visibility = ResourceDescriptorHeap[frame.gi.y];
     SamplerState linear_clamp = SamplerDescriptorHeap[frame.gi.z];
-    float2 irradiance_size = float2(count.x * count.y, count.z) * (GI_IRRADIANCE_TEXELS + 2);
-    float2 visibility_size = float2(count.x * count.y, count.z) * (GI_VISIBILITY_TEXELS + 2);
+    float2 irradiance_size = float2(count.x * count.y, count.z * gi_cascade_count()) * (GI_IRRADIANCE_TEXELS + 2);
+    float2 visibility_size = float2(count.x * count.y, count.z * gi_cascade_count()) * (GI_VISIBILITY_TEXELS + 2);
     float total = 0.0;
     for (uint i = 0; i < 8; i++)
     {
         uint3 offset = uint3(i, i >> 1, i >> 2) & 1;
-        uint3 coord = uint3(base) + offset;
-        float3 probe = gi_probe_position(coord);
+        int3 cell = c.origin + base + int3(offset);
+        uint3 slot = gi_storage(cell);
+        uint index = gi_probe_index(k, slot);
+        uint2 tile = gi_probe_tile(k, slot);
+        GpuProbe state = gi_probe_state(index);
+        float3 probe = gi_probe_world(c, cell, state);
         float3 corner = lerp(1.0 - alpha, alpha, float3(offset));
         float trilinear = corner.x * corner.y * corner.z;
         float3 to_probe = normalize(probe - p);
@@ -188,8 +273,9 @@ GiLight gi_light(float3 p, float3 geometric, float3 n, float3 v, float3 r)
         float3 from_probe = biased - probe;
         float distance = length(from_probe);
         float3 dir = distance > 0.0 ? from_probe / distance : float3(0.0, 0.0, 1.0);
-        float3 moments = visibility.SampleLevel(linear_clamp, gi_atlas_uv(coord, dir, GI_VISIBILITY_TEXELS, visibility_size), 0).rgb;
-        if (moments.z >= GI_INSIDE)
+        float3 moments = visibility.SampleLevel(linear_clamp, gi_atlas_uv(tile, dir, GI_VISIBILITY_TEXELS, visibility_size), 0).rgb;
+        // Inside geometry (inactive), or not updated since it entered the grid: no light.
+        if (moments.z >= GI_INSIDE || any(state.cell != cell) || state.updates == 0)
         {
             continue;
         }
@@ -207,8 +293,8 @@ GiLight gi_light(float3 p, float3 geometric, float3 n, float3 v, float3 r)
             weight *= weight * weight / (crush * crush);
         }
         weight *= trilinear;
-        o.diffuse += weight * irradiance.SampleLevel(linear_clamp, gi_atlas_uv(coord, n, GI_IRRADIANCE_TEXELS, irradiance_size), 0).rgb;
-        o.specular += weight * irradiance.SampleLevel(linear_clamp, gi_atlas_uv(coord, r, GI_IRRADIANCE_TEXELS, irradiance_size), 0).rgb;
+        o.diffuse += weight * irradiance.SampleLevel(linear_clamp, gi_atlas_uv(tile, n, GI_IRRADIANCE_TEXELS, irradiance_size), 0).rgb;
+        o.specular += weight * irradiance.SampleLevel(linear_clamp, gi_atlas_uv(tile, r, GI_IRRADIANCE_TEXELS, irradiance_size), 0).rgb;
         total += weight;
     }
     if (total <= 0.0)
@@ -219,5 +305,30 @@ GiLight gi_light(float3 p, float3 geometric, float3 n, float3 v, float3 r)
     float scale = 1.0 / (total * GI_STORE_SCALE);
     o.diffuse *= scale;
     o.specular *= scale;
+    return o;
+}
+
+// The clipmap's light at a point: the finest cascade that covers it, blended into the next one
+// over its edge cell (and past the coarsest one's edge into the caller's sky).
+GiLight gi_light(float3 p, float3 geometric, float3 n, float3 v, float3 r)
+{
+    GiLight o;
+    o.diffuse = 0.0;
+    o.specular = 0.0;
+    float open = 1.0;
+    for (uint k = 0; k < gi_cascade_count() && open > 0.0; k++)
+    {
+        GiLight g = gi_cascade_light(k, p, geometric, n, v, r);
+        float w = open * g.coverage;
+        o.diffuse += g.diffuse * w;
+        o.specular += g.specular * w;
+        open -= w;
+    }
+    o.coverage = 1.0 - open;
+    if (o.coverage > 0.0)
+    {
+        o.diffuse /= o.coverage;
+        o.specular /= o.coverage;
+    }
     return o;
 }
