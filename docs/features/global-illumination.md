@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: [M7 plan](../STATUS.md#m7-plan-global-illumination) (M7.1–M7.2 done of M7.1–M7.9) |
+| **Status** | In progress: [M7 plan](../STATUS.md#m7-plan-global-illumination) (M7.1–M7.3 done of M7.1–M7.9) |
 | **Milestone** | M7 (v1: probe clipmap + reflections) · M11 (v2: final gather, ReSTIR) |
 | **Crates** | `fe_gi` |
 | **Depends on** | [Renderer](renderer.md), [RHI](rhi.md) (ray queries, AS), [Virtual geometry](virtual-geometry.md) (proxy meshes), [Virtual texturing](virtual-texturing.md) (low mips for hit shading), [Lighting & shadows](lighting-and-shadows.md) |
@@ -105,6 +105,32 @@ GI is built in two stages. Each stage ships something usable, and v2 reuses ever
     - Every bounce in a Cornell box lit by a point light: χ² 1.007, mean ratio 1.0004.
   - **Unit tests:** every point the light grid covers lists every light that reaches it; the camera bounds the grid.
 
+## Implemented (M7.3: one probe cascade)
+- **Probes** (`fe_render::gi`, `Engine/Shaders/Probes.hlsli`; `SceneRenderer::set_gi`, `--gi on`, off by default, turns ray tracing on):
+  - **The grid:** `GiSettings::probes` probes (24 × 12 × 24 by default) `spacing` metres apart (2 m), placed around the camera on multiples of the spacing. When the camera crosses a cell the grid moves and the probes start over; the clipmap scrolls them instead (M7.5).
+  - **Storage:** each probe's irradiance (lux, octahedral, 8 × 8 texels) and visibility (mean and mean squared distance, 16 × 16), each tile with a one-texel border copied across the octahedron's edges so bilinear filtering wraps, in two half-float atlases. **Decision (the open question):** octahedral irradiance rather than spherical harmonics. Glossy lookups come from RT reflections (M7.7), not from the probes.
+- **Each frame** (graph passes `gi-trace`, `gi-irradiance`, `gi-visibility`, before shading):
+  - **Tracing:** every probe traces `rays` rays (128 by default) with inline ray queries. The rays are a spherical Fibonacci set turned by a random rotation each frame.
+  - **What the rays see:** a hit's light comes from M7.2's hit shading without the sky: direct light with shadow rays, plus emission. A miss sees the sky, so the sky term gets occlusion. A ray that hits a back face marks the probe as seeing inside geometry.
+  - **Update:** irradiance is π times the cosine-weighted mean radiance of the rays; visibility is the mean distance and mean squared distance under a cos⁵⁰ lobe, with misses at 1.5 spacing diagonals. Both blend with the stored values by the hysteresis (0.97). After a reset the first updates are a running mean, so the first frame already holds a full estimate.
+  - **Probes inside geometry:** the share of a probe's rays that hit back faces is stored with its irradiance. Shading skips probes where it is at least a quarter, an early part of M7.5's probe states.
+- **Shading** (both scene paths): the probes' light replaces the sky's where the grid covers a point, fading to the sky over the grid's last cell.
+  - **The eight probes around the point** (DDGI): the point is moved off its surface along the geometric normal (0.05 spacings) and towards the viewer (0.2). Each probe is weighted trilinearly, by the direction to it against the normal, and by Chebyshev visibility from its distances. Small weights are crushed.
+  - **Diffuse:** the irradiance along the normal. **Specular:** the irradiance along the reflection, as the incoming light until RT reflections (M7.7): blurred, but occluded, so interiors no longer reflect the sky.
+- **GI debug view:** `--gi-debug irradiance` (`DebugView::Gi`) shows the probes' irradiance on white diffuse surfaces.
+- **Measured** (RTX 5060 Ti, 1080p, all 6,912 probes × 128 rays every frame):
+  - **Tracing:** `gi-trace` 0.10 ms (`Sky`), 0.24 ms (`VGeoField`), 1.1 ms (`LightingLab`, 1,000 point lights at the hits).
+  - **Update:** `gi-irradiance` 0.12 ms and `gi-visibility` 0.36 ms on every map. A thread per interior texel with the border copied from group memory halved them, from 0.27 and 0.55.
+  - **Shading:** reading the probes adds 0.03 ms to `vis-shade` on `Sky`.
+  - **The budget:** M7.5's per-frame ray budget updates a share of the probes each frame.
+- **Verified** (GPU, `gi_probes.rs`; unit tests in `fe_render::gi`):
+  - **A uniform sky with no geometry:** every texel of every probe holds π times the sky's luminance within 0.2 %, and its visibility saturates.
+  - **An emissive white furnace:** inside a closed box whose walls glow with luminance Le, every probe holds π·Le from its first update. Probes half a metre outside the walls are marked inside geometry. The walls shade to Le + albedo · Le (emission plus one bounce) within 0.07 %.
+  - **A Cornell box lit by a point light** (the probes' indirect light against the reference's one bounce, in 8 × 8 pixel blocks):
+    - At 8 cm spacing (about 7 probes across the box): mean ratio 1.05, median block error 9 %, 90th percentile 22 %.
+    - At 4 cm the errors drop to 7.5 % and 16 %, so most of what is left is probe resolution. The worst blocks are the upper back wall near the light, where the bounced light changes fastest.
+  - **Unit tests:** the ray set covers the sphere evenly, the octahedral mapping round-trips, border texels continue across the octahedron's edges, the grid centres on the camera and snaps, and the settings stay within the atlases' limits.
+
 ## Key technical challenges
 | Challenge | Plan |
 |---|---|
@@ -137,4 +163,4 @@ _The M7 plan in [STATUS.md](../STATUS.md#m7-plan-global-illumination) orders v1 
 
 ## Open questions
 - Should a surface cache (cards/atlas) replace hit shading in v2 for better quality and cost? Decide based on the v1 hit-shading cost we measure. **M7.2:** about 0.1–1 ns a hit (2.0 ms for 2.1 M primary rays under 1,000 lights): v1 keeps hit shading, and the cache is a v2 question of quality.
-- Spherical Gaussians or SH for probes instead of octahedral irradiance, to support directional (glossy) lookups?
+- Spherical Gaussians or SH for probes instead of octahedral irradiance, to support directional (glossy) lookups? **M7.3:** octahedral irradiance; glossy lookups come from RT reflections (M7.7).

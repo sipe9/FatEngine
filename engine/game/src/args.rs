@@ -72,6 +72,13 @@ Options:
                         colour per instance), shading (primary rays shaded as ray hits are)
                         or reference (the reference path tracer on the scene, accumulating
                         while nothing changes); turns ray tracing on.
+  --gi <on|off>         Probe GI: a grid of irradiance probes around the camera, ray traced
+                        every frame, lights shading in place of the sky (default off; turns
+                        ray tracing on).
+  --gi-spacing <METRES> Metres between probes (default 2).
+  --gi-rays <N>         Rays each probe traces a frame, 16 to 256 (default 128).
+  --gi-debug <VIEW>     Probe GI debug view: irradiance (the probes' light on white diffuse
+                        surfaces); turns probe GI on.
   --atmosphere <on|off> A physically based sky and atmosphere (default: the map's; on gives a
                         map without one the Earth's).
   --fog <on|off>        Height fog (default: the map's; on gives a map without fog a light
@@ -169,6 +176,12 @@ pub struct LaunchArgs {
     /// `--ray-tracing`; `None` = off. `--rt-debug`: `instances`, `shading` or `reference`.
     pub ray_tracing: Option<bool>,
     pub rt_debug: Option<String>,
+    /// `--gi`; `None` = off. `--gi-spacing`, `--gi-rays`: the probes' settings. `--gi-debug`:
+    /// `irradiance`.
+    pub gi: Option<bool>,
+    pub gi_spacing: Option<f32>,
+    pub gi_rays: Option<u32>,
+    pub gi_debug: Option<String>,
     /// `--atmosphere`, `--fog`; `None` = the map's.
     pub atmosphere: Option<bool>,
     pub fog: Option<bool>,
@@ -237,6 +250,10 @@ impl Default for LaunchArgs {
             shadow_debug: None,
             ray_tracing: None,
             rt_debug: None,
+            gi: None,
+            gi_spacing: None,
+            gi_rays: None,
+            gi_debug: None,
             atmosphere: None,
             fog: None,
             time_of_day: None,
@@ -660,6 +677,43 @@ where
                 }
                 parsed.rt_debug = Some(value);
             }
+            "--gi" => {
+                let value = value_for("--gi")?;
+                parsed.gi = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--gi".to_owned(),
+                            value,
+                        });
+                    }
+                });
+            }
+            "--gi-spacing" => {
+                let value = value_for("--gi-spacing")?;
+                parsed.gi_spacing = Some(
+                    value
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|m| m.is_finite() && *m > 0.0)
+                        .ok_or_else(|| ArgError::InvalidValue {
+                            flag: "--gi-spacing".to_owned(),
+                            value,
+                        })?,
+                );
+            }
+            "--gi-rays" => parsed.gi_rays = Some(number("--gi-rays", value_for("--gi-rays")?)?),
+            "--gi-debug" => {
+                let value = value_for("--gi-debug")?;
+                if value != "irradiance" {
+                    return Err(ArgError::InvalidValue {
+                        flag: "--gi-debug".to_owned(),
+                        value,
+                    });
+                }
+                parsed.gi_debug = Some(value);
+            }
             "--agent" => parsed.agent = true,
             "--agent-port" => {
                 parsed.agent_port = number("--agent-port", value_for("--agent-port")?)?
@@ -807,12 +861,31 @@ mod tests {
             "on",
             "--rt-debug",
             "reference",
+            "--gi",
+            "on",
+            "--gi-spacing",
+            "1.5",
+            "--gi-rays",
+            "192",
+            "--gi-debug",
+            "irradiance",
         ])
         .expect("valid");
         assert_eq!(
             (args.ray_tracing, args.rt_debug.as_deref()),
             (Some(true), Some("reference"))
         );
+        assert_eq!(
+            (
+                args.gi,
+                args.gi_spacing,
+                args.gi_rays,
+                args.gi_debug.as_deref()
+            ),
+            (Some(true), Some(1.5), Some(192), Some("irradiance"))
+        );
+        assert!(parse_strs(&["--gi-spacing", "0"]).is_err());
+        assert!(parse_strs(&["--gi-debug", "probes"]).is_err());
         assert_eq!(args.capture_frames, Some(PathBuf::from("frames")));
         assert_eq!(args.shadow_pool_mib, Some(96));
         assert_eq!(

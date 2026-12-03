@@ -28,6 +28,21 @@
       "stage": "compute"
     },
     {
+      "name": "gi_trace",
+      "function": "gi_trace",
+      "stage": "compute"
+    },
+    {
+      "name": "gi_irradiance",
+      "function": "gi_irradiance",
+      "stage": "compute"
+    },
+    {
+      "name": "gi_visibility",
+      "function": "gi_visibility",
+      "stage": "compute"
+    },
+    {
       "name": "exposure_clear",
       "function": "exposure_clear",
       "stage": "compute"

@@ -2,6 +2,9 @@
 
 #![allow(dead_code, reason = "each test binary uses a subset")]
 
+#[cfg(windows)]
+pub mod rt;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -259,6 +262,9 @@ pub fn scene_library() -> ShaderLibrary {
             ("rt_debug", Stage::Compute, ShaderStage::Compute),
             ("rt_shading", Stage::Compute, ShaderStage::Compute),
             ("rt_reference", Stage::Compute, ShaderStage::Compute),
+            ("gi_trace", Stage::Compute, ShaderStage::Compute),
+            ("gi_irradiance", Stage::Compute, ShaderStage::Compute),
+            ("gi_visibility", Stage::Compute, ShaderStage::Compute),
             ("exposure_clear", Stage::Compute, ShaderStage::Compute),
             ("exposure_histogram", Stage::Compute, ShaderStage::Compute),
             (

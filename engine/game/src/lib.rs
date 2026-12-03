@@ -979,7 +979,9 @@ pub fn run_in_mode<G: Game>(
                 }
                 .to_owned()
             })
-        });
+        })
+        // `--gi-debug irradiance` is `gi`.
+        .or_else(|| args.gi_debug.as_ref().map(|_| "gi".to_owned()));
     #[cfg(windows)]
     presenter.configure_scene(
         shaders.get(fe_render::scene_gpu::VISIBILITY_LIBRARY),
@@ -1001,6 +1003,15 @@ pub fn run_in_mode<G: Game>(
             taa: args.taa,
             render_scale: args.render_scale,
             ray_tracing: args.ray_tracing,
+            // `--gi-debug` turns probe GI on too (unless `--gi off`).
+            gi: args.gi.unwrap_or(args.gi_debug.is_some()).then(|| {
+                let defaults = fe_render::gi::GiSettings::default();
+                fe_render::gi::GiSettings {
+                    spacing: args.gi_spacing.unwrap_or(defaults.spacing),
+                    rays: args.gi_rays.unwrap_or(defaults.rays),
+                    ..defaults
+                }
+            }),
         },
     )?;
     let mut services = Services {

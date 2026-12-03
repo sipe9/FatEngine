@@ -55,6 +55,8 @@ pub(crate) struct SceneOptions<'a> {
     pub render_scale: Option<f32>,
     /// `--ray-tracing` (M7.1; off by default).
     pub ray_tracing: Option<bool>,
+    /// `--gi` with `--gi-spacing` and `--gi-rays` (M7.3; off by default).
+    pub gi: Option<fe_render::gi::GiSettings>,
 }
 
 /// Consecutive settled frames [`Presenter::settle_streaming`] waits for (the page requests
@@ -212,6 +214,7 @@ impl Presenter {
             taa,
             render_scale,
             ray_tracing,
+            gi,
         } = options;
         #[cfg(windows)]
         if let Presenter::Gpu(p) = self {
@@ -254,6 +257,15 @@ impl Presenter {
             if let Some(enabled) = ray_tracing {
                 p.set_ray_tracing(enabled);
                 tracing::info!(enabled, "ray tracing");
+            }
+            if let Some(settings) = gi {
+                p.set_gi(Some(settings));
+                tracing::info!(
+                    probes = ?settings.probes,
+                    spacing = settings.spacing,
+                    rays = settings.rays,
+                    "probe gi"
+                );
             }
             let taa = taa.unwrap_or(true);
             p.set_taa(taa);

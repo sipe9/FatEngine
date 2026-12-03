@@ -54,12 +54,12 @@ use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
     ATMOSPHERE_FOG, ATMOSPHERE_ON, CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE, DrawArgs,
-    GpuBvhNode, GpuChunk, GpuDraw, GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuMotion,
-    GpuShadowView, GpuVCluster, GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION,
-    MAX_HZB_LEVELS, MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS,
-    RT_LIGHT_GRID_CLAMPED, RT_REFERENCE_PIXEL_CENTER, SHADOW_VIEW_RESET, SceneFrame, SceneParams,
-    SceneVertex, ShadowParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster,
-    VisParams,
+    GI_DEBUG, GI_ON, GpuBvhNode, GpuChunk, GpuDraw, GpuInstance, GpuLight, GpuMaterial, GpuMesh,
+    GpuMotion, GpuShadowView, GpuVCluster, GpuVirtualTexture, InstanceUpdate,
+    LIGHTING_ENERGY_COMPENSATION, MAX_HZB_LEVELS, MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS,
+    NO_TEXTURE, RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED, RT_REFERENCE_PIXEL_CENTER,
+    SHADOW_VIEW_RESET, SceneFrame, SceneParams, SceneVertex, ShadowParams, VSM_LEVELS, VSM_PAGE,
+    VSM_PAGES, VT_TEXTURE_FLAG, VisCluster, VisParams,
 };
 
 /// Shader library of the GPU scene.
@@ -166,6 +166,10 @@ pub enum DebugView {
     /// The reference path tracer on the scene (M7.2, [`SceneReference`]): samples accumulate
     /// while nothing changes. Turns ray tracing on.
     Reference,
+    /// Probe GI (M7.3): the probes' irradiance on white diffuse surfaces (the raster's
+    /// geometry, no direct light). Turns probe GI on (with the default settings if none are
+    /// set).
+    Gi,
 }
 
 impl DebugView {
@@ -230,10 +234,11 @@ impl std::str::FromStr for DebugView {
             "rt" => Ok(DebugView::RayTraced),
             "rt-shading" => Ok(DebugView::RtShading),
             "reference" => Ok(DebugView::Reference),
+            "gi" => Ok(DebugView::Gi),
             other => Err(format!(
                 "debug view is off, clusters, levels, triangles, raster, vt-mip, \
-                 vt-residency, light-count, shadow-levels, rt, rt-shading or reference, not \
-                 '{other}'"
+                 vt-residency, light-count, shadow-levels, rt, rt-shading, reference or gi, \
+                 not '{other}'"
             )),
         }
     }
@@ -522,6 +527,10 @@ struct Pipelines {
     rt_debug: ComputePipeline,
     rt_shading: ComputePipeline,
     rt_reference: ComputePipeline,
+    /// Probe GI (M7.3): tracing the probes' rays, updating their irradiance and visibility.
+    gi_trace: ComputePipeline,
+    gi_irradiance: ComputePipeline,
+    gi_visibility: ComputePipeline,
     /// The exposure histogram (M6.8).
     exposure_clear: ComputePipeline,
     exposure_histogram: ComputePipeline,
@@ -619,6 +628,9 @@ impl Pipelines {
             rt_debug: compute("rt_debug")?,
             rt_shading: compute("rt_shading")?,
             rt_reference: compute("rt_reference")?,
+            gi_trace: compute("gi_trace")?,
+            gi_irradiance: compute("gi_irradiance")?,
+            gi_visibility: compute("gi_visibility")?,
             exposure_clear: compute("exposure_clear")?,
             exposure_histogram: compute("exposure_histogram")?,
             atmosphere_transmittance: compute("atmosphere_transmittance")?,
@@ -1372,6 +1384,8 @@ pub struct SceneFrameData {
     output: (u32, u32),
     /// Ray tracing this frame (M7.1): the scene's acceleration structures are updated.
     ray_tracing: bool,
+    /// Probe GI this frame (M7.3): the probes are traced and updated, and shading reads them.
+    gi: bool,
 }
 
 /// Draws a [`Scene`] through the render graph.
@@ -1501,6 +1515,71 @@ pub struct SceneRenderer {
     /// The reference path tracer on the scene (M7.2): its settings and accumulation.
     reference_settings: SceneReference,
     reference: Option<ReferenceAccumulation>,
+    /// Probe GI (M7.3): its settings (none: off), the probes on the GPU, where the grid is and
+    /// how many updates it has had, the probes' sampler, the updates so far (the rays'
+    /// rotation and random numbers).
+    gi_settings: Option<crate::gi::GiSettings>,
+    gi: Option<ProbeVolume>,
+    gi_state: crate::gi::GiState,
+    gi_sampler: Descriptor,
+    gi_updates: u32,
+}
+
+/// Probe GI's frame constants (M7.3; `SceneFrame::gi*`), all zero with it off.
+#[derive(Debug, Clone, Copy, Default)]
+struct GiConstants {
+    gi: [u32; 4],
+    origin: [f32; 4],
+    probes: [u32; 4],
+    update: [u32; 4],
+    params: [f32; 4],
+    rotation: [[f32; 4]; 3],
+}
+
+/// The probes of probe GI on the GPU (M7.3, `fe_render::gi`): the irradiance and visibility
+/// atlases (half floats; visibility in red and green) and the rays texture (a row of rays per
+/// probe: radiance and distance), with their views and layouts.
+#[derive(Debug)]
+struct ProbeVolume {
+    settings: crate::gi::GiSettings,
+    irradiance: Texture,
+    visibility: Texture,
+    rays: Texture,
+    irradiance_srv: Descriptor,
+    visibility_srv: Descriptor,
+    irradiance_uav: Descriptor,
+    visibility_uav: Descriptor,
+    rays_uav: Descriptor,
+    /// Irradiance, visibility, rays.
+    layouts: [TextureLayout; 3],
+}
+
+impl ProbeVolume {
+    fn new(device: &Device, settings: crate::gi::GiSettings) -> Result<ProbeVolume> {
+        let usage = TextureUsage {
+            storage: true,
+            sampled: true,
+            ..TextureUsage::default()
+        };
+        let texture = |(w, h): (u32, u32), name: &str| {
+            device.create_texture(w, h, Format::Rgba16Float, usage, name)
+        };
+        let irradiance = texture(settings.irradiance_size(), "fe.scene.gi_irradiance")?;
+        let visibility = texture(settings.visibility_size(), "fe.scene.gi_visibility")?;
+        let rays = texture((settings.rays, settings.probe_count()), "fe.scene.gi_rays")?;
+        Ok(ProbeVolume {
+            settings,
+            irradiance_srv: device.create_texture_srv(&irradiance)?,
+            visibility_srv: device.create_texture_srv(&visibility)?,
+            irradiance_uav: device.create_texture_uav(&irradiance)?,
+            visibility_uav: device.create_texture_uav(&visibility)?,
+            rays_uav: device.create_texture_uav(&rays)?,
+            irradiance,
+            visibility,
+            rays,
+            layouts: [TextureLayout::Undefined; 3],
+        })
+    }
 }
 
 /// The reference path tracer's accumulation (M7.2): running mean and Welford sums per pixel at
@@ -1773,6 +1852,11 @@ impl SceneRenderer {
             rt_light_budget: DEFAULT_RT_LIGHT_BUDGET,
             reference_settings: SceneReference::default(),
             reference: None,
+            gi_settings: None,
+            gi: None,
+            gi_state: crate::gi::GiState::default(),
+            gi_sampler: device.create_sampler(Filter::Linear, AddressMode::Clamp)?,
+            gi_updates: 0,
         })
     }
 
@@ -2011,8 +2095,33 @@ impl SceneRenderer {
         }
     }
 
+    /// Probe GI (M7.3, [`crate::gi`]): its settings, or `None` to turn it off (the default).
+    /// New settings start the probes over. Turns ray tracing on.
+    pub fn set_gi(&mut self, settings: Option<crate::gi::GiSettings>) {
+        let settings = settings.map(crate::gi::GiSettings::validated);
+        if settings != self.gi_settings {
+            self.gi_settings = settings;
+            self.gi_state = crate::gi::GiState::default();
+        }
+    }
+
+    /// Probe GI's settings this frame: the set ones, or the defaults under the GI debug view.
+    fn gi_active(&self) -> Option<crate::gi::GiSettings> {
+        self.gi_settings
+            .or_else(|| (self.debug_view == DebugView::Gi).then(crate::gi::GiSettings::default))
+    }
+
+    /// Updates of the probes since they last started over (M7.3; 0 with probe GI off).
+    pub fn gi_updates(&self) -> u32 {
+        if self.gi_active().is_some() {
+            self.gi_state.updates
+        } else {
+            0
+        }
+    }
+
     fn ray_tracing_on(&self) -> bool {
-        self.ray_tracing || self.debug_view.ray_traced()
+        self.ray_tracing || self.debug_view.ray_traced() || self.gi_active().is_some()
     }
 
     /// The GPU page pool budget for streamed virtual geometry pages, in bytes
@@ -2640,6 +2749,65 @@ impl SceneRenderer {
             Some((view, count)) if ray_tracing => [view, count, index_view, self.rt_light_budget],
             _ => [u32::MAX, 0, index_view, self.rt_light_budget],
         };
+        // Probe GI (M7.3): the probes for this frame's settings, placed around the camera (a new
+        // place, or new settings, start them over).
+        let gi_settings = self.gi_active();
+        let gi_on = gi_settings.is_some();
+        let mut gi_constants = GiConstants::default();
+        if let Some(settings) = gi_settings {
+            let volume = match self.gi.take() {
+                Some(v) if v.settings == settings => v,
+                _ => {
+                    self.gi_state = crate::gi::GiState::default();
+                    ProbeVolume::new(device, settings)?
+                }
+            };
+            let volume = self.gi.insert(volume);
+            let origin = self.gi_state.place(scene.camera.position, &settings);
+            let first = origin.as_vec3() * settings.spacing;
+            let rotation = crate::gi::ray_rotation(self.gi_updates);
+            let row = |i: usize| {
+                let r = rotation.row(i);
+                [r.x, r.y, r.z, 0.0]
+            };
+            gi_constants = GiConstants {
+                gi: [
+                    volume.irradiance_srv.index(),
+                    volume.visibility_srv.index(),
+                    self.gi_sampler.index(),
+                    GI_ON
+                        | if self.debug_view == DebugView::Gi {
+                            GI_DEBUG
+                        } else {
+                            0
+                        },
+                ],
+                origin: [first.x, first.y, first.z, settings.spacing],
+                probes: [
+                    settings.probes[0],
+                    settings.probes[1],
+                    settings.probes[2],
+                    settings.rays,
+                ],
+                update: [
+                    volume.rays_uav.index(),
+                    volume.irradiance_uav.index(),
+                    volume.visibility_uav.index(),
+                    self.gi_updates,
+                ],
+                params: [
+                    self.gi_state.hysteresis(&settings),
+                    settings.max_distance(),
+                    crate::gi::NORMAL_BIAS,
+                    crate::gi::VIEW_BIAS,
+                ],
+                rotation: [row(0), row(1), row(2)],
+            };
+            self.gi_state.updates = self.gi_state.updates.saturating_add(1);
+            self.gi_updates = self.gi_updates.wrapping_add(1);
+        } else {
+            self.gi = None;
+        }
         let eye = scene.camera.position;
         let mut frame = SceneFrame {
             view_projection: view_projection.transpose().to_cols_array_2d(),
@@ -2680,8 +2848,9 @@ impl SceneRenderer {
             ],
             // The ray traced views show their own texture; the raster shades as usual (auto
             // exposure measures it).
+            // So does the GI view (the shading pass draws it from the frame's GI flags).
             debug: [
-                if self.debug_view.ray_traced() {
+                if self.debug_view.ray_traced() || self.debug_view == DebugView::Gi {
                     0
                 } else {
                     self.debug_view as u32
@@ -2836,6 +3005,14 @@ impl SceneRenderer {
                 (u32::from(light_grid.has_cells()) * RT_LIGHT_GRID_CELLS)
                     | (u32::from(light_grid.clamped) * RT_LIGHT_GRID_CLAMPED),
             ],
+            gi: gi_constants.gi,
+            gi_origin: gi_constants.origin,
+            gi_probes: gi_constants.probes,
+            gi_update: gi_constants.update,
+            gi_params: gi_constants.params,
+            gi_rotation0: gi_constants.rotation[0],
+            gi_rotation1: gi_constants.rotation[1],
+            gi_rotation2: gi_constants.rotation[2],
         };
         // The reference on the scene (M7.2): accumulates while the view, lights and settings
         // stay, nothing moves and no BLAS or TLAS is built.
@@ -2918,6 +3095,7 @@ impl SceneRenderer {
             taa: self.taa.is_some(),
             output,
             ray_tracing,
+            gi: gi_on,
         })
     }
 
@@ -3510,6 +3688,94 @@ impl SceneRenderer {
             }
             _ => None,
         };
+        // Probe GI (M7.3): trace the probes' rays (hit shading through the TLAS, the sky on
+        // misses), then update their irradiance and visibility, before shading reads them.
+        let gi = match self.gi.as_mut() {
+            Some(volume) if frame.gi => {
+                let [irradiance_from, visibility_from, rays_from] = std::mem::replace(
+                    &mut volume.layouts,
+                    [
+                        TextureLayout::ShaderResource,
+                        TextureLayout::ShaderResource,
+                        TextureLayout::UnorderedAccess,
+                    ],
+                );
+                let irradiance = graph.import_texture(
+                    "gi irradiance",
+                    &volume.irradiance,
+                    None,
+                    irradiance_from,
+                    TextureLayout::ShaderResource,
+                );
+                let visibility = graph.import_texture(
+                    "gi visibility",
+                    &volume.visibility,
+                    None,
+                    visibility_from,
+                    TextureLayout::ShaderResource,
+                );
+                let rays = graph.import_texture(
+                    "gi rays",
+                    &volume.rays,
+                    None,
+                    rays_from,
+                    TextureLayout::UnorderedAccess,
+                );
+                let probes = volume.settings.probe_count();
+                let rays_per_probe = volume.settings.rays;
+                let mut trace = graph
+                    .add_pass("gi-trace")
+                    .texture(rays, TextureUse::Storage)
+                    .buffer(instances, BufferUse::ShaderRead(INSTANCE))
+                    .buffer(meshes, BufferUse::ShaderRead(MESH))
+                    .buffer(vertices, BufferUse::ShaderRead(VERTEX))
+                    .buffer(indices, BufferUse::ShaderRead(INDEX))
+                    .buffer(draws, BufferUse::ShaderRead(DRAW))
+                    .buffer(materials, BufferUse::ShaderRead(MATERIAL))
+                    .virtual_textures(vt);
+                if let Some(tlas) = tlas {
+                    trace = trace.buffer(tlas, BufferUse::AccelerationStructure);
+                }
+                if let Some(atmosphere) = atmosphere {
+                    trace = trace.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
+                }
+                trace.execute(move |ctx| {
+                    ctx.cmd.set_compute_pipeline(&pipelines.gi_trace);
+                    ctx.cmd.set_frame_constants(frame.frame_constants);
+                    constants(
+                        ctx.cmd,
+                        &SceneParams {
+                            instances: ctx.res.buffer_srv(instances, INSTANCE),
+                            meshes: ctx.res.buffer_srv(meshes, MESH),
+                            vertices: ctx.res.buffer_srv(vertices, VERTEX),
+                            draws: ctx.res.buffer_srv(draws, DRAW),
+                            materials: ctx.res.buffer_srv(materials, MATERIAL),
+                            ..base
+                        },
+                    )?;
+                    ctx.cmd.dispatch(rays_per_probe.div_ceil(64), probes, 1);
+                    Ok(())
+                });
+                for (name, atlas, pipeline) in [
+                    ("gi-irradiance", irradiance, &pipelines.gi_irradiance),
+                    ("gi-visibility", visibility, &pipelines.gi_visibility),
+                ] {
+                    graph
+                        .add_pass(name)
+                        .texture(rays, TextureUse::Storage)
+                        .texture(atlas, TextureUse::Storage)
+                        .execute(move |ctx| {
+                            ctx.cmd.set_compute_pipeline(pipeline);
+                            ctx.cmd.set_frame_constants(frame.frame_constants);
+                            constants(ctx.cmd, &base)?;
+                            ctx.cmd.dispatch(probes, 1, 1);
+                            Ok(())
+                        });
+                }
+                Some((irradiance, visibility))
+            }
+            _ => None,
+        };
         if visibility {
             let vis = self.vis.as_ref().expect("set_path checks the pipelines");
             let chunk_buffer = geometry
@@ -3677,6 +3943,7 @@ impl SceneRenderer {
                     vt_requests: vt_feedback.requests,
                     atmosphere,
                     motion: motion.zip(velocity),
+                    gi,
                 },
                 size,
                 frame,
@@ -3712,6 +3979,11 @@ impl SceneRenderer {
             let mut scene_pass = graph.add_pass("scene");
             if let Some(atmosphere) = atmosphere {
                 scene_pass = scene_pass.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
+            }
+            if let Some((irradiance, visibility)) = gi {
+                scene_pass = scene_pass
+                    .texture(irradiance, TextureUse::Sampled)
+                    .texture(visibility, TextureUse::Sampled);
             }
             // With TAA (M6.12): the velocity as a second render target, from the previous
             // transforms.
@@ -4167,6 +4439,8 @@ struct VisInputs {
     atmosphere: Option<ResourceId>,
     /// With TAA (M6.8): the previous transforms and the velocity texture shading writes.
     motion: Option<(ResourceId, ResourceId)>,
+    /// Probe GI (M7.3): the irradiance and visibility atlases shading reads.
+    gi: Option<(ResourceId, ResourceId)>,
 }
 
 /// The hierarchical depth buffer and what it holds.
@@ -4411,6 +4685,11 @@ fn add_visibility_passes<'a>(
         shade = shade
             .buffer(motion, BufferUse::ShaderRead(MOTION))
             .texture(velocity, TextureUse::Storage);
+    }
+    if let Some((irradiance, visibility)) = r.gi {
+        shade = shade
+            .texture(irradiance, TextureUse::Sampled)
+            .texture(visibility, TextureUse::Sampled);
     }
     shade.execute(move |ctx| {
         ctx.cmd.set_compute_pipeline(&vis.shade);

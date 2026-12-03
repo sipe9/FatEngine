@@ -446,6 +446,11 @@ Reproducible by construction: every input that affects timing is fixed and recor
   - With a sun and shadowed point lights, hit shading equals the reference's direct light when the budget covers every light, and converges to it over frames with a budget of one.
   - The reference on the scene matches the GPU reference path tracer per pixel: direct light on spheres, and every bounce in a Cornell box (χ² ≈ 1).
   - Every point the light grid covers lists every light that reaches it. [M7]
+- ✅ One probe cascade (M7.3, `gi_probes.rs` and `fe_render::gi` unit tests):
+  - Under a uniform sky with no geometry, every probe's irradiance is π times the sky in every direction, within 0.2 %, and its visibility saturates.
+  - In an emissive white furnace (a closed box of glowing walls), every probe holds π·Le from its first update. Probes just outside the walls are marked inside geometry. The walls shade to emission plus one bounce within 0.5 %.
+  - In a Cornell box lit by a point light, the probes' indirect light is within 10 % of the reference's one bounce on average, with the median 8 × 8 pixel block within 15 % and the 90th percentile within 30 %.
+  - The ray set, the octahedral mapping and its borders, the grid's placement and the settings' limits. [M7]
 - Perf: each quality tier against the GPU cost targets in the feature doc. [M7/M11]
 - v2: ReSTIR and screen probes have the same ground truth and stability tests, with tighter thresholds. [M11]
 

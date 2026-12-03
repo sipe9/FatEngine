@@ -740,3 +740,154 @@ void rt_reference(uint3 id : SV_DispatchThreadID)
     m2[id.xy] = q;
     output[id.xy] = float4(m.rgb * frame.sun_direction.w, m.w);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Probe GI (M7.3, Probes.hlsli; fe_render::gi): trace each probe's rays, then blend their light
+// and distances into the probe's irradiance and visibility.
+
+// A thread per (ray, probe). Each ray's radiance (luminance, unexposed, scaled by
+// GI_STORE_SCALE) and distance go to the rays texture: a hit's light back along the ray (hit
+// shading without the sky, plus its emission), the sky on a miss (GI_MISS_DISTANCE), and for a
+// back face no light and minus a fifth of the distance (the probe sees inside geometry: its
+// irradiance skips the ray, its visibility takes the shorter distance).
+[numthreads(64, 1, 1)]
+void gi_trace(uint3 id : SV_DispatchThreadID)
+{
+    uint ray = id.x;
+    uint probe = id.y;
+    if (ray >= frame.gi_probes.w)
+        return;
+    RWTexture2D<float4> rays = ResourceDescriptorHeap[frame.gi_update.x];
+    float3 origin = gi_probe_position(gi_probe_coord(probe));
+    float3 direction = gi_ray_direction(ray);
+    float4 result = float4(rt_sky_radiance(direction) * GI_STORE_SCALE, GI_MISS_DISTANCE);
+    if (rt_on())
+    {
+        // Each ray stands for 4π / n steradians: its cone for texture footprints.
+        float spread = sqrt(4.0 * PI / float(frame.gi_probes.w));
+        RtHit h = rt_trace(origin, direction, 1e30, 0.0, spread);
+        if (h.hit)
+        {
+            RtTriangle t = rt_triangle(h.slot, h.geometry, h.primitive);
+            RtSurface s = rt_surface(t, h.barycentrics, direction, h.t * spread, 0.0);
+            float distance = min(h.t, GI_MISS_DISTANCE);
+            if (s.front)
+            {
+                RtRng rng = rt_rng(uint2(ray, probe), frame.gi_update.w, 0x47495052u);
+                RtShaded o = rt_shade_surface(s, direction, frame.rt.w & 0xFF, false, rt_light_random(rng));
+                result = float4((o.lit + o.emissive) * GI_STORE_SCALE, distance);
+            }
+            else
+            {
+                result = float4(0.0, 0.0, 0.0, -0.2 * distance);
+            }
+        }
+    }
+    rays[uint2(ray, probe)] = result;
+}
+
+groupshared float4 gi_shared_rays[GI_MAX_RAYS];
+groupshared float4 gi_shared_directions[GI_MAX_RAYS];
+// A probe's updated interior texels, before they go to its tile with the border.
+groupshared float4 gi_shared_texels[GI_VISIBILITY_TEXELS * GI_VISIBILITY_TEXELS];
+
+// A probe's rays and their directions into group memory.
+void gi_load_rays(uint probe, uint thread, uint threads)
+{
+    RWTexture2D<float4> rays = ResourceDescriptorHeap[frame.gi_update.x];
+    for (uint i = thread; i < frame.gi_probes.w; i += threads)
+    {
+        gi_shared_rays[i] = rays[uint2(i, probe)];
+        gi_shared_directions[i] = float4(gi_ray_direction(i), 0.0);
+    }
+    GroupMemoryBarrierWithGroupSync();
+}
+
+// Writes a probe's tile from its updated interior texels in group memory: every texel of the
+// tile, the border copied across the octahedron's edges.
+void gi_write_tile(RWTexture2D<float4> atlas, uint probe, uint texels, uint thread, uint threads)
+{
+    GroupMemoryBarrierWithGroupSync();
+    uint tile = texels + 2;
+    uint2 corner = gi_probe_tile(gi_probe_coord(probe)) * tile;
+    for (uint i = thread; i < tile * tile; i += threads)
+    {
+        uint2 t = uint2(i % tile, i / tile);
+        uint2 src = gi_border_source(t, texels) - 1;
+        atlas[corner + t] = gi_shared_texels[src.y * texels + src.x];
+    }
+}
+
+// A group per probe, a thread per interior texel of its irradiance tile. Irradiance is π times
+// the cosine-weighted mean radiance of the rays (back faces skipped), blended with the stored
+// value by this frame's hysteresis; alpha is the share of rays that hit back faces (shading
+// skips probes inside geometry).
+[numthreads(GI_IRRADIANCE_TEXELS, GI_IRRADIANCE_TEXELS, 1)]
+void gi_irradiance(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint index : SV_GroupIndex)
+{
+    uint probe = group.x;
+    const uint threads = GI_IRRADIANCE_TEXELS * GI_IRRADIANCE_TEXELS;
+    gi_load_rays(probe, index, threads);
+    uint2 interior = thread.xy + 1;
+    float3 dir = gi_texel_direction(interior, GI_IRRADIANCE_TEXELS);
+    float3 sum = 0.0;
+    float weight = 0.0;
+    uint backfaces = 0;
+    for (uint i = 0; i < frame.gi_probes.w; i++)
+    {
+        float4 r = gi_shared_rays[i];
+        float w = max(0.0, dot(dir, gi_shared_directions[i].xyz));
+        backfaces += r.a < 0.0 ? 1 : 0;
+        if (r.a >= 0.0)
+        {
+            sum += r.rgb * w;
+            weight += w;
+        }
+    }
+    float4 e = float4(weight > 0.0 ? sum * (PI / weight) : 0.0, float(backfaces) / float(frame.gi_probes.w));
+    RWTexture2D<float4> atlas = ResourceDescriptorHeap[frame.gi_update.y];
+    uint2 texel = gi_probe_tile(gi_probe_coord(probe)) * (GI_IRRADIANCE_TEXELS + 2) + interior;
+    float h = frame.gi_params.x;
+    // After a reset (h = 0) the stored value is not read: it may be anything.
+    float4 previous = h > 0.0 ? atlas[texel] : e;
+    gi_shared_texels[thread.y * GI_IRRADIANCE_TEXELS + thread.x] = lerp(e, previous, h);
+    gi_write_tile(atlas, probe, GI_IRRADIANCE_TEXELS, index, threads);
+}
+
+// The visibility lobe: cos^50 around a texel's direction, nothing past cos 0.8 (where it is
+// below 1.5e-5).
+static const float GI_VISIBILITY_SHARPNESS = 50.0;
+static const float GI_VISIBILITY_MIN_COS = 0.8;
+
+// As `gi_irradiance` for the visibility tile: the mean and mean squared distance in each
+// direction (misses and long hits at the saturation distance).
+[numthreads(GI_VISIBILITY_TEXELS, GI_VISIBILITY_TEXELS, 1)]
+void gi_visibility(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint index : SV_GroupIndex)
+{
+    uint probe = group.x;
+    const uint threads = GI_VISIBILITY_TEXELS * GI_VISIBILITY_TEXELS;
+    gi_load_rays(probe, index, threads);
+    uint2 interior = thread.xy + 1;
+    float3 dir = gi_texel_direction(interior, GI_VISIBILITY_TEXELS);
+    float max_distance = frame.gi_params.y;
+    float2 sum = 0.0;
+    float weight = 0.0;
+    for (uint i = 0; i < frame.gi_probes.w; i++)
+    {
+        float c = dot(dir, gi_shared_directions[i].xyz);
+        if (c > GI_VISIBILITY_MIN_COS)
+        {
+            float w = pow(c, GI_VISIBILITY_SHARPNESS);
+            float d = min(abs(gi_shared_rays[i].a), max_distance);
+            sum += float2(d, d * d) * w;
+            weight += w;
+        }
+    }
+    float2 m = weight > 0.0 ? sum / weight : float2(max_distance, max_distance * max_distance);
+    RWTexture2D<float4> atlas = ResourceDescriptorHeap[frame.gi_update.z];
+    uint2 texel = gi_probe_tile(gi_probe_coord(probe)) * (GI_VISIBILITY_TEXELS + 2) + interior;
+    float h = frame.gi_params.x;
+    float2 previous = h > 0.0 ? atlas[texel].rg : m;
+    gi_shared_texels[thread.y * GI_VISIBILITY_TEXELS + thread.x] = float4(lerp(m, previous, h), 0.0, 1.0);
+    gi_write_tile(atlas, probe, GI_VISIBILITY_TEXELS, index, threads);
+}

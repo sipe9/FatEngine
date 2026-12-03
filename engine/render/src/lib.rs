@@ -15,6 +15,7 @@
 
 pub mod atmosphere;
 pub mod exposure;
+pub mod gi;
 pub mod graph;
 pub mod lighting;
 pub mod mesh;

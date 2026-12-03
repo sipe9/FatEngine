@@ -632,7 +632,30 @@ pub struct SceneFrame {
     pub rt_light_origin: [f32; 4],
     pub rt_light_cell: [f32; 4],
     pub rt_light_grid: [u32; 4],
+    /// Probe GI (M7.3, `fe_render::gi`): SRVs of the irradiance and visibility atlases, the
+    /// linear clamp sampler they are read with, flags ([`GI_ON`], [`GI_DEBUG`]).
+    pub gi: [u32; 4],
+    /// The grid's first probe (xyz) and the spacing between probes (w, metres).
+    pub gi_origin: [f32; 4],
+    /// Probes along x, y and z; rays each probe traces this frame.
+    pub gi_probes: [u32; 4],
+    /// The update's UAVs: the rays (radiance, distance), the irradiance and visibility
+    /// atlases; the update's random seed.
+    pub gi_update: [u32; 4],
+    /// The share of a probe's previous value an update keeps this frame (0 after a reset), the
+    /// distance visibility saturates at (metres), the surface bias along the normal and towards
+    /// the viewer (in probe spacings).
+    pub gi_params: [f32; 4],
+    /// The rotation of this frame's ray directions (rows; w unused).
+    pub gi_rotation0: [f32; 4],
+    pub gi_rotation1: [f32; 4],
+    pub gi_rotation2: [f32; 4],
 }
+
+/// `SceneFrame::gi` flags: probe GI lights shading; the GI debug view (the probes' irradiance on
+/// white surfaces).
+pub const GI_ON: u32 = 1;
+pub const GI_DEBUG: u32 = 2;
 
 /// `SceneFrame::rt_light_grid` flags: the grid has cells (some light has a range); some ranged
 /// light reaches past it.

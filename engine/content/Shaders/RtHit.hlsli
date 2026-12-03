@@ -613,10 +613,9 @@ struct RtShaded
     float3 position;
 };
 
-RtShaded rt_shade_hit(RtHit h, float3 direction, float width, float min_footprint, uint budget, bool sky, RtLightRandom u)
+// Hit shading of a hit's surface (`rt_shade_hit` finds it; probe rays look at its side first).
+RtShaded rt_shade_surface(RtSurface surface, float3 direction, uint budget, bool sky, RtLightRandom u)
 {
-    RtTriangle t = rt_triangle(h.slot, h.geometry, h.primitive);
-    RtSurface surface = rt_surface(t, h.barycentrics, direction, width, min_footprint);
     SurfaceMaterial sm = rt_material(surface, true);
     float lobe_roughness;
     float3 dfg;
@@ -630,6 +629,12 @@ RtShaded rt_shade_hit(RtHit h, float3 direction, float width, float min_footprin
     o.emissive = sm.emissive;
     o.position = surface.position;
     return o;
+}
+
+RtShaded rt_shade_hit(RtHit h, float3 direction, float width, float min_footprint, uint budget, bool sky, RtLightRandom u)
+{
+    RtTriangle t = rt_triangle(h.slot, h.geometry, h.primitive);
+    return rt_shade_surface(rt_surface(t, h.barycentrics, direction, width, min_footprint), direction, budget, sky, u);
 }
 
 // ---------------------------------------------------------------------------------------------

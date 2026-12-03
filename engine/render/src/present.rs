@@ -543,6 +543,20 @@ impl GpuPresenter {
         }
     }
 
+    /// Probe GI's settings, or `None` for off (see
+    /// [`crate::scene_gpu::SceneRenderer::set_gi`]).
+    pub fn set_gi(&mut self, settings: Option<crate::gi::GiSettings>) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_gi(settings);
+        }
+    }
+
+    /// Updates of the probes since they last started over (see
+    /// [`crate::scene_gpu::SceneRenderer::gi_updates`]).
+    pub fn gi_updates(&self) -> u32 {
+        self.scene.as_ref().map_or(0, |s| s.gi_updates())
+    }
+
     /// The reference path tracer's settings (see
     /// [`crate::scene_gpu::SceneRenderer::set_scene_reference`]).
     pub fn set_scene_reference(&mut self, settings: crate::scene_gpu::SceneReference) {
