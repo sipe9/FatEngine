@@ -126,7 +126,7 @@
   - `fe_cook::schema::formats()` maps each extension and `format` to its root type.
   - `editor/schema/assets.d.ts` holds the generated TypeScript types: an interface per struct, a union per enum, docs and hints as JSDoc, and `AssetFormats` keyed by format.
   - `editor/schema/assets.schema.json` holds the inspector's schemas: field order, docs, optional fields, ranges, units, widgets (`color`, `direction`, `quaternion`), categories, enum variants and asset reference kinds.
-  - Both are checked in and tested for staleness. Ranges are the cooker's own, so the inspector can clamp a slider to exactly what the cooker accepts.
+  - Both are checked in and tested for staleness. `fe lint` type-checks the TypeScript with `tsc --strict` against every asset. Ranges are the cooker's own, so the inspector can clamp a slider to exactly what the cooker accepts.
 - **Not done yet:** the IPC layer and the TypeScript types of its messages, the inspector's use of the schemas (and checking edits with `fe_reflect::check` before the cooker's validation), commands exposed as MCP tools, and file-level commands (save, reload, open) for the command surface. The editor still has to supply the autosave timer, its folder (one editor per folder) and the file watcher.
 
 ## Open questions

@@ -4,7 +4,7 @@ import os
 import sys
 from pathlib import Path
 
-from fetools import cook, lfs, proc, shader, validation
+from fetools import cook, lfs, proc, shader, tscheck, validation
 from fetools.buildcfg import BuildSpec, Config, Target
 from fetools.paths import target_root
 from fetools.project import Project
@@ -102,4 +102,11 @@ def lint(root: Path, project: Project, report: Report) -> None:
         "GPU types header is up to date (fe-shader gen-types --check)",
         shader.gen_types_check(root),
     )
+    ts_check = "editor schema: TypeScript compiles and every asset type-checks (D-029)"
+    if tscheck.tsc() is not None:
+        report.add(ts_check, tscheck.check(root, project))
+    elif os.environ.get("CI"):
+        report.add(ts_check, ["tsc is required in CI but not installed"])
+    else:
+        print("[skip] tsc not installed (npm install -g typescript; required in CI)", flush=True)
     report.add("git-lfs hygiene", lfs.check(root))

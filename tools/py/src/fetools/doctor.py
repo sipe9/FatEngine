@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from fetools import dstorage, gpu, proc, shader
+from fetools import dstorage, gpu, proc, shader, tscheck
 from fetools.tomlutil import table
 
 
@@ -91,6 +91,11 @@ def checks(root: Path) -> list[Check]:
         ("git-lfs repo hooks", False, lambda: _lfs_hooks(root)),
         ("cargo-deny (lint; required in CI)", False, lambda: _version(["cargo-deny", "--version"])),
         ("node (editor UI, M9)", False, lambda: _version(["node", "--version"])),
+        (
+            "tsc (editor schema check; required in CI)",
+            False,
+            lambda: _version([str(tscheck.tsc() or "tsc"), "--version"]),
+        ),
     ]
     if os.name == "nt":
         table += [

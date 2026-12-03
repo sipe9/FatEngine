@@ -54,6 +54,10 @@ jobs:
         with:
           tool: cargo-deny
 
+      # The generated editor schema is type-checked (D-029). Hosted runners have Node.
+      - name: TypeScript compiler
+        run: npm install -g typescript@7
+
       - name: Doctor
         run: ./fe.cmd doctor
 
