@@ -472,10 +472,11 @@ Reproducible by construction: every input that affects timing is fixed and recor
 - Integration: physics heightfield matches the rendered height within tolerance at random sample points. [M8]
 
 ## Editor
-- Unit (editor model): **undo/redo property test**. Random command sequences, undone fully, give a state identical to the initial one. Redone fully, they give the final state. [M9]
-- Unit: transaction grouping, dirty tracking, autosave/recovery after a simulated crash. [M9]
+- Unit (editor model): **undo/redo property test**. Random command sequences, undone fully, give a state identical to the initial one. Redone fully, they give the final state. [M9] ✅ First version (`fe_editor_model`, editor groundwork): a deterministic random walk of 2,000 steps over two documents. The steps are edits (some failing part way), undos and redos, and the documents must match the snapshot of their history position after every step.
+- Unit: transaction grouping, dirty tracking, autosave/recovery after a simulated crash. [M9] ✅ Grouping, rollback, merging and dirty tracking (`fe_editor_model`); autosave and recovery are still open.
+- Unit (editor model): every op's inverse restores the document exactly, field order included. Ops that don't fit change nothing. Edits a document's kind rejects are rolled back. Closing a document drops the history that depended on it. The built-in commands, events and canonical saving are covered too. ✅ editor groundwork
 - Integration (headless editor driven over MCP + Python API): open SampleGame → import asset → place in world → edit properties → save → reload → verify. [M9]
-- Integration: save produces byte-identical files when nothing changed (no spurious source control diffs). [M9]
+- Integration: save produces byte-identical files when nothing changed (no spurious source control diffs). [M9] ✅ First version (`fe_editor_model/tests/sample_game.rs`): every SampleGame intermediate asset (maps, meshes, materials, textures, scenes) opens with the cooker's source types as its kind and would save byte-identical. A map edit saves in schema order and the cooker reads it back. Edits the cooker would reject (out of range, wrong type, unknown field, a name that doesn't match the file name) are rolled back.
 - Integration: PIE start/stop leaves the editor world unchanged (deep compare before and after). [M9]
 - Integration: cook from the editor gives the same output as a CLI cook. [M9]
 - IPC contract: the generated TypeScript types match the Rust message types (codegen diff check in CI). Round trip of every message type through serialization in both directions. [M9]

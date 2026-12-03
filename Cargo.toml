@@ -17,6 +17,7 @@ members = [
     "engine/automation",
     "engine/mcp",
     "engine/game",
+    "editor/model",
     "tools/cook",
     "tools/ddc",
     "tools/fuzz",

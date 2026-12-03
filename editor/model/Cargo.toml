@@ -1,0 +1,19 @@
+[package]
+name = "fe_editor_model"
+description = "FatEngine editor model: documents over intermediate assets, invertible edits, transactions, undo/redo, commands. Editor crate: never in packaged builds."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+fe_asset.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+fe_cook.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

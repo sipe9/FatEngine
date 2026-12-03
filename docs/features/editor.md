@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Not started |
+| **Status** | Groundwork: the editor model (`fe_editor_model`, [below](#implemented-groundwork-the-editor-model)) |
 | **Milestone** | M9 (v1). Small viewers/tools come earlier, as needed |
 | **Crates** | `fe_editor` (app + UI host), `fe_editor_model` (documents, commands, undo), `fe_editor_ipc` (messages + TS codegen), `fe_editor_viewport` |
 | **Frontend** | `editor/ui`: TypeScript + React + Vite (D-007) |
@@ -85,7 +85,7 @@
 ## Work breakdown
 0. ✅ **UI host spike (D-018), M2.9:** WebView2 composition prototyped and measured, CEF assessed; recommendation (a) with host-routed viewport input ([spikes/d018-ui-host.md](../spikes/d018-ui-host.md))
 1. App shell: UI host, docking layout, panels, settings, theming, command palette
-2. Editor model: documents, commands, transactions, undo/redo (heavily tested) + IPC + TS codegen
+2. Editor model: documents, commands, transactions, undo/redo (heavily tested) + IPC + TS codegen. 🟨 The model is done (`fe_editor_model`); selection, autosave, IPC and TypeScript codegen are open
 3. Viewport with the runtime renderer + compositing + camera + selection + gizmos
 4. Asset browser + import/reimport + thumbnails
 5. Inspector (reflection-driven)
@@ -94,6 +94,21 @@
 8. Python scripting console + MCP editor tools (commands auto-exposed, UI snapshot, CDP input to the UI)
 9. Material editor
 10. Terrain tools, data tables, source control integration
+
+## Implemented (groundwork): the editor model
+`fe_editor_model` (`editor/model`) is the editor core's authoritative state, written before the app shell so that the shell, scripts and agents all build on one tested mechanism. It's pure Rust with no UI and no GPU.
+
+- **Documents** are intermediate assets held as ordered JSON trees (`Node`). Objects keep their field order, so a document that's opened and saved unchanged is byte-identical (D-008). `serde_json::Value` would sort keys unless a workspace-wide feature were turned on.
+- **Paths** are JSON Pointers (`/settings/lighting/sun_lux`, `/settings/scenes/0`). They read the same in Rust, IPC, Python and MCP tools.
+- **Ops:** every change is one of three ops: `replace`, `insert` (an object field, optionally at a position, or an array element, with `-` to append) and `remove`. Applying an op returns its inverse, so undo needs no per-command code. Ops serialize close to JSON Patch (`{"op": "replace", "path": "/size", "value": 2}`) and double as the change diffs sent to the UI.
+- **Transactions:** `EditorModel::transact(label, |tx| ...)` applies ops to any number of documents. If the closure fails, or a touched document fails its kind's check, every op is rolled back, so a transaction is all or nothing. One transaction is one undo step.
+- **Merging:** continuous edits (gizmo drags, sliders) pass a merge key and fold into one entry until `seal()`. An undo, redo, save or other transaction also ends the merge.
+- **Dirty tracking:** each document keeps the stack of history entries behind its current state. It's dirty when the top isn't the state it was saved at, so undoing back to the saved state makes it clean again. New documents are dirty until saved. Saving writes the kind's canonical text through a temporary file and a rename.
+- **Kinds:** `JsonKind` checks the D-008 header (`format`, `schema_version`, a non-nil `guid`). `TypedKind<T>` parses into the cooker's source type (`MapSource`, `MaterialSource`, ...), runs the cooker's validation and saves through the type (schema field order, short `f32` text). The editor never holds or saves an asset the cooker would reject.
+- **Commands:** commands are registered by name, with an undo label, a description and their arguments (JSON in, JSON out), and each runs as one transaction. This is the surface the UI, Python and MCP tools will call. The built-in commands are `doc.set`, `doc.insert`, `doc.remove` and `doc.apply` (a list of ops).
+- **Events:** `opened`, `closed`, `changed` (the applied ops, per document), `saved`, `dirty_changed` and `history_changed`, in order, from `drain_events()`. They serialize for IPC.
+- **Closing** a document drops its history: entries that touched it, and every entry older than one it shared with other documents, since those could no longer be undone in order.
+- **Not done yet:** selection (and whether it's undoable), autosave and crash recovery, reloading files changed on disk, `fe_reflect` schemas for typed property edits, the IPC layer with its TypeScript codegen, and commands exposed as MCP tools.
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

@@ -59,7 +59,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
 | World streaming & large worlds | [world-streaming.md](features/world-streaming.md) | M8 | ⬜ |
 | Terrain | [terrain.md](features/terrain.md) | M8 | ⬜ |
-| Editor (web UI over Rust core) | [editor.md](features/editor.md) | M9 (UI host spike done in M2.9) | 🟨 |
+| Editor (web UI over Rust core) | [editor.md](features/editor.md) | M9 (UI host spike done in M2.9; the editor model, `fe_editor_model`, as groundwork) | 🟨 |
 | Gameplay framework (ECS, scripting) | [gameplay-framework.md](features/gameplay-framework.md) | M8 / M10 | ⬜ |
 | Physics | [physics.md](features/physics.md) | M10 | ⬜ |
 | Animation | [animation.md](features/animation.md) | M10 | ⬜ |
@@ -306,6 +306,11 @@ _As of 2026-12-03, after M7.3._
 
 - **2026-11-29**: Project started. Initial planning docs created.
 - **2026-11-29**: Accepted D-003 (RT GPUs required), D-006 (`bevy_ecs` behind facade), D-007 (web-tech editor UI) and D-012 (Git + LFS). Added D-018 (editor UI host spike). Added `.gitattributes` / `.gitignore`.
+- **2026-12-03**: Editor groundwork: the editor model, `fe_editor_model` ([editor.md](features/editor.md#implemented-groundwork-the-editor-model)), ahead of M9.
+  - **Documents:** intermediate assets held as ordered JSON trees and addressed by JSON Pointer. Edits are three invertible ops (replace, insert, remove).
+  - **Transactions:** all or nothing across documents, each checked by its document kind. One transaction is one undo step. Continuous edits merge, and dirty tracking follows the saved state through undo.
+  - **Kinds and commands:** document kinds over the cooker's source types, so the editor validates as the cooker does. Named commands with JSON arguments, and ordered change events for the UI.
+  - **Verified:** a randomized edit/undo/redo walk checked against snapshots, and every SampleGame intermediate asset opening and saving byte-identical. Map edits save in schema order, and edits the cooker would reject are rolled back.
 - **2026-12-03**: M7.5 done: the probe clipmap ([global-illumination.md](features/global-illumination.md#implemented-m75-the-clipmap)).
   - **Cascades and scrolling:** `GiSettings::cascades` grids, spacing doubling per level, each centred on the camera. A probe's slot is its world cell modulo the grid size; a persistent per-probe state (`GpuProbe`: cell, update count, offset, flags) tells a slot that just entered the grid to start over. Per-probe running means replace the grid's.
   - **Schedule:** a `gi-schedule` pass updates cascade k every 2^k frames, plus entering, changing and young probes; unscheduled probes return early (deterministic).

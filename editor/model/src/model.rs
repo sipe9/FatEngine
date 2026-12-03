@@ -1,0 +1,879 @@
+//! The editor model: open documents, the transactions that change them, and the undo history.
+//!
+//! - **One way to change a document:** a [`Transaction`] (from [`EditorModel::transact`], or a
+//!   command) applies [`Op`]s. When it ends, the documents it touched are checked by their
+//!   kinds; an error anywhere rolls every op back, so a transaction is all or nothing.
+//! - **Undo/redo:** each transaction is one history entry holding its ops and their inverses,
+//!   across any number of documents. Continuous edits (a gizmo drag, a slider) pass a merge
+//!   key and fold into one entry until [`EditorModel::seal`] (or anything else) ends it.
+//! - **Dirty tracking:** each document keeps the stack of entries that made its current
+//!   state; it is dirty when the top is not the one it was saved at, so undoing back to the
+//!   saved state makes it clean again.
+//! - **Events:** every change is queued as an [`Event`] (the ops applied, per document), the
+//!   state diffs the UI and scripts follow ([`EditorModel::drain_events`]).
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path as FilePath, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::EditError;
+use crate::kind::DocumentKind;
+use crate::node::Node;
+use crate::op::Op;
+use crate::path::{Path, PathError};
+
+/// An open document, for the life of the model (ids are not reused).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DocId(pub u32);
+
+impl fmt::Display for DocId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "document {}", self.0)
+    }
+}
+
+/// Something that happened to the model, in order.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    Opened {
+        doc: DocId,
+    },
+    Closed {
+        doc: DocId,
+    },
+    /// Ops applied to a document (by a transaction, undo or redo), in order.
+    Changed {
+        doc: DocId,
+        ops: Vec<Op>,
+    },
+    Saved {
+        doc: DocId,
+    },
+    DirtyChanged {
+        doc: DocId,
+        dirty: bool,
+    },
+    /// What undo and redo would do changed.
+    HistoryChanged,
+}
+
+/// Text or a parsed path, for the editing calls.
+pub trait AsPath {
+    fn as_path(&self) -> Result<Path, PathError>;
+}
+
+impl AsPath for str {
+    fn as_path(&self) -> Result<Path, PathError> {
+        Path::parse(self)
+    }
+}
+
+impl AsPath for String {
+    fn as_path(&self) -> Result<Path, PathError> {
+        Path::parse(self)
+    }
+}
+
+impl AsPath for Path {
+    fn as_path(&self) -> Result<Path, PathError> {
+        Ok(self.clone())
+    }
+}
+
+/// Undo entries kept by default (the oldest go first).
+pub const DEFAULT_HISTORY_LIMIT: usize = 1000;
+
+struct Document {
+    file: PathBuf,
+    kind: Arc<dyn DocumentKind>,
+    root: Node,
+    /// The history entries that made the current state, oldest first; 0 is the state the
+    /// document was opened or created in.
+    states: Vec<u64>,
+    /// The state last saved (or opened from disk); `None` for a new, never saved document.
+    saved: Option<u64>,
+}
+
+impl Document {
+    fn state(&self) -> u64 {
+        *self.states.last().expect("a document always has a state")
+    }
+
+    fn dirty(&self) -> bool {
+        self.saved != Some(self.state())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Applied {
+    doc: DocId,
+    forward: Op,
+    inverse: Op,
+}
+
+struct Entry {
+    id: u64,
+    label: String,
+    merge_key: Option<String>,
+    ops: Vec<Applied>,
+}
+
+impl Entry {
+    fn docs(&self) -> Vec<DocId> {
+        unique_docs(self.ops.iter().map(|a| a.doc))
+    }
+}
+
+fn unique_docs(docs: impl Iterator<Item = DocId>) -> Vec<DocId> {
+    let mut out: Vec<DocId> = Vec::new();
+    for doc in docs {
+        if !out.contains(&doc) {
+            out.push(doc);
+        }
+    }
+    out
+}
+
+/// The ops of `ops` per document, documents in first-touch order.
+fn group_by_doc(ops: impl Iterator<Item = (DocId, Op)>) -> Vec<(DocId, Vec<Op>)> {
+    let mut out: Vec<(DocId, Vec<Op>)> = Vec::new();
+    for (doc, op) in ops {
+        match out.iter_mut().find(|(d, _)| *d == doc) {
+            Some((_, list)) => list.push(op),
+            None => out.push((doc, vec![op])),
+        }
+    }
+    out
+}
+
+/// A command's handler: runs inside the command's transaction, takes its arguments and
+/// returns its result (both JSON).
+pub type Handler =
+    Arc<dyn Fn(&mut Transaction<'_>, &Node) -> Result<Node, EditError> + Send + Sync>;
+
+/// A named, scriptable edit: what the UI, Python and MCP tools call.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CommandInfo {
+    /// Dotted name (`doc.set`).
+    pub name: String,
+    /// The undo history's label (`Set Value`).
+    pub label: String,
+    pub description: String,
+    /// The arguments, described for people and agents.
+    pub arguments: String,
+}
+
+struct Command {
+    info: CommandInfo,
+    handler: Handler,
+}
+
+/// The editor's documents, history and commands. Single-threaded: the editor core owns it
+/// and everything else (UI, scripts, agents) reaches it through commands.
+pub struct EditorModel {
+    kinds: BTreeMap<String, Arc<dyn DocumentKind>>,
+    docs: BTreeMap<DocId, Document>,
+    next_doc: u32,
+    undo: Vec<Entry>,
+    redo: Vec<Entry>,
+    next_entry: u64,
+    /// The top undo entry still takes merges.
+    merge_open: bool,
+    history_limit: usize,
+    events: Vec<Event>,
+    commands: BTreeMap<String, Command>,
+}
+
+impl fmt::Debug for EditorModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EditorModel")
+            .field("kinds", &self.kinds.keys().collect::<Vec<_>>())
+            .field("documents", &self.docs.len())
+            .field("undo", &self.undo.len())
+            .field("redo", &self.redo.len())
+            .field("commands", &self.commands.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for EditorModel {
+    fn default() -> EditorModel {
+        EditorModel::new()
+    }
+}
+
+impl EditorModel {
+    /// A model with the built-in commands ([`crate::builtin`]) and no document kinds.
+    pub fn new() -> EditorModel {
+        let mut model = EditorModel {
+            kinds: BTreeMap::new(),
+            docs: BTreeMap::new(),
+            next_doc: 1,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            next_entry: 1,
+            merge_open: false,
+            history_limit: DEFAULT_HISTORY_LIMIT,
+            events: Vec::new(),
+            commands: BTreeMap::new(),
+        };
+        crate::builtin::register(&mut model);
+        model
+    }
+
+    /// Registers a document kind for its extension (replacing any before it).
+    pub fn register_kind(&mut self, kind: Arc<dyn DocumentKind>) {
+        self.kinds.insert(kind.extension().to_owned(), kind);
+    }
+
+    fn kind_for(&self, file: &FilePath) -> Result<Arc<dyn DocumentKind>, EditError> {
+        file.extension()
+            .and_then(|e| self.kinds.get(e.to_str()?))
+            .cloned()
+            .ok_or_else(|| EditError::UnknownKind(file.to_path_buf()))
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Documents
+
+    /// Opens an intermediate asset (or returns the document already open for it). It must
+    /// pass its kind's check.
+    pub fn open(&mut self, file: impl AsRef<FilePath>) -> Result<DocId, EditError> {
+        let file = absolute(file.as_ref());
+        if let Some(doc) = self.find(&file) {
+            return Ok(doc);
+        }
+        let kind = self.kind_for(&file)?;
+        let text = std::fs::read_to_string(&file).map_err(|error| EditError::Io {
+            file: file.clone(),
+            error,
+        })?;
+        let root = Node::parse(&text).map_err(|e| EditError::Parse {
+            file: file.clone(),
+            message: e.0,
+        })?;
+        self.add(file, kind, root, Some(0))
+    }
+
+    /// A new document for `file` (not written until saved): dirty from the start.
+    pub fn create(&mut self, file: impl AsRef<FilePath>, root: Node) -> Result<DocId, EditError> {
+        let file = absolute(file.as_ref());
+        if self.find(&file).is_some() {
+            return Err(EditError::Failed(format!(
+                "{} is already open",
+                file.display()
+            )));
+        }
+        let kind = self.kind_for(&file)?;
+        let doc = self.add(file, kind, root, None)?;
+        self.events.push(Event::DirtyChanged { doc, dirty: true });
+        Ok(doc)
+    }
+
+    fn add(
+        &mut self,
+        file: PathBuf,
+        kind: Arc<dyn DocumentKind>,
+        root: Node,
+        saved: Option<u64>,
+    ) -> Result<DocId, EditError> {
+        kind.check(&root, &file)
+            .map_err(|message| EditError::Invalid {
+                doc: None,
+                file: file.clone(),
+                message,
+            })?;
+        let doc = DocId(self.next_doc);
+        self.next_doc += 1;
+        self.docs.insert(
+            doc,
+            Document {
+                file,
+                kind,
+                root,
+                states: vec![0],
+                saved,
+            },
+        );
+        self.events.push(Event::Opened { doc });
+        Ok(doc)
+    }
+
+    /// Writes a document's canonical text (atomically: a temporary file, then a rename).
+    pub fn save(&mut self, doc: DocId) -> Result<(), EditError> {
+        let d = self.doc(doc)?;
+        let text = d
+            .kind
+            .to_text(&d.root)
+            .map_err(|message| EditError::Invalid {
+                doc: Some(doc),
+                file: d.file.clone(),
+                message,
+            })?;
+        write_atomically(&d.file, &text)?;
+        let d = self.docs.get_mut(&doc).expect("checked above");
+        let was_dirty = d.dirty();
+        d.saved = Some(d.state());
+        self.merge_open = false;
+        self.events.push(Event::Saved { doc });
+        if was_dirty {
+            self.events.push(Event::DirtyChanged { doc, dirty: false });
+        }
+        Ok(())
+    }
+
+    /// Saves every dirty document; returns the ones saved. Stops at the first failure.
+    pub fn save_all(&mut self) -> Result<Vec<DocId>, EditError> {
+        let dirty: Vec<DocId> = self
+            .docs
+            .iter()
+            .filter(|(_, d)| d.dirty())
+            .map(|(id, _)| *id)
+            .collect();
+        for doc in &dirty {
+            self.save(*doc)?;
+        }
+        Ok(dirty)
+    }
+
+    /// Closes a document, unsaved changes and all. Its history goes with it: entries that
+    /// touched it, and every entry older than one that touched it together with other
+    /// documents (those could no longer be undone in order).
+    pub fn close(&mut self, doc: DocId) -> Result<(), EditError> {
+        self.doc(doc)?;
+        self.docs.remove(&doc);
+        let shared = |e: &Entry| {
+            let docs = e.docs();
+            docs.contains(&doc) && docs.len() > 1
+        };
+        if let Some(last) = self.undo.iter().rposition(shared) {
+            self.undo.drain(..=last);
+        }
+        self.undo.retain(|e| !e.docs().contains(&doc));
+        if self.redo.iter().any(shared) {
+            self.redo.clear();
+        }
+        self.redo.retain(|e| !e.docs().contains(&doc));
+        self.merge_open = false;
+        self.events.push(Event::Closed { doc });
+        self.events.push(Event::HistoryChanged);
+        Ok(())
+    }
+
+    fn doc(&self, doc: DocId) -> Result<&Document, EditError> {
+        self.docs.get(&doc).ok_or(EditError::UnknownDocument(doc))
+    }
+
+    /// The open documents.
+    pub fn documents(&self) -> Vec<DocId> {
+        self.docs.keys().copied().collect()
+    }
+
+    /// The document open for `file`, if any.
+    pub fn find(&self, file: impl AsRef<FilePath>) -> Option<DocId> {
+        let file = absolute(file.as_ref());
+        self.docs
+            .iter()
+            .find(|(_, d)| d.file == file)
+            .map(|(id, _)| *id)
+    }
+
+    pub fn file(&self, doc: DocId) -> Result<&FilePath, EditError> {
+        Ok(&self.doc(doc)?.file)
+    }
+
+    pub fn root(&self, doc: DocId) -> Result<&Node, EditError> {
+        Ok(&self.doc(doc)?.root)
+    }
+
+    /// The node at `path` in a document (`None` if there is none).
+    pub fn get(
+        &self,
+        doc: DocId,
+        path: &(impl AsPath + ?Sized),
+    ) -> Result<Option<&Node>, EditError> {
+        Ok(self.doc(doc)?.root.get(&path.as_path()?))
+    }
+
+    pub fn is_dirty(&self, doc: DocId) -> Result<bool, EditError> {
+        Ok(self.doc(doc)?.dirty())
+    }
+
+    /// The text saving would write now.
+    pub fn text(&self, doc: DocId) -> Result<String, EditError> {
+        let d = self.doc(doc)?;
+        d.kind
+            .to_text(&d.root)
+            .map_err(|message| EditError::Invalid {
+                doc: Some(doc),
+                file: d.file.clone(),
+                message,
+            })
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Transactions
+
+    /// Runs `edit` as one undoable transaction labelled `label`. If `edit` fails, or leaves a
+    /// touched document invalid, every op is rolled back and the error returned. A
+    /// transaction that applies no ops leaves no history entry.
+    pub fn transact<R>(
+        &mut self,
+        label: &str,
+        edit: impl FnOnce(&mut Transaction<'_>) -> Result<R, EditError>,
+    ) -> Result<R, EditError> {
+        self.run(label, None, edit)
+    }
+
+    /// As [`EditorModel::transact`], merged into the previous entry if that one has the same
+    /// `key` and nothing has happened since (no undo, redo, save, seal or other
+    /// transaction): a drag is one undo step.
+    pub fn transact_merging<R>(
+        &mut self,
+        label: &str,
+        key: &str,
+        edit: impl FnOnce(&mut Transaction<'_>) -> Result<R, EditError>,
+    ) -> Result<R, EditError> {
+        self.run(label, Some(key), edit)
+    }
+
+    /// Ends merging: the next transaction starts a new entry (the end of a drag).
+    pub fn seal(&mut self) {
+        self.merge_open = false;
+    }
+
+    fn run<R>(
+        &mut self,
+        label: &str,
+        merge_key: Option<&str>,
+        edit: impl FnOnce(&mut Transaction<'_>) -> Result<R, EditError>,
+    ) -> Result<R, EditError> {
+        let mut tx = Transaction {
+            docs: &mut self.docs,
+            applied: Vec::new(),
+        };
+        let result = edit(&mut tx);
+        let applied = std::mem::take(&mut tx.applied);
+        let value = match result {
+            Ok(v) => v,
+            Err(e) => {
+                rollback(&mut self.docs, &applied);
+                return Err(e);
+            }
+        };
+        if applied.is_empty() {
+            return Ok(value);
+        }
+        let touched = unique_docs(applied.iter().map(|a| a.doc));
+        for doc in &touched {
+            let d = &self.docs[doc];
+            if let Err(message) = d.kind.check(&d.root, &d.file) {
+                let file = d.file.clone();
+                rollback(&mut self.docs, &applied);
+                return Err(EditError::Invalid {
+                    doc: Some(*doc),
+                    file,
+                    message,
+                });
+            }
+        }
+        self.record(label, merge_key, applied, &touched);
+        Ok(value)
+    }
+
+    fn record(
+        &mut self,
+        label: &str,
+        merge_key: Option<&str>,
+        applied: Vec<Applied>,
+        touched: &[DocId],
+    ) {
+        let dirty_before: Vec<bool> = touched.iter().map(|d| self.docs[d].dirty()).collect();
+        let changes = group_by_doc(applied.iter().map(|a| (a.doc, a.forward.clone())));
+        let merge = self.merge_open
+            && merge_key.is_some()
+            && self
+                .undo
+                .last()
+                .is_some_and(|e| e.merge_key.as_deref() == merge_key);
+        if merge {
+            let entry = self.undo.last_mut().expect("checked above");
+            let before = entry.docs();
+            for doc in touched {
+                if !before.contains(doc) {
+                    self.docs
+                        .get_mut(doc)
+                        .expect("touched")
+                        .states
+                        .push(entry.id);
+                }
+            }
+            entry.ops.extend(applied);
+        } else {
+            let id = self.next_entry;
+            self.next_entry += 1;
+            for doc in touched {
+                self.docs.get_mut(doc).expect("touched").states.push(id);
+            }
+            self.undo.push(Entry {
+                id,
+                label: label.to_owned(),
+                merge_key: merge_key.map(str::to_owned),
+                ops: applied,
+            });
+            if self.undo.len() > self.history_limit {
+                let excess = self.undo.len() - self.history_limit;
+                self.undo.drain(..excess);
+            }
+        }
+        self.merge_open = merge_key.is_some();
+        self.redo.clear();
+        for (doc, ops) in changes {
+            self.events.push(Event::Changed { doc, ops });
+        }
+        self.push_dirty_changes(touched, &dirty_before);
+        self.events.push(Event::HistoryChanged);
+    }
+
+    fn push_dirty_changes(&mut self, docs: &[DocId], before: &[bool]) {
+        for (doc, was) in docs.iter().zip(before) {
+            let dirty = self.docs[doc].dirty();
+            if dirty != *was {
+                self.events.push(Event::DirtyChanged { doc: *doc, dirty });
+            }
+        }
+    }
+
+    // ----------------------------------------------------------------------------------
+    // History
+
+    /// Undoes the last entry; returns its label (`None` with nothing to undo).
+    pub fn undo(&mut self) -> Result<Option<String>, EditError> {
+        let Some(mut entry) = self.undo.pop() else {
+            return Ok(None);
+        };
+        self.merge_open = false;
+        let docs = entry.docs();
+        let dirty_before: Vec<bool> = docs.iter().map(|d| self.docs[d].dirty()).collect();
+        let mut done: Vec<(usize, Op)> = Vec::new();
+        for (i, a) in entry.ops.iter().enumerate().rev() {
+            let root = &mut self
+                .docs
+                .get_mut(&a.doc)
+                .expect("history holds open documents")
+                .root;
+            match a.inverse.apply(root) {
+                Ok(forward) => done.push((i, forward)),
+                Err(e) => return Err(self.mismatch(e, &entry, &done)),
+            }
+        }
+        let changes = group_by_doc(
+            done.iter()
+                .map(|(i, _)| (entry.ops[*i].doc, entry.ops[*i].inverse.clone())),
+        );
+        for (i, forward) in done {
+            entry.ops[i].forward = forward;
+        }
+        for doc in &docs {
+            let states = &mut self.docs.get_mut(doc).expect("open").states;
+            debug_assert_eq!(states.last(), Some(&entry.id));
+            states.pop();
+        }
+        for (doc, ops) in changes {
+            self.events.push(Event::Changed { doc, ops });
+        }
+        self.push_dirty_changes(&docs, &dirty_before);
+        self.events.push(Event::HistoryChanged);
+        let label = entry.label.clone();
+        self.redo.push(entry);
+        Ok(Some(label))
+    }
+
+    /// Redoes the last undone entry; returns its label (`None` with nothing to redo).
+    pub fn redo(&mut self) -> Result<Option<String>, EditError> {
+        let Some(mut entry) = self.redo.pop() else {
+            return Ok(None);
+        };
+        self.merge_open = false;
+        let docs = entry.docs();
+        let dirty_before: Vec<bool> = docs.iter().map(|d| self.docs[d].dirty()).collect();
+        let mut done: Vec<(usize, Op)> = Vec::new();
+        for (i, a) in entry.ops.iter().enumerate() {
+            let root = &mut self
+                .docs
+                .get_mut(&a.doc)
+                .expect("history holds open documents")
+                .root;
+            match a.forward.apply(root) {
+                Ok(inverse) => done.push((i, inverse)),
+                Err(e) => return Err(self.mismatch(e, &entry, &done)),
+            }
+        }
+        let changes = group_by_doc(
+            done.iter()
+                .map(|(i, _)| (entry.ops[*i].doc, entry.ops[*i].forward.clone())),
+        );
+        for (i, inverse) in done {
+            entry.ops[i].inverse = inverse;
+        }
+        for doc in &docs {
+            self.docs.get_mut(doc).expect("open").states.push(entry.id);
+        }
+        for (doc, ops) in changes {
+            self.events.push(Event::Changed { doc, ops });
+        }
+        self.push_dirty_changes(&docs, &dirty_before);
+        self.events.push(Event::HistoryChanged);
+        let label = entry.label.clone();
+        self.undo.push(entry);
+        Ok(Some(label))
+    }
+
+    /// Undo or redo failed part way: puts back what was done, clears the history.
+    fn mismatch(
+        &mut self,
+        error: crate::op::OpError,
+        entry: &Entry,
+        done: &[(usize, Op)],
+    ) -> EditError {
+        for (i, op) in done.iter().rev() {
+            let root = &mut self.docs.get_mut(&entry.ops[*i].doc).expect("open").root;
+            // `op` re-does what the failed pass undid (or the other way round).
+            let _ = op.apply(root);
+        }
+        self.undo.clear();
+        self.redo.clear();
+        self.events.push(Event::HistoryChanged);
+        EditError::HistoryMismatch(error)
+    }
+
+    /// The label undo would undo.
+    pub fn undo_label(&self) -> Option<&str> {
+        self.undo.last().map(|e| e.label.as_str())
+    }
+
+    /// The label redo would redo.
+    pub fn redo_label(&self) -> Option<&str> {
+        self.redo.last().map(|e| e.label.as_str())
+    }
+
+    /// The undo history's labels, oldest first.
+    pub fn history(&self) -> Vec<&str> {
+        self.undo.iter().map(|e| e.label.as_str()).collect()
+    }
+
+    pub fn set_history_limit(&mut self, entries: usize) {
+        self.history_limit = entries.max(1);
+        if self.undo.len() > self.history_limit {
+            let excess = self.undo.len() - self.history_limit;
+            self.undo.drain(..excess);
+        }
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Events
+
+    /// The events since the last call, in order.
+    pub fn drain_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Commands
+
+    /// Registers a command (replacing one of the same name).
+    pub fn register_command(&mut self, info: CommandInfo, handler: Handler) {
+        self.commands
+            .insert(info.name.clone(), Command { info, handler });
+    }
+
+    /// The registered commands, by name.
+    pub fn commands(&self) -> impl Iterator<Item = &CommandInfo> {
+        self.commands.values().map(|c| &c.info)
+    }
+
+    /// Runs a command as one transaction labelled with its label.
+    pub fn execute(&mut self, name: &str, arguments: &Node) -> Result<Node, EditError> {
+        self.execute_with(name, arguments, None)
+    }
+
+    /// As [`EditorModel::execute`], merging as [`EditorModel::transact_merging`] does.
+    pub fn execute_merging(
+        &mut self,
+        name: &str,
+        arguments: &Node,
+        key: &str,
+    ) -> Result<Node, EditError> {
+        self.execute_with(name, arguments, Some(key))
+    }
+
+    fn execute_with(
+        &mut self,
+        name: &str,
+        arguments: &Node,
+        key: Option<&str>,
+    ) -> Result<Node, EditError> {
+        let command = self
+            .commands
+            .get(name)
+            .ok_or_else(|| EditError::UnknownCommand(name.to_owned()))?;
+        let handler = command.handler.clone();
+        let label = command.info.label.clone();
+        self.run(&label, key, |tx| handler(tx, arguments))
+    }
+}
+
+/// Undoes `applied` (in reverse).
+fn rollback(docs: &mut BTreeMap<DocId, Document>, applied: &[Applied]) {
+    for a in applied.iter().rev() {
+        let root = &mut docs
+            .get_mut(&a.doc)
+            .expect("touched documents are open")
+            .root;
+        a.inverse
+            .apply(root)
+            .expect("an op's inverse applies right after it");
+    }
+}
+
+/// The path made absolute (not canonicalized: the file may not exist yet).
+fn absolute(file: &FilePath) -> PathBuf {
+    std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf())
+}
+
+fn write_atomically(file: &FilePath, text: &str) -> Result<(), EditError> {
+    let io = |error| EditError::Io {
+        file: file.to_path_buf(),
+        error,
+    };
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(io)?;
+    }
+    let mut temp = file.as_os_str().to_owned();
+    temp.push(".saving");
+    let temp = PathBuf::from(temp);
+    std::fs::write(&temp, text).map_err(io)?;
+    std::fs::rename(&temp, file).map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        io(e)
+    })
+}
+
+/// The edits of one transaction. Reads see the edits made so far.
+pub struct Transaction<'a> {
+    docs: &'a mut BTreeMap<DocId, Document>,
+    applied: Vec<Applied>,
+}
+
+impl fmt::Debug for Transaction<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Transaction")
+            .field("ops", &self.applied.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Transaction<'_> {
+    fn document(&self, doc: DocId) -> Result<&Document, EditError> {
+        self.docs.get(&doc).ok_or(EditError::UnknownDocument(doc))
+    }
+
+    pub fn root(&self, doc: DocId) -> Result<&Node, EditError> {
+        Ok(&self.document(doc)?.root)
+    }
+
+    /// The node at `path` (`None` if there is none).
+    pub fn get(
+        &self,
+        doc: DocId,
+        path: &(impl AsPath + ?Sized),
+    ) -> Result<Option<&Node>, EditError> {
+        Ok(self.document(doc)?.root.get(&path.as_path()?))
+    }
+
+    /// Applies an op.
+    pub fn apply(&mut self, doc: DocId, op: Op) -> Result<(), EditError> {
+        let d = self
+            .docs
+            .get_mut(&doc)
+            .ok_or(EditError::UnknownDocument(doc))?;
+        let inverse = op
+            .apply(&mut d.root)
+            .map_err(|error| EditError::Op { doc, error })?;
+        self.applied.push(Applied {
+            doc,
+            forward: op,
+            inverse,
+        });
+        Ok(())
+    }
+
+    /// Replaces the node at `path` (which must exist).
+    pub fn replace(
+        &mut self,
+        doc: DocId,
+        path: &(impl AsPath + ?Sized),
+        value: impl Into<Node>,
+    ) -> Result<(), EditError> {
+        let path = path.as_path()?;
+        self.apply(
+            doc,
+            Op::Replace {
+                path,
+                value: value.into(),
+            },
+        )
+    }
+
+    /// Inserts a field (at the end of its object) or an array element.
+    pub fn insert(
+        &mut self,
+        doc: DocId,
+        path: &(impl AsPath + ?Sized),
+        value: impl Into<Node>,
+    ) -> Result<(), EditError> {
+        let path = path.as_path()?;
+        self.apply(
+            doc,
+            Op::Insert {
+                path,
+                value: value.into(),
+                at: None,
+            },
+        )
+    }
+
+    pub fn remove(&mut self, doc: DocId, path: &(impl AsPath + ?Sized)) -> Result<(), EditError> {
+        let path = path.as_path()?;
+        self.apply(doc, Op::Remove { path })
+    }
+
+    /// Replaces the node at `path`, or inserts it if it is missing (an optional field).
+    /// Setting a value equal to the current one does nothing.
+    pub fn set(
+        &mut self,
+        doc: DocId,
+        path: &(impl AsPath + ?Sized),
+        value: impl Into<Node>,
+    ) -> Result<(), EditError> {
+        let path = path.as_path()?;
+        let value = value.into();
+        match self.document(doc)?.root.get(&path) {
+            Some(current) if *current == value => Ok(()),
+            Some(_) => self.apply(doc, Op::Replace { path, value }),
+            None => self.apply(
+                doc,
+                Op::Insert {
+                    path,
+                    value,
+                    at: None,
+                },
+            ),
+        }
+    }
+}
