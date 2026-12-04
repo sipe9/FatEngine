@@ -243,6 +243,8 @@ pub fn visibility_library() -> ShaderLibrary {
             ("vis_ms", Stage::Mesh, ShaderStage::Mesh),
             ("vis_ps", Stage::Pixel, ShaderStage::Pixel),
             ("vis_shade", Stage::Compute, ShaderStage::Compute),
+            ("vis_gtao", Stage::Compute, ShaderStage::Compute),
+            ("vis_gtao_blur", Stage::Compute, ShaderStage::Compute),
         ],
     )
 }
@@ -261,6 +263,10 @@ pub fn scene_library() -> ShaderLibrary {
             ("taa_resolve", Stage::Compute, ShaderStage::Compute),
             ("rt_debug", Stage::Compute, ShaderStage::Compute),
             ("rt_shading", Stage::Compute, ShaderStage::Compute),
+            ("rt_reflect", Stage::Compute, ShaderStage::Compute),
+            ("reflect_temporal", Stage::Compute, ShaderStage::Compute),
+            ("reflect_spatial", Stage::Compute, ShaderStage::Compute),
+            ("reflect_composite", Stage::Compute, ShaderStage::Compute),
             ("rt_reference", Stage::Compute, ShaderStage::Compute),
             ("gi_schedule", Stage::Compute, ShaderStage::Compute),
             ("gi_trace", Stage::Compute, ShaderStage::Compute),

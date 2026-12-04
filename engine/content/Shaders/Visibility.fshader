@@ -66,6 +66,16 @@
       "name": "vis_shade",
       "function": "vis_shade",
       "stage": "compute"
+    },
+    {
+      "name": "vis_gtao",
+      "function": "vis_gtao",
+      "stage": "compute"
+    },
+    {
+      "name": "vis_gtao_blur",
+      "function": "vis_gtao_blur",
+      "stage": "compute"
     }
   ]
 }

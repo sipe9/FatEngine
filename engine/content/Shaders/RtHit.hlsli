@@ -626,7 +626,7 @@ RtShaded rt_shade_surface(RtSurface surface, float3 direction, uint budget, bool
     if (sky)
     {
         o.lit += ambient_light(s, lobe_roughness, dfg, surface.position, surface.geometric,
-            (frame.gi.w & GI_HISTORY) != 0) * sm.occlusion;
+            (frame.gi.w & GI_HISTORY) != 0, 1.0) * sm.occlusion;
     }
     o.emissive = sm.emissive;
     o.position = surface.position;

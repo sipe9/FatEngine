@@ -480,7 +480,8 @@ pub struct SceneParams {
     pub taa_velocity: u32,
     pub taa_history: u32,
     pub taa_output: u32,
-    /// The RT debug view's output (M7.1): `RWTexture2D<float4>`, colour and instance slot + 1.
+    /// The RT debug view's output (M7.1): `RWTexture2D<float4>`, colour and instance slot + 1;
+    /// the scene colour the reflections are composited into (M7.7).
     pub rt_output: u32,
 }
 
@@ -657,6 +658,31 @@ pub struct SceneFrame {
     /// upload ring), the first record's element, the cascade count, the SRV of the probe states
     /// ([`GpuProbe`], one per probe of every cascade).
     pub gi_cascades: [u32; 4],
+    /// Ground-truth ambient occlusion (M7.6, [`crate::gtao`]; visibility path): the SRV of the
+    /// blurred half-resolution result shading reads, the UAVs of the raw result and of the
+    /// blurred one, flags ([`GTAO_ON`]) with the frame number its noise advances by from bit 8
+    /// (TAA; 0 without).
+    pub ao: [u32; 4],
+    /// The radius occluders count within (metres), the largest radius on screen
+    /// (full-resolution pixels), slices per texel and steps per side (whole numbers).
+    pub ao_params: [f32; 4],
+    /// RT reflections (M7.7, [`crate::reflections`]; visibility path): UAVs of the surfaces
+    /// shading hands over (full resolution: octahedral normal, perceptual roughness, distance
+    /// from the camera; 0: none), of their reflections' weights (full resolution: rgb, w the
+    /// geometric normal's octahedral 16-bit pair as bits) and of the rays' results (half
+    /// resolution: pre-exposed radiance, hit distance; w < 0: no surface), flags
+    /// ([`REFLECT_ON`], [`REFLECT_HISTORY`]) with the frame number from bit 8.
+    pub reflect: [u32; 4],
+    /// The temporal accumulation's UAVs: the history read (radiance, frames) and written, and
+    /// the view depths they were made at with their luminance's second moments (read,
+    /// written).
+    pub reflect_history: [u32; 4],
+    /// The roughness up to which surfaces get reflections, the roughness below which they get
+    /// nothing else, the exposure ratio from the history's frame to this one, the longest
+    /// running mean in frames.
+    pub reflect_params: [f32; 4],
+    /// The UAV of the denoised result composited into the scene colour; y, z, w unused.
+    pub reflect_output: [u32; 4],
 }
 
 /// One cascade of the probe clipmap (M7.5, `Probes.hlsli`): its grid's first probe as a world
@@ -698,6 +724,14 @@ pub const GI_PROBE_INACTIVE: u32 = 2;
 pub const GI_ON: u32 = 1;
 pub const GI_DEBUG: u32 = 2;
 pub const GI_HISTORY: u32 = 4;
+
+/// `SceneFrame::ao` flags (M7.6): GTAO computed this frame (shading reads it).
+pub const GTAO_ON: u32 = 1;
+
+/// `SceneFrame::reflect` flags (M7.7): RT reflections this frame (shading hands surfaces over);
+/// the temporal history holds an earlier frame of this view's reflections.
+pub const REFLECT_ON: u32 = 1;
+pub const REFLECT_HISTORY: u32 = 2;
 
 /// `SceneFrame::rt_light_grid` flags: the grid has cells (some light has a range); some ranged
 /// light reaches past it.

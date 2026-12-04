@@ -551,6 +551,22 @@ impl GpuPresenter {
         }
     }
 
+    /// RT reflections' settings, or `None` for off (see
+    /// [`crate::scene_gpu::SceneRenderer::set_reflections`]).
+    pub fn set_reflections(&mut self, settings: Option<crate::reflections::ReflectionSettings>) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_reflections(settings);
+        }
+    }
+
+    /// GTAO's settings, or `None` for off (see
+    /// [`crate::scene_gpu::SceneRenderer::set_gtao`]).
+    pub fn set_gtao(&mut self, settings: Option<crate::gtao::GtaoSettings>) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_gtao(settings);
+        }
+    }
+
     /// Updates of the probes since they last started over (see
     /// [`crate::scene_gpu::SceneRenderer::gi_updates`]).
     pub fn gi_updates(&self) -> u32 {

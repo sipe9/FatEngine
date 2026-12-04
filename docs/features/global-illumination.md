@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: [M7 plan](../STATUS.md#m7-plan-global-illumination) (M7.1–M7.5 done of M7.1–M7.9) |
+| **Status** | In progress: [M7 plan](../STATUS.md#m7-plan-global-illumination) (M7.1–M7.7 done of M7.1–M7.9) |
 | **Milestone** | M7 (v1: probe clipmap + reflections) · M11 (v2: final gather, ReSTIR) |
 | **Crates** | `fe_gi` |
 | **Depends on** | [Renderer](renderer.md), [RHI](rhi.md) (ray queries, AS), [Virtual geometry](virtual-geometry.md) (proxy meshes), [Virtual texturing](virtual-texturing.md) (low mips for hit shading), [Lighting & shadows](lighting-and-shadows.md) |
@@ -189,6 +189,57 @@ GI is built in two stages. Each stage ships something usable, and v2 reuses ever
   - **Single cascade:** the M7.3–M7.4 checks pass unchanged with one cascade (uniform sky, furnace, Cornell switch-off at 1.09, ceiling light 1.09).
   - **Unit tests:** every cascade centres on the camera and snaps to its spacing, and slots follow world cells (unique within a grid, the same for a cell in the grid before and after it moves).
 - **Not yet:** a ray budget in rays per frame (the periods set it now), coarse cascades not reaching beyond the finest one's vertical extent (`probes.y` 8 covers 8 m at 1 m spacing), relocation that resets a probe's history when it moves far, and probe classification of empty space (no nearby geometry).
+
+## Implemented (M7.6: GTAO)
+- **Ground-truth ambient occlusion** (`fe_render::gtao`; passes `gtao` and `gtao-blur` on the visibility path, before `vis-shade`): Jimenez et al.'s horizon-based visibility, cosine-weighted, the small-scale occlusion the probes (1 m apart) cannot resolve.
+- **Inputs:** the visibility buffer's depth at half resolution (a texel per 2 × 2 pixels); normals from the neighbouring pixels' positions (on each axis the neighbour nearer in depth).
+- **Horizons:** 2 slices per texel and 8 steps a side by default (`GtaoSettings::slices`, `steps`), out to 1 m (`radius`, at most 15 % of the screen height), occluders fading out from 0.385 of the radius.
+  - **The slices turn uniformly around the view vector**, the measure GTAO's integral assumes, and each is marched along its projection on the screen. Uniform angles on the screen are not uniform around the view vector away from the screen's centre: a plane seen at a grazing angle came out up to 20 % occluded.
+  - **Samples interpolate depth bilinearly between pixels**, which is exact on planes; snapping them to pixel centres moves them off the slice and occludes planes by a few percent. Across a depth edge (a 10 % spread) a sample takes the nearest pixel.
+  - **Noise:** the slices' rotation follows a 4 × 4 pattern and the steps' offset interleaved gradient noise. With TAA both advance each frame, so TAA accumulates them.
+- **Blur:** 5 × 5 texels with weights ½, 1, 1, 1, ½ per axis (exactly one period of the pattern), weighted by depth. One texel's estimate is not clamped before the blur, since clamping biases the mean dark.
+- **Shading:** upsampled bilinearly with depth weights. GTAO combines with the material's occlusion (the smaller of the two) and occludes the ambient light, the sky's or the probes'. The diffuse lobe goes through the multiple-bounce fit (by the surface's diffuse colour) and the specular lobe through specular occlusion (Lagarde). Direct light is not occluded; it has shadows. Ray hits and the forward path take no GTAO.
+- **Settings:** off in the renderer by default (`SceneRenderer::set_gtao`); in the game on with probe GI (`--ao on|off`).
+- **Measured** (RTX 5080, 1080p, probe GI on): `gtao` 0.035 ms on `Sky` (mostly sky) and 0.19 ms on `LightingLab`, plus `gtao-blur` 0.013 ms. `vis-shade` showed no cost beyond run-to-run variance (0.67 to 0.85 ms between runs).
+- **Verified** (`gtao.rs`, on WARP and the RTX 5080):
+  - **An open plane** stays open (mean raw visibility 0.9995).
+  - **A step 0.25 m high**, seen from 1.8 m: the floor in front of it matches the analytic form factor, (1 + x / √(x² + h²)) / 2:
+    - **With 8 slices and 32 steps:** within 0.013 from 2 to 30 cm.
+    - **At the default settings:** brighter by 0.02 to 0.044, never darker. Sparse steps miss some of the wall's top edge; a CPU model of the same sampling gives the same values.
+  - **Shading:** the sky's light near the step falls as the multiple-bounce fit of the form factor says (0.84 against 0.81), and the sun's light does not change at all.
+- **Not yet:** a thickness heuristic (thin occluders occlude as if solid behind), bent normals, GTAO on the forward path, and AO for the specular lobe from probe visibility (M7.7).
+
+## Implemented (M7.7: RT reflections)
+- **Which surfaces** (`fe_render::reflections`, `SceneRenderer::set_reflections`; the visibility path without debug views): surfaces up to `max_roughness` 0.35 (perceptual, the lobe's after specular antialiasing) get ray traced reflections. Below `fade_from` 0.25 the reflections replace the ambient specular light (the probes' or the sky's) entirely; in between they fade into it.
+- **Hand-over:** `vis-shade` drops that share of the ambient specular lobe and leaves two things for each pixel:
+  - **Surface** (full resolution): shading normal, lobe roughness and distance.
+  - **Weight:** the split-sum specular weight × the reflections' share × specular occlusion (GTAO's when on, else the material's) × the atmosphere's transmittance.
+- **Rays** (`rt-reflect`, half resolution, one per texel): a GGX visible-normal sample of the lobe through the TLAS, with a ray cone for texture footprints.
+  - **Hits:** shaded as probe rays are (direct light with shadow rays, emission, the probes' light from earlier frames around them).
+  - **Misses:** see the sky without the sun's disc, which the direct light's specular lobe already covers.
+- **Temporal denoiser** (`reflect-temporal`): a running mean up to 32 frames.
+  - **History:** the surface reprojected with the previous camera, bilinear over texels whose depth agrees within 5 %.
+  - **Clipping:** to the new rays' 3 × 3 neighbourhood (mean ± 1.5σ for mirrors, up to 5.5σ at the roughness limit), widened by the history's own spread over time (a luminance second moment).
+  - **Why the widening:** a box from the new rays alone clipped glossy lobes' tails away, since they come from rare rays. Their reflections came out 60–90 % too dark below the reflected objects.
+- **Spatial denoiser** (`reflect-spatial`): a Gaussian over the lobe's blur as the camera sees it, weighted by depth (2 %) and normal (cos³²).
+  - **Radius:** α · d / ((L + d) · texel angle), where d is the rays' mean hit distance and L the surface's distance. That keeps contacts sharp, gives mirrors none, and lets misses blur by the lobe's angle. Half of that, at most 4 texels; wider while young.
+  - **What it replaced:** a radius from the hit distance alone smeared mirrors next to sky misses.
+- **Composite** (`reflect-composite`): upsampled by depth and normal, times the weight, into the scene colour before TAA and exposure.
+- **Settings:** off in the renderer by default; in the game on with probe GI (`--reflections on|off`).
+- **Measured** (RTX 5080, 1080p, probe GI on): on `LightingLab` (a few smooth spheres), `rt-reflect` 0.092 ms plus 0.054 ms for the denoisers and the composite; on `Sky` 0.08 ms in all. Rays are traced only from surfaces below the threshold.
+- **Verified** (`rt_reflections.rs`, against the reference path tracer on the scene with one bounce off the floor, WARP and the RTX 5080):
+  - **A mirror-like metal floor (roughness 0.05)** under a black sky reflects two sunlit boxes: light 1.02 of the reference, a 6.5 % L1 error over 4 × 4 blocks. The reflection's interior matches exactly; the half-resolution edges make the error.
+  - **A glossy floor (0.2)** after 48 frames: light 1.015 of the reference, block error 7.3 %, including the lobe's long tails below the boxes.
+  - **An open mirror floor under a uniform sky:** within 0.1 % of the reference, and identical to the split-sum sky specular it replaces.
+  - **Rough surfaces (0.6)** are left exactly as they were.
+  - **Stability:** a converged glossy view changes by 0.53 % from frame to frame.
+- **Not yet:**
+  - **Reprojection** from the hit (virtual image) rather than the surface, so mirrors stay sharp under camera motion instead of relying on the clipping.
+  - **Object motion** in the reprojection (the velocity texture).
+  - **Pixel coverage:** rays from every pixel of each 2 × 2 over frames rather than one.
+  - **Forward path:** reflections there.
+  - **Probe-visibility specular occlusion** for rougher surfaces (GTAO's specular occlusion is used).
+  - **Lighting changes** in glossy reflections are followed over the running mean (up to 32 frames) rather than detected.
 
 ## Key technical challenges
 | Challenge | Plan |
