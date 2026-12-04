@@ -2,13 +2,13 @@
 // `uniform`, a lock toggle makes an edit to one axis set them all (scale).
 
 import { useState } from "react";
-import type { OnEdit } from "./edit.ts";
+import type { EditPhase, OnVectorEdit } from "./edit.ts";
 import { NumberField } from "./NumberField.tsx";
 import type { NumberFormat } from "./numbers.ts";
 
 export interface VectorFieldProps extends NumberFormat {
   value: readonly number[];
-  onEdit: OnEdit<number[]>;
+  onEdit: OnVectorEdit;
   /** Letters for the caps (default X Y Z W). */
   labels?: readonly string[];
   step?: number;
@@ -27,9 +27,9 @@ const LETTERS = ["X", "Y", "Z", "W"] as const;
 export function VectorField(props: VectorFieldProps) {
   const { value, onEdit, labels = LETTERS, uniform, id, mixed, ...format } = props;
   const [locked, setLocked] = useState(uniform === true);
-  const edit = (axis: number, v: number, phase: Parameters<OnEdit<number>>[1]) => {
-    const next = locked ? value.map(() => v) : value.map((old, i) => (i === axis ? v : old));
-    onEdit(next, phase);
+  const edit = (axis: number, v: number, phase: EditPhase) => {
+    if (locked) onEdit(value.map(() => v), phase);
+    else onEdit(value.map((old, i) => (i === axis ? v : old)), phase, axis);
   };
   return (
     <div className="fe-vector">

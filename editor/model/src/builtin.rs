@@ -4,6 +4,7 @@
 //! | Command | Arguments | Result |
 //! |---|---|---|
 //! | `doc.set` | `doc`, `path`, `value` | null |
+//! | `doc.set_many` | `edits` (a list of `{doc, path, value}`) | null |
 //! | `doc.insert` | `doc`, `path`, `value` | null |
 //! | `doc.remove` | `doc`, `path` | the removed value |
 //! | `doc.apply` | `doc`, `ops` (a list of [`Op`]s) | null |
@@ -40,6 +41,28 @@ pub(crate) fn register(model: &mut EditorModel) {
         Arc::new(|tx, args| {
             let a = Arguments::new("doc.set", args)?;
             tx.set(a.doc()?, &a.path("path")?, a.value("value")?.clone())?;
+            Ok(Node::Null)
+        }),
+    );
+    model.register_command(
+        info(
+            "doc.set_many",
+            "Set Values",
+            "Sets several values, in any open documents, as one step (editing several objects \
+             at once).",
+            "edits: [{doc: document id, path: JSON Pointer, value: any JSON}]",
+        ),
+        Arc::new(|tx, args| {
+            let a = Arguments::new("doc.set_many", args)?;
+            let edits = a
+                .value("edits")?
+                .as_array()
+                .ok_or_else(|| a.bad("'edits' must be a list of {doc, path, value}"))?;
+            for (i, e) in edits.iter().enumerate() {
+                let e = Arguments::new("doc.set_many", e)
+                    .map_err(|_| a.bad(format!("edits[{i}] must be an object")))?;
+                tx.set(e.doc()?, &e.path("path")?, e.value("value")?.clone())?;
+            }
             Ok(Node::Null)
         }),
     );

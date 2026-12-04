@@ -3,17 +3,19 @@
 // commits when it closes. Values are shown as stored: no transfer function is applied.
 
 import { useEffect, useRef } from "react";
-import type { OnEdit } from "./edit.ts";
+import type { OnVectorEdit } from "./edit.ts";
 import { VectorField } from "./VectorField.tsx";
 
 export interface ColorFieldProps {
   value: readonly number[];
-  onEdit: OnEdit<number[]>;
+  onEdit: OnVectorEdit;
   readOnly?: boolean;
   /** `data-fe-id` prefix: the swatch is `${id}/swatch`, each channel `${id}/${index}`. */
   id?: string;
   /** Channel range (default 0 to 1). */
   max?: number;
+  /** Per channel: the selection disagrees (the swatch then shows no one colour). */
+  mixed?: readonly boolean[];
 }
 
 const CHANNELS = ["R", "G", "B", "A"] as const;
@@ -32,7 +34,7 @@ function channelsOf(hex: string, value: readonly number[], max: number): number[
   return value.map((old, i) => (i < 3 ? Number((rgb[i] ?? 0).toFixed(4)) : old));
 }
 
-export function ColorField({ value, onEdit, readOnly, id, max = 1 }: ColorFieldProps) {
+export function ColorField({ value, onEdit, readOnly, id, max = 1, mixed }: ColorFieldProps) {
   const picker = useRef<HTMLInputElement>(null);
   const latest = useRef({ value, onEdit, previewed: false });
   latest.current.value = value;
@@ -52,9 +54,14 @@ export function ColorField({ value, onEdit, readOnly, id, max = 1 }: ColorFieldP
   }, [max]);
 
   const hex = hexOf(value, max);
+  const differ = mixed?.slice(0, 3).some((m) => m) === true;
   return (
     <div className="fe-color">
-      <label className="fe-swatch" style={{ background: hex }} title={readOnly ? hex : `${hex}: click to pick`}>
+      <label
+        className={differ ? "fe-swatch mixed" : "fe-swatch"}
+        style={differ ? undefined : { background: hex }}
+        title={differ ? "Mixed: click to pick one colour for all" : readOnly ? hex : `${hex}: click to pick`}
+      >
         <input
           ref={picker}
           type="color"
@@ -76,6 +83,7 @@ export function ColorField({ value, onEdit, readOnly, id, max = 1 }: ColorFieldP
         step={max / 200}
         readOnly={readOnly}
         id={id}
+        mixed={mixed}
         onEdit={onEdit}
       />
     </div>

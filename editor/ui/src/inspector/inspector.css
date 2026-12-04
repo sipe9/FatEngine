@@ -32,3 +32,11 @@
   padding: var(--s2);
   border-bottom: 1px solid var(--line);
 }
+
+/* The Selection block: above the scrolling properties, scrolling itself past 40%. */
+.inspector-multi {
+  flex: none;
+  max-height: 40%;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--line-strong);
+}

@@ -8,11 +8,12 @@ import { useWorkbench } from "../workbench.ts";
 
 export function LogPanel() {
   const { log, clearLog, documents } = useWorkbench();
-  const end = useRef<HTMLLIElement>(null);
-  // A block body: scrollIntoView returns a promise in current Chromium, and React would take
-  // a returned value for the effect's cleanup.
+  const lines = useRef<HTMLOListElement>(null);
+  // Scrolls the list alone to its end. (scrollIntoView would also scroll every clipping
+  // ancestor, and could move the whole dock under a click in progress.)
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "nearest" });
+    const el = lines.current;
+    if (el !== null) el.scrollTop = el.scrollHeight;
   }, [log.length]);
   return (
     <div className="log">
@@ -20,7 +21,7 @@ export function LogPanel() {
         <span className="log-count">{log.length === 1 ? "1 message" : `${log.length} messages`}</span>
         <IconButton icon="remove" label="Clear the log" id="log:clear" onClick={clearLog} disabled={log.length === 0} />
       </div>
-      <ol className="log-lines" data-fe-id="log">
+      <ol ref={lines} className="log-lines" data-fe-id="log">
         {log.length === 0 && (
           <li className="log-empty">{documents.length === 0 ? "Open a file from the Content panel to edit it." : "No messages."}</li>
         )}
@@ -30,7 +31,6 @@ export function LogPanel() {
             {shortenPaths(e.text)}
           </li>
         ))}
-        <li ref={end} aria-hidden="true" />
       </ol>
     </div>
   );

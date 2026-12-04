@@ -22,9 +22,11 @@ export interface AssetFieldProps {
   readOnly?: boolean;
   /** `data-fe-id`; the list's parts get `${id}:search`, `${id}:choice:${name}`, `${id}:open`. */
   id?: string;
+  /** The selection holds different assets: shown as mixed, with no open button. */
+  mixed?: boolean;
 }
 
-export function AssetField({ value, kind, choices, onEdit, onOpen, onBrowse, readOnly, id }: AssetFieldProps) {
+export function AssetField({ value, kind, choices, onEdit, onOpen, onBrowse, readOnly, id, mixed }: AssetFieldProps) {
   const [open, setOpen] = useState(false);
   const [needle, setNeedle] = useState("");
   const [active, setActive] = useState(0);
@@ -85,12 +87,12 @@ export function AssetField({ value, kind, choices, onEdit, onOpen, onBrowse, rea
           }
         }}
       >
-        <ValueText resolved={resolved} kind={kind} />
+        {mixed ? <span className="fe-asset-text fe-asset-none">Mixed</span> : <ValueText resolved={resolved} kind={kind} />}
         <svg className="fe-asset-chevron" viewBox="0 0 10 6" width="10" height="6" aria-hidden="true">
           <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
         </svg>
       </button>
-      {onOpen !== undefined && resolved.kind === "asset" && (
+      {onOpen !== undefined && !mixed && resolved.kind === "asset" && (
         <IconButton
           icon="open"
           label={`Open ${assetLabel(resolved.choice.name).label}`}

@@ -1,7 +1,7 @@
 // Structure shared by every panel: property rows, collapsible sections, panels with a header,
 // and buttons.
 
-import { type ButtonHTMLAttributes, type ReactNode, useState } from "react";
+import { type ButtonHTMLAttributes, type MouseEvent, type ReactNode, useState } from "react";
 import { type Glyph, Icon } from "./icons.tsx";
 
 export interface PropertyRowProps {
@@ -16,7 +16,8 @@ export interface PropertyRowProps {
   /** Depth under nested structs, for indentation. */
   depth?: number;
   selected?: boolean;
-  onSelect?: () => void;
+  /** A click on the row (its modifier keys say how to select). */
+  onSelect?: (e: MouseEvent) => void;
   id?: string;
   children: ReactNode;
 }
@@ -59,33 +60,71 @@ export interface SectionProps {
   id?: string;
   /** Shown open whatever its state (while a search filters the rows inside). */
   forceOpen?: boolean;
+  /** Makes the title select (the click's modifier keys say how); the caret alone opens and
+   *  closes, and a double click on the title does too. `id` stays on the caret. */
+  onSelect?: (e: MouseEvent) => void;
+  selected?: boolean;
+  /** `data-fe-id` of the title, with `onSelect`. */
+  selectId?: string;
   children: ReactNode;
 }
 
 /** A header that opens and closes its body. */
-export function Section({ title, stateKey, defaultOpen = true, note, actions, depth = 0, id, forceOpen, children }: SectionProps) {
+export function Section(props: SectionProps) {
+  const { title, stateKey, defaultOpen = true, note, actions, depth = 0, id, forceOpen, onSelect, selected, selectId, children } = props;
   const [stateOpen, setOpenState] = useState(() => (stateKey ? openSections.get(stateKey) : undefined) ?? defaultOpen);
   const open = forceOpen === true || stateOpen;
   const setOpen = (next: boolean) => {
     if (stateKey) openSections.set(stateKey, next);
     setOpenState(next);
   };
+  const caret = (
+    <svg className="fe-caret" viewBox="0 0 8 8" width="8" height="8" aria-hidden="true">
+      <path d={open ? "M0 2h8L4 7z" : "M2 0v8l5-4z"} fill="currentColor" />
+    </svg>
+  );
+  const label = (
+    <>
+      <span className="fe-section-title">{title}</span>
+      {note && <span className="fe-section-note">{note}</span>}
+    </>
+  );
   return (
     <section className={depth > 0 ? "fe-section nested" : "fe-section"}>
-      <div className="fe-section-head" style={depth > 0 ? { paddingLeft: `calc(var(--s2) + ${depth * 12}px)` } : undefined}>
-        <button
-          type="button"
-          className="fe-section-toggle"
-          aria-expanded={open}
-          data-fe-id={id}
-          onClick={() => setOpen(!open)}
-        >
-          <svg className="fe-caret" viewBox="0 0 8 8" width="8" height="8" aria-hidden="true">
-            <path d={open ? "M0 2h8L4 7z" : "M2 0v8l5-4z"} fill="currentColor" />
-          </svg>
-          <span className="fe-section-title">{title}</span>
-          {note && <span className="fe-section-note">{note}</span>}
-        </button>
+      <div
+        className={selected ? "fe-section-head selected" : "fe-section-head"}
+        style={depth > 0 ? { paddingLeft: `calc(var(--s2) + ${depth * 12}px)` } : undefined}
+      >
+        {onSelect === undefined ? (
+          <button type="button" className="fe-section-toggle" aria-expanded={open} data-fe-id={id} onClick={() => setOpen(!open)}>
+            {caret}
+            {label}
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="fe-section-caret"
+              aria-expanded={open}
+              aria-label={open ? `Collapse ${title}` : `Expand ${title}`}
+              data-fe-id={id}
+              onClick={() => setOpen(!open)}
+            >
+              {caret}
+            </button>
+            <button
+              type="button"
+              className="fe-section-toggle"
+              aria-pressed={selected === true}
+              title="Click to select; Ctrl+click adds, Shift+click selects the run"
+              data-fe-id={selectId}
+              onClick={onSelect}
+              onDoubleClick={() => setOpen(!open)}
+            >
+              {label}
+            </button>
+          </>
+        )}
         {actions && <span className="fe-section-actions">{actions}</span>}
       </div>
       {open && <div className="fe-section-body">{children}</div>}

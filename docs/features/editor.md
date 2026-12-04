@@ -88,7 +88,7 @@
 2. Editor model: documents, commands, transactions, undo/redo (heavily tested) + IPC + TS codegen. ✅ The model (`fe_editor_model`): documents, transactions, undo, selection, autosave and recovery, and reload of files changed on disk. The IPC layer (`fe_editor_ipc`): the messages, a session serving them from the model, their generated TypeScript, and the UI's client and state mirror (`editor/ui/src/ipc`). The app shell (1) carries it over WebView2 messages
 3. Viewport with the runtime renderer + compositing + camera + selection + gizmos
 4. Asset browser + import/reimport + thumbnails
-5. Inspector (reflection-driven). 🟨 Laid out from the reflected schemas with the kit's controls ([second slice](#implemented-second-slice-the-ui-kit-and-the-schema-driven-inspector)); multi-object editing and asset pickers are next
+5. Inspector (reflection-driven). 🟨 Laid out from the reflected schemas with the kit's controls ([second slice](#implemented-second-slice-the-ui-kit-and-the-schema-driven-inspector)), with asset pickers, rotation and direction fields, and multi-object editing (slices four to eight); multi-object editing across documents waits for the viewport's selection
 6. World editing + outliner + partition minimap + partial loading
 7. PIE + Play → Standalone + live link to editor-standalone clients
 8. Python scripting console + MCP editor tools (commands auto-exposed, UI snapshot, CDP input to the UI)
@@ -105,7 +105,7 @@
 - **Merging:** continuous edits (gizmo drags, sliders) pass a merge key and fold into one entry until `seal()`. An undo, redo, save or other transaction also ends the merge.
 - **Dirty tracking:** each document keeps the stack of history entries behind its current state. It's dirty when the top isn't the state it was saved at, so undoing back to the saved state makes it clean again. New documents are dirty until saved. Saving writes the kind's canonical text through a temporary file and a rename.
 - **Kinds:** `JsonKind` checks the D-008 header (`format`, `schema_version`, a non-nil `guid`). `TypedKind<T>` parses into the cooker's source type (`MapSource`, `MaterialSource`, ...), runs the cooker's validation and saves through the type (schema field order, short `f32` text). The editor never holds or saves an asset the cooker would reject.
-- **Commands:** commands are registered by name, with an undo label, a description and their arguments (JSON in, JSON out), and each runs as one transaction. This is the surface the UI, Python and MCP tools will call. The built-in commands are `doc.set`, `doc.insert`, `doc.remove` and `doc.apply` (a list of ops).
+- **Commands:** commands are registered by name, with an undo label, a description and their arguments (JSON in, JSON out), and each runs as one transaction. This is the surface the UI, Python and MCP tools will call. The built-in commands are `doc.set`, `doc.set_many` (several `doc.set`s, in any documents, as one step), `doc.insert`, `doc.remove` and `doc.apply` (a list of ops on one document).
 - **Events:** `opened` (with the file and its tree), `closed`, `changed` (the applied ops, per document), `saved`, `dirty_changed`, `history_changed` (with the undo and redo labels) and `selection_changed`, in order, from `drain_events()`. They are a complete log: a snapshot plus the events after it gives the model's state. They serialize for IPC.
 - **Closing** a document drops its history: entries that touched it, and every entry older than one it shared with other documents, since those could no longer be undone in order.
 - **Selection** is a list of nodes in documents (`{doc, path}`); the last item is the primary one, the inspector's focus and the gizmo pivot.
@@ -176,7 +176,7 @@ Every panel builds from one shared kit (`editor/ui/src/kit`), so fonts, colours,
   - `ColorField`: a swatch that opens the system picker (previews while open, commits on close) and R G B (A) channels.
   - `Checkbox`, `TextField` (draft, Enter or blur commits, Escape drops; a mono variant for ids and paths), `EnumField`.
   - Structure: `PropertyRow` (label, control, a trailing action slot; the doc is the label's tooltip), `Section` (collapsible; open state kept per key across tab switches), `Panel`, `Button` (default, primary, quiet), `IconButton`.
-  - Every control reports a "mixed" state for multi-selection; nothing feeds it yet.
+  - Every control shows a "mixed" state for multi-selection (vectors and colours per axis); the inspector's Selection block feeds it ([eighth slice](#implemented-eighth-slice-multi-object-editing)).
 - **Gallery:** `#gallery` (for example `http://localhost:5173/#gallery` from `npm run dev`) shows every control in rows, wired to local state, with a log of the edit phases. It needs no host.
 - **The inspector** (`src/inspector`) reads `editor/schema/assets.schema.json` (bundled at build time) and picks the root type from the document's `format` field. `controls.ts` is the one table from schema type to control:
 
@@ -201,7 +201,7 @@ Every panel builds from one shared kit (`editor/ui/src/kit`), so fonts, colours,
 - **Edits** (`inspector/edits.ts`): a typed value or a toggle is one `doc.set`. A drag sends its previews as `execute` with a merge key, so the core merges them into one undo step. While a preview is in flight, newer ones replace the queued one, so a fast drag sends only what the core keeps up with. Commit sends the last value and `seal`s. Escape undoes the step, if a preview made one. Adding uses `doc.set` (a missing field) or `doc.insert` (`-` appends to a list); removing uses `doc.remove`.
 - **The shell** (toolbar, content panel, tabs, status bar) is restyled on the tokens and uses the kit's `Panel` and `Button`.
 - **Verified:** Node tests for the arithmetic, the control table over every field of every format (none falls back to JSON), defaults, labels, and the edit binding against a fake core (merging, collapsing previews, cancel). The `fe-editor --auto` scenario passes on the new inspector, typing into the colour's red channel.
-- **Not done yet:** multi-object editing, asset pickers, direction and rotation gizmos (the search filter and defaults came in the [fourth slice](#implemented-fourth-slice-inspector-defaults-search-and-cancel-checked-end-to-end)).
+- **Not done yet:** multi-object editing, asset pickers, direction and rotation gizmos (each came in a later slice, as did the search filter and defaults in the [fourth](#implemented-fourth-slice-inspector-defaults-search-and-cancel-checked-end-to-end)).
 
 ## Implemented (third slice): docking
 The window's body is one dockview workspace (`dockview-react`, MIT; `editor/ui/src/dock`), as in WebModeler.
@@ -239,14 +239,20 @@ The window's body is one dockview workspace (`dockview-react`, MIT; `editor/ui/s
 - **What is written:** the file still holds a vector (the cooker is unchanged). Angle edits keep its length; gizmo drags write a unit vector. Both round to 1e-4.
 - **Checked through the real UI:** `fe-editor --auto` opens `LocalShadows.fmap`, reads the spot's angles, types an elevation, drags the gizmo (the preview reaches the model), releases, and undoes the drag as one step (53 steps). It caught the angle fields collapsing to no height in the first version.
 
+## Implemented (eighth slice): multi-object editing
+- **Selecting entries:** list and map entries (lights, placements, nodes) are selected from their headers: a click selects one, Ctrl+click adds or removes one, Shift+click selects the run of siblings from the primary (last) one. The caret alone opens and closes an entry, and so does a double click on its title. Property rows take the same modifiers.
+- **The Selection block:** with two or more entries of one struct type selected, a block above the properties (it stays in view while they scroll) shows their shared fields. A field whose values differ shows as mixed; vectors and colours are mixed per axis, and rotations per axis of the degrees shown. Nested values (a light's spot settings) are named as edited per entry. Entries of different types are listed by type, with nothing to edit.
+- **Edits:** an edit applies to every selected entry as one `doc.set_many` (one undo step "Set Values"; a drag merges as usual). Editing one axis of a vector or rotation sets that axis alone, so each entry keeps its other axes; the controls report which axis changed (`OnVectorEdit`). A field an entry leaves at its default is written in full. The colour picker, a direction's angles and its gizmo set the whole value on all.
+- **Why a new command:** `doc.apply` edits one document with replace ops, which need the path to exist. `doc.set_many` takes `{doc, path, value}` edits with `doc.set`'s meaning (a missing field is added), and may span documents, which a viewport selection will need.
+- **The logic is pure** (`inspector/multi.ts`, Node-tested): the type at a path, grouping, merging, the edits, and the next selection for a click.
+- **Checked through the real UI:** `fe-editor --auto` selects LocalShadows' first spot, Ctrl+clicks the second, checks the block (shared lumens, red mixed, green not), types lumens and a red for both, checks each blue was kept, undoes each as one step, and Shift+clicks the point light for a run (67 steps). It caught the Output Log's `scrollIntoView` scrolling the dock under a click in progress; the log now scrolls only its own list.
+
 ## Next steps
 In order; each is a slice with its own `fe ci --quick` and commit.
 
-1. **Inspector follow-ups:**
-   - Multi-object editing once there is a selection of several objects (the kit's controls already show a mixed state).
-2. **Autosave, recovery and the file watcher in the app:** the model has them; the app supplies the timer, the folder and the watcher, and the UI shows recovered documents and changes made on disk.
-3. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set; a Window menu to reopen panels.
-4. **The viewport (work breakdown 3):** a dock panel whose area the runtime renderer draws into, as a DirectComposition visual under the UI; input routed by the host (D-018), camera controls and selection.
+1. **Autosave, recovery and the file watcher in the app:** the model has them; the app supplies the timer, the folder and the watcher, and the UI shows recovered documents and changes made on disk.
+2. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set; a Window menu to reopen panels.
+3. **The viewport (work breakdown 3):** a dock panel whose area the runtime renderer draws into, as a DirectComposition visual under the UI; input routed by the host (D-018), camera controls and selection.
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

@@ -202,6 +202,10 @@
   cursor: inherit;
 }
 
+.fe-swatch.mixed {
+  background: repeating-linear-gradient(135deg, var(--field) 0 4px, var(--line-strong) 4px 5px);
+}
+
 .fe-swatch:focus-within {
   outline: 1px solid var(--accent);
 }
@@ -347,6 +351,31 @@
 
 .fe-section.nested > .fe-section-head {
   background: transparent;
+}
+
+.fe-section-head.selected,
+.fe-section.nested > .fe-section-head.selected {
+  background: var(--accent-soft);
+}
+
+.fe-section-caret {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: var(--row);
+  /* A 16px target with the caret where the plain header has it. */
+  margin: 0 var(--s1) 0 calc(-1 * var(--s1));
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.fe-section-caret:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .fe-section-toggle {

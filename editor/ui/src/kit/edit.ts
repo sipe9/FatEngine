@@ -11,6 +11,10 @@ export type EditPhase = "preview" | "commit" | "cancel";
 
 export type OnEdit<T> = (value: T, phase: EditPhase) => void;
 
+/** A vector's edit: also says which `axis` changed when the edit was to one axis alone (so
+ *  a multi-selection can set that axis and keep each object's others). */
+export type OnVectorEdit = (value: number[], phase: EditPhase, axis?: number) => void;
+
 /** The value a control shows: `mixed` when a multi-selection disagrees. */
 export interface Mixed {
   mixed?: boolean;

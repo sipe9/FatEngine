@@ -54,6 +54,8 @@ enum Step {
     Page(&'static str, &'static str),
     /// Clicks the element with this `data-fe-id`.
     Click(&'static str, &'static str),
+    /// Clicks it holding modifier keys (`MK_CONTROL`, `MK_SHIFT`).
+    ClickWith(&'static str, &'static str, usize),
     /// Clicks a field, selects its text, types over it and presses Enter.
     Type(&'static str, &'static str, &'static str),
     /// Waits until the model passes the check.
@@ -77,6 +79,7 @@ impl Step {
         match self {
             Step::Page(w, _)
             | Step::Click(w, _)
+            | Step::ClickWith(w, _, _)
             | Step::Type(w, _, _)
             | Step::Model(w, _)
             | Step::Reload(w)
@@ -303,7 +306,97 @@ fn scenario() -> Vec<Step> {
         Step::Model("undo took back the whole drag", |m, _| {
             expect_spot(m, [0.0, -1.0, 0.0], true)
         }),
+        Step::Click(
+            "select the first spot from its header",
+            "select:/settings/lighting/lights/0",
+        ),
+        Step::ClickWith(
+            "Ctrl+click the second spot to add it",
+            "select:/settings/lighting/lights/1",
+            MK_CONTROL,
+        ),
+        Step::Model("both spots are selected", |m, _| {
+            expect_selected(m, &[LIGHT[0], LIGHT[1]])
+        }),
+        Step::Page(
+            "the Selection block shows their shared lumens, and red as mixed but green as one",
+            r#"(() => {
+                const v = (id) => document.querySelector(`[data-fe-id="${id}"]`);
+                return Number(v("multi:lumens")?.value) === 3000
+                    && v("multi:color/0")?.placeholder === "Mixed" && v("multi:color/0")?.value === ""
+                    && v("multi:color/1")?.value === "0.85"
+                    && document.querySelector('[data-fe-id="multi"]')?.textContent.includes("2 × LightSource");
+            })()"#,
+        ),
+        Step::Type("type 1200 lumens for both", "multi:lumens", "1200"),
+        Step::Model("both spots have 1200 lumens", |m, _| {
+            expect_lights(m, "lumens", &[Some(1200.0), Some(1200.0), Some(250.0)])
+        }),
+        Step::Type("type a red of 0.5 for both", "multi:color/0", "0.5"),
+        Step::Model("both reds changed, each blue kept", |m, _| {
+            expect_lights(m, "color/0", &[Some(0.5), Some(0.5), Some(1.0)])?;
+            expect_lights(m, "color/2", &[Some(0.7), Some(1.0), Some(0.3)])
+        }),
+        Step::Click("click Undo", "toolbar:undo"),
+        Step::Model("one undo took back both reds", |m, _| {
+            expect_lights(m, "color/0", &[Some(1.0), Some(0.7), Some(1.0)])?;
+            expect_lights(m, "lumens", &[Some(1200.0), Some(1200.0), Some(250.0)])
+        }),
+        Step::Click("click Undo", "toolbar:undo"),
+        Step::Model("the next undo took back both lumens", |m, _| {
+            expect_lights(m, "lumens", &[Some(3000.0), Some(3000.0), Some(250.0)])
+        }),
+        Step::ClickWith(
+            "Shift+click the point light: the run from the second spot",
+            "select:/settings/lighting/lights/2",
+            MK_SHIFT,
+        ),
+        Step::Model(
+            "the second spot and the point light are selected",
+            |m, _| expect_selected(m, &[LIGHT[1], LIGHT[2]]),
+        ),
     ]
+}
+
+/// The selection is exactly these paths, in order.
+fn expect_selected(m: &EditorModel, want: &[&str]) -> Result<(), String> {
+    let got: Vec<String> = m.selection().iter().map(|i| i.path.to_string()).collect();
+    if got == want {
+        Ok(())
+    } else {
+        Err(format!("selection {got:?}, expected {want:?}"))
+    }
+}
+
+/// `field` (a path under each light) of LocalShadows.fmap's three lights.
+fn expect_lights(m: &EditorModel, field: &str, want: &[Option<f64>; 3]) -> Result<(), String> {
+    let doc = m
+        .documents()
+        .into_iter()
+        .find(|&d| {
+            m.file(d)
+                .is_ok_and(|f| f.ends_with("Maps/LocalShadows.fmap"))
+        })
+        .ok_or("LocalShadows.fmap is not open")?;
+    let got: Vec<Option<f64>> = LIGHT
+        .iter()
+        .map(|l| {
+            m.get(doc, &format!("{l}/{field}"))
+                .ok()
+                .flatten()
+                .and_then(|n| n.as_f64())
+        })
+        .collect();
+    let near = got.iter().zip(want).all(|(g, w)| match (g, w) {
+        (Some(g), Some(w)) => (g - w).abs() < 1e-4,
+        (None, None) => true,
+        _ => false,
+    });
+    if near {
+        Ok(())
+    } else {
+        Err(format!("{field} {got:?}, expected {want:?}"))
+    }
 }
 
 /// LocalShadows.fmap's first spot points along `want` (within the drag's pixel rounding),
@@ -341,6 +434,18 @@ fn expect_spot(m: &EditorModel, want: [f64; 3], dirty: bool) -> Result<(), Strin
 
 /// The placement the picker steps edit, and the scenes they choose between.
 const PLACED: &str = "value:/settings/scenes/1/scene";
+
+/// Mouse message key flags (`MK_*`), as `WM_AUTO_MOUSE` forwards them.
+const MK_LBUTTON: usize = 0x0001;
+const MK_SHIFT: usize = 0x0004;
+const MK_CONTROL: usize = 0x0008;
+
+/// LocalShadows.fmap's lights: two spots (warm and cool) and a point light.
+const LIGHT: [&str; 3] = [
+    "/settings/lighting/lights/0",
+    "/settings/lighting/lights/1",
+    "/settings/lighting/lights/2",
+];
 const HELMET: &str = "084da671-a653-4c51-83c4-0bc9ee3befb7";
 const SUIT: &str = "dcc53c6e-743c-4a2b-87ec-c55fb46ee6f2";
 
@@ -572,7 +677,8 @@ impl Auto {
                 Some(Ok(v)) => Tick::Retry(format!("the page says {v}")),
                 Some(Err(e)) => Tick::Fail(e),
             },
-            Step::Click(_, target) => self.click(host, target, 0),
+            Step::Click(_, target) => self.click(host, target, 0, 0),
+            Step::ClickWith(_, target, keys) => self.click(host, target, 0, keys),
             Step::Type(_, target, text) => self.type_text(host, target, text),
             Step::Model(_, check) => match check(&host.model, &self.content) {
                 Ok(()) => Tick::Done,
@@ -665,7 +771,7 @@ impl Auto {
 
     /// Finds the element and clicks its centre: a move, a press and a release, a poll apart,
     /// through the window procedure. Uses phases 0 to 3 (`self.phase` relative to `base`).
-    fn click(&mut self, host: &Host, target: &str, base: u32) -> Tick {
+    fn click(&mut self, host: &Host, target: &str, base: u32, keys: usize) -> Tick {
         let post = |msg: u32, keys: usize, at: (i32, i32)| post_mouse(host, msg, keys, at);
         match self.phase - base {
             0 => match self.call(|| host.script(&locate(target))) {
@@ -678,18 +784,18 @@ impl Auto {
                     let x = (at["x"].as_f64().unwrap_or(0.0) * dpr).round() as i32;
                     let y = (at["y"].as_f64().unwrap_or(0.0) * dpr).round() as i32;
                     self.at = (x, y);
-                    post(WM_MOUSEMOVE, 0, self.at);
+                    post(WM_MOUSEMOVE, keys, self.at);
                     self.phase += 1;
                     Tick::Retry("moved".into())
                 }
             },
             1 => {
-                post(WM_LBUTTONDOWN, 0x0001, self.at);
+                post(WM_LBUTTONDOWN, MK_LBUTTON | keys, self.at);
                 self.phase += 1;
                 Tick::Retry("pressed".into())
             }
             _ => {
-                post(WM_LBUTTONUP, 0, self.at);
+                post(WM_LBUTTONUP, keys, self.at);
                 Tick::Done
             }
         }
@@ -700,7 +806,7 @@ impl Auto {
     fn drag(&mut self, host: &Host, target: &str, dx: i32) -> Tick {
         const MOVES: u32 = 4;
         match self.phase {
-            0 | 1 => self.click(host, target, 0),
+            0 | 1 => self.click(host, target, 0, 0),
             n if n < 2 + MOVES => {
                 let dpr_dx = (f64::from(dx) * self.dpr / f64::from(MOVES)).round() as i32;
                 self.at.0 += dpr_dx;
@@ -720,7 +826,7 @@ impl Auto {
             })
         };
         let result = match self.phase {
-            0..=2 => match self.click(host, target, 0) {
+            0..=2 => match self.click(host, target, 0, 0) {
                 Tick::Done => {
                     self.phase = 3;
                     return Tick::Retry("clicked".into());

@@ -3,6 +3,10 @@
 // can be added and removed, lists and maps gain and lose entries. Every edit is a core
 // command (`doc.set`, `doc.insert`, `doc.remove`), checked by the cooker's rules; a drag is one
 // undo step (see edits.ts). A document with no schema root falls back to the JSON tree.
+//
+// List and map entries are selected from their headers (Ctrl+click adds, Shift+click selects
+// the run). With two or more entries of one type selected, a Selection block at the top edits
+// their shared fields together: one `doc.set_many`, one undo step (see multi.ts).
 
 import "./inspector.css";
 
@@ -20,6 +24,7 @@ import {
   EnumField,
   IconButton,
   NumberField,
+  type OnVectorEdit,
   PropertyRow,
   RotationField,
   Section,
@@ -44,6 +49,21 @@ import {
   unwrapOption,
 } from "./controls.ts";
 import { Edits } from "./edits.ts";
+import {
+  groupOf,
+  type Merged,
+  merge,
+  mergeDegrees,
+  modeOf,
+  nextSelection,
+  type SelectMode,
+  type SetEdit,
+  setAxisOnAll,
+  setDegreeOnAll,
+  setOnAll,
+  valueAt,
+} from "./multi.ts";
+import { quaternionFromDegrees } from "../kit/rotation.ts";
 import { type FieldDef, rootOf, type Schema, type SchemaType, type StructDef } from "./schema.ts";
 import { schema } from "./schemaData.ts";
 
@@ -60,9 +80,12 @@ interface Context {
   schema: Schema;
   doc: number;
   selected: ReadonlySet<string>;
-  select: (path: string) => void;
+  select: (path: string, mode: SelectMode) => void;
+  deselect: () => void;
   /** Sets the value at `path` (adding a missing field). */
   set: (path: string, value: Json, phase?: EditPhase) => void;
+  /** Several values as one step; `key` names the gesture (one per field). */
+  setMany: (key: string, edits: SetEdit[], phase: EditPhase) => void;
   insert: (path: string, value: Json) => void;
   remove: (path: string) => void;
 }
@@ -87,14 +110,20 @@ export function DocumentInspector({ document, selection, attempt }: Props) {
     [client, attempt],
   );
   const [search, setSearch] = useState("");
-  const selected = new Set(selection.filter((s) => s.doc === document.doc).map((s) => s.path));
   const doc = document.doc;
+  const order = selection.filter((s) => s.doc === doc).map((s) => s.path);
+  const selected = new Set(order);
   const ctx: Context = {
     schema,
     doc,
     selected,
-    select: (path) => void attempt(() => client.execute("selection.set", { items: [{ doc, path }] })),
+    select: (path, mode) => {
+      const items = nextSelection(order, path, mode).map((p) => ({ doc, path: p }));
+      void attempt(() => client.execute("selection.set", { items }));
+    },
+    deselect: () => void attempt(() => client.execute("selection.clear", {})),
     set: (path, value, phase = "commit") => edits.edit(`${doc}:${path}`, "doc.set", { doc, path, value }, phase),
+    setMany: (key, list, phase) => edits.edit(`${doc}:multi:${key}`, "doc.set_many", { edits: list }, phase),
     insert: (path, value) => edits.edit(`${doc}:${path}`, "doc.insert", { doc, path, value }, "commit"),
     remove: (path) => edits.edit(`${doc}:${path}`, "doc.remove", { doc, path }, "commit"),
   };
@@ -118,6 +147,7 @@ export function DocumentInspector({ document, selection, attempt }: Props) {
             }}
           />
         </div>
+        <MultiEdit root={root} value={document.root} paths={order} />
         <div className="inspector" aria-label={document.file} data-fe-id="inspector">
           <Search value={search.trim().toLowerCase()}>
             <StructFields def={root} value={document.root} path="" depth={0} />
@@ -130,8 +160,15 @@ export function DocumentInspector({ document, selection, attempt }: Props) {
 
 /** A reference to another asset: picked from the content files of its kind, opened in its own
  *  panel. */
-function AssetRefField(props: { kind: string; value: string; readOnly: boolean; id: string; onEdit: (v: Json, phase: EditPhase) => void }) {
-  const { kind, value, readOnly, id, onEdit } = props;
+function AssetRefField(props: {
+  kind: string;
+  value: string;
+  readOnly: boolean;
+  id: string;
+  mixed?: boolean;
+  onEdit: (v: Json, phase: EditPhase) => void;
+}) {
+  const { kind, value, readOnly, id, mixed, onEdit } = props;
   const wb = useWorkbench();
   const choices = useMemo(() => assetChoices(wb.files, kind), [wb.files, kind]);
   const paths = useMemo(() => new Map((wb.files ?? []).map((f) => [f.name, f.path])), [wb.files]);
@@ -142,6 +179,7 @@ function AssetRefField(props: { kind: string; value: string; readOnly: boolean; 
       choices={choices}
       readOnly={readOnly}
       id={id}
+      mixed={mixed}
       onEdit={onEdit}
       onBrowse={wb.refreshFiles}
       onOpen={(choice) => {
@@ -149,6 +187,109 @@ function AssetRefField(props: { kind: string; value: string; readOnly: boolean; 
         if (path !== undefined) wb.open(path);
       }}
     />
+  );
+}
+
+/** The fields several selected entries of one type share, edited together; nested values
+ *  are left to each entry. Selected entries of different types are only named. It stays in
+ *  view above the properties, which scroll on their own. */
+function MultiEdit({ root, value, paths }: { root: StructDef; value: JsonValue; paths: readonly string[] }) {
+  const ctx = useCtx();
+  const live = paths.filter((p) => valueAt(value, p) !== undefined);
+  const group = groupOf(ctx.schema, root, live);
+  if (group === null) return null;
+  const clear = (
+    <IconButton
+      icon="remove"
+      label="Clear the selection"
+      id="multi:clear"
+      onClick={ctx.deselect}
+    />
+  );
+  if (group.kind === "mixed") {
+    if (group.names.includes("?")) return null;
+    return (
+      <div className="inspector-multi" data-fe-id="multi">
+        <Section title="Selection" note={`${live.length} items`} stateKey="multi" actions={clear}>
+          <div className="inspector-more">
+            {group.names.join(", ")}: select entries of one type to edit them together.
+          </div>
+        </Section>
+      </div>
+    );
+  }
+  const objects = group.paths.map((p) => valueAt(value, p) ?? null);
+  const nested: string[] = [];
+  const rows = group.def.fields.flatMap((f) => {
+    const control = fieldControl(ctx.schema, f);
+    if (control.control === "struct" || control.control === "list" || control.control === "map" || control.control === "tuple") {
+      nested.push(labelOf(f.name));
+      return [];
+    }
+    return [<MultiField key={f.name} field={f} control={control} paths={group.paths} merged={merge(f, objects)} />];
+  });
+  return (
+    <div className="inspector-multi" data-fe-id="multi">
+      <Section title="Selection" note={`${group.paths.length} × ${group.name}`} stateKey="multi" actions={clear}>
+        {rows}
+        {nested.length > 0 && <div className="inspector-more">Edited per entry: {nested.join(", ")}</div>}
+      </Section>
+    </div>
+  );
+}
+
+/** One shared field of a multi-selection. A vector axis edit sets that axis alone, so each
+ *  entry keeps its other axes; a rotation does so in the degrees shown. */
+function MultiField({ field, control, paths, merged }: { field: FieldDef; control: Control; paths: string[]; merged: Merged }) {
+  const ctx = useCtx();
+  const label = labelOf(field.name);
+  const id = `multi:${field.name}`;
+  const row = (body: ReactNode) => (
+    <PropertyRow label={label} doc={field.doc || undefined} id={`row:${id}`}>
+      {body}
+    </PropertyRow>
+  );
+  const value = merged.value;
+  if (value === undefined || value === null) return row(<span className="inspector-unset">Not set</span>);
+  if (control.control === "rotation" && merged.mixed) {
+    const { degrees, axes } = mergeDegrees(merged);
+    return row(
+      <VectorField
+        value={degrees}
+        unit="°"
+        decimals={2}
+        id={id}
+        mixed={axes}
+        onEdit={(next, phase, axis) =>
+          ctx.setMany(
+            field.name,
+            axis === undefined
+              ? setOnAll(ctx.doc, paths, field.name, quaternionFromDegrees(next))
+              : setDegreeOnAll(ctx.doc, paths, field.name, merged, axis, next[axis] ?? 0),
+            phase,
+          )
+        }
+      />,
+    );
+  }
+  const onEdit: LeafEdit = (v, phase, axis) => {
+    const n = axis !== undefined && Array.isArray(v) ? v[axis] : undefined;
+    const list =
+      typeof n === "number" && axis !== undefined
+        ? setAxisOnAll(ctx.doc, paths, field.name, merged, axis, n)
+        : setOnAll(ctx.doc, paths, field.name, v);
+    ctx.setMany(field.name, list, phase);
+  };
+  return row(
+    <Leaf
+      control={control}
+      value={value}
+      id={id}
+      onEdit={onEdit}
+      readOnly={false}
+      mixed={merged}
+      fallback={<span className="inspector-unset">{merged.mixed ? "Mixed" : "Unexpected value"}</span>}
+    />,
   );
 }
 
@@ -286,11 +427,13 @@ interface ValueProps {
   readOnly: boolean;
   /** The field is missing and `value` is its default: adding to a list or map sets it. */
   absent?: boolean;
+  /** A list or map entry: a struct entry is selected from its header. */
+  entry?: boolean;
 }
 
 /** One value: a section for containers, a property row with a kit control otherwise. */
 function ValueView(props: ValueProps) {
-  const { control, label, doc, value, path, depth, action } = props;
+  const { control, label, doc, value, path, depth, action, entry } = props;
   const ctx = useCtx();
   const needle = useContext(Search);
   const section = (note: string | undefined, actions: ReactNode, body: ReactNode) => (
@@ -301,6 +444,9 @@ function ValueView(props: ValueProps) {
       depth={depth}
       id={`toggle:${path}`}
       forceOpen={needle !== ""}
+      selected={entry ? ctx.selected.has(path) : undefined}
+      onSelect={entry ? (e) => ctx.select(path, modeOf(e)) : undefined}
+      selectId={entry ? `select:${path}` : undefined}
       actions={
         actions || action ? (
           <>
@@ -346,10 +492,17 @@ function ValueView(props: ValueProps) {
           depth={depth}
           action={action}
           selected={ctx.selected.has(path)}
-          onSelect={() => ctx.select(path)}
+          onSelect={(e) => ctx.select(path, modeOf(e))}
           id={`row:${path}`}
         >
-          <Leaf control={control} value={value} path={path} readOnly={props.readOnly} fallback={<Mismatch {...props} />} />
+          <Leaf
+            control={control}
+            value={value}
+            id={`value:${path}`}
+            onEdit={(v, phase) => ctx.set(path, v, phase)}
+            readOnly={props.readOnly}
+            fallback={<Mismatch {...props} />}
+          />
         </PropertyRow>
       );
   }
@@ -359,22 +512,37 @@ function count(n: number): string {
   return n === 1 ? "1 item" : `${n} items`;
 }
 
+/** An edit of a leaf; `axis` when a vector's edit was to that axis alone. */
+type LeafEdit = (value: Json, phase: EditPhase, axis?: number) => void;
+
+interface LeafProps {
+  control: Control;
+  value: JsonValue;
+  id: string;
+  onEdit: LeafEdit;
+  readOnly: boolean;
+  fallback: ReactNode;
+  /** Over a multi-selection: whether the values disagree, and per axis for vectors. */
+  mixed?: Merged;
+}
+
 /** The kit control for a leaf value, or `fallback` when the value has another shape. */
-function Leaf({ control, value, path, readOnly, fallback }: { control: Control; value: JsonValue; path: string; readOnly: boolean; fallback: ReactNode }) {
-  const ctx = useCtx();
-  const id = `value:${path}`;
-  const edit = (v: Json, phase: EditPhase) => ctx.set(path, v, phase);
+function Leaf({ control, value, id, onEdit, readOnly, fallback, mixed }: LeafProps) {
+  const edit = (v: Json, phase: EditPhase) => onEdit(v, phase);
+  const vectorEdit: OnVectorEdit = (v, phase, axis) => onEdit(v, phase, axis);
+  const differ = mixed?.mixed === true;
+  const axes = differ ? (mixed?.axes ?? []) : undefined;
   const numbers = Array.isArray(value) && value.every((v) => typeof v === "number") ? (value as number[]) : null;
   switch (control.control) {
     case "checkbox":
-      return typeof value === "boolean" ? <Checkbox value={value} readOnly={readOnly} id={id} onEdit={edit} /> : fallback;
+      return typeof value === "boolean" ? <Checkbox value={value} readOnly={readOnly} id={id} mixed={differ} onEdit={edit} /> : fallback;
     case "number":
       return typeof value === "number" ? (
-        <NumberField value={value} integer={control.integer} min={control.min} max={control.max} unit={control.unit} readOnly={readOnly} id={id} onEdit={edit} />
+        <NumberField value={value} integer={control.integer} min={control.min} max={control.max} unit={control.unit} readOnly={readOnly} id={id} mixed={differ} onEdit={edit} />
       ) : fallback;
     case "slider":
       return typeof value === "number" ? (
-        <SliderField value={value} integer={control.integer} min={control.min} max={control.max} unit={control.unit} readOnly={readOnly} id={id} onEdit={edit} />
+        <SliderField value={value} integer={control.integer} min={control.min} max={control.max} unit={control.unit} readOnly={readOnly} id={id} mixed={differ} onEdit={edit} />
       ) : fallback;
     case "vector":
       return numbers !== null && numbers.length === control.len ? (
@@ -387,12 +555,13 @@ function Leaf({ control, value, path, readOnly, fallback }: { control: Control; 
           decimals={control.decimals}
           readOnly={readOnly}
           id={id}
-          onEdit={edit}
+          mixed={axes}
+          onEdit={vectorEdit}
         />
       ) : fallback;
     case "direction":
       return numbers !== null && numbers.length === 3 ? (
-        <DirectionField value={numbers} readOnly={readOnly} id={id} onEdit={edit} />
+        <DirectionField value={numbers} readOnly={readOnly} id={id} mixed={axes} onEdit={vectorEdit} />
       ) : fallback;
     case "rotation":
       return numbers !== null && numbers.length === 4 ? (
@@ -400,17 +569,18 @@ function Leaf({ control, value, path, readOnly, fallback }: { control: Control; 
       ) : fallback;
     case "color":
       return numbers !== null && numbers.length === control.len ? (
-        <ColorField value={numbers} max={control.max} readOnly={readOnly} id={id} onEdit={edit} />
+        <ColorField value={numbers} max={control.max} readOnly={readOnly} id={id} mixed={axes} onEdit={vectorEdit} />
       ) : fallback;
     case "text":
       if (control.asset !== undefined && typeof value === "string") {
-        return <AssetRefField kind={control.asset} value={value} readOnly={readOnly} id={id} onEdit={edit} />;
+        return <AssetRefField kind={control.asset} value={value} readOnly={readOnly} id={id} mixed={differ} onEdit={edit} />;
       }
       return typeof value === "string" ? (
         <TextField
           value={value}
           mono={control.mono}
           readOnly={readOnly || control.readOnly}
+          mixed={differ}
           placeholder={control.asset === undefined ? undefined : `${control.asset} GUID`}
           title={control.asset === undefined ? undefined : `A ${control.asset} asset, by GUID`}
           id={id}
@@ -418,7 +588,9 @@ function Leaf({ control, value, path, readOnly, fallback }: { control: Control; 
         />
       ) : fallback;
     case "enum":
-      return typeof value === "string" ? <EnumField value={value} options={control.options} readOnly={readOnly} id={id} onEdit={edit} /> : fallback;
+      return typeof value === "string" ? (
+        <EnumField value={value} options={control.options} readOnly={readOnly} id={id} mixed={differ} onEdit={edit} />
+      ) : fallback;
     default:
       return fallback;
   }
@@ -457,6 +629,7 @@ function ListEntries({ of, value, path, depth }: { of: SchemaType; value: JsonVa
             path={at}
             depth={depth}
             readOnly={false}
+            entry
             action={<IconButton icon="remove" label={`Remove ${i}`} id={`remove:${at}`} onClick={() => ctx.remove(at)} />}
           />
         );
@@ -503,6 +676,7 @@ function MapEntries({ control, value, path, depth }: { control: MapControl; valu
             path={at}
             depth={depth}
             readOnly={false}
+            entry
             action={<IconButton icon="remove" label={`Remove ${k}`} id={`remove:${at}`} onClick={() => ctx.remove(at)} />}
           />
         );

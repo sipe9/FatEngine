@@ -5,17 +5,20 @@
 
 import { type PointerEvent, useRef } from "react";
 import { diskPoint, fromAngles, fromDisk, length, toAngles } from "./direction.ts";
-import type { EditPhase, OnEdit } from "./edit.ts";
+import type { EditPhase, OnVectorEdit } from "./edit.ts";
 import { NumberField } from "./NumberField.tsx";
 import { VectorField } from "./VectorField.tsx";
 
 export interface DirectionFieldProps {
   value: readonly number[];
-  onEdit: OnEdit<number[]>;
+  onEdit: OnVectorEdit;
   readOnly?: boolean;
   /** `data-fe-id` prefix: the axes get `${id}/0..2`, the gizmo `${id}:gizmo`, the angles
    *  `${id}:azimuth` and `${id}:elevation`. */
   id?: string;
+  /** Per axis: the selection disagrees. The angles then show as mixed and the gizmo has no
+   *  dot; an angle or a drag sets the whole direction. */
+  mixed?: readonly boolean[];
 }
 
 /** The gizmo's size in CSS pixels, and its radius for the horizon. */
@@ -29,11 +32,12 @@ interface Drag {
   onEscape: (e: KeyboardEvent) => void;
 }
 
-export function DirectionField({ value, onEdit, readOnly, id }: DirectionFieldProps) {
+export function DirectionField({ value, onEdit, readOnly, id, mixed }: DirectionFieldProps) {
   const drag = useRef<Drag | null>(null);
   const { azimuth, elevation } = toAngles(value);
   const point = diskPoint(value);
   const scale = length(value) || 1;
+  const differ = mixed?.some((m) => m) === true;
   const sub = (part: string) => (id === undefined ? undefined : `${id}:${part}`);
 
   const at = (e: PointerEvent<SVGSVGElement>) => {
@@ -82,7 +86,7 @@ export function DirectionField({ value, onEdit, readOnly, id }: DirectionFieldPr
   const dot = { x: SIZE / 2 + point.x * RADIUS, y: SIZE / 2 + point.y * RADIUS };
   return (
     <div className="fe-direction">
-      <VectorField value={value} decimals={3} readOnly={readOnly} id={id} onEdit={onEdit} />
+      <VectorField value={value} decimals={3} readOnly={readOnly} id={id} mixed={mixed} onEdit={onEdit} />
       <div className="fe-direction-row">
         <svg
           className={readOnly ? "fe-direction-gizmo read-only" : "fe-direction-gizmo"}
@@ -90,7 +94,7 @@ export function DirectionField({ value, onEdit, readOnly, id }: DirectionFieldPr
           width={SIZE}
           height={SIZE}
           role="img"
-          aria-label={`Azimuth ${azimuth} degrees, elevation ${elevation} degrees`}
+          aria-label={differ ? "Mixed directions" : `Azimuth ${azimuth} degrees, elevation ${elevation} degrees`}
           data-fe-id={sub("gizmo")}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
@@ -103,8 +107,12 @@ export function DirectionField({ value, onEdit, readOnly, id }: DirectionFieldPr
           <circle className="fe-direction-ring" cx={SIZE / 2} cy={SIZE / 2} r={RADIUS * Math.cos(60 * (Math.PI / 180))} />
           <path className="fe-direction-axes" d={`M${SIZE / 2} ${SIZE / 2 - RADIUS}V${SIZE / 2 + RADIUS}M${SIZE / 2 - RADIUS} ${SIZE / 2}H${SIZE / 2 + RADIUS}`} />
           <path className="fe-direction-north" d={`M${SIZE / 2} ${SIZE / 2 - RADIUS - 1}l-3 -3h6z`} />
-          <line className="fe-direction-arm" x1={SIZE / 2} y1={SIZE / 2} x2={dot.x} y2={dot.y} />
-          <circle className={point.up ? "fe-direction-dot up" : "fe-direction-dot"} cx={dot.x} cy={dot.y} r={3.5} />
+          {!differ && (
+            <>
+              <line className="fe-direction-arm" x1={SIZE / 2} y1={SIZE / 2} x2={dot.x} y2={dot.y} />
+              <circle className={point.up ? "fe-direction-dot up" : "fe-direction-dot"} cx={dot.x} cy={dot.y} r={3.5} />
+            </>
+          )}
         </svg>
         <div className="fe-direction-angles">
           <NumberField
@@ -112,6 +120,7 @@ export function DirectionField({ value, onEdit, readOnly, id }: DirectionFieldPr
             unit="° az"
             decimals={2}
             readOnly={readOnly}
+            mixed={differ}
             id={sub("azimuth")}
             title="Azimuth: the heading from −Z towards +X"
             onEdit={(a, phase) => onEdit(fromAngles(a, elevation, scale), phase)}
@@ -123,6 +132,7 @@ export function DirectionField({ value, onEdit, readOnly, id }: DirectionFieldPr
             min={-90}
             max={90}
             readOnly={readOnly}
+            mixed={differ}
             id={sub("elevation")}
             title="Elevation: the angle above the horizon"
             onEdit={(el, phase) => onEdit(fromAngles(azimuth, el, scale), phase)}

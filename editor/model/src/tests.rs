@@ -298,6 +298,40 @@ fn new_edits_clear_redo_and_the_history_has_a_limit() {
 }
 
 #[test]
+fn set_many_edits_several_documents_as_one_step() {
+    let (mut m, a, b) = model();
+    let args = Node::parse(&format!(
+        r#"{{"edits": [
+            {{"doc": {}, "path": "/size", "value": 7}},
+            {{"doc": {}, "path": "/size", "value": 8}},
+            {{"doc": {}, "path": "/nested/x", "value": 0.25}}
+        ]}}"#,
+        a.0, b.0, a.0
+    ))
+    .unwrap();
+    m.execute("doc.set_many", &args).unwrap();
+    assert_eq!((size(&m, a), size(&m, b)), (7, 8));
+    assert_eq!(m.history().last(), Some(&"Set Values"));
+    m.undo().unwrap();
+    assert_eq!(
+        (size(&m, a), size(&m, b)),
+        (1, 1),
+        "one undo takes back every edit"
+    );
+
+    // All or nothing: a bad edit leaves the others undone too.
+    let bad = Node::parse(&format!(
+        r#"{{"edits": [{{"doc": {}, "path": "/size", "value": 3}}, {{"doc": {}, "path": "/missing/x", "value": 1}}]}}"#,
+        a.0, b.0
+    ))
+    .unwrap();
+    assert!(m.execute("doc.set_many", &bad).is_err());
+    assert_eq!(size(&m, a), 1);
+    let not_a_list = Node::parse(r#"{"edits": 3}"#).unwrap();
+    assert!(m.execute("doc.set_many", &not_a_list).is_err());
+}
+
+#[test]
 fn builtin_commands_edit_by_path() {
     let (mut m, a, _) = model();
     let args = |text: String| Node::parse(&text).unwrap();
@@ -372,6 +406,7 @@ fn builtin_commands_edit_by_path() {
             "doc.insert",
             "doc.remove",
             "doc.set",
+            "doc.set_many",
             "selection.add",
             "selection.clear",
             "selection.remove",
