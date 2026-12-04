@@ -260,7 +260,7 @@ def _test(root: Path, args: argparse.Namespace, report: Report) -> None:
     ctx = suites.Context(root, project.load(root, args.project))
     suite: str = args.suite
     if suite in ("unit", "all"):
-        suites.unit(ctx, report)
+        suites.unit(ctx, report, quick=getattr(args, "quick", False))
     if suite in ("firewall", "all"):
         suites.firewall_suite(ctx, report)
     if suite in ("cook", "all"):

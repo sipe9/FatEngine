@@ -1,7 +1,12 @@
 from pathlib import Path
 
 from fetools.report import Report
-from fetools.suites import feature_gated_packages
+from fetools.suites import (
+    SLOW_GPU_TESTS,
+    feature_gated_packages,
+    gpu_test_binaries,
+    touches_rendering,
+)
 
 
 def _crate(root: Path, folder: str, name: str, source: str) -> None:
@@ -30,3 +35,21 @@ def test_report_times_checks_and_saves_them(tmp_path: Path) -> None:
     assert '"seconds"' in text
     assert report.failed == ["b"]
     assert report.finish("t") == 1
+
+
+def test_the_quick_tier_runs_the_slow_gpu_tests_only_for_render_side_changes() -> None:
+    assert not touches_rendering([])
+    assert not touches_rendering(["editor/ui/src/main.tsx", "engine/reflect/src/lib.rs"])
+    assert not touches_rendering(["engine/renderer_notes.md", "docs/features/render.md"])
+    assert touches_rendering(["docs/STATUS.md", "engine/render/src/gi.rs"])
+    assert touches_rendering(["engine/content/Shaders/Probes.hlsli"])
+    assert touches_rendering(["tools/gpu_tests/tests/gi_probes.rs"])
+    assert touches_rendering(["Cargo.lock"])
+    assert touches_rendering(None)
+
+
+def test_the_slow_gpu_tests_exist() -> None:
+    root = Path(__file__).resolve().parents[3]
+    binaries = gpu_test_binaries(root)
+    assert set(SLOW_GPU_TESTS) <= set(binaries)
+    assert len(binaries) > len(SLOW_GPU_TESTS)

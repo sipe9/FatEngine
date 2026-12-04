@@ -580,17 +580,80 @@ def feature_gated_packages(root: Path) -> list[str]:
     return sorted(packages)
 
 
-def unit(ctx: Context, report: Report) -> None:
+# GPU test binaries that run probe GI to convergence on WARP: about seven minutes of the quick
+# tier's eight when they ran there. `fe ci --quick` runs them only when the change could affect
+# them (RENDER_PATHS); the full sweep always runs them.
+SLOW_GPU_TESTS = ("gi_probes", "gi_clipmap")
+GPU_TESTS_PACKAGE = "fe_gpu_tests"
+# Paths (relative to the repository, `/`-separated prefixes) whose changes can change what the
+# GPU tests see: the renderer, the RHI, shaders and their tooling, the reference, the tests, and
+# dependency or toolchain bumps.
+RENDER_PATHS = (
+    "engine/render/",
+    "engine/rhi/",
+    "engine/rhi_d3d12/",
+    "engine/gpu_types/",
+    "engine/gpu_types_derive/",
+    "engine/content/Shaders/",
+    "tools/gpu/",
+    "tools/gpu_tests/",
+    "tools/ref/",
+    "tools/shader/",
+    "Cargo.lock",
+    "Cargo.toml",
+    "rust-toolchain.toml",
+)
+
+
+def changed_paths(root: Path) -> list[str] | None:
+    """Files that differ from the upstream branch (committed or not, and untracked ones), or
+    from HEAD without an upstream; None when git cannot say (callers then assume anything
+    changed)."""
+    git = ["git", "-C", str(root)]
+    diff = proc.capture([*git, "diff", "--name-only", "@{upstream}"])
+    if diff.returncode != 0:
+        diff = proc.capture([*git, "diff", "--name-only", "HEAD"])
+    untracked = proc.capture([*git, "ls-files", "--others", "--exclude-standard"])
+    if diff.returncode != 0 or untracked.returncode != 0:
+        return None
+    return sorted({*diff.stdout.split("\n"), *untracked.stdout.split("\n")} - {""})
+
+
+def touches_rendering(paths: list[str] | None) -> bool:
+    """Any of `paths` (None: unknown) can affect the GPU tests."""
+    return paths is None or any(p.startswith(RENDER_PATHS) for p in paths)
+
+
+def gpu_test_binaries(root: Path) -> list[str]:
+    """The GPU test crate's integration test binaries (one per file in its `tests/`)."""
+    return sorted(p.stem for p in (root / "tools" / "gpu_tests" / "tests").glob("*.rs"))
+
+
+def unit(ctx: Context, report: Report, *, quick: bool = False) -> None:
     """Rust unit tests (engine with/without editor code paths, game project) and Python tests.
 
     The whole workspace runs once with default features (packaged code paths). Only crates with
     feature-gated code run again with every feature (editor code paths): the rest behave the
-    same, and the GPU tests among them are the slowest part of CI."""
+    same, and the GPU tests among them are the slowest part of CI. With `quick`, the slow GI
+    convergence tests run only when the change touches rendering (SLOW_GPU_TESTS)."""
     engine = ctx.root / "Cargo.toml"
-    report.check(
-        "rust: engine workspace (packaged code paths)",
-        proc.run(["cargo", "test", "--workspace", "--manifest-path", str(engine)]),
-    )
+    test = ["cargo", "test", "--manifest-path", str(engine)]
+    if quick and not touches_rendering(changed_paths(ctx.root)):
+        report.check(
+            "rust: engine workspace (packaged code paths) but the GPU tests",
+            proc.run([*test, "--workspace", "--exclude", GPU_TESTS_PACKAGE]),
+        )
+        fast = [t for t in gpu_test_binaries(ctx.root) if t not in SLOW_GPU_TESTS]
+        report.check(
+            f"rust: GPU tests but {', '.join(SLOW_GPU_TESTS)} (nothing render-side changed;"
+            " fe ci runs them)",
+            proc.run([*test, "-p", GPU_TESTS_PACKAGE, *(a for t in fast for a in ("--test", t))]),
+        )
+    else:
+        report.check(
+            "rust: engine workspace (packaged code paths)",
+            proc.run([*test, "--workspace"]),
+        )
     gated = feature_gated_packages(ctx.root)
     report.check(
         f"rust: feature-gated crates, all features (editor code paths: {', '.join(gated)})",
