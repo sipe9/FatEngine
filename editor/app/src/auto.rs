@@ -27,6 +27,25 @@ const POLL: Duration = Duration::from_millis(50);
 const BOOT: &str = "Maps/Boot.fmap";
 const TINT: &str = "/settings/clear_color/0";
 
+/// Records, for the report of a failure, the mouse events a page gets and its errors (uncaught
+/// errors, rejected promises and `console.error`, which is where React reports a render that
+/// threw). Runs on every page: the first through a step, later ones (after a reload) as the
+/// browser creates them.
+const RECORDER: &str = r#"(() => {
+    if (window.feMouse) return;
+    window.feMouse = [];
+    window.feErrors = [];
+    const keep = (text) => { if (window.feErrors.length < 20) window.feErrors.push(String(text).slice(0, 2000)); };
+    for (const kind of ["mousedown", "mouseup", "click"]) {
+        document.addEventListener(kind, (e) => window.feMouse.push(
+            [kind, e.clientX, e.clientY, e.target?.closest?.("[data-fe-id]")?.dataset.feId ?? null]), true);
+    }
+    window.addEventListener("error", (e) => keep(e.error?.stack ?? e.message));
+    window.addEventListener("unhandledrejection", (e) => keep("unhandled rejection: " + (e.reason?.stack ?? e.reason)));
+    const error = console.error.bind(console);
+    console.error = (...args) => { keep(args.map(String).join(" ")); error(...args); };
+})()"#;
+
 /// A check of the model and the content folder.
 type Check = fn(&EditorModel, &Path) -> Result<(), String>;
 
@@ -43,6 +62,8 @@ enum Step {
     Reload(&'static str),
     /// Saves a screenshot of the page next to the report.
     Screenshot(&'static str),
+    /// Runs a script on every page the browser creates from now on.
+    OnEveryPage(&'static str, &'static str),
 }
 
 impl Step {
@@ -53,25 +74,19 @@ impl Step {
             | Step::Type(w, _, _)
             | Step::Model(w, _)
             | Step::Reload(w)
-            | Step::Screenshot(w) => w,
+            | Step::Screenshot(w)
+            | Step::OnEveryPage(w, _) => w,
         }
     }
 }
 
 fn scenario() -> Vec<Step> {
     vec![
-        // Chromium drops input that comes before a page's first paint. The page also records
-        // the mouse events it gets, for the report of a failure.
+        Step::OnEveryPage("record mouse events and errors on every page", RECORDER),
+        // Chromium drops input that comes before a page's first paint.
         Step::Page(
             "the UI has painted, said hello and lists the content",
             r#"(() => {
-                if (!window.feMouse) {
-                    window.feMouse = [];
-                    for (const kind of ["mousedown", "mouseup", "click"]) {
-                        document.addEventListener(kind, (e) => window.feMouse.push(
-                            [kind, e.clientX, e.clientY, e.target?.closest?.("[data-fe-id]")?.dataset.feId ?? null]), true);
-                    }
-                }
                 return performance.getEntriesByType("paint").some((p) => p.name === "first-contentful-paint")
                     && !!document.querySelector('[data-fe-id="file:Maps/Boot.fmap"]');
             })()"#,
@@ -155,6 +170,17 @@ fn scenario() -> Vec<Step> {
                 other => Err(format!("schema_version and dirty: {other:?}")),
             }
         }),
+        Step::Page(
+            "the output log has the refusal",
+            r#"!!document.querySelector('[data-fe-id="log"] .log-line.error')"#,
+        ),
+        Step::Click("reset the layout", "toolbar:reset-layout"),
+        Step::Page(
+            "after the reset the document and the fixed panels are docked",
+            r#"(() => ["panel:content", "panel:log"].every((id) => document.querySelector(`[data-fe-id="${id}"]`))
+                && !!document.querySelector('[data-fe-id^="tab:"]')
+                && !!document.querySelector('[data-fe-id="value:/settings/clear_color/0"]'))()"#,
+        ),
         Step::Screenshot("screenshot"),
     ]
 }
@@ -296,6 +322,9 @@ impl Auto {
             let js = r#"({
                 status: document.querySelector('[data-fe-id="status:notice"]')?.textContent ?? null,
                 mouse: window.feMouse ?? null,
+                errors: window.feErrors ?? null,
+                url: location.href,
+                body: document.body?.innerHTML.slice(0, 400) ?? null,
                 focus: document.hasFocus(),
             })"#;
             match self.call(|| host.script(js)) {
@@ -369,10 +398,11 @@ impl Auto {
                         Tick::Retry("reloading".into())
                     }
                 },
+                // The new page gets the recorder once it has loaded.
                 _ => match self.call(|| {
-                    host.script(
-                        "typeof window.feAutoMark === 'undefined' && document.readyState === 'complete'",
-                    )
+                    host.script(&format!(
+                        "(typeof window.feAutoMark === 'undefined' && document.readyState === 'complete')                          ? ({RECORDER}, true) : false"
+                    ))
                 }) {
                     None => Tick::Busy,
                     Some(Ok(Value::Bool(true))) => Tick::Done,
@@ -380,6 +410,28 @@ impl Auto {
                     Some(Err(e)) => Tick::Fail(e),
                 },
             },
+            // Register it for pages to come, then run it on this one.
+            Step::OnEveryPage(_, source) => {
+                let result = if self.phase == 0 {
+                    self.call(|| {
+                        host.devtools(
+                            "Page.addScriptToEvaluateOnNewDocument",
+                            &json!({ "source": source }),
+                        )
+                    })
+                } else {
+                    self.call(|| host.script(source))
+                };
+                match result {
+                    None => Tick::Busy,
+                    Some(Err(e)) => Tick::Fail(e),
+                    Some(Ok(_)) if self.phase == 0 => {
+                        self.phase = 1;
+                        Tick::Busy
+                    }
+                    Some(Ok(_)) => Tick::Done,
+                }
+            }
             Step::Screenshot(_) => {
                 match self.call(|| host.devtools("Page.captureScreenshot", &json!({"format": "png"})))
                 {

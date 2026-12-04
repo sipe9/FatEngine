@@ -9,9 +9,10 @@ interface Props {
   onRedo: () => void;
   onSave: () => void;
   onSaveAll: () => void;
+  onResetLayout: () => void;
 }
 
-export function Toolbar({ state, canSave, dirty, onUndo, onRedo, onSave, onSaveAll }: Props) {
+export function Toolbar({ state, canSave, dirty, onUndo, onRedo, onSave, onSaveAll, onResetLayout }: Props) {
   return (
     <header className="toolbar">
       <img className="mark" src="./fatengine-icon.svg" alt="" width={22} height={22} />
@@ -50,6 +51,9 @@ export function Toolbar({ state, canSave, dirty, onUndo, onRedo, onSave, onSaveA
       <span className="history" data-fe-id="toolbar:history">
         {state.undo === null ? "" : `Last edit: ${state.undo}`}
       </span>
+      <Button variant="quiet" id="toolbar:reset-layout" title="Put the panels back where they started" onClick={onResetLayout}>
+        Reset layout
+      </Button>
     </header>
   );
 }

@@ -1,14 +1,16 @@
-// The editor's window: toolbar, file list, document tabs with the inspector, status bar.
-// The core holds every piece of document state; this keeps only view state (which tab is
-// showing, what is expanded).
+// The editor's window: toolbar, the dock (content list, a panel per document, output log),
+// status bar. The core holds every piece of document state; this keeps only view state (which
+// document is showing, the log of notices, the dock's layout).
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { DocumentTabs } from "./DocumentTabs.tsx";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Dock, resetDockLayout } from "./dock/Dock.tsx";
 import { type Notice, useClient, useEditorState } from "./editor.ts";
 import { baseName, errorText, shortenPaths } from "./text.ts";
-import { FileList } from "./FileList.tsx";
-import { DocumentInspector } from "./inspector/DocumentInspector.tsx";
 import { Toolbar } from "./Toolbar.tsx";
+import { type LogEntry, type Workbench, WorkbenchContext } from "./workbench.ts";
+
+/** Notices the log keeps. */
+const LOG_LIMIT = 1000;
 
 export function App() {
   const client = useClient();
@@ -18,7 +20,13 @@ export function App() {
   const [failed, setFailed] = useState<string | null>(null);
   const started = useRef(false);
 
-  const report = useCallback((text: string, error = false) => setNotice({ text, error }), []);
+  const [log, setLog] = useState<LogEntry[]>([]);
+
+  const report = useCallback((text: string, error = false) => {
+    setNotice({ text, error });
+    const time = clockTime(new Date());
+    setLog((old) => [...old.slice(-(LOG_LIMIT - 1)), { n: (old.at(-1)?.n ?? 0) + 1, time, text, error }]);
+  }, []);
   /** Runs a request, turning a refusal into an error notice (and `undefined`). */
   const attempt = useCallback(
     async <T,>(work: () => Promise<T>): Promise<T | undefined> => {
@@ -42,7 +50,7 @@ export function App() {
   }, [client, report]);
 
   // The tab showing: the active document while it is open, else the last one opened.
-  const documents = state === null ? [] : [...state.documents.values()];
+  const documents = useMemo(() => (state === null ? [] : [...state.documents.values()]), [state]);
   const shown = state?.documents.get(active ?? -1) ?? documents.at(-1) ?? null;
 
   const open = useCallback(
@@ -101,6 +109,30 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [save, saveAll, undo, redo]);
 
+  const close = useCallback(
+    (doc: number) => {
+      const d = state?.documents.get(doc);
+      if (d?.dirty && !window.confirm(`Close ${baseName(d.file)} and discard its unsaved changes?`)) return;
+      void attempt(() => client.close(doc));
+    },
+    [attempt, client, state],
+  );
+  const clearLog = useCallback(() => setLog([]), []);
+  const workbench = useMemo<Workbench>(
+    () => ({
+      documents,
+      selection: state?.selection ?? [],
+      shown: shown?.doc ?? null,
+      setShown: setActive,
+      attempt,
+      open: (file) => void open(file),
+      close,
+      log,
+      clearLog,
+    }),
+    [documents, state?.selection, shown?.doc, attempt, open, close, log, clearLog],
+  );
+
   if (failed !== null) {
     return <p className="no-host">The editor core refused this UI: {failed}</p>;
   }
@@ -109,48 +141,41 @@ export function App() {
   }
   const dirty = documents.filter((d) => d.dirty).length;
   return (
-    <div className="shell">
-      <Toolbar
-        state={state}
-        canSave={shown?.dirty ?? false}
-        dirty={dirty}
-        onUndo={undo}
-        onRedo={redo}
-        onSave={save}
-        onSaveAll={saveAll}
-      />
-      <FileList documents={documents} onOpen={open} attempt={attempt} />
-      <main className="documents">
-        <DocumentTabs
-          documents={documents}
-          shown={shown?.doc ?? null}
-          onShow={setActive}
-          onClose={(doc) => {
-            const d = state.documents.get(doc);
-            if (d?.dirty && !window.confirm(`Close ${baseName(d.file)} and discard its unsaved changes?`)) return;
-            void attempt(() => client.close(doc));
-          }}
+    <WorkbenchContext value={workbench}>
+      <div className="shell">
+        <Toolbar
+          state={state}
+          canSave={shown?.dirty ?? false}
+          dirty={dirty}
+          onUndo={undo}
+          onRedo={redo}
+          onSave={save}
+          onSaveAll={saveAll}
+          onResetLayout={resetDockLayout}
         />
-        {shown === null ? (
-          <p className="empty">Open a file from the list to inspect and edit it.</p>
-        ) : (
-          <DocumentInspector key={shown.doc} document={shown} selection={state.selection} attempt={attempt} />
-        )}
-      </main>
-      <footer className="status" data-fe-id="status">
-        <span
-          className={notice?.error ? "status-text error" : "status-text"}
-          data-fe-id="status:notice"
-          title={notice?.text}
-        >
-          {notice === null ? "Ready" : shortenPaths(notice.text)}
-        </span>
-        <span className="status-counts">
-          {documents.length} open, {dirty} unsaved
-        </span>
-      </footer>
-    </div>
+        <main className="workspace">
+          <Dock />
+        </main>
+        <footer className="status" data-fe-id="status">
+          <span
+            className={notice?.error ? "status-text error" : "status-text"}
+            data-fe-id="status:notice"
+            title={notice?.text}
+          >
+            {notice === null ? "Ready" : shortenPaths(notice.text)}
+          </span>
+          <span className="status-counts">
+            {documents.length} open, {dirty} unsaved
+          </span>
+        </footer>
+      </div>
+    </WorkbenchContext>
   );
+}
+
+/** HH:MM:SS, whatever the locale. */
+function clockTime(d: Date): string {
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
 }
 
 /** Commits the value being typed (fields commit on blur) before a save. */

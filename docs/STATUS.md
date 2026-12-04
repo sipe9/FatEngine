@@ -278,6 +278,7 @@ _As of 2026-12-03, after M7.3._
   - **Occluded objects request no pages**, so they draw coarser stand-ins for a few frames once revealed.
   - **The reference on the scene finds emissive surfaces only by BSDF rays** (no light sampling of emitters), so small bright emitters converge slowly: M7.4's ceiling light check takes 2,048 samples. An emissive triangle list for next event estimation would fix it, for the probes too (whose rays find small emitters only by chance).
   - **`rt_hit.rs`'s `hit_shading_matches_the_raster` fails under `fe ci`/`fe test unit`** (57 of 10,208 pixels past 1 %, the worst at an edge, identical every run) but passes under plain `cargo test` (the same command, also the whole workspace). It failed the same way on `main` at 717d4b4 (before M7.4), three runs in a row, then passed in the M7.5 sweep: something about the machine's state changes it; to investigate.
+  - **`gi_probes.rs`'s `an_emissive_white_furnace_converges_to_its_prediction_and_goes_dark` failed once in a `fe ci --quick` sweep** (2026-12-04: a probe half a metre outside a face saw `[2.6, 6.75, 0.22, 1.0]`) and passed alone right after; it passed in the sweeps before. Watch for a repeat.
   - **WARP quirk:** WARP hangs on the selection shader when a buffer load sits in a short-circuited `||`/`&&` there, so the residency test loads first and combines with `and()`/`or()` (see `test_cluster` in `Visibility.hlsl`). Keep that shape.
   - **Local CI on the RTX 5080 workstation:** endpoint protection (Elisa) once blocked a freshly linked `fe-shader.exe`; excluding `target\` from scanning fixed it.
   - **One renderer per scene:** `SceneRenderer` follows one `Scene`'s material table by version number; giving it a different `Scene` object can leave the old materials on the GPU (tests make a renderer per scene). The game has one scene, so this only bites tests and tools.
@@ -287,19 +288,18 @@ _As of 2026-12-03, after M7.3._
   - **DirectStorage DLL redistribution:** the licence decision is still open (see [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md)); it must be made before shipping a game.
 
 ### Editor track: where we are and what's next
-_As of 2026-12-03, after the UI kit and the schema-driven inspector (a7bde54). Details and the full list in [editor.md](features/editor.md#next-steps)._
+_As of 2026-12-04, after docking. Details and the full list in [editor.md](features/editor.md#next-steps)._
 - **Working now:**
   - **The core:** `fe_editor_model` (documents as ordered JSON trees, transactions, undo with merging, selection, autosave and recovery, reload from disk) and `fe_editor_ipc` (messages, a session, generated TypeScript, the UI's client and mirror).
-  - **The app:** `fe editor` runs `fe-editor`, a Win32 window hosting the React UI in WebView2 composition mode, with a content list, document tabs, undo/redo/save, and every format the cooker reads, checked by the cooker's own validation.
+  - **The app:** `fe editor` runs `fe-editor`, a Win32 window hosting the React UI in WebView2 composition mode, with a dock workspace (Content, a panel per document, Output Log; the layout saved and resettable), undo/redo/save, and every format the cooker reads, checked by the cooker's own validation.
   - **The UI kit:** tokens and one control per kind of data (number with arithmetic and drag to scrub, vector, slider, colour, checkbox, text, dropdown), rows, sections, panels and buttons; `#gallery` shows them.
   - **The inspector:** laid out from `assets.schema.json` through one table of schema type to control; a drag is one undo step.
   - **Verified:** `fe-editor --auto` drives the real UI in the `fe ci` smoke suite; Node tests cover the kit's arithmetic, the control table over every format and the edit binding.
 - **Next, in order:**
-  1. **Docking (dockview):** the content list, inspector and a log as dockable panels styled with the tokens; the layout saved per user.
-  2. **Inspector follow-ups:** a property search filter, schema defaults from `fe_reflect` (for reset to default), an asset reference picker by kind, a quaternion shown as Euler angles, and a drag-and-Escape step in the `--auto` scenario.
-  3. **Wire the model's autosave, recovery and file watcher into the app**, and show changes made on disk.
-  4. **Settings, the command palette and a light/high-contrast theme** (a second token set).
-  5. **The viewport (work breakdown 3):** the runtime renderer as a DirectComposition visual under the UI, with camera and selection.
+  1. **Inspector follow-ups:** a property search filter, schema defaults from `fe_reflect` (for reset to default), an asset reference picker by kind, a quaternion shown as Euler angles, and a drag-and-Escape step in the `--auto` scenario.
+  2. **Wire the model's autosave, recovery and file watcher into the app**, and show changes made on disk.
+  3. **Settings, the command palette and a light/high-contrast theme** (a second token set), and a Window menu to reopen panels.
+  4. **The viewport (work breakdown 3):** the runtime renderer as a DirectComposition visual under the UI, with camera and selection.
 - **Open items:**
   - **Cancel by undo leaves a redo entry:** Escape during a drag undoes the merged step, so Redo can bring the drag back. A model-level "abandon step" would avoid it.
   - **Colours are shown as stored** (linear values, no transfer function), so the swatch looks darker than the value would render; decide whether swatches show sRGB.
@@ -339,6 +339,7 @@ _As of 2026-12-03, after the UI kit and the schema-driven inspector (a7bde54). D
   - **Kit** (`editor/ui/src/kit`): design tokens and one control per kind of data (number with arithmetic and drag to scrub, vector with axis caps, slider, colour, checkbox, text, dropdown), plus rows, sections, panels and buttons, all with one preview/commit/cancel edit contract. `#gallery` shows them without the host.
   - **Inspector:** laid out from `assets.schema.json` through one table of schema type to control. Categories become sections; optional fields, list items and map entries can be added and removed. A drag is one undo step (merged previews, sealed on release; Escape undoes it).
   - **Verified:** Node tests (every field of every format gets a real control; the edit binding against a fake core) and the `fe-editor --auto` scenario on the new inspector.
+- **2026-12-04**: Editor docking ([editor.md](features/editor.md#implemented-third-slice-docking)): the window's body is a dockview workspace with Content, a panel per open document (following the core's open documents) and an Output Log of every notice. The layout is saved in the WebView2 profile, with Reset layout in the toolbar. `fe-editor --auto` now reports page errors on failure and checks the log and the reset (25 steps).
 - **2026-12-03**: Reflection: `fe_reflect` (D-029, our own instead of `bevy_reflect`), ahead of the editor's inspector and IPC.
   - **What it does:** `#[derive(Reflect)]` describes a type's JSON form as serde reads and writes it: fields, variants, optional fields, docs and editor hints (range, unit, widget, category). It reads serde's attributes and refuses the ones it doesn't model.
   - **Applied to:** all seven intermediate formats of the cooker. The generated TypeScript types and inspector schemas are in `editor/schema/` (checked in, tested for staleness).

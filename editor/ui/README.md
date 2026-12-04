@@ -10,7 +10,8 @@ core sends and asks the core for every change ([docs/features/editor.md](../../d
   rows, sections, panels and buttons. Build panels from these; `#gallery` shows them all.
 - `src/inspector/`: the inspector, laid out from `../schema/assets.schema.json`; `controls.ts`
   is the table of schema type to control.
-- `src/*.tsx`: the app: toolbar, file list, document tabs, status bar, the gallery.
+- `src/dock/`: the dock workspace (dockview): the panels, the saved layout, the Output Log.
+- `src/*.tsx`: the app: toolbar, file list, status bar, the gallery.
 
 Run it with `fe editor` from the repository root: it installs the packages, builds the UI and
 the app, and opens the editor. For hot reload while working on the UI:

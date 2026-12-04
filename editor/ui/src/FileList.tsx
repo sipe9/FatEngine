@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { DocumentState, FileEntry } from "../../schema/ipc";
 import { useClient } from "./editor.ts";
-import { Button, Panel } from "./kit/index.ts";
+import { IconButton } from "./kit/index.ts";
 
 interface Props {
   documents: DocumentState[];
@@ -29,23 +29,18 @@ export function FileList({ documents, onOpen, attempt }: Props) {
   const needle = filter.trim().toLowerCase();
   const shown = (files ?? []).filter((f) => f.name.toLowerCase().includes(needle));
   return (
-    <Panel
-      title="Content"
-      className="files"
-      actions={
-        <Button variant="quiet" id="files:refresh" onClick={() => void refresh()}>
-          Refresh
-        </Button>
-      }
-    >
-      <input
-        className="fe-text filter"
-        type="search"
-        placeholder="Filter files"
-        value={filter}
-        data-fe-id="files:filter"
-        onChange={(e) => setFilter(e.target.value)}
-      />
+    <div className="files">
+      <div className="files-bar">
+        <input
+          className="fe-text filter"
+          type="search"
+          placeholder="Filter files"
+          value={filter}
+          data-fe-id="files:filter"
+          onChange={(e) => setFilter(e.target.value)}
+        />
+        <IconButton icon="refresh" label="Refresh the list" id="files:refresh" onClick={() => void refresh()} />
+      </div>
       <ul className="file-list" role="listbox" aria-label="Content files">
         {files === null && <li className="dim">Listing...</li>}
         {files !== null && shown.length === 0 && <li className="dim">No files</li>}
@@ -74,7 +69,7 @@ export function FileList({ documents, onOpen, attempt }: Props) {
           ];
         })}
       </ul>
-    </Panel>
+    </div>
   );
 }
 

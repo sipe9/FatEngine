@@ -84,7 +84,7 @@
 
 ## Work breakdown
 0. ✅ **UI host spike (D-018), M2.9:** WebView2 composition prototyped and measured, CEF assessed; recommendation (a) with host-routed viewport input ([spikes/d018-ui-host.md](../spikes/d018-ui-host.md))
-1. App shell: UI host, docking layout, panels, settings, theming, command palette. ✅ First slice ([below](#implemented-first-slice-the-app-shell)): `fe-editor` hosts the React UI in WebView2 composition mode and carries the IPC; a file list, document tabs, an inspector that edits values, undo, redo and save; an automated run that drives the real UI in `fe ci`. Second slice ([below](#implemented-second-slice-the-ui-kit-and-the-schema-driven-inspector)): the shared UI kit and the tokens. Docking, settings, theming and the command palette are next
+1. App shell: UI host, docking layout, panels, settings, theming, command palette. Docking done ([third slice](#implemented-third-slice-docking)). ✅ First slice ([below](#implemented-first-slice-the-app-shell)): `fe-editor` hosts the React UI in WebView2 composition mode and carries the IPC; a file list, document tabs, an inspector that edits values, undo, redo and save; an automated run that drives the real UI in `fe ci`. Second slice ([below](#implemented-second-slice-the-ui-kit-and-the-schema-driven-inspector)): the shared UI kit and the tokens. Docking, settings, theming and the command palette are next
 2. Editor model: documents, commands, transactions, undo/redo (heavily tested) + IPC + TS codegen. ✅ The model (`fe_editor_model`): documents, transactions, undo, selection, autosave and recovery, and reload of files changed on disk. The IPC layer (`fe_editor_ipc`): the messages, a session serving them from the model, their generated TypeScript, and the UI's client and state mirror (`editor/ui/src/ipc`). The app shell (1) carries it over WebView2 messages
 3. Viewport with the runtime renderer + compositing + camera + selection + gizmos
 4. Asset browser + import/reimport + thumbnails
@@ -201,22 +201,32 @@ Every panel builds from one shared kit (`editor/ui/src/kit`), so fonts, colours,
 - **Edits** (`inspector/edits.ts`): a typed value or a toggle is one `doc.set`. A drag sends its previews as `execute` with a merge key, so the core merges them into one undo step. While a preview is in flight, newer ones replace the queued one, so a fast drag sends only what the core keeps up with. Commit sends the last value and `seal`s. Escape undoes the step, if a preview made one. Adding uses `doc.set` (a missing field) or `doc.insert` (`-` appends to a list); removing uses `doc.remove`.
 - **The shell** (toolbar, content panel, tabs, status bar) is restyled on the tokens and uses the kit's `Panel` and `Button`.
 - **Verified:** Node tests for the arithmetic, the control table over every field of every format (none falls back to JSON), defaults, labels, and the edit binding against a fake core (merging, collapsing previews, cancel). The `fe-editor --auto` scenario passes on the new inspector, typing into the colour's red channel.
-- **Not done yet:** multi-object editing, asset pickers, direction and rotation gizmos, a property search filter, and dockview panels.
+- **Not done yet:** multi-object editing, asset pickers, direction and rotation gizmos, and a property search filter.
+
+## Implemented (third slice): docking
+The window's body is one dockview workspace (`dockview-react`, MIT; `editor/ui/src/dock`), as in WebModeler.
+
+- **Panels:** Content (the file list), Output Log, and one panel per open document holding its inspector. Panels drag, tab, split and float. The fixed panels have no close button; a document panel's close asks the core (with the unsaved-changes question), and the panel goes when the core has closed the document.
+- **The core decides which document panels exist** (`dock/layout.ts`, `reconcile`): opening a document in the core adds its panel (next to the other documents, the first above the log), closing removes it, and a restored layout loses documents of an earlier session and regains a missing fixed panel. Activating a document's panel makes it the one Save acts on.
+- **Layout:** saved in the WebView2 profile (`localStorage`, key `fe:dock-layout:v1`) as the layout changes, restored on the next run; the toolbar's Reset layout rebuilds the default (Content 260 px on the left, documents, the log under them).
+- **Output Log:** every notice of the session with its time; errors in the error colour. The status bar still shows the latest.
+- **Look:** dockview's dark theme with its variables mapped to the tokens: flat tabs, 1 px separators, a yellow line on the active tab of the focused group, sashes that turn yellow while dragged. Thin scrollbars everywhere.
+- **The automated run** records page errors (uncaught errors, rejected promises, `console.error`, where React reports a render that threw) on every page and puts them, the URL and the page's body in the report of a failure. It now also checks that the log shows the refusal and that Reset layout keeps the document and the fixed panels (25 steps).
+- **Found on the way:** in current Chromium `scrollIntoView` returns a promise, so an effect written as `() => el.scrollIntoView()` hands React a promise as its cleanup, and React throws when it calls it. Effects take block bodies.
 
 ## Next steps
 In order; each is a slice with its own `fe ci --quick` and commit.
 
-1. **Docking layout:** dockview-react with the content list, the inspector (one per document or one following the selection) and an output log as panels. Restyle dockview's tabs and splitters with the tokens. Save the layout per user, with a reset.
-2. **Inspector follow-ups:**
+1. **Inspector follow-ups:**
    - A property search filter over labels and docs (as WebModeler's details panel has).
    - Defaults in the schema: `fe_reflect` emits each field's default, so rows can offer reset to default (the kit's `PropertyRow` already has the slot).
    - An asset reference picker: the asset's name and kind instead of a bare GUID, choosing from the registry's assets of that kind.
    - Quaternions shown and edited as Euler angles; directions with a small gizmo.
    - Multi-object editing once there is a selection of several objects (the kit's controls already show a mixed state).
    - A drag-then-Escape step in the `--auto` scenario, so merging and cancel are checked through the real UI.
-3. **Autosave, recovery and the file watcher in the app:** the model has them; the app supplies the timer, the folder and the watcher, and the UI shows recovered documents and changes made on disk.
-4. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set.
-5. **The viewport (work breakdown 3):** the runtime renderer drawing into a DirectComposition visual under the UI, input routed by the host (D-018), camera controls and selection.
+2. **Autosave, recovery and the file watcher in the app:** the model has them; the app supplies the timer, the folder and the watcher, and the UI shows recovered documents and changes made on disk.
+3. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set; a Window menu to reopen panels.
+4. **The viewport (work breakdown 3):** a dock panel whose area the runtime renderer draws into, as a DirectComposition visual under the UI; input routed by the host (D-018), camera controls and selection.
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

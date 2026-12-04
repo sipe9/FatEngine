@@ -3,6 +3,8 @@
 
 * {
   box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 
 html,
@@ -49,21 +51,21 @@ code {
 
 .shell {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
   grid-template-rows: 36px minmax(0, 1fr) 24px;
-  grid-template-areas:
-    "toolbar toolbar"
-    "files documents"
-    "status status";
   gap: 1px;
   height: 100%;
   background: var(--line);
 }
 
+.workspace {
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+}
+
 /* Toolbar */
 
 .toolbar {
-  grid-area: toolbar;
   display: flex;
   align-items: center;
   gap: var(--s3);
@@ -93,17 +95,30 @@ code {
 /* Content list */
 
 .files {
-  grid-area: files;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.files-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  flex: none;
+  padding: var(--s2) var(--s1) var(--s2) var(--s2);
 }
 
 .filter {
-  margin: var(--s2);
-  width: calc(100% - 2 * var(--s2));
+  flex: 1 1 0;
 }
 
 .file-list {
+  flex: 1 1 0;
+  min-height: 0;
   margin: 0;
   padding: 0 0 var(--s2);
+  overflow: auto;
   list-style: none;
 }
 
@@ -154,72 +169,6 @@ code {
   width: 7px;
   height: 7px;
   background: var(--accent);
-}
-
-/* Documents */
-
-.documents {
-  grid-area: documents;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  background: var(--panel);
-}
-
-.tabs {
-  display: flex;
-  flex: none;
-  background: var(--bg);
-  border-bottom: 1px solid var(--line);
-  overflow-x: auto;
-}
-
-.tab {
-  display: flex;
-  align-items: center;
-  height: 28px;
-  border-right: 1px solid var(--line);
-  color: var(--text-dim);
-}
-
-.tab.shown {
-  background: var(--panel);
-  color: var(--text);
-  box-shadow: inset 0 2px 0 var(--accent);
-}
-
-.tab-label {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  height: 100%;
-  padding: 0 var(--s1) 0 var(--s3);
-  background: none;
-  border: 0;
-  cursor: pointer;
-}
-
-.tab-close {
-  width: 20px;
-  height: 20px;
-  margin-right: var(--s1);
-  padding: 0;
-  background: none;
-  border: 0;
-  border-radius: var(--radius);
-  color: var(--text-dim);
-  cursor: pointer;
-}
-
-.tab-close:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.empty {
-  padding: var(--s4);
-  color: var(--text-dim);
 }
 
 /* Inspector (the schema-driven one is kit rows and sections) */
@@ -312,7 +261,6 @@ code {
 /* Status bar */
 
 .status {
-  grid-area: status;
   display: flex;
   align-items: center;
   justify-content: space-between;
