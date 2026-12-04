@@ -2,9 +2,10 @@ from pathlib import Path
 
 from fetools.report import Report
 from fetools.suites import (
-    SLOW_GPU_TESTS,
+    GPU_TESTS_SLOWEST,
+    cargo_test_executables,
     feature_gated_packages,
-    gpu_test_binaries,
+    slowest_first,
     touches_rendering,
 )
 
@@ -48,8 +49,23 @@ def test_the_quick_tier_runs_the_slow_gpu_tests_only_for_render_side_changes() -
     assert touches_rendering(None)
 
 
-def test_the_slow_gpu_tests_exist() -> None:
+def test_gpu_tests_start_slowest_first() -> None:
     root = Path(__file__).resolve().parents[3]
-    binaries = gpu_test_binaries(root)
-    assert set(SLOW_GPU_TESTS) <= set(binaries)
-    assert len(binaries) > len(SLOW_GPU_TESTS)
+    binaries = sorted(p.stem for p in (root / "tools" / "gpu_tests" / "tests").glob("*.rs"))
+    assert set(GPU_TESTS_SLOWEST) <= set(binaries), "a renamed GPU test binary"
+    ordered = slowest_first(binaries)
+    assert ordered[: len(GPU_TESTS_SLOWEST)] == list(GPU_TESTS_SLOWEST)
+    assert sorted(ordered) == binaries
+
+
+def test_test_executables_come_from_cargo_json() -> None:
+    lines = [
+        '{"reason":"compiler-artifact","target":{"name":"scene","kind":["test"]},'
+        '"executable":"C:/t/scene-1.exe"}',
+        '{"reason":"compiler-artifact","target":{"name":"fe_gpu_tests","kind":["lib"]},'
+        '"executable":"C:/t/lib.exe"}',
+        '{"reason":"compiler-artifact","target":{"name":"vtex","kind":["test"]},"executable":null}',
+        "not json",
+        '{"reason":"build-finished","success":true}',
+    ]
+    assert cargo_test_executables("\n".join(lines)) == {"scene": Path("C:/t/scene-1.exe")}

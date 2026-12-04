@@ -580,15 +580,21 @@ def feature_gated_packages(root: Path) -> list[str]:
     return sorted(packages)
 
 
-# GPU test binaries that run probe GI to convergence on WARP: about seven minutes of the quick
-# tier's eight when they ran there. `fe ci --quick` runs them only when the change could affect
-# them (RENDER_PATHS); the full sweep always runs them.
-SLOW_GPU_TESTS = ("gi_probes", "gi_clipmap")
+# The GPU tests (the `fe_gpu_tests` crate) render on WARP, on the CPU: about 13 minutes run one
+# binary after another. They run as parallel processes (GPU_TEST_JOBS, the slowest first), and
+# `fe ci --quick` runs them only when the change could affect them (RENDER_PATHS); the full
+# sweep always runs them.
 GPU_TESTS_PACKAGE = "fe_gpu_tests"
+GPU_TEST_JOBS = 8
+# Started first so they do not finish last alone (slowest first, from a 2026-12-04 run).
+GPU_TESTS_SLOWEST = ("gi_probes", "gi_clipmap", "scene", "vtex", "rt_hit", "lighting")
+# Lines of a failed GPU test binary's output to show (validation warnings make it long).
+GPU_FAILURE_LINES = 150
 # Paths (relative to the repository, `/`-separated prefixes) whose changes can change what the
-# GPU tests see: the renderer, the RHI, shaders and their tooling, the reference, the tests, and
-# dependency or toolchain bumps.
+# GPU tests see: the renderer, the RHI, the math, shaders and their tooling, virtual geometry
+# builds, the reference, the tests, and dependency or toolchain bumps.
 RENDER_PATHS = (
+    "engine/math/",
     "engine/render/",
     "engine/rhi/",
     "engine/rhi_d3d12/",
@@ -599,6 +605,7 @@ RENDER_PATHS = (
     "tools/gpu_tests/",
     "tools/ref/",
     "tools/shader/",
+    "tools/vgeo_build/",
     "Cargo.lock",
     "Cargo.toml",
     "rust-toolchain.toml",
@@ -624,36 +631,96 @@ def touches_rendering(paths: list[str] | None) -> bool:
     return paths is None or any(p.startswith(RENDER_PATHS) for p in paths)
 
 
-def gpu_test_binaries(root: Path) -> list[str]:
-    """The GPU test crate's integration test binaries (one per file in its `tests/`)."""
-    return sorted(p.stem for p in (root / "tools" / "gpu_tests" / "tests").glob("*.rs"))
+def slowest_first(names: list[str]) -> list[str]:
+    """`names` with GPU_TESTS_SLOWEST first, in that order, then the rest as they were."""
+    rank = {n: i for i, n in enumerate(GPU_TESTS_SLOWEST)}
+    return sorted(names, key=lambda n: rank.get(n, len(rank)))
+
+
+def cargo_test_executables(stdout: str) -> dict[str, Path]:
+    """Integration test binaries by name, from `cargo test --no-run --message-format=json`."""
+    found: dict[str, Path] = {}
+    for line in stdout.splitlines():
+        try:
+            message: dict[str, Any] = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        target: dict[str, Any] = message.get("target") or {}
+        executable = message.get("executable")
+        if executable and target.get("kind") == ["test"]:
+            found[str(target["name"])] = Path(str(executable))
+    return found
+
+
+def gpu_tests(ctx: Context, report: Report) -> None:
+    """Builds the GPU test binaries, then runs them GPU_TEST_JOBS at a time."""
+    label = "rust: GPU tests (WARP)"
+    manifest = ctx.root / "Cargo.toml"
+    build = proc.capture(
+        [
+            "cargo",
+            "test",
+            "--no-run",
+            "--message-format=json-render-diagnostics",
+            "--manifest-path",
+            str(manifest),
+            "-p",
+            GPU_TESTS_PACKAGE,
+        ]
+    )
+    if build.returncode != 0:
+        sys.stderr.write(build.stderr)
+        report.add(label, [f"build failed (exit code {build.returncode})"])
+        return
+    exes = cargo_test_executables(build.stdout)
+    cwd = ctx.root / "tools" / "gpu_tests"
+
+    def run(name: str) -> tuple[str, int, str, float]:
+        started = time.monotonic()
+        done = proc.capture([str(exes[name])], cwd=cwd)
+        seconds = time.monotonic() - started
+        print(f"         {name}: exit {done.returncode} ({seconds:.1f} s)", flush=True)
+        return name, done.returncode, done.stdout + done.stderr, seconds
+
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+    with ThreadPoolExecutor(GPU_TEST_JOBS) as pool:
+        results = list(pool.map(run, slowest_first(sorted(exes))))
+    problems: list[str] = []
+    for name, code, output, _ in results:
+        if code != 0:
+            tail = output.splitlines()[-GPU_FAILURE_LINES:]
+            sys.stderr.write(f"--- {name} (last {len(tail)} lines) ---\n" + "\n".join(tail) + "\n")
+            problems.append(f"{name}: exit code {code}")
+    report.add(f"{label}: {len(results)} binaries, {GPU_TEST_JOBS} at a time", problems)
 
 
 def unit(ctx: Context, report: Report, *, quick: bool = False) -> None:
     """Rust unit tests (engine with/without editor code paths, game project) and Python tests.
 
-    The whole workspace runs once with default features (packaged code paths). Only crates with
-    feature-gated code run again with every feature (editor code paths): the rest behave the
-    same, and the GPU tests among them are the slowest part of CI. With `quick`, the slow GI
-    convergence tests run only when the change touches rendering (SLOW_GPU_TESTS)."""
+    The whole workspace runs once with default features (packaged code paths), the GPU tests
+    on their own in parallel ([`gpu_tests`]; with `quick`, only after render-side changes).
+    Only crates with feature-gated code run again with every feature (editor code paths): the
+    rest behave the same."""
     engine = ctx.root / "Cargo.toml"
-    test = ["cargo", "test", "--manifest-path", str(engine)]
+    report.check(
+        "rust: engine workspace (packaged code paths) but the GPU tests",
+        proc.run(
+            [
+                "cargo",
+                "test",
+                "--manifest-path",
+                str(engine),
+                "--workspace",
+                "--exclude",
+                GPU_TESTS_PACKAGE,
+            ]
+        ),
+    )
     if quick and not touches_rendering(changed_paths(ctx.root)):
-        report.check(
-            "rust: engine workspace (packaged code paths) but the GPU tests",
-            proc.run([*test, "--workspace", "--exclude", GPU_TESTS_PACKAGE]),
-        )
-        fast = [t for t in gpu_test_binaries(ctx.root) if t not in SLOW_GPU_TESTS]
-        report.check(
-            f"rust: GPU tests but {', '.join(SLOW_GPU_TESTS)} (nothing render-side changed;"
-            " fe ci runs them)",
-            proc.run([*test, "-p", GPU_TESTS_PACKAGE, *(a for t in fast for a in ("--test", t))]),
-        )
+        report.add("rust: GPU tests skipped (nothing render-side changed; fe ci runs them)", [])
     else:
-        report.check(
-            "rust: engine workspace (packaged code paths)",
-            proc.run([*test, "--workspace"]),
-        )
+        gpu_tests(ctx, report)
     gated = feature_gated_packages(ctx.root)
     report.check(
         f"rust: feature-gated crates, all features (editor code paths: {', '.join(gated)})",
