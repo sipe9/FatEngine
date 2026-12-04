@@ -75,7 +75,7 @@ test("every field of every format has a control better than the JSON fallback", 
 
 test("categories group fields after the uncategorized ones, in first-seen order", () => {
   const lighting = groupFields(struct("LightingSource")).map((g) => g.category);
-  assert.deepEqual(lighting, ["Sun", "Sky", "Exposure", "Local lights"]);
+  assert.deepEqual(lighting, ["Sun", "Sky", "Exposure", "Local lights", "Global illumination"]);
   const light = groupFields(struct("LightSource"));
   assert.deepEqual(light.map((g) => g.category), [undefined]);
   assert.equal(light[0]?.fields.length, struct("LightSource").fields.length);

@@ -131,6 +131,7 @@ fn a_uniform_sky_gives_every_probe_its_irradiance() {
         cascades: 1,
         rays: 64,
         hysteresis: 0.9,
+        update_period: 1,
     };
     let mut p = rt_presenter(&device, (32, 32), DebugView::Off);
     p.set_gi(Some(settings));
@@ -255,6 +256,7 @@ fn an_emissive_white_furnace_converges_to_its_prediction_and_goes_dark() {
         cascades: 1,
         rays: 64,
         hysteresis: 0.97,
+        update_period: 1,
     };
     let size = (48u32, 48u32);
     let mut p = rt_presenter(&device, size, DebugView::Off);
@@ -439,6 +441,7 @@ fn the_cornell_box_bounces_match_the_reference_after_a_light_goes_off() {
         cascades: 1,
         rays: 64,
         hysteresis: 0.97,
+        update_period: 1,
     };
     let mut scene = engine_scene_at(&builder(&[ceiling, low]), camera, offset);
     let mut p = rt_presenter(&device, size, DebugView::Off);
@@ -558,6 +561,7 @@ fn the_cornell_box_ceiling_light_lights_it_through_the_probes() {
         cascades: 1,
         rays: 64,
         hysteresis: 0.97,
+        update_period: 1,
     };
     let mut scene = scene.clone();
     let mut p = rt_presenter(&device, size, DebugView::Off);

@@ -260,6 +260,25 @@ pub fn lab_shot(tick: u64) -> LabShot {
     }
 }
 
+/// The map whose camera is [`cornell_camera`] (M7.9, a global illumination exit demo).
+pub const GI_CORNELL_MAP: &str = "GICornell";
+
+/// The `GICornell` camera: a still view into the 5.5 m box from 3.5 m in front of its opening,
+/// the light panel, both side walls and most of the floor in view. The probe clipmap centres on
+/// the camera, so standing near puts the box in its finer cascades (the classic camera, 8 m out,
+/// would leave it to the coarse ones). The box spans x 0 to 5.56 m, y 0 to 5.49 m and z 0 to
+/// 5.59 m (`make_cornell.py`).
+pub fn cornell_camera() -> Camera {
+    Camera {
+        position: Vec3::new(2.78, 2.73, -3.5),
+        target: Vec3::new(2.78, 2.73, 5.592),
+        up: Vec3::Y,
+        fov_y: 65f32.to_radians(),
+        near: 0.05,
+        far: 50.0,
+    }
+}
+
 /// Summary of recent input, for the Boot map's on-screen echo.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct InputEcho {
@@ -413,6 +432,9 @@ impl Game for SampleGame {
                 ctx.scene.sun.direction = shot.time.sun_direction();
                 ctx.scene.frame_label = Some(shot.label);
                 shot.camera
+            } else if self.map_name == GI_CORNELL_MAP {
+                ctx.scene.frame_label = Some("still");
+                cornell_camera()
             } else {
                 orbit_camera(bounds, ctx.tick.0)
             };

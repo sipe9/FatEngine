@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "0607a66f-0da7-4bc2-ab2f-56a866207f56",
+  "name": "GreenWall",
+  "vertex_count": 24,
+  "index_count": 36,
+  "bounds": {
+    "min": [
+      -0.2,
+      0.0,
+      0.0
+    ],
+    "max": [
+      0.0,
+      5.488,
+      5.592
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 288
+    }
+  ],
+  "index_offset": 576,
+  "submeshes": [
+    {
+      "slot": "Green",
+      "material": "31a09674-13db-49cf-956e-5ab9880af0b1",
+      "first_index": 0,
+      "index_count": 36
+    }
+  ],
+  "bulk": [
+    {
+      "file": "GreenWall.fmesh.bulk",
+      "hash": "dd8a4c22c856ef49f3c91c4125c8b387d62ea290e05b92c54e7295945c50346a"
+    }
+  ]
+}

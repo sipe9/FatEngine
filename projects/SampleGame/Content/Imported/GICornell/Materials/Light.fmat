@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "b3194ce9-10b6-4035-8918-4bcbf83f820c",
+  "name": "Light",
+  "base_color": [
+    0.78,
+    0.78,
+    0.78,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 1.0,
+  "emissive": [
+    17.0,
+    12.0,
+    4.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

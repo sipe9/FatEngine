@@ -4,7 +4,7 @@ use std::path::Path;
 
 use fe_asset::map::{
     InstanceFieldSettings, LightFieldSettings, MapAsset, MapAtmosphere, MapAutoExposure, MapFog,
-    MapLight, MapLighting, MapSettings, MapSpot, MapTimeOfDay, ScenePlacement,
+    MapGi, MapLight, MapLighting, MapSettings, MapSpot, MapTimeOfDay, ScenePlacement,
 };
 use fe_asset::{AssetRef, Guid};
 use fe_reflect::Reflect;
@@ -103,6 +103,25 @@ pub struct LightingSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[reflect(category = "Exposure")]
     pub auto_exposure: Option<AutoExposureSource>,
+    /// Probe GI (M7; `{}` for the defaults): on for this map unless the command line turns it
+    /// off (`--gi off`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(category = "Global illumination")]
+    pub gi: Option<GiSource>,
+}
+
+/// Probe GI's placement; unset fields keep the engine's defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+pub struct GiSource {
+    /// Metres between the finest cascade's probes, 0.05 to 8 (1 when unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = 0.05, max = 8.0, unit = "m")]
+    pub spacing: Option<f32>,
+    /// Probe cascades, each twice as coarse as the one before, 1 to 6 (4 when unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = 1.0, max = 6.0)]
+    pub cascades: Option<u32>,
 }
 
 /// Auto exposure; unset fields keep the engine's defaults.
@@ -439,6 +458,17 @@ impl LightingSource {
             }
             None => None,
         };
+        let gi = match self.gi {
+            Some(g) => {
+                let spacing = g.spacing.unwrap_or(1.0);
+                let cascades = g.cascades.unwrap_or(4);
+                if !(0.05..=8.0).contains(&spacing) || !(1..=6).contains(&cascades) {
+                    return Err("gi: spacing must be 0.05 to 8 and cascades 1 to 6".into());
+                }
+                Some(MapGi { spacing, cascades })
+            }
+            None => None,
+        };
         Ok(MapLighting {
             sun_direction: self.sun_direction,
             sun_lux: self.sun_lux,
@@ -452,6 +482,7 @@ impl LightingSource {
             time_of_day,
             fog,
             auto_exposure,
+            gi,
         })
     }
 }
@@ -941,7 +972,8 @@ mod tests {
       "atmosphere": { "haze": 2.0 },
       "time_of_day": { "latitude": 60.0, "day": 172, "hour": 15.5 },
       "fog": { "density": 0.01, "falloff": 0.1 },
-      "auto_exposure": { "compensation": 0.5 }
+      "auto_exposure": { "compensation": 0.5 },
+      "gi": { "spacing": 0.25 }
     }
   }
 }"#;
@@ -1003,6 +1035,10 @@ mod tests {
                 compensation: None,
             });
         });
+        let g = l.gi.expect("gi");
+        assert_eq!((g.spacing, g.cascades), (0.25, 4), "defaults where unset");
+        refuse(|l| l.gi.as_mut().expect("gi").spacing = Some(0.0));
+        refuse(|l| l.gi.as_mut().expect("gi").cascades = Some(7));
     }
 
     #[test]

@@ -22,7 +22,13 @@ copy with fixed settings and `--perf-report`, and writes the median of the runs 
   0.5 ms) and while the camera spins (`LightingLab.lab_rotation_vsm_ms`, 2.5 ms), and the
   clustered lighting of the 1,000-light dusk shot (`LightingLab.lab_dusk_lights_ms`: light
   culling plus material shading, 1.5 ms), against the lighting-and-shadows.md targets
-  (reported, not gated: they are set for an RTX 3070-class GPU).
+  (reported, not gated: they are set for an RTX 3070-class GPU);
+- the M7 exit demos ([`GI_MAPS`]) at 2560x1440, each three times ([`GI_VARIANTS`], keys such as
+  `Maps/GICornell#low`, metrics prefixed `GICornell.low.`): at the Low and the Medium quality
+  tier and with probe GI off. A tier's cost (`GICornell.gi_low_ms`, `gi_medium_ms`) is its GI
+  passes (`gi_passes_ms`: the probes, GTAO, RT reflections) plus the probes' share of material
+  shading (its `vis-shade` less the GI-off run's), against global-illumination.md's targets of
+  1.5 and 3 ms (reported, not gated: they are set for an RTX 3070-class GPU).
 
 Runs are interleaved (every map once, then again), so slow drift of the machine's state affects
 all maps alike. The **gate** (TESTING.md): median CPU frame time at 100k instances <= 1.10x the
@@ -68,6 +74,16 @@ LAB_MAP = "Maps/LightingLab"
 LAB_STATIC_VSM_MS = 0.5
 LAB_ROTATION_VSM_MS = 2.5
 LAB_DUSK_LIGHTS_MS = 1.5
+# GI targets (global-illumination.md, v1 quality tiers): GI passes plus the probes' shading share.
+GI_MAPS = ("Maps/GICornell",)
+GI_VARIANTS = {
+    "low": ("--gi-quality", "low"),
+    "medium": ("--gi-quality", "medium"),
+    "off": ("--gi", "off"),
+}
+GI_TIER_MS = {"low": 1.5, "medium": 3.0}
+# GPU passes of probe GI, GTAO and RT reflections: name prefixes.
+GI_PASSES = ("gi-", "gtao", "rt-reflect", "reflect-")
 # GPU passes that make up visibility culling and raster (both occlusion passes, the HZB and
 # the page requests; not material shading or the resolve): name prefixes.
 VGEO_CULL_RASTER_PASSES = (
@@ -104,7 +120,20 @@ MAP_RUNS: dict[str, MapRun] = {
     VT_MAP: MapRun(2560, 1440, window="hidden", extra=("--vt-cache", "32")),
     # The M6 demo: its four 240-tick shots (still, pan, spin, dusk).
     LAB_MAP: MapRun(2560, 1440, window="hidden", frames=960),
+    # The M7 demos: each at both tiers and without GI.
+    **{
+        f"{m}#{variant}": MapRun(2560, 1440, window="hidden", extra=extra)
+        for m in GI_MAPS
+        for variant, extra in GI_VARIANTS.items()
+    },
 }
+# Every GI demo run (`fe perf run` runs them with the data maps).
+GI_RUNS = tuple(f"{m}#{variant}" for m in GI_MAPS for variant in GI_VARIANTS)
+
+
+def map_path(key: str) -> str:
+    """The map of a run key: `Maps/GICornell` for `Maps/GICornell#low`."""
+    return key.split("#", 1)[0]
 
 
 @dataclass(frozen=True)
@@ -123,7 +152,7 @@ class RunSettings:
     def game_args(self, report: Path, map_name: str | None = None) -> list[str]:
         run = self.map_run(map_name)
         return [
-            *(["--map", map_name] if map_name else []),
+            *(["--map", map_path(map_name)] if map_name else []),
             "--frames",
             str(run.frames or self.frames),
             # Windowed with a fixed client size: borderless follows the monitor's resolution,
@@ -166,6 +195,7 @@ def metrics(report: dict[str, Any]) -> dict[str, float]:
     if isinstance(load, (int, float)):
         out["scenes_load_ms"] = float(load)
     cull_raster: list[float] = []
+    gi_passes = 0.0
     for name, stats_any in _dict(report.get("gpu_pass_ms")).items():
         stats = _dict(stats_any)
         for stat in ("median", "p95"):
@@ -174,6 +204,9 @@ def metrics(report: dict[str, Any]) -> dict[str, float]:
         median = stats.get("median")
         if name.startswith(VGEO_CULL_RASTER_PASSES) and isinstance(median, (int, float)):
             cull_raster.append(float(median))
+        if name.startswith(GI_PASSES) and isinstance(median, (int, float)):
+            gi_passes += float(median)
+    out["gi_passes_ms"] = gi_passes
     vt = _dict(report.get("vt_streaming"))
     if vt:
         vt_passes: list[float] = []
@@ -251,6 +284,43 @@ def lab_targets(metrics_by_name: dict[str, float]) -> dict[str, Any] | None:
     }
 
 
+def gi_costs(metrics_by_name: dict[str, float]) -> dict[str, float]:
+    """Each GI demo's cost per tier (`GICornell.gi_low_ms`, ...): the tier's GI passes plus its
+    material shading less the GI-off run's."""
+    out: dict[str, float] = {}
+    for m in GI_MAPS:
+        name = m.rsplit("/", 1)[-1]
+        shade = "gpu_pass_ms.vis-shade.median"
+        off = metrics_by_name.get(f"{name}.off.{shade}")
+        for tier in GI_TIER_MS:
+            passes = metrics_by_name.get(f"{name}.{tier}.gi_passes_ms")
+            shading = metrics_by_name.get(f"{name}.{tier}.{shade}")
+            if off is not None and passes is not None and shading is not None:
+                out[f"{name}.gi_{tier}_ms"] = passes + max(shading - off, 0.0)
+    return out
+
+
+def gi_targets(metrics_by_name: dict[str, float]) -> dict[str, Any] | None:
+    """The GI tier targets from aggregated metrics (`None` without the demos)."""
+    costs = gi_costs(metrics_by_name)
+    if not costs:
+        return None
+    demos: dict[str, Any] = {}
+    for key, cost in costs.items():
+        name, tier = key.split(".", 1)
+        tier = tier.removeprefix("gi_").removesuffix("_ms")
+        demos.setdefault(name, {})[f"{tier}_ms"] = cost
+    return {
+        "demos": demos,
+        "max_low_ms": GI_TIER_MS["low"],
+        "max_medium_ms": GI_TIER_MS["medium"],
+        "pass": all(
+            cost <= GI_TIER_MS[key.split(".", 1)[1].removeprefix("gi_").removesuffix("_ms")]
+            for key, cost in costs.items()
+        ),
+    }
+
+
 def vt_targets(metrics_by_name: dict[str, float]) -> dict[str, Any] | None:
     """The virtual texturing target from aggregated metrics (`None` without the demo map)."""
     cost = metrics_by_name.get(map_prefix(VT_MAP) + "vt_feedback_update_ms")
@@ -308,8 +378,9 @@ def _commit(root: Path) -> str:
 
 
 def map_prefix(map_name: str | None) -> str:
-    """Metric prefix of a map: '' for the startup map, `Instances100k.` for `Maps/Instances100k`."""
-    return "" if map_name is None else map_name.rsplit("/", 1)[-1] + "."
+    """Metric prefix of a map: '' for the startup map, `Instances100k.` for `Maps/Instances100k`,
+    `GICornell.low.` for the run `Maps/GICornell#low`."""
+    return "" if map_name is None else map_name.rsplit("/", 1)[-1].replace("#", ".") + "."
 
 
 def gate(metrics_by_name: dict[str, float]) -> dict[str, Any] | None:
@@ -339,6 +410,7 @@ def build_result(
         prefix = map_prefix(map_name)
         merged.update({prefix + k: v for k, v in aggregate(map_reports).items()})
         runs[map_name or "startup"] = [metrics(r) for r in map_reports]
+    merged.update(gi_costs(merged))
     instances = {
         (map_name or "startup"): _dict(r[0].get("context")).get("instances")
         for map_name, r in reports.items()
@@ -382,6 +454,7 @@ def build_result(
         "vgeo_targets": vgeo_targets(merged),
         "vt_targets": vt_targets(merged),
         "lab_targets": lab_targets(merged),
+        "gi_targets": gi_targets(merged),
         "runs": runs,
     }
 
@@ -438,6 +511,16 @@ def run(root: Path, exe: Path, staged: Path, settings: RunSettings) -> tuple[Pat
             f"fe perf: virtual texturing target {'met' if vt['pass'] else 'MISSED'} (not gated): "
             f"feedback + update {vt['feedback_update_ms']:.4f} ms (<= {VT_FEEDBACK_UPDATE_MS}), "
             f"streaming catch-up after cuts {vt['catchup_frames']} frames"
+        )
+    gi = cast("dict[str, Any] | None", result["gi_targets"])
+    if gi is not None:
+        costs = ", ".join(
+            f"{name} {d.get('low_ms', float('nan')):.3f} / {d.get('medium_ms', float('nan')):.3f}"
+            for name, d in cast("dict[str, dict[str, float]]", gi["demos"]).items()
+        )
+        print(
+            f"fe perf: GI tier targets {'met' if gi['pass'] else 'MISSED'} (not gated): "
+            f"Low / Medium ms {costs} (<= {GI_TIER_MS['low']} / {GI_TIER_MS['medium']})"
         )
     verdict = cast("dict[str, Any] | None", result["gate"])
     if verdict is None:

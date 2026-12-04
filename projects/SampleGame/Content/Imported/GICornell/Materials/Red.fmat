@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "f0c09a6c-7821-4dd8-9c03-f9b04fb5c61a",
+  "name": "Red",
+  "base_color": [
+    0.63,
+    0.065,
+    0.05,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 1.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

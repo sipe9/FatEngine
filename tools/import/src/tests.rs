@@ -349,6 +349,7 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 fn gltf_json(buffer: serde_json::Value, image: serde_json::Value) -> String {
     serde_json::json!({
         "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_materials_emissive_strength"],
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": [
@@ -361,7 +362,8 @@ fn gltf_json(buffer: serde_json::Value, image: serde_json::Value) -> String {
         "materials": [{"name": "Red", "pbrMetallicRoughness": {
             "baseColorFactor": [1.0, 0.0, 0.0, 1.0], "metallicFactor": 0.0,
             "roughnessFactor": 0.5, "baseColorTexture": {"index": 0}
-        }}],
+        }, "emissiveFactor": [0.5, 0.25, 0.0],
+           "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 4.0}}}],
         "textures": [{"source": 0}],
         "images": [image],
         "buffers": [buffer],
@@ -447,6 +449,8 @@ fn check_gltf_import(f: &Fixture, name: &str) {
     let red: MaterialSource = f.read(&format!("{name}/Materials/Red.fmat"));
     assert_eq!(red.base_color, [1.0, 0.0, 0.0, 1.0]);
     assert_eq!(red.roughness, 0.5);
+    // KHR_materials_emissive_strength scales the emissive factor.
+    assert_eq!(red.emissive, [2.0, 1.0, 0.0]);
     assert_eq!(red.alpha_mode, AlphaMode::Opaque);
     assert!(red.textures.contains_key(&TextureSlot::BaseColor));
 }

@@ -141,6 +141,7 @@ fn the_grids_scroll_and_keep_their_probes() {
         cascades: 3,
         rays: 64,
         hysteresis: 0.9,
+        update_period: 1,
     };
     let mut p = rt_presenter(&device, (32, 32), DebugView::Off);
     p.set_gi(Some(settings));
@@ -216,6 +217,7 @@ fn coarse_cascades_update_less_often() {
         cascades: 4,
         rays: 64,
         hysteresis: 0.9,
+        update_period: 1,
     };
     let mut p = rt_presenter(&device, (32, 32), DebugView::Off);
     p.set_gi(Some(settings));
@@ -306,6 +308,7 @@ fn a_thin_walled_room_keeps_the_sky_out() {
         cascades: 2,
         rays: 64,
         hysteresis: 0.97,
+        update_period: 1,
     };
     let size = (32u32, 32u32);
     let mut p = rt_presenter(&device, size, DebugView::Off);
@@ -401,6 +404,7 @@ fn a_far_wall_shades_the_ground_through_the_coarse_cascades() {
             cascades,
             rays: 64,
             hysteresis: 0.97,
+            update_period: 1,
         }));
         run(&mut p, &mut scene, 40);
         capture(&mut p, &mut scene, &["scene_color"]).remove(0)
@@ -470,6 +474,7 @@ fn a_converged_view_is_stable_from_frame_to_frame() {
         cascades: 2,
         rays: 64,
         hysteresis: 0.97,
+        update_period: 1,
     }));
     run(&mut p, &mut scene, 48);
     let a = capture(&mut p, &mut scene, &["scene_color"]).remove(0);

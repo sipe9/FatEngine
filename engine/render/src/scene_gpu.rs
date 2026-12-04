@@ -473,6 +473,7 @@ struct VisPipelines {
     software: ComputePipeline,
     shade: ComputePipeline,
     /// GTAO (M7.6): the half-resolution horizons and their blur.
+    gtao_depth: ComputePipeline,
     gtao: ComputePipeline,
     gtao_blur: ComputePipeline,
     /// Volumetric fog (M7.8): the froxels' medium and light, their integration, and the fog
@@ -518,6 +519,7 @@ impl VisPipelines {
             raster,
             software: compute("vis_sw")?,
             shade: compute("vis_shade")?,
+            gtao_depth: compute("vis_gtao_depth")?,
             gtao: compute("vis_gtao")?,
             gtao_blur: compute("vis_gtao_blur")?,
             fog_ambient: compute("fog_ambient_update")?,
@@ -826,17 +828,21 @@ impl Taa {
 }
 
 /// GTAO's textures (M7.6, [`crate::gtao`]): the raw and the blurred visibility at half the
-/// render size (visibility in x, view depth in y; 0: background), their views and layouts.
+/// render size (visibility in x, view depth in y; 0: background), the reversed depth its taps
+/// read (M7.9), their views and layouts.
 #[derive(Debug)]
 struct GtaoTextures {
     size: (u32, u32),
     raw: Texture,
     blurred: Texture,
+    depth: Texture,
     raw_uav: Descriptor,
     blurred_uav: Descriptor,
     blurred_srv: Descriptor,
-    /// Raw, blurred.
-    layouts: [TextureLayout; 2],
+    depth_uav: Descriptor,
+    depth_srv: Descriptor,
+    /// Raw, blurred, depth.
+    layouts: [TextureLayout; 3],
 }
 
 impl GtaoTextures {
@@ -855,14 +861,24 @@ impl GtaoTextures {
         )?;
         let blurred =
             device.create_texture(size.0, size.1, Format::Rgba16Float, usage, "fe.scene.gtao")?;
+        let depth = device.create_texture(
+            size.0,
+            size.1,
+            Format::R32Float,
+            usage,
+            "fe.scene.gtao_depth",
+        )?;
         Ok(GtaoTextures {
             size,
             raw_uav: device.create_texture_uav(&raw)?,
             blurred_uav: device.create_texture_uav(&blurred)?,
             blurred_srv: device.create_texture_srv(&blurred)?,
+            depth_uav: device.create_texture_uav(&depth)?,
+            depth_srv: device.create_texture_srv(&depth)?,
             raw,
             blurred,
-            layouts: [TextureLayout::Undefined; 2],
+            depth,
+            layouts: [TextureLayout::Undefined; 3],
         })
     }
 }
@@ -3219,7 +3235,7 @@ impl SceneRenderer {
         let gtao_settings = self
             .gtao_settings
             .filter(|_| self.path == ScenePath::Visibility && !self.debug_view.ray_traced());
-        let (ao, ao_params) = match gtao_settings {
+        let (ao, ao_params, ao_depth) = match gtao_settings {
             Some(settings) => {
                 let half = crate::gtao::half_size(size);
                 if self.gtao.as_ref().is_none_or(|t| t.size != half) {
@@ -3240,11 +3256,12 @@ impl SceneRenderer {
                         settings.slices as f32,
                         settings.steps as f32,
                     ],
+                    [t.depth_srv.index(), t.depth_uav.index(), 0, 0],
                 )
             }
             None => {
                 self.gtao = None;
-                ([0; 4], [0.0; 4])
+                ([0; 4], [0.0; 4], [0; 4])
             }
         };
         // RT reflections (M7.7): on the visibility path without debug views, through the TLAS;
@@ -3571,6 +3588,7 @@ impl SceneRenderer {
             gi_cascades: gi_constants.cascades,
             ao,
             ao_params,
+            ao_depth,
             reflect,
             reflect_history,
             reflect_params,
@@ -4318,12 +4336,20 @@ impl SceneRenderer {
         // GTAO (M7.6): its raw and blurred textures, written before shading reads them.
         let gtao = match self.gtao.as_mut() {
             Some(t) if frame.gtao => {
-                let [raw_from, blurred_from] = std::mem::replace(
+                let [raw_from, blurred_from, depth_from] = std::mem::replace(
                     &mut t.layouts,
                     [
                         TextureLayout::UnorderedAccess,
                         TextureLayout::ShaderResource,
+                        TextureLayout::ShaderResource,
                     ],
+                );
+                let depth = graph.import_texture(
+                    "gtao depth",
+                    &t.depth,
+                    None,
+                    depth_from,
+                    TextureLayout::ShaderResource,
                 );
                 let raw = graph.import_texture(
                     "gtao raw",
@@ -4339,7 +4365,7 @@ impl SceneRenderer {
                     blurred_from,
                     TextureLayout::ShaderResource,
                 );
-                Some((raw, blurred))
+                Some((depth, raw, blurred))
             }
             _ => None,
         };
@@ -5252,7 +5278,8 @@ struct VisInputs {
     /// Probe GI (M7.3): the irradiance and visibility atlases shading reads.
     gi: Option<GiResources>,
     /// GTAO (M7.6): its raw and blurred textures.
-    gtao: Option<(ResourceId, ResourceId)>,
+    /// GTAO's depth, raw and blurred textures.
+    gtao: Option<(ResourceId, ResourceId, ResourceId)>,
     /// RT reflections (M7.7): the surfaces and weights shading writes.
     reflections: Option<(ResourceId, ResourceId)>,
     /// Volumetric fog (M7.8): its froxels and the integrated volume shading reads.
@@ -5484,13 +5511,32 @@ fn add_visibility_passes<'a>(
         .filter(|_| frame.shadows)
         .map(|s| add_shadow_passes(graph, vis, s, r, l, size, frame));
     // GTAO (M7.6): the half-resolution horizons from the visibility buffer's depth, then their
-    // blur, before shading reads them.
-    if let Some((raw, blurred)) = r.gtao {
+    // blur, before shading reads them. The taps read a half-resolution copy of the depth (M7.9:
+    // an eighth of the visibility buffer's bytes, so taps far apart stay in the cache).
+    if let Some((depths, raw, blurred)) = r.gtao {
         let half = crate::gtao::half_size(size);
         let half_tiles = (half.0.div_ceil(8), half.1.div_ceil(8));
         graph
+            .add_pass("gtao-depth")
+            .texture(l.vis, TextureUse::Sampled)
+            .texture(depths, TextureUse::Storage)
+            .execute(move |ctx| {
+                ctx.cmd.set_compute_pipeline(&vis.gtao_depth);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                set_vis_constants(
+                    ctx.cmd,
+                    &VisParams {
+                        vis: ctx.res.srv(l.vis),
+                        ..VisParams::default()
+                    },
+                )?;
+                ctx.cmd.dispatch(half_tiles.0, half_tiles.1, 1);
+                Ok(())
+            });
+        graph
             .add_pass("gtao")
             .texture(l.vis, TextureUse::Sampled)
+            .texture(depths, TextureUse::Sampled)
             .texture(raw, TextureUse::Storage)
             .execute(move |ctx| {
                 ctx.cmd.set_compute_pipeline(&vis.gtao);
@@ -5618,7 +5664,7 @@ fn add_visibility_passes<'a>(
             .texture(g.visibility, TextureUse::Sampled)
             .buffer(g.probes, BufferUse::ShaderRead(GI_PROBE));
     }
-    if let Some((_, blurred)) = r.gtao {
+    if let Some((_, _, blurred)) = r.gtao {
         shade = shade.texture(blurred, TextureUse::Sampled);
     }
     if let Some((surface, weight)) = r.reflections {

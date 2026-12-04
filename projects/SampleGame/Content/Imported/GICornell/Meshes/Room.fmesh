@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "dd42164e-63cb-4089-8ecf-7f4f5179074f",
+  "name": "Room",
+  "vertex_count": 72,
+  "index_count": 108,
+  "bounds": {
+    "min": [
+      0.0,
+      -0.2,
+      0.0
+    ],
+    "max": [
+      5.56,
+      5.688,
+      5.792
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 864
+    }
+  ],
+  "index_offset": 1728,
+  "submeshes": [
+    {
+      "slot": "White",
+      "material": "b0cbae83-ff12-4981-840a-b86b9bdab4af",
+      "first_index": 0,
+      "index_count": 108
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Room.fmesh.bulk",
+      "hash": "a8f235e3cb5abcbaac39c3963c78a69d4a0bb0036392af2b7854c498dc49ad07"
+    }
+  ]
+}

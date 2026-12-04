@@ -948,6 +948,14 @@ pub fn run_in_mode<G: Game>(
         asset_reload = hot_reload::AssetReload::new(&content, placement);
     }
     let mut presenter = presenter;
+    // Probe GI (M7.3): `--gi`, else on with `--gi-debug` or when the map has GI settings (M7.9);
+    // reflections, GTAO and volumetric fog follow it unless their own flags say otherwise, at the
+    // quality tier's settings (`--gi-quality`, M7.9).
+    let map_gi = map.settings.lighting.gi;
+    let quality = args.gi_quality.unwrap_or_default();
+    let gi_on = args
+        .gi
+        .unwrap_or(args.gi_debug.is_some() || map_gi.is_some());
     presenter.enable_scene(
         shaders.get(fe_render::scene_gpu::SCENE_LIBRARY),
         scene.is_active(),
@@ -1003,28 +1011,31 @@ pub fn run_in_mode<G: Game>(
             taa: args.taa,
             render_scale: args.render_scale,
             ray_tracing: args.ray_tracing,
-            // RT reflections (M7.7): on with probe GI unless `--reflections` says otherwise.
+            // RT reflections (M7.7): on with probe GI at Medium unless `--reflections` says
+            // otherwise.
             reflections: args
                 .reflections
-                .unwrap_or(args.gi.unwrap_or(args.gi_debug.is_some()))
+                .unwrap_or(gi_on && quality.reflections())
                 .then(fe_render::reflections::ReflectionSettings::default),
             // Volumetric fog (M7.8): on with probe GI unless `--volumetric-fog` says otherwise
             // (it needs the map's height fog, or `--fog on`).
             volumetric_fog: args
                 .volumetric_fog
-                .unwrap_or(args.gi.unwrap_or(args.gi_debug.is_some()))
+                .unwrap_or(gi_on)
                 .then(fe_render::fog::VolumetricFogSettings::default),
             // GTAO (M7.6): on with probe GI unless `--ao` says otherwise.
-            ao: args
-                .ao
-                .unwrap_or(args.gi.unwrap_or(args.gi_debug.is_some()))
-                .then(fe_render::gtao::GtaoSettings::default),
-            // `--gi-debug` turns probe GI on too (unless `--gi off`).
-            gi: args.gi.unwrap_or(args.gi_debug.is_some()).then(|| {
-                let defaults = fe_render::gi::GiSettings::default();
+            ao: args.ao.unwrap_or(gi_on).then(|| quality.gtao()),
+            gi: gi_on.then(|| {
+                let defaults = quality.gi();
                 fe_render::gi::GiSettings {
-                    spacing: args.gi_spacing.unwrap_or(defaults.spacing),
-                    cascades: args.gi_cascades.unwrap_or(defaults.cascades),
+                    spacing: args
+                        .gi_spacing
+                        .or(map_gi.map(|g| g.spacing))
+                        .unwrap_or(defaults.spacing),
+                    cascades: args
+                        .gi_cascades
+                        .or(map_gi.map(|g| g.cascades))
+                        .unwrap_or(defaults.cascades),
                     rays: args.gi_rays.unwrap_or(defaults.rays),
                     ..defaults
                 }

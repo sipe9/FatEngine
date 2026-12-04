@@ -1,0 +1,38 @@
+{
+  "format": "fe.map",
+  "schema_version": 2,
+  "guid": "e6f3563f-feec-4ca2-926e-340f0d147452",
+  "name": "GICornell",
+  "notes": "M7.9 GI exit demo: the Cornell box at room size (5.5 m) lit only by its emissive ceiling panel, every surface's light after the first bounce from probe GI; the converged result is compared against the reference path tracer.",
+  "settings": {
+    "clear_color": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scenes": [
+      {
+        "scene": "70847f61-1f58-43ab-bc77-2af989d7fbb1",
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": 1.0
+      }
+    ],
+    "lighting": {
+      "sun_lux": 0.0,
+      "sky_nits": 0.0,
+      "ev100": -2.0,
+      "gi": {
+        "spacing": 0.5
+      }
+    }
+  }
+}

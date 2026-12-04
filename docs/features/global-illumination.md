@@ -247,6 +247,24 @@ GI is built in two stages. Each stage ships something usable, and v2 reuses ever
 - **Cost:** the frame of a jump updates every probe (as the first frame does); other frames are unchanged.
 - **Verified** (`volumetric_fog.rs`): a white floor in the sun lights fog through the probes; the frame after the sun goes out (no sky) is dark: mean 0, against 0.44 without the restart (6.7 while lit).
 
+## Implemented (M7.9: the exit demos)
+_In progress: `GICornell` done; `GIInterior` and `GIOutdoor` next._
+- **GI settings per map** (`settings.lighting.gi` in `.fmap`, cooked map version 9): `spacing` (0.05 to 8 m, default 1) and `cascades` (1 to 6, default 4). A map with them turns probe GI on in the game (and with it GTAO, RT reflections and volumetric fog) unless `--gi off`; `--gi-spacing` and `--gi-cascades` override the map's.
+- **Emission strength:** the glTF importer reads `KHR_materials_emissive_strength`, so an emitter brighter than 1 nit per channel imports as authored.
+- **Emission units:** an emitter seen directly is display-referred (added after exposure, so a 1-nit panel shows as 1 on screen at any exposure), in raster and in the reference alike. The light it casts, through the probes and the reference's bounces, is its value in nits. The two agree with each other; physically based emitters seen directly are an open item.
+- **`fe gi-reference run [--demo NAME]`** (`tools/py/src/fetools/gi_reference.py`; on the GPU, not in `fe ci`): for each demo in `Tests/reference/reference.toml`, a packaged development build renders the map at 640 × 360 with probe GI (`frames` ticks) and under `--rt-debug reference` (`reference_frames` ticks, one sample per pixel a tick). It compares the linear scene colours by 16 × 16 pixel block means per channel, over blocks above 2 % of the 95th percentile block, against the demo's limits on the images' mean ratio and on the median and 90th percentile block error. Block means average the reference's noise away; leaks, missing bounces and missing colour bleeding cover blocks. Results and captures go to `test-results/gi-reference/`.
+- **`GICornell`:** the Cornell box at ten times its size, lit only by its ceiling panel (no sun or sky). 600 frames at the Medium tier against 16,384 reference samples (RTX 5060 Ti): mean ratio 0.978, median block error 5.4 %, 90th percentile 20 % (limits 5 %, 8 %, 25 %).
+  - **Where the error is:** the floor and the walls' bottoms near the opening, and the base of the tall block. From the camera 3.5 m out, the finest cascade (0.5 m, 8 × 4 × 8 m) ends at the opening, so those surfaces take the 1 m cascade. A spacing of 0.35 m did no better.
+  - **Walls need thickness:** with one-sided walls of no thickness the 90th percentile was 24 % and the red wall 60 to 150 % too bright near the opening. Probes outside the box see too few back faces to count as inside geometry, and their light (or darkness) reached the inside faces. The walls are now 0.2 m slabs behind the measured faces.
+- **Quality tiers** (`gi::GiQuality`, `--gi-quality low|medium`, default medium): Low traces 64 rays a probe, updates every probe a third as often (`GiSettings::update_period` 3: cascade k every 3 · 2^k frames), gives GTAO one slice, and traces no reflections (the probes' light along the reflection, and the sky past them). Medium is the M7.5–M7.7 defaults. Flags for single settings (`--gi-rays`, `--reflections`, `--ao`) still override the tier.
+- **The cost of a tier** is its GI passes (`gi-*`, `gtao*`, `rt-reflect`, `reflect-*`) plus the probes' share of material shading: `vis-shade` less the same view's with GI off. The probes' share was larger than all the passes together, so it is not left out.
+- **Optimizations:**
+  - **GTAO's taps** read a half-resolution copy of the depth (`gtao-depth`: R32F, texel i holding pixel 2i; an eighth of the visibility buffer's bytes) instead of four 8-byte visibility buffer texels each. Taps up to a sixth of the screen apart stayed out of the cache: `gtao` went from 0.78 to 0.35 ms at 1440p, and `gtao.rs` passes unchanged.
+  - **The probe gather in shading** computes the base cell's storage slot once per cascade (each corner wraps by one compare instead of six integer modulos) and the octahedral points of the normal and the reflection once instead of per probe, and keeps its eight-probe loop a loop. With GTAO and reflections on, `vis-shade` went from 2.11 to about 1.5 ms. The rest is about 0.2 ms fixed plus 0.12 ms a probe at 1440p.
+  - **`vis-shade` is sensitive to registers:** AO and reflections together cost 0.47 ms more in it than either alone, and skipping the sky's light where the probes cover a pixel made it 0.7 ms slower. Measure every change to it at both tiers.
+- **Measured** (RTX 5060 Ti, 2560 × 1440, `GICornell`; `fe perf` reports `GICornell.gi_low_ms` and `gi_medium_ms`): Low 1.45 ms (passes 0.54, shading share 0.91; target 1.5), Medium 2.40 ms (passes 1.34, shading share 1.05; target 3).
+- **Golden:** `gicornell` at tick 16 on WARP (the probe rays take about 9 s a frame there), with editor-standalone and packaged parity.
+
 ## Key technical challenges
 | Challenge | Plan |
 |---|---|
@@ -263,6 +281,8 @@ GI is built in two stages. Each stage ships something usable, and v2 reuses ever
 | Medium | Probe clipmap, GTAO | RT half-res, roughness < 0.3 | ≤ 3.0 ms |
 | High | v2 screen probes + clipmap | RT half-res, roughness < 0.5 | ≤ 5.0 ms |
 | Epic | v2 + ReSTIR GI, more rays | RT full-res | ≤ 8.0 ms |
+
+v1 has Low and Medium (M7.9, `--gi-quality`): their settings and measured costs are in [M7.9](#implemented-m79-the-exit-demos). A tier's cost counts the probes' share of material shading as well as the GI passes.
 
 ## Work breakdown
 _The M7 plan in [STATUS.md](../STATUS.md#m7-plan-global-illumination) orders v1 into steps M7.1–M7.9: the scene's TLAS (1), hit shading and the reference path tracer on real scenes (2, item 9 here), one cascade (3), bounces and emissive light (4), the clipmap (5), GTAO (6), reflections (7), volumetric fog (8), the exit demos (9)._

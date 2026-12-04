@@ -30,8 +30,31 @@ VGEO = "Virtual geometry"
 VTEX = "Virtual textures"
 INSTANCES = "Instances & culling"
 ASSETS = "Assets & basics"
+GI = "Global illumination"
 
 SCENARIOS: tuple[Scenario, ...] = (
+    # Global illumination (M7).
+    Scenario(
+        "gicornell",
+        "GICornell: the Cornell box through probe GI, Medium tier (M7.9)",
+        "Maps/GICornell",
+        group=GI,
+        frames=240,
+    ),
+    Scenario(
+        "gicornell-low",
+        "GICornell: the Low tier (--gi-quality low)",
+        "Maps/GICornell",
+        args=("--gi-quality", "low"),
+        group=GI,
+    ),
+    Scenario(
+        "gicornell-reference",
+        "GICornell: the reference path tracer (--rt-debug reference)",
+        "Maps/GICornell",
+        args=("--rt-debug", "reference"),
+        group=GI,
+    ),
     # Lighting & shadows (M6).
     Scenario(
         "lightinglab",

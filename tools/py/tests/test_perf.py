@@ -1,5 +1,7 @@
 from typing import Any
 
+import pytest
+
 from fetools import perf
 
 
@@ -186,3 +188,33 @@ def test_lab_map_runs_its_shots_and_reports_the_lighting_targets() -> None:
     report["gpu_pass_ms_by_label"]["dusk"]["vis-shade"] = stats(1.0, 100)
     slow = perf.build_result({perf.LAB_MAP: [report]}, perf.RunSettings(runs=1), "a")
     assert not slow["lab_targets"]["pass"]
+
+
+def test_gi_demos_run_per_tier_and_report_the_tier_targets() -> None:
+    key = "Maps/GICornell#low"
+    assert key in perf.GI_RUNS
+    assert perf.map_prefix(key) == "GICornell.low."
+    args = perf.RunSettings().game_args(perf.Path("r.json"), key)
+    assert args[args.index("--map") + 1] == "Maps/GICornell"
+    assert args[args.index("--gi-quality") + 1] == "low"
+    assert args[args.index("--width") + 1] == "2560"
+
+    def report(passes: dict[str, float], shade: float) -> dict[str, Any]:
+        r = _report(1.0, 0.1)
+        r["gpu_pass_ms"] = {
+            name: {"median": ms, "p95": ms} for name, ms in {**passes, "vis-shade": shade}.items()
+        }
+        return r
+
+    reports: dict[str | None, list[dict[str, Any]]] = {
+        "Maps/GICornell#low": [report({"gi-trace": 0.2, "gtao": 0.2}, 1.4)],
+        "Maps/GICornell#medium": [report({"gi-trace": 0.6, "rt-reflect": 0.5}, 3.0)],
+        "Maps/GICornell#off": [report({}, 0.5)],
+    }
+    result = perf.build_result(reports, perf.RunSettings(), "abc")
+    assert result["metrics"]["GICornell.gi_low_ms"] == pytest.approx(1.3)
+    assert result["metrics"]["GICornell.gi_medium_ms"] == pytest.approx(3.6)
+    targets = result["gi_targets"]
+    assert targets["demos"]["GICornell"]["low_ms"] == pytest.approx(1.3)
+    # Low is within 1.5 ms, Medium over 3 ms.
+    assert targets["pass"] is False

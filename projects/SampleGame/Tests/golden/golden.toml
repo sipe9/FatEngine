@@ -115,3 +115,16 @@ outputs = [
     { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
     { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
 ]
+
+# M7.9 exit demo: the Cornell box lit only by its emissive panel, through probe GI (the map's
+# 0.5 m spacing), reflections and AO at the Medium tier: a still view at tick 16, the probes
+# partly converged (on WARP the probe rays take about 9 s a frame). Its converged result against
+# the reference path tracer is `fe gi-reference run` (Tests/reference/reference.toml, on the GPU).
+[[test]]
+name = "gicornell"
+map = "Maps/GICornell"
+frames = 16
+outputs = [
+    { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
+    { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
+]

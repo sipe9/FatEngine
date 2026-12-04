@@ -176,11 +176,15 @@ float3 gi_texel_direction(uint2 texel, uint texels)
 
 // Where direction `d` of the probe whose tile is `tile` is in an atlas of `texels` tiles
 // (texture coordinates).
-float2 gi_atlas_uv(uint2 tile, float3 d, uint texels, float2 atlas_size)
+float2 gi_atlas_uv_oct(uint2 tile, float2 e, uint texels, float2 atlas_size)
 {
-    float2 e = gi_oct_encode(d);
     float2 texel = float2(tile * (texels + 2)) + 1.0 + (e * 0.5 + 0.5) * float(texels);
     return texel / atlas_size;
+}
+
+float2 gi_atlas_uv(uint2 tile, float3 d, uint texels, float2 atlas_size)
+{
+    return gi_atlas_uv_oct(tile, gi_oct_encode(d), texels, atlas_size);
 }
 
 // Ray `i` of this frame's rays: a spherical Fibonacci point turned by the frame's rotation
@@ -257,12 +261,19 @@ GiLight gi_cascade_light(uint k, float3 p, float3 geometric, float3 n, float3 v,
     SamplerState linear_clamp = SamplerDescriptorHeap[frame.gi.z];
     float2 irradiance_size = float2(count.x * count.y, count.z * gi_cascade_count()) * (GI_IRRADIANCE_TEXELS + 2);
     float2 visibility_size = float2(count.x * count.y, count.z * gi_cascade_count()) * (GI_VISIBILITY_TEXELS + 2);
+    // Per cascade, not per probe: the base cell's storage slot (each corner's wraps by one at
+    // most) and the octahedral points of the normal and the reflection.
+    uint3 base_slot = gi_storage(c.origin + base);
+    float2 oct_n = gi_oct_encode(n);
+    float2 oct_r = gi_oct_encode(r);
     float total = 0.0;
+    [loop]
     for (uint i = 0; i < 8; i++)
     {
         uint3 offset = uint3(i, i >> 1, i >> 2) & 1;
         int3 cell = c.origin + base + int3(offset);
-        uint3 slot = gi_storage(cell);
+        uint3 slot = base_slot + offset;
+        slot = select(slot >= count, slot - count, slot);
         uint index = gi_probe_index(k, slot);
         uint2 tile = gi_probe_tile(k, slot);
         GpuProbe state = gi_probe_state(index);
@@ -295,8 +306,8 @@ GiLight gi_cascade_light(uint k, float3 p, float3 geometric, float3 n, float3 v,
             weight *= weight * weight / (crush * crush);
         }
         weight *= trilinear;
-        o.diffuse += weight * irradiance.SampleLevel(linear_clamp, gi_atlas_uv(tile, n, GI_IRRADIANCE_TEXELS, irradiance_size), 0).rgb;
-        o.specular += weight * irradiance.SampleLevel(linear_clamp, gi_atlas_uv(tile, r, GI_IRRADIANCE_TEXELS, irradiance_size), 0).rgb;
+        o.diffuse += weight * irradiance.SampleLevel(linear_clamp, gi_atlas_uv_oct(tile, oct_n, GI_IRRADIANCE_TEXELS, irradiance_size), 0).rgb;
+        o.specular += weight * irradiance.SampleLevel(linear_clamp, gi_atlas_uv_oct(tile, oct_r, GI_IRRADIANCE_TEXELS, irradiance_size), 0).rgb;
         total += weight;
     }
     if (total <= 0.0)

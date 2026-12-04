@@ -183,6 +183,25 @@ export interface FontSource {
   extra_characters?: string;
 }
 
+/** Probe GI's placement; unset fields keep the engine's defaults. */
+export interface GiSource {
+  /**
+   * Metres between the finest cascade's probes, 0.05 to 8 (1 when unset).
+   *
+   * @minimum 0.05
+   * @maximum 8
+   * @unit m
+   */
+  spacing?: number | null;
+  /**
+   * Probe cascades, each twice as coarse as the one before, 1 to 6 (4 when unset).
+   *
+   * @minimum 1
+   * @maximum 6
+   */
+  cascades?: number | null;
+}
+
 export type ImageContainer = "png" | "jpeg" | "tga";
 
 /** What the source image is. */
@@ -394,6 +413,13 @@ export interface LightingSource {
    * @category Exposure
    */
   auto_exposure?: AutoExposureSource | null;
+  /**
+   * Probe GI (M7; `{}` for the defaults): on for this map unless the command line turns it
+   * off (`--gi off`).
+   *
+   * @category Global illumination
+   */
+  gi?: GiSource | null;
 }
 
 /** Intermediate map settings. */

@@ -1,0 +1,14 @@
+# The GI exit demos against the reference path tracer (M7.9): `fe gi-reference run`.
+# Each demo renders `frames` ticks with probe GI and `reference_frames` ticks under
+# `--rt-debug reference` (one sample per pixel a tick), at 640 x 360 on the machine's GPU.
+# Limits: |mean ratio - 1|, the median and the 90th percentile of the 16 x 16 pixel blocks'
+# relative error (lit blocks only). See tools/py/src/fetools/gi_reference.py.
+
+[[demo]]
+name = "gicornell"
+map = "Maps/GICornell"
+frames = 600
+reference_frames = 16384
+mean_ratio = 0.05
+median_block = 0.08
+p90_block = 0.25

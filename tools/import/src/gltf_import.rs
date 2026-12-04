@@ -141,7 +141,9 @@ fn import_gltf(
             m.base_color = pbr.base_color_factor();
             m.metallic = pbr.metallic_factor();
             m.roughness = pbr.roughness_factor();
-            m.emissive = material.emissive_factor();
+            // KHR_materials_emissive_strength scales the factor past glTF's limit of 1 (lights).
+            let strength = material.emissive_strength().unwrap_or(1.0);
+            m.emissive = material.emissive_factor().map(|c| c * strength);
             m.alpha_mode = match material.alpha_mode() {
                 gltf::material::AlphaMode::Opaque => AlphaMode::Opaque,
                 gltf::material::AlphaMode::Mask => AlphaMode::Mask,

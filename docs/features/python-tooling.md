@@ -32,6 +32,7 @@
   - `fe test replay <file.fereplay>`: replays a recorded agent or test session and checks its checkpoints
   - `fe golden update|diff`: reviews and approves golden image changes
   - `fe perf compare <baseline> <run>`: perf regression report
+  - `fe gi-reference run [--demo NAME]`: the GI exit demos against the reference path tracer on the GPU (M7.9; [global-illumination.md](global-illumination.md#implemented-m79-the-exit-demos))
   - `fe ddc stats|prune`: derived data cache maintenance
   - `fe doctor`: checks the toolchain, SDKs, GPU features and drivers (GPU via `fe-gpu`, from M2.1)
   - `fe gpu [-- --json|--gpu <adapter>|--gpu-debug <level>]`: every adapter with its capabilities and the D-003 verdict (M2.1)

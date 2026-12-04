@@ -666,6 +666,9 @@ pub struct SceneFrame {
     /// The radius occluders count within (metres), the largest radius on screen
     /// (full-resolution pixels), slices per texel and steps per side (whole numbers).
     pub ao_params: [f32; 4],
+    /// GTAO's half-resolution reversed depth (M7.9; `float`, texel i holding full-resolution
+    /// pixel 2i), which its taps read: its SRV and UAV (then unused).
+    pub ao_depth: [u32; 4],
     /// RT reflections (M7.7, [`crate::reflections`]; visibility path): UAVs of the surfaces
     /// shading hands over (full resolution: octahedral normal, perceptual roughness, distance
     /// from the camera; 0: none), of their reflections' weights (full resolution: rgb, w the

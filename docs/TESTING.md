@@ -443,6 +443,10 @@ Reproducible by construction: every input that affects timing is fixed and recor
 - ✅ GPU functional (M7.5, `gi_clipmap.rs`): scrolling keeps the probes that stay (only the entering slab starts over); the schedule updates cascade k's probes one frame in 2^k (exactly, in a steady scene); an outdoor scale (a far wall's shade through four cascades within 9 % of the reference, one cascade leaves it open). [M7]
 - GPU functional: probe update for an analytic scene (uniform sky, no geometry → the expected irradiance within tolerance; white furnace inside a closed box → energy converges as expected). [M7]
 - **Ground truth comparison:** Cornell box, interior with a small window (leak test), and an outdoor scene. The converged GI result is compared to the reference path tracer, with FLIP thresholds per tier. [M7]
+  - ✅ **`fe gi-reference run`** (M7.9, `gi_reference.py`, on the GPU, not in `fe ci`): each demo of `Tests/reference/reference.toml` rendered packaged with probe GI and under `--rt-debug reference`, compared by 16 × 16 pixel block means (the reference's noise averages away; FLIP would score it): the images' mean ratio and the median and 90th percentile block error, each with a limit per demo. pytest covers the comparison on synthetic images.
+  - ✅ **`GICornell`** (M7.9): mean ratio 0.978, median block error 5.4 %, 90th percentile 20 % (limits 5 %, 8 %, 25 %) after 600 frames, against 16,384 reference samples.
+  - Interior and outdoor demos next. [M7.9]
+- ✅ Golden (M7.9): `gicornell`, the Cornell box through probe GI, GTAO and RT reflections at tick 16, with editor-standalone/packaged parity. [M7]
 - ✅ GPU functional (M7.4, `gi_probes.rs`): bounces converge in the emissive furnace to π·Le / (1 − ρ) within 0.8 % and it goes dark when the emission stops; the Cornell box's own ceiling light lights it through the probes (mean ratio 1.08 against the full reference). [M7]
 - ✅ **Dynamic response** (M7.4): a Cornell box light switched off, 16 frames later, against the reference with the light that stayed on (mean ratio 1.08, median block error 9.9 %). The budget follows the bounce feedback (about four frames to within 15 % even without history) and the probes' noise. [M7]
 - ✅ **Leak test** (M7.5): a closed room with walls a tenth of the probe spacing thick under a bright sky: inside at 0.70 % of the open ground's light on an RTX 5080 (limit 2 %), 4.7 % on WARP, whose acceleration structures let rays through thin slabs' edges (limit 6 %). [M7]
@@ -461,6 +465,7 @@ Reproducible by construction: every input that affects timing is fixed and recor
   - In a Cornell box lit by a point light, the probes' indirect light is within 10 % of the reference's one bounce on average, with the median 8 × 8 pixel block within 15 % and the 90th percentile within 30 %.
   - The ray set, the octahedral mapping and its borders, the grid's placement and the settings' limits. [M7]
 - Perf: each quality tier against the GPU cost targets in the feature doc. [M7/M11]
+  - ✅ (M7.9) `fe perf run` runs each GI demo at Low, at Medium and with GI off at 2560×1440 and reports each tier's cost (GI passes plus the probes' share of `vis-shade`) against 1.5 and 3 ms (`gi_targets`; reported, not gated). `GICornell` on the RTX 5060 Ti: 1.45 and 2.40 ms. [M7]
 - v2: ReSTIR and screen probes have the same ground truth and stability tests, with tighter thresholds. [M11]
 
 ## World streaming

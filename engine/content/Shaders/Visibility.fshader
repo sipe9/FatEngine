@@ -68,6 +68,11 @@
       "stage": "compute"
     },
     {
+      "name": "vis_gtao_depth",
+      "function": "vis_gtao_depth",
+      "stage": "compute"
+    },
+    {
       "name": "vis_gtao",
       "function": "vis_gtao",
       "stage": "compute"

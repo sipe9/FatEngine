@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "865bb95a-3bd2-4e5c-8636-6dd72f91ab62",
+  "name": "Light",
+  "vertex_count": 4,
+  "index_count": 6,
+  "bounds": {
+    "min": [
+      2.13,
+      5.487,
+      2.27
+    ],
+    "max": [
+      3.43,
+      5.487,
+      3.32
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 48
+    }
+  ],
+  "index_offset": 96,
+  "submeshes": [
+    {
+      "slot": "Light",
+      "material": "b3194ce9-10b6-4035-8918-4bcbf83f820c",
+      "first_index": 0,
+      "index_count": 6
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Light.fmesh.bulk",
+      "hash": "5c92f32231f66f527f0f554cc0f9dabbdc4e03b9a373eba7b691fa642e1e2a3f"
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "6ac6d70b-26b9-49be-b69c-4807b921c89a",
+  "name": "TallBlock",
+  "vertex_count": 20,
+  "index_count": 30,
+  "bounds": {
+    "min": [
+      2.65,
+      0.0,
+      2.47
+    ],
+    "max": [
+      4.72,
+      3.3,
+      4.56
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 240
+    }
+  ],
+  "index_offset": 480,
+  "submeshes": [
+    {
+      "slot": "White",
+      "material": "b0cbae83-ff12-4981-840a-b86b9bdab4af",
+      "first_index": 0,
+      "index_count": 30
+    }
+  ],
+  "bulk": [
+    {
+      "file": "TallBlock.fmesh.bulk",
+      "hash": "e61628670cad2d89ea5736816fdd20bbcc033b1be0f30949967466505d255959"
+    }
+  ]
+}

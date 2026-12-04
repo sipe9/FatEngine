@@ -1,0 +1,128 @@
+{
+  "format": "fe.scene",
+  "schema_version": 1,
+  "guid": "70847f61-1f58-43ab-bc77-2af989d7fbb1",
+  "name": "GICornell",
+  "nodes": [
+    {
+      "name": "Room",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "dd42164e-63cb-4089-8ecf-7f4f5179074f"
+    },
+    {
+      "name": "GreenWall",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "0607a66f-0da7-4bc2-ab2f-56a866207f56"
+    },
+    {
+      "name": "RedWall",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "d4f2fbc6-7b30-44f6-ac03-59eb454003e1"
+    },
+    {
+      "name": "ShortBlock",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "da119cf5-0aa1-442e-b7ad-104763ad5ff3"
+    },
+    {
+      "name": "TallBlock",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "6ac6d70b-26b9-49be-b69c-4807b921c89a"
+    },
+    {
+      "name": "Light",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "865bb95a-3bd2-4e5c-8636-6dd72f91ab62"
+    }
+  ]
+}

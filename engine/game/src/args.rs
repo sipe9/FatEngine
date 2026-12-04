@@ -77,7 +77,10 @@ Options:
                         tracing on).
   --gi-spacing <METRES> Metres between the finest cascade's probes (default 1).
   --gi-cascades <N>     Probe cascades, each twice as coarse, 1 to 6 (default 4).
-  --gi-rays <N>         Rays each probe traces a frame, 16 to 256 (default 128).
+  --gi-rays <N>         Rays each probe traces a frame, 16 to 256 (default: the quality's).
+  --gi-quality <low|medium>
+                        Probe GI's quality tier: low (64 rays, probes updated a third as often,
+                        one GTAO slice, no ray traced reflections) or medium (default).
   --gi-debug <VIEW>     Probe GI debug view: irradiance (the probes' light on white diffuse
                         surfaces); turns probe GI on.
   --ao <on|off>         Ground-truth ambient occlusion (GTAO) of the ambient light, on the
@@ -197,6 +200,8 @@ pub struct LaunchArgs {
     pub volumetric_fog: Option<bool>,
     pub gi_cascades: Option<u32>,
     pub gi_rays: Option<u32>,
+    /// `--gi-quality`; `None` = medium.
+    pub gi_quality: Option<fe_render::gi::GiQuality>,
     pub gi_debug: Option<String>,
     /// `--atmosphere`, `--fog`; `None` = the map's.
     pub atmosphere: Option<bool>,
@@ -273,6 +278,7 @@ impl Default for LaunchArgs {
             volumetric_fog: None,
             gi_cascades: None,
             gi_rays: None,
+            gi_quality: None,
             gi_debug: None,
             atmosphere: None,
             fog: None,
@@ -763,6 +769,16 @@ where
                 );
             }
             "--gi-rays" => parsed.gi_rays = Some(number("--gi-rays", value_for("--gi-rays")?)?),
+            "--gi-quality" => {
+                let value = value_for("--gi-quality")?;
+                parsed.gi_quality =
+                    Some(fe_render::gi::GiQuality::parse(&value).ok_or_else(|| {
+                        ArgError::InvalidValue {
+                            flag: "--gi-quality".to_owned(),
+                            value,
+                        }
+                    })?);
+            }
             "--gi-cascades" => {
                 let value = value_for("--gi-cascades")?;
                 parsed.gi_cascades = Some(
@@ -941,6 +957,8 @@ mod tests {
             "192",
             "--gi-cascades",
             "5",
+            "--gi-quality",
+            "low",
             "--gi-debug",
             "irradiance",
             "--ao",
@@ -965,6 +983,8 @@ mod tests {
             (Some(true), Some(1.5), Some(192), Some("irradiance"))
         );
         assert_eq!(args.gi_cascades, Some(5));
+        assert_eq!(args.gi_quality, Some(fe_render::gi::GiQuality::Low));
+        assert!(parse_strs(&["--gi-quality", "epic"]).is_err());
         assert_eq!(args.ao, Some(false));
         assert_eq!(args.reflections, Some(true));
         assert!(parse_strs(&["--reflections", "yes"]).is_err());

@@ -448,6 +448,7 @@ fn fog_in_a_closed_room_stays_dark_with_probe_gi() {
         cascades: 2,
         rays: 64,
         hysteresis: 0.9,
+        update_period: 1,
     }));
     run(&mut p, &mut scene, 24);
     let volume = luminance(&mut p, &mut scene);
@@ -533,6 +534,7 @@ fn the_probes_start_over_when_the_sun_goes_out() {
         cascades: 2,
         rays: 64,
         hysteresis: 0.9,
+        update_period: 1,
     }));
     run(&mut p, &mut scene, 24);
     let lit = luminance(&mut p, &mut scene);

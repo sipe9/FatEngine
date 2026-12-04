@@ -9,8 +9,10 @@
 //!   ([`storage_coord`]), so as the camera moves the probes that stay keep their slots and their
 //!   history; a slot whose stored cell differs from the cell it now stands for has just entered
 //!   the grid and starts over (`GpuProbe::cell`).
-//! - **Updates:** cascade `k`'s probes are updated every [`GiSettings::period`]`(k)` frames (2^k),
-//!   staggered by slot; probes just entered and probes whose light changed every frame.
+//! - **Updates:** cascade `k`'s probes are updated every [`GiSettings::period`]`(k)` frames
+//!   ([`GiSettings::update_period`] · 2^k), staggered by slot; probes just entered and probes
+//!   whose light changed every frame.
+//! - **Quality tiers** (M7.9, [`GiQuality`]): Low and Medium of global-illumination.md's table.
 //! - **Relocation:** a probe whose rays see back faces moves out through the nearest one, a probe
 //!   close to a surface moves away from it (at most 0.45 spacings); probes still inside geometry
 //!   are inactive (shading skips them, they are updated less often).
@@ -64,6 +66,9 @@ pub struct GiSettings {
     pub rays: u32,
     /// The share of a probe's previous value each update keeps (0: only this frame's rays).
     pub hysteresis: f32,
+    /// Frames between updates of the finest cascade's probes (1 to 8; each coarser cascade
+    /// doubles it).
+    pub update_period: u32,
 }
 
 impl Default for GiSettings {
@@ -74,6 +79,7 @@ impl Default for GiSettings {
             cascades: 4,
             rays: 128,
             hysteresis: 0.97,
+            update_period: 1,
         }
     }
 }
@@ -104,6 +110,7 @@ impl GiSettings {
             cascades,
             rays: self.rays.clamp(16, MAX_RAYS),
             hysteresis: self.hysteresis.clamp(0.0, 0.999),
+            update_period: self.update_period.clamp(1, 8),
         }
     }
 
@@ -122,10 +129,11 @@ impl GiSettings {
         self.spacing * (1u32 << k) as f32
     }
 
-    /// Frames between updates of cascade `k`'s probes (2^k): the coarse cascades change slowly
-    /// as the camera moves, and the near ones decide most of what is seen.
+    /// Frames between updates of cascade `k`'s probes ([`GiSettings::update_period`] · 2^k): the
+    /// coarse cascades change slowly as the camera moves, and the near ones decide most of what
+    /// is seen.
     pub fn period(&self, k: u32) -> u32 {
-        1 << k
+        self.update_period << k
     }
 
     /// The irradiance atlas's size in texels.
@@ -141,6 +149,60 @@ impl GiSettings {
     /// The distance visibility saturates at in cascade `k`: misses count as this far (metres).
     pub fn max_distance(&self, k: u32) -> f32 {
         self.cascade_spacing(k) * 3f32.sqrt() * 1.5
+    }
+}
+
+/// The quality tiers of probe GI v1 (global-illumination.md → Quality tiers, M7.9): what each
+/// sets of the probes, GTAO and RT reflections. The targets at 1440p on an RTX 3070-class GPU:
+/// Low 1.5 ms, Medium 3 ms, the GI passes and the probes' share of shading together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GiQuality {
+    /// 64 rays a probe, every probe updated a third as often, GTAO with one slice a texel, no RT
+    /// reflections (the probes' light along the reflection, and the sky past them).
+    Low,
+    /// 128 rays, the finest cascade updated every frame, GTAO with two slices, RT reflections.
+    #[default]
+    Medium,
+}
+
+impl GiQuality {
+    /// `low` or `medium`.
+    pub fn parse(name: &str) -> Option<GiQuality> {
+        match name {
+            "low" => Some(GiQuality::Low),
+            "medium" => Some(GiQuality::Medium),
+            _ => None,
+        }
+    }
+
+    /// The probes' settings of the tier (spacing and cascades are the scene's).
+    pub fn gi(self) -> GiSettings {
+        let defaults = GiSettings::default();
+        match self {
+            GiQuality::Low => GiSettings {
+                rays: 64,
+                update_period: 3,
+                ..defaults
+            },
+            GiQuality::Medium => defaults,
+        }
+    }
+
+    /// GTAO's settings of the tier.
+    pub fn gtao(self) -> crate::gtao::GtaoSettings {
+        let defaults = crate::gtao::GtaoSettings::default();
+        match self {
+            GiQuality::Low => crate::gtao::GtaoSettings {
+                slices: 1,
+                ..defaults
+            },
+            GiQuality::Medium => defaults,
+        }
+    }
+
+    /// Whether the tier traces reflections.
+    pub fn reflections(self) -> bool {
+        self == GiQuality::Medium
     }
 }
 
@@ -454,8 +516,10 @@ mod tests {
             cascades: 9,
             rays: 4096,
             hysteresis: 2.0,
+            update_period: 0,
         }
         .validated();
+        assert_eq!(s.update_period, 1);
         assert_eq!(s.cascades, MAX_CASCADES);
         assert!(s.total_probes() <= MAX_PROBES);
         assert!(s.visibility_size().0 <= MAX_ATLAS && s.visibility_size().1 <= MAX_ATLAS);

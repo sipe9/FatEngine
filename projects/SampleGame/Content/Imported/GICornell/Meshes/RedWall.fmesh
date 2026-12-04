@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "d4f2fbc6-7b30-44f6-ac03-59eb454003e1",
+  "name": "RedWall",
+  "vertex_count": 24,
+  "index_count": 36,
+  "bounds": {
+    "min": [
+      5.496,
+      -0.0011661418,
+      0.0
+    ],
+    "max": [
+      5.7599936,
+      5.488,
+      5.5931444
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 288
+    }
+  ],
+  "index_offset": 576,
+  "submeshes": [
+    {
+      "slot": "Red",
+      "material": "f0c09a6c-7821-4dd8-9c03-f9b04fb5c61a",
+      "first_index": 0,
+      "index_count": 36
+    }
+  ],
+  "bulk": [
+    {
+      "file": "RedWall.fmesh.bulk",
+      "hash": "fc69ea6a099c2f5278ba8503622f95ba197d84fb179cebdc765f113e52e4fd31"
+    }
+  ]
+}

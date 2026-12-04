@@ -1,0 +1,92 @@
+{
+  "format": "fe.import",
+  "schema_version": 1,
+  "source": "../../SourceArt/GICornell/cornell.gltf",
+  "importer": "fe.gltf",
+  "importer_version": 1,
+  "settings": {
+    "scale": 1.0,
+    "up": "+y",
+    "forward": "-z",
+    "normals": "import",
+    "discover_textures": false
+  },
+  "inputs": {
+    "cornell.bin": "2d342c0964ab132b7041c3e9ee683c282a39da4771aaa296c938540b458e6590",
+    "cornell.gltf": "67c5214e71d856920631fa937bfe82faf248391dc74d5eccc9e197b66347ccb6"
+  },
+  "assets": {
+    "material/Green": {
+      "guid": "31a09674-13db-49cf-956e-5ab9880af0b1",
+      "files": [
+        "Imported/GICornell/Materials/Green.fmat"
+      ]
+    },
+    "material/Light": {
+      "guid": "b3194ce9-10b6-4035-8918-4bcbf83f820c",
+      "files": [
+        "Imported/GICornell/Materials/Light.fmat"
+      ]
+    },
+    "material/Red": {
+      "guid": "f0c09a6c-7821-4dd8-9c03-f9b04fb5c61a",
+      "files": [
+        "Imported/GICornell/Materials/Red.fmat"
+      ]
+    },
+    "material/White": {
+      "guid": "b0cbae83-ff12-4981-840a-b86b9bdab4af",
+      "files": [
+        "Imported/GICornell/Materials/White.fmat"
+      ]
+    },
+    "mesh/GreenWall": {
+      "guid": "0607a66f-0da7-4bc2-ab2f-56a866207f56",
+      "files": [
+        "Imported/GICornell/Meshes/GreenWall.fmesh",
+        "Imported/GICornell/Meshes/GreenWall.fmesh.bulk"
+      ]
+    },
+    "mesh/Light": {
+      "guid": "865bb95a-3bd2-4e5c-8636-6dd72f91ab62",
+      "files": [
+        "Imported/GICornell/Meshes/Light.fmesh",
+        "Imported/GICornell/Meshes/Light.fmesh.bulk"
+      ]
+    },
+    "mesh/RedWall": {
+      "guid": "d4f2fbc6-7b30-44f6-ac03-59eb454003e1",
+      "files": [
+        "Imported/GICornell/Meshes/RedWall.fmesh",
+        "Imported/GICornell/Meshes/RedWall.fmesh.bulk"
+      ]
+    },
+    "mesh/Room": {
+      "guid": "dd42164e-63cb-4089-8ecf-7f4f5179074f",
+      "files": [
+        "Imported/GICornell/Meshes/Room.fmesh",
+        "Imported/GICornell/Meshes/Room.fmesh.bulk"
+      ]
+    },
+    "mesh/ShortBlock": {
+      "guid": "da119cf5-0aa1-442e-b7ad-104763ad5ff3",
+      "files": [
+        "Imported/GICornell/Meshes/ShortBlock.fmesh",
+        "Imported/GICornell/Meshes/ShortBlock.fmesh.bulk"
+      ]
+    },
+    "mesh/TallBlock": {
+      "guid": "6ac6d70b-26b9-49be-b69c-4807b921c89a",
+      "files": [
+        "Imported/GICornell/Meshes/TallBlock.fmesh",
+        "Imported/GICornell/Meshes/TallBlock.fmesh.bulk"
+      ]
+    },
+    "scene": {
+      "guid": "70847f61-1f58-43ab-bc77-2af989d7fbb1",
+      "files": [
+        "Imported/GICornell.fscene"
+      ]
+    }
+  }
+}

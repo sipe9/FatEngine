@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "b0cbae83-ff12-4981-840a-b86b9bdab4af",
+  "name": "White",
+  "base_color": [
+    0.725,
+    0.71,
+    0.68,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 1.0,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

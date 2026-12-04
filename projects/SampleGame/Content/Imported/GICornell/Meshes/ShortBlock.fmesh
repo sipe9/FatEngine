@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "da119cf5-0aa1-442e-b7ad-104763ad5ff3",
+  "name": "ShortBlock",
+  "vertex_count": 20,
+  "index_count": 30,
+  "bounds": {
+    "min": [
+      0.82,
+      0.0,
+      0.65
+    ],
+    "max": [
+      2.9,
+      1.65,
+      2.72
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 240
+    }
+  ],
+  "index_offset": 480,
+  "submeshes": [
+    {
+      "slot": "White",
+      "material": "b0cbae83-ff12-4981-840a-b86b9bdab4af",
+      "first_index": 0,
+      "index_count": 30
+    }
+  ],
+  "bulk": [
+    {
+      "file": "ShortBlock.fmesh.bulk",
+      "hash": "e12c3b294b069e5e8755d1a898acd9809e4a9b432a16d0f747d0d2f5dde5a315"
+    }
+  ]
+}

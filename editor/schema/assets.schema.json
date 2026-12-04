@@ -482,6 +482,47 @@
       ],
       "kind": "struct"
     },
+    "GiSource": {
+      "closed": true,
+      "doc": "Probe GI's placement; unset fields keep the engine's defaults.",
+      "fields": [
+        {
+          "doc": "Metres between the finest cascade's probes, 0.05 to 8 (1 when unset).",
+          "hints": {
+            "max": 8.0,
+            "min": 0.05,
+            "unit": "m"
+          },
+          "name": "spacing",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "Probe cascades, each twice as coarse as the one before, 1 to 6 (4 when unset).",
+          "hints": {
+            "max": 6.0,
+            "min": 1.0
+          },
+          "name": "cascades",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "bits": 32,
+              "kind": "int",
+              "signed": false
+            }
+          }
+        }
+      ],
+      "kind": "struct"
+    },
     "ImageContainer": {
       "closed": false,
       "doc": "",
@@ -1009,6 +1050,21 @@
             "of": {
               "kind": "named",
               "name": "AutoExposureSource"
+            }
+          }
+        },
+        {
+          "doc": "Probe GI (M7; `{}` for the defaults): on for this map unless the command line turns it\noff (`--gi off`).",
+          "hints": {
+            "category": "Global illumination"
+          },
+          "name": "gi",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "named",
+              "name": "GiSource"
             }
           }
         }

@@ -1,6 +1,7 @@
 """The `fe` command line (docs/features/python-tooling.md)."""
 
 import argparse
+import io
 import os
 import sys
 from collections.abc import Callable, Sequence
@@ -108,6 +109,18 @@ def _add_content_parsers(add_parser: Callable[..., argparse.ArgumentParser]) -> 
     _add_project(ddc_p)
 
 
+def _add_gi_reference_parser(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    gi_ref = add_parser(
+        "gi-reference", help="GI exit demos against the reference path tracer (M7.9, GPU)"
+    )
+    gi_ref_sub = gi_ref.add_subparsers(dest="gi_reference_command", required=True)
+    gi_ref_run = gi_ref_sub.add_parser(
+        "run", help="package, render each demo with GI and the reference, compare"
+    )
+    _add_project(gi_ref_run)
+    gi_ref_run.add_argument("--demo", help="only this demo (a name in reference.toml)")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fe", description="FatEngine developer CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -130,6 +143,7 @@ def build_parser() -> argparse.ArgumentParser:
         "compare", help="compare two results (default: the two newest)"
     )
     perf_compare.add_argument("files", nargs="*", type=Path)
+    _add_gi_reference_parser(sub.add_parser)
     shader_p = sub.add_parser(
         "shader", help="shader tools: gen-types [--check], compile <path> --entry --stage"
     )
@@ -289,6 +303,7 @@ def _perf(root: Path, args: argparse.Namespace) -> int:
                 None,
                 *perf.GATE_MAPS,
                 *perf.DATA_MAPS,
+                *perf.GI_RUNS,
                 *((perf.STRETCH_MAP,) if args.stretch else ()),
             )
         settings = perf.RunSettings(runs=args.runs, frames=args.frames, maps=maps)
@@ -303,6 +318,17 @@ def _perf(root: Path, args: argparse.Namespace) -> int:
     if len(files) != 2:
         raise FeError("compare takes exactly two result files")
     return perf.compare_files(files[0], files[1])
+
+
+def _gi_reference(root: Path, args: argparse.Namespace) -> int:
+    from fetools import gi_reference  # noqa: PLC0415
+
+    proj = project.load(root, args.project)
+    staged, exe_name = suites.package_build(suites.Context(root, proj), Config.DEVELOPMENT)
+    out = root / "test-results" / "gi-reference"
+    passed = gi_reference.run(staged / exe_name, staged, proj.dir, out, args.demo)
+    print(f"fe gi-reference: {'passed' if passed else 'FAILED'} ({out / 'results.json'})")
+    return 0 if passed else 1
 
 
 def _dashboard(root: Path, args: argparse.Namespace) -> int:
@@ -355,6 +381,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return doctor.setup(root)
     if command == "perf":
         return _perf(root, args)
+    if command == "gi-reference":
+        return _gi_reference(root, args)
     if command == "shader":
         return shader.run(root, _game_args(args.shader_args))
     if command == "gpu":
@@ -422,6 +450,11 @@ def dispatch(args: argparse.Namespace) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    # Redirected to a file, Windows' stdout is the ANSI code page: tools' output (a test runner's
+    # check marks) must not crash the report that prints it.
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="replace")
     args = build_parser().parse_args(argv)
     try:
         return dispatch(args)

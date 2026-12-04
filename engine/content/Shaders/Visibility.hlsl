@@ -1260,13 +1260,15 @@ float bayer4(uint2 p)
     return pattern[(p.y & 3) * 4 + (p.x & 3)] / 16.0;
 }
 
-// The world position at full-resolution pixel position `q` (not snapped to a pixel centre):
-// reversed depth interpolated bilinearly between the four nearest pixels (exact on a plane), or
-// across a depth edge the nearest pixel's position. False for the background.
-bool vis_world_at(Texture2D<uint2> vis, float2 q, out float3 world)
+// The world position at full-resolution pixel position `q` (not snapped to a pixel centre), from
+// GTAO's half-resolution depth `depths` (texel i holds full-resolution pixel 2i, centre 2i + 0.5):
+// reversed depth interpolated bilinearly between the four nearest texels (exact on a plane), or
+// across a depth edge the nearest texel's position. False for the background. A small texture
+// keeps the taps, spread over up to a sixth of the screen, in the cache (M7.9).
+bool ao_world_at(Texture2D<float> depths, float2 q, out float3 world)
 {
-    int2 last = int2(frame.viewport.xy) - 1;
-    float2 f = q - 0.5;
+    int2 last = int2((uint2(frame.viewport.xy) + 1) / 2) - 1;
+    float2 f = (q - 0.5) * 0.5;
     int2 i0 = int2(floor(f));
     float2 t = f - float2(i0);
     float d[4];
@@ -1275,7 +1277,7 @@ bool vis_world_at(Texture2D<uint2> vis, float2 q, out float3 world)
     [unroll]
     for (uint k = 0; k < 4; k++)
     {
-        d[k] = asfloat(vis.Load(int3(clamp(i0 + int2(k & 1, k >> 1), 0, last), 0)).y);
+        d[k] = depths.Load(int3(clamp(i0 + int2(k & 1, k >> 1), 0, last), 0));
         lo = min(lo, d[k]);
         hi = max(hi, d[k]);
     }
@@ -1288,9 +1290,9 @@ bool vis_world_at(Texture2D<uint2> vis, float2 q, out float3 world)
     }
     else
     {
-        int2 c = clamp(int2(floor(q)), 0, last);
-        depth = asfloat(vis.Load(int3(c, 0)).y);
-        at = float2(c) + 0.5;
+        int2 c = clamp(int2(round(f)), 0, last);
+        depth = depths.Load(int3(c, 0));
+        at = float2(c) * 2.0 + 0.5;
         if (depth <= 0.0)
         {
             world = 0.0;
@@ -1301,6 +1303,22 @@ bool vis_world_at(Texture2D<uint2> vis, float2 q, out float3 world)
     float4 h = mul(frame.inverse_view_projection, float4(ndc, depth, 1.0));
     world = h.xyz / h.w;
     return true;
+}
+
+// Half resolution, one thread per texel: the reversed depth of full-resolution pixel 2i (0: the
+// background), which GTAO's taps read (`frame.ao_depth`).
+[numthreads(8, 8, 1)]
+void vis_gtao_depth(uint3 id : SV_DispatchThreadID)
+{
+    uint2 half_size = (uint2(frame.viewport.xy) + 1) / 2;
+    if (any(id.xy >= half_size))
+    {
+        return;
+    }
+    Texture2D<uint2> vis = ResourceDescriptorHeap[params.vis];
+    RWTexture2D<float> depths = ResourceDescriptorHeap[frame.ao_depth.y];
+    int2 px = min(int2(id.xy * 2), int2(frame.viewport.xy) - 1);
+    depths[id.xy] = asfloat(vis.Load(int3(px, 0)).y);
 }
 
 // The full-resolution pixel position of a world position.
@@ -1325,6 +1343,7 @@ void vis_gtao(uint3 id : SV_DispatchThreadID)
     }
     RWTexture2D<float4> raw = ResourceDescriptorHeap[frame.ao.y];
     Texture2D<uint2> vis = ResourceDescriptorHeap[params.vis];
+    Texture2D<float> depths = ResourceDescriptorHeap[frame.ao_depth.x];
     int2 last = int2(frame.viewport.xy) - 1;
     int2 px = min(int2(id.xy * 2), last);
     float3 p;
@@ -1387,7 +1406,7 @@ void vis_gtao(uint3 id : SV_DispatchThreadID)
             {
                 float2 q = centre + (side == 0 ? offset : -offset);
                 float3 sample_p;
-                if (any(q < 0.0) || any(q >= frame.viewport.xy) || !vis_world_at(vis, q, sample_p))
+                if (any(q < 0.0) || any(q >= frame.viewport.xy) || !ao_world_at(depths, q, sample_p))
                 {
                     continue;
                 }

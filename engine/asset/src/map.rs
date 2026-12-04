@@ -10,7 +10,7 @@ pub const COOKED_EXTENSION: &str = "cmap";
 /// Cooked map magic.
 pub const MAGIC: Magic = *b"FEMAP\0\0\0";
 /// Cooked map format version. Bump on any change to [`MapAsset`]'s layout.
-pub const COOKED_VERSION: u32 = 8;
+pub const COOKED_VERSION: u32 = 9;
 
 /// A map as the runtime sees it, identical in every run mode.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -63,6 +63,17 @@ pub struct MapLighting {
     pub fog: Option<MapFog>,
     /// Auto exposure (M6.8), starting from `ev100` (or the default).
     pub auto_exposure: Option<MapAutoExposure>,
+    /// Probe GI for this map (M7.9): on unless the command line turns it off, with these
+    /// settings unless it gives others.
+    pub gi: Option<MapGi>,
+}
+
+/// A map's probe GI (`fe_render::gi::GiSettings`): metres between the finest cascade's probes,
+/// and the number of cascades.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MapGi {
+    pub spacing: f32,
+    pub cascades: u32,
 }
 
 /// Auto exposure (`fe_render::exposure::AutoExposure`): the EV100 range it stays in and the
