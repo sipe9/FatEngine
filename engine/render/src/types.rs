@@ -634,7 +634,7 @@ pub struct SceneFrame {
     pub rt_light_cell: [f32; 4],
     pub rt_light_grid: [u32; 4],
     /// Probe GI (M7.3, `fe_render::gi`): SRVs of the irradiance and visibility atlases, the
-    /// linear clamp sampler they are read with, flags ([`GI_ON`], [`GI_DEBUG`], [`GI_HISTORY`]).
+    /// linear clamp sampler they are read with, flags ([`GI_ON`], [`GI_DEBUG`], [`GI_HISTORY`], [`GI_RESTART`]).
     pub gi: [u32; 4],
     /// The grid's first probe (xyz) and the spacing between probes (w, metres).
     pub gi_origin: [f32; 4],
@@ -683,6 +683,23 @@ pub struct SceneFrame {
     pub reflect_params: [f32; 4],
     /// The UAV of the denoised result composited into the scene colour; y, z, w unused.
     pub reflect_output: [u32; 4],
+    /// Volumetric fog (M7.8, [`crate::fog`]; visibility path): UAVs of the froxels' history
+    /// read and written (pre-exposed light scattered towards the camera per metre, extinction
+    /// per metre) and of the integrated volume (pre-exposed light scattered towards the camera
+    /// from it to each froxel's far side, transmittance), flags ([`FOG_VOLUME_ON`],
+    /// [`FOG_VOLUME_HISTORY`]).
+    pub fog_volume: [u32; 4],
+    /// The froxel grid: froxels across and down, depth slices, a froxel's width in pixels.
+    pub fog_grid: [u32; 4],
+    /// The volume's distance (view depth in metres), the share of the history kept this frame
+    /// (0: none), the exposure ratio from the history's frame to this one; w unused.
+    pub fog_params: [f32; 4],
+    /// This frame's sample position within each froxel, in froxels from its centre (xyz); w
+    /// unused.
+    pub fog_jitter: [f32; 4],
+    /// The integrated volume's SRV and the linear clamp sampler `fog_apply` reads it with, the
+    /// UAV of the ambient light's coarse grid (with probe GI); w unused.
+    pub fog_lookup: [u32; 4],
 }
 
 /// One cascade of the probe clipmap (M7.5, `Probes.hlsli`): its grid's first probe as a world
@@ -720,10 +737,12 @@ pub const GI_PROBE_INACTIVE: u32 = 2;
 
 /// `SceneFrame::gi` flags: probe GI lights shading; the GI debug view (the probes' irradiance on
 /// white surfaces); the atlases hold earlier frames' probes (M7.4: the probe rays' hits read them,
-/// a bounce more each frame).
+/// a bounce more each frame); every probe starts over this frame (the distant light jumped,
+/// [`crate::lighting::DistantLight::changed_abruptly`]: the probes' light is no longer theirs).
 pub const GI_ON: u32 = 1;
 pub const GI_DEBUG: u32 = 2;
 pub const GI_HISTORY: u32 = 4;
+pub const GI_RESTART: u32 = 8;
 
 /// `SceneFrame::ao` flags (M7.6): GTAO computed this frame (shading reads it).
 pub const GTAO_ON: u32 = 1;
@@ -732,6 +751,11 @@ pub const GTAO_ON: u32 = 1;
 /// the temporal history holds an earlier frame of this view's reflections.
 pub const REFLECT_ON: u32 = 1;
 pub const REFLECT_HISTORY: u32 = 2;
+
+/// `SceneFrame::fog_volume` flags (M7.8): volumetric fog this frame (shading reads the volume);
+/// the history holds an earlier frame of this view's froxels.
+pub const FOG_VOLUME_ON: u32 = 1;
+pub const FOG_VOLUME_HISTORY: u32 = 2;
 
 /// `SceneFrame::rt_light_grid` flags: the grid has cells (some light has a range); some ranged
 /// light reaches past it.

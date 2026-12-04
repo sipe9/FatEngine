@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: [M7 plan](../STATUS.md#m7-plan-global-illumination) (M7.1–M7.7 done of M7.1–M7.9) |
+| **Status** | In progress: [M7 plan](../STATUS.md#m7-plan-global-illumination) (M7.1–M7.8 done of M7.1–M7.9) |
 | **Milestone** | M7 (v1: probe clipmap + reflections) · M11 (v2: final gather, ReSTIR) |
 | **Crates** | `fe_gi` |
 | **Depends on** | [Renderer](renderer.md), [RHI](rhi.md) (ray queries, AS), [Virtual geometry](virtual-geometry.md) (proxy meshes), [Virtual texturing](virtual-texturing.md) (low mips for hit shading), [Lighting & shadows](lighting-and-shadows.md) |
@@ -240,6 +240,12 @@ GI is built in two stages. Each stage ships something usable, and v2 reuses ever
   - **Forward path:** reflections there.
   - **Probe-visibility specular occlusion** for rougher surfaces (GTAO's specular occlusion is used).
   - **Lighting changes** in glossy reflections are followed over the running mean (up to 32 frames) rather than detected.
+
+## Implemented (M7.8: the probes start over when the light jumps)
+- **Why:** the adaptive hysteresis (M7.4) follows light that changes over frames, but a cut from a sunlit afternoon to after sunset changes every probe at once. Kept probes went on lighting the scene with daylight for a few frames, and the volumetric fog's history ([lighting-and-shadows.md](lighting-and-shadows.md#implemented-m78-volumetric-fog)) carried that for a second.
+- **What:** each frame the renderer compares the distant light with the last frame's (`lighting::DistantLight`: the sun's illuminance and direction, the uniform sky). When it jumps (the sun turning more than 1°, or its light or the sky changing more than 25 % in one frame), the frame sets `GI_RESTART`: `gi_schedule` gives every probe zero updates of its own, so every probe is updated that frame from its own rays alone (as a probe entering the grid is), and the rays' hits read no old probes (no `GI_HISTORY`; they get the sky where the grid would cover them, as on the first frame). The bounces come back over the next frames as after any reset. A day passing in real time changes far less per frame and keeps the history.
+- **Cost:** the frame of a jump updates every probe (as the first frame does); other frames are unchanged.
+- **Verified** (`volumetric_fog.rs`): a white floor in the sun lights fog through the probes; the frame after the sun goes out (no sky) is dark: mean 0, against 0.44 without the restart (6.7 while lit).
 
 ## Key technical challenges
 | Challenge | Plan |

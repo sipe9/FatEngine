@@ -14,6 +14,8 @@ static const uint GI_ON = 1;
 static const uint GI_DEBUG = 2;
 // The atlases hold the probes from earlier frames (M7.4: ray hits read them for more bounces).
 static const uint GI_HISTORY = 4;
+// Every probe starts over this frame (the distant light jumped: a cut to another time of day).
+static const uint GI_RESTART = 8;
 // GpuProbe::flags (fe_render::types): updated this frame; inside geometry.
 static const uint GI_PROBE_SCHEDULED = 1;
 static const uint GI_PROBE_INACTIVE = 2;

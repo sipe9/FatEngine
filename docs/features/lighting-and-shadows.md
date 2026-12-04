@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Lighting v1 done (M6, [plan](../STATUS.md#m6-plan-lighting); exit demo `LightingLab`, M6.9): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching and local light shadows (M6.5); soft and contact shadows (M6.6); sky, atmosphere and height fog (M6.7); auto exposure, tonemapping, temporal antialiasing and upscaling, HDR output (M6.8) |
+| **Status** | Lighting v1 done (M6, [plan](../STATUS.md#m6-plan-lighting); exit demo `LightingLab`, M6.9): physical lights, exposure and the BRDF (M6.1); specular antialiasing from normal maps (M6.2); clustered lights and map lighting (M6.3); virtual shadow maps for the sun (M6.4); shadow page caching and local light shadows (M6.5); soft and contact shadows (M6.6); sky, atmosphere and height fog (M6.7); auto exposure, tonemapping, temporal antialiasing and upscaling, HDR output (M6.8); volumetric fog (M7.8) |
 | **Milestone** | M6 |
 | **Crates** | `fe_render` (lighting module) |
 | **Depends on** | [Renderer](renderer.md), [Virtual geometry](virtual-geometry.md) |
@@ -116,6 +116,30 @@
   - A dark scene stops at the range's minimum EV.
   - Unit tests: percentiles ignore extremes, the uniform case is exact, adaptation rates, and the curves are monotonic and bounded.
 
+## Implemented (M7.8: volumetric fog)
+- **The volume** (`fe_render::fog`, `SceneRenderer::set_volumetric_fog`): the height fog's medium in froxels of 16 × 16 pixels (half a light cluster's tile) × 64 slices to 128 m, quadratic in view depth (thin near the camera, about as deep as wide far away), the slices side by side in one half-float texture. It runs on the visibility path for a scene with height fog; debug views turn it off. The game turns it on with probe GI (`--volumetric-fog on|off`).
+- **Injection** (`fog_inject`, a thread per froxel): one sample at a point of the froxel that moves every frame (Halton 2, 3, 5) takes the medium there (extinction `density · exp(−falloff · (y − height))`, scattering that times the albedo) and the light arriving there:
+  - the sun through its virtual shadow maps: a bilinear 2 × 2 tap in the level whose texels match the froxel's width, a coarser level where that page is missing;
+  - the local lights of the sample's light cluster, shadowed ones through their shadow views the same way;
+  - the ambient light (below).
+
+  A Henyey-Greenstein phase weighs the sun and the local lights. Froxels store physical light (not exposed), at most 60,000 per metre.
+- **Ambient light:** with probe GI, the probes' irradiance up and down averaged into radiance, `(E↑ + E↓) / 2π`, blended into the sky's average past the clipmap, so fog indoors is as dark as the room. The probes' light varies slowly, so it is evaluated on a grid of half the froxels on each axis (`fog_ambient_update`) and interpolated for each sample. Without GI it is the sky's average.
+- **Shadow pages:** `vsm_mark_fog` marks the pages the froxels need, a sphere per froxel at the level (or mip) matching it and the next coarser one, so the volume reads real depths and not only the pages the screen's pixels marked.
+- **History:** each frame's sample blends into the froxel's history, reprojected from the previous frame, keeping 0.9. The froxels are in world space, so camera motion, or a cut to elsewhere, reprojects what earlier frames lit correctly. What makes the history wrong is light that changed under it, so it starts over when the distant light jumps (`lighting::DistantLight::changed_abruptly`: the sun turning more than 1° or its light or the sky changing more than 25 % in a frame) or the medium changes. Probe GI restarts on the same jumps ([global-illumination.md](global-illumination.md#implemented-m78-the-probes-start-over-when-the-light-jumps)).
+- **Integration** (`fog_integrate`, a thread per froxel column): front to back, each slice's in-scattering integrated exactly for a medium constant over the slice (`σs · L · (1 − T) / σt`, Hillaire 2015). Each froxel then holds the light scattered towards the camera up to its far side (pre-exposed) and the transmittance there.
+- **Applied** (`fog-apply`, after the reflections' composite): each pixel becomes `colour · T + S` with the volume read at its depth (trilinear, each slice clamped to its froxels' centres). Past 128 m the analytic height fog continues (`height_fog_segment`), so the far fog looks as before; the background reads the volume to its end, then the analytic fog. While the volume is on, the height fog in shading (`apply_atmosphere`, `sky_background`) stands aside.
+- **Measured** (RTX 5060 Ti, 2560 × 1440, `Maps/Sky` with probe GI): `fog-ambient` 0.038 ms, `fog-inject` 0.087 ms, `fog-integrate` 0.02 ms, `fog-apply` 0.095 ms and `vsm-mark-fog` 0.032 ms, about 0.27 ms in all. `vis-shade` is unchanged (0.40 against 0.43 ms). Evaluating the probes per froxel instead of on the coarse grid cost 0.31 ms in `fog-inject` alone.
+- **Verified** (`tools/gpu_tests/tests/volumetric_fog.rs`, WARP, every surface black so a pixel shows only the fog in front of it):
+  - With nothing shadowing it, the volume matches the analytic height fog it replaces: mean ratio 0.997 (worst pixel 1.5 %) for constant fog, 0.999 (1.6 %) with a falloff of 0.3.
+  - A light shaft: under a roof with a hole the sun lights only the fog in the shaft. Rays through it see 0.96 of the light integrated on the CPU, rays past it 1.007 of the ambient alone.
+  - A point light's light in the fog follows the inverse square law (0.998 of the CPU's integral, worst pixel 2.2 %).
+  - A closed room with probe GI: the fog inside is at 0.26 % of the height fog's glow from the sky and the sun.
+  - A converged view changes 0.6 % from frame to frame (limit 1 %).
+  - The sun going out (a cut to after sunset) shows the next frame: the first frame equals the settled fog, where keeping the history left it at 1.98×. With probe GI and a sunlit floor, the next frame is dark where the probes' old light left 0.44.
+- **Found on the way:** `LightingLab`'s cut from the afternoon to its dusk shot, with dense fog and slow frame pacing (frame capture), metered 8 EV too bright. The probes held daylight for a few frames after the cut, the froxels' history kept it for a second, and auto exposure followed it down. Both now start over on the jump.
+- **Not yet:** the medium is the height fog only (no local fog volumes or noise); no fog past 128 m is shadowed; the history has no neighbourhood clamp, so a light moving fast leaves a short trail in the fog; translucency (none yet) will read the volume.
+
 ## Implemented (M6.7: sky, atmosphere and height fog)
 - **The atmosphere** (`fe_render::atmosphere::Atmosphere`, `Scene::atmosphere`): Hillaire's model (EGSR 2020) with the Earth of the paper by default. A planet 6,360 km in radius under a 100 km shell holds Rayleigh scattering, Mie scattering and absorption (Cornette-Shanks phase, g = 0.8) and an ozone layer, plus a ground albedo (0.3). The planet's up is +Y; the world's origin sits `origin_altitude` metres above the ground.
 - **Lookup tables** (`Atmosphere.hlsli`, `AtmosphereLuts.hlsli`; one GPU buffer of `float4`, about 1.2 MB, sampled bilinearly by hand), each for a sun of 1 lux outside the atmosphere:
@@ -126,7 +150,7 @@
 - **Sky lighting** replaces the uniform `Scene::sky` when there is an atmosphere. Specular takes the environment prefiltered around the reflection, at the lobe's roughness (the split sum with M6.1's DFG table). Diffuse takes the irradiance over π. Both are scaled by the sun's illuminance outside the atmosphere and by the material's occlusion (no other occlusion until GI). With a uniform sky both reduce to M6.1's exact integral, so every map without an atmosphere renders exactly as before.
 - **Background:** the sky view in the direction of each pixel (both scene paths, from `sky_background`), plus the sun's disc: its illuminance over its solid angle (`Sun::angular_diameter`), through the transmittance. Values are clamped to 60,000, within half-float range.
 - **Aerial perspective:** surfaces are attenuated and gain in-scattered light from the volume, applied in `shade` after lighting (`apply_atmosphere`).
-- **Height fog** (`fe_render::atmosphere::HeightFog`, `Scene::fog`, with or without an atmosphere): exponential in height (`density · exp(−falloff · (y − height))`), integrated analytically along the view ray. It scatters in the sky's average luminance (the uniform sky, or the irradiance's first coefficient) and the sun's light at the camera through a Henyey-Greenstein phase, times its albedo, without shadows (volumetric fog comes later). The background is fogged up to the atmosphere's ground, or up to 100 km.
+- **Height fog** (`fe_render::atmosphere::HeightFog`, `Scene::fog`, with or without an atmosphere): exponential in height (`density · exp(−falloff · (y − height))`), integrated analytically along the view ray. It scatters in the sky's average luminance (the uniform sky, or the irradiance's first coefficient) and the sun's light at the camera through a Henyey-Greenstein phase, times its albedo, without shadows (volumetric fog, M7.8, shadows it). The background is fogged up to the atmosphere's ground, or up to 100 km.
 - **Time of day** (`fe_render::atmosphere::TimeOfDay`): the sun's direction from a latitude, a day of the year and the local solar hour: declination from the day, hour angle from the solar time, no equation of time. North is −Z and east is +X, turned by `north` degrees.
 - **Maps** (`settings.lighting`, cooked map version 7): `atmosphere` (`{}` for the Earth's; optional `ground_albedo`, `altitude` in metres, and `haze`, which scales the aerosols), `time_of_day` (`latitude`, `day`, `hour`, `north`; not together with `sun_direction`) and `fog` (`density`, `height`, `falloff`, `color`, `anisotropy`). Command line: `--atmosphere on|off`, `--fog on|off`, `--time-of-day <hours>` (`apply_sky_args`).
 - **`Maps/Sky`:** the glTF stage on a summer evening at 60° north (18:30, the sun about 16° up in the west-north-west), with the atmosphere and light fog at EV100 15, and a WARP golden image. The launcher adds noon, dusk and uniform-sky variants.
@@ -138,7 +162,7 @@
   - A white Lambertian floor shows the reference sky's irradiance (quadrature over the hemisphere) plus the sun through the atmosphere, within 0.4%.
   - A black wall in fog shows exactly `1 − T` of a uniform sky, as does the background over 100 km.
   - The white furnace and every earlier lighting test and golden image are unchanged.
-- **Not yet:** volumetric fog and shadowed in-scattering (with froxel lights), clouds, the moon and stars, sky lighting occluded by anything but material occlusion (GI, M7), a camera above the atmosphere (it is held inside), and exposure that follows the sky (auto exposure, M6.8).
+- **Not yet:** volumetric fog and shadowed in-scattering (M7.8, above), clouds, the moon and stars, sky lighting occluded by anything but material occlusion (GI, M7), a camera above the atmosphere (it is held inside), and exposure that follows the sky (auto exposure, M6.8).
 
 ## Implemented (M6.12: HDR tone curves and TAA in the forward path)
 - **HDR tone curves** (`fe_render::exposure::hdr_tonemap`, the resolve pass in scRGB and HDR10):
@@ -285,7 +309,7 @@ _The directional light's clipmap, marking, allocation, rendering and filtering (
 - **RT shadows:** an optional higher-quality path for area lights, using inline ray queries.
 
 ### Atmosphere and environment
-_The sky atmosphere, sky lighting, aerial perspective and height fog are implemented (M6.7, above); volumetric fog and clouds are later._
+_The sky atmosphere, sky lighting, aerial perspective and height fog are implemented (M6.7, above), volumetric fog too (M7.8, above); clouds are later._
 - Precomputed-LUT sky atmosphere (transmittance, multi-scattering, sky-view LUTs) that updates dynamically with time of day.
 - Volumetric fog through froxel integration, with temporal reprojection. Lights and shadows (VSM) are sampled into the froxels.
 - Clouds: later (volumetric raymarching).

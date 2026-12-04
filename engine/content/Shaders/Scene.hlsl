@@ -769,7 +769,8 @@ float gi_probe_hysteresis(GpuProbe state, int3 cell)
 // The clipmap's schedule (M7.5): a thread per probe of every cascade marks it for this frame's
 // update if it just entered the grid (its state holds another cell), its light changed at its
 // last update, or its turn came: cascade k's probes every `period` frames, staggered by slot;
-// probes inside geometry eight times less often.
+// probes inside geometry eight times less often. When every probe starts over (GI_RESTART),
+// each is marked with no updates of its own, so this frame's rays alone give its light.
 [numthreads(64, 1, 1)]
 void gi_schedule(uint3 id : SV_DispatchThreadID)
 {
@@ -780,7 +781,12 @@ void gi_schedule(uint3 id : SV_DispatchThreadID)
     GpuProbe state = states[probe];
     GpuGiCascade c = gi_cascade(gi_probe_cascade(probe));
     int3 cell = gi_slot_cell(c, gi_probe_slot(probe));
-    bool fresh = any(state.cell != cell) || state.updates == 0;
+    bool restart = (frame.gi.w & GI_RESTART) != 0;
+    bool fresh = restart || any(state.cell != cell) || state.updates == 0;
+    if (restart)
+    {
+        states[probe].updates = 0;
+    }
     uint period = c.period * ((state.flags & GI_PROBE_INACTIVE) != 0 ? 8 : 1);
     uint turn = (frame.gi_update.w + probe * 7919u) % period;
     bool scheduled = fresh || state.changed != 0 || turn == 0;

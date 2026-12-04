@@ -210,6 +210,7 @@ pub fn shadows_library() -> ShaderLibrary {
             ("vsm_update", Stage::Compute, ShaderStage::Compute),
             ("vsm_invalidate", Stage::Compute, ShaderStage::Compute),
             ("vsm_mark", Stage::Compute, ShaderStage::Compute),
+            ("vsm_mark_fog", Stage::Compute, ShaderStage::Compute),
             ("vsm_allocate_a", Stage::Compute, ShaderStage::Compute),
             ("vsm_allocate_b", Stage::Compute, ShaderStage::Compute),
             ("vsm_allocate_c", Stage::Compute, ShaderStage::Compute),
@@ -245,6 +246,10 @@ pub fn visibility_library() -> ShaderLibrary {
             ("vis_shade", Stage::Compute, ShaderStage::Compute),
             ("vis_gtao", Stage::Compute, ShaderStage::Compute),
             ("vis_gtao_blur", Stage::Compute, ShaderStage::Compute),
+            ("fog_ambient_update", Stage::Compute, ShaderStage::Compute),
+            ("fog_inject", Stage::Compute, ShaderStage::Compute),
+            ("fog_integrate", Stage::Compute, ShaderStage::Compute),
+            ("fog_apply", Stage::Compute, ShaderStage::Compute),
         ],
     )
 }

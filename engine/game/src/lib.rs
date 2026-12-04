@@ -1008,6 +1008,12 @@ pub fn run_in_mode<G: Game>(
                 .reflections
                 .unwrap_or(args.gi.unwrap_or(args.gi_debug.is_some()))
                 .then(fe_render::reflections::ReflectionSettings::default),
+            // Volumetric fog (M7.8): on with probe GI unless `--volumetric-fog` says otherwise
+            // (it needs the map's height fog, or `--fog on`).
+            volumetric_fog: args
+                .volumetric_fog
+                .unwrap_or(args.gi.unwrap_or(args.gi_debug.is_some()))
+                .then(fe_render::fog::VolumetricFogSettings::default),
             // GTAO (M7.6): on with probe GI unless `--ao` says otherwise.
             ao: args
                 .ao

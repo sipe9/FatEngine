@@ -435,7 +435,8 @@ Reproducible by construction: every input that affects timing is fixed and recor
 - ✅ GPU functional (M6.8, `tools/gpu_tests/tests/hdr.rs`): scRGB frames are the CPU display mapping of the scene color (within 0.09%), the overlay's white is paper white; HDR10 output equals the CPU's Rec. 2020 PQ encoding to the 10-bit value; HDR screenshots come back as SDR. [M6]
 - ✅ Golden (M6.9): `lightinglab`, the M6 exit demo's still shot (material rows, a normal-mapped wall, virtual geometry and textures, sun shadows, the atmosphere, 1,000 lights, auto exposure, AgX, TAA), with editor-standalone/packaged parity. [M6]
 - ✅ Perf (M6.9): `fe perf run` records `Maps/LightingLab` at 2560×1440 over its four labelled shots (`gpu_pass_ms_by_label`): the sun's shadow passes per frame still (target 0.5 ms) and spinning (2.5 ms), and light culling plus shading of the 1,000-light dusk shot (1.5 ms). Reported, not gated. [M6]
-- Golden: volumetric fog with shadowed lights. [M6]
+- ✅ GPU functional (M7.8, `volumetric_fog.rs`; `fe_render::fog` and `fe_render::lighting` unit tests), every surface black so a pixel shows only the fog: unshadowed, the volume matches the analytic height fog (mean 0.997, 0.999 with falloff); a sun shaft under a holed roof against the CPU's integral (0.96 through it, 1.007 past it); a point light's fog by the inverse square law (0.998); a closed room with probe GI stays dark (0.26 % of the height fog); a converged view changes 0.6 % frame to frame (limit 1 %); the frame after the sun goes out equals the settled fog (the history starts over), and with probe GI it is dark (the probes start over). [M7]
+- Golden: volumetric fog with shadowed lights. [M7.9]
 
 ## Global illumination
 - ✅ Unit (M7.5, `fe_render::gi`): probe clipmap addressing (every cascade centred and snapped; slots unique within a grid and kept for a cell while it moves), octahedral encoding round trip. [M7]

@@ -287,7 +287,7 @@ struct SceneParams
     uint rt_output; // offset 124
 };
 
-// 1328 bytes
+// 1408 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -365,6 +365,11 @@ struct SceneFrame
     uint4 reflect_history; // offset 1280
     float4 reflect_params; // offset 1296
     uint4 reflect_output; // offset 1312
+    uint4 fog_volume; // offset 1328
+    uint4 fog_grid; // offset 1344
+    float4 fog_params; // offset 1360
+    float4 fog_jitter; // offset 1376
+    uint4 fog_lookup; // offset 1392
 };
 
 // 64 bytes

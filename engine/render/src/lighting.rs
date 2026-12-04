@@ -27,6 +27,48 @@ use crate::types::{GpuLight, GpuShadowView};
 /// EV100 of the default exposure (a sunny day).
 pub const DEFAULT_EV100: f32 = 15.0;
 
+/// A frame's distant light: the sun's illuminance where it lights the scene (lux) and the
+/// direction towards it, and the uniform sky's luminance. What the renderer caches across frames
+/// (the probes' light, the volumetric fog's froxels) starts over when it changes abruptly
+/// ([`DistantLight::changed_abruptly`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DistantLight {
+    pub sun_lux: [f32; 3],
+    pub sun_direction: [f32; 3],
+    pub sky: [f32; 3],
+}
+
+impl DistantLight {
+    /// The most the sun may turn in a frame without starting over.
+    pub const SUN_TURN_DEGREES: f32 = 1.0;
+    /// The most the sun's illuminance or the sky may change in a frame (per channel, relative
+    /// to the larger of the two values).
+    pub const LIGHT_STEP: f32 = 0.25;
+
+    /// Whether the light of the frame after `self` is `next` by a jump rather than a step: the
+    /// sun turned by more than [`Self::SUN_TURN_DEGREES`], or its light or the sky changed by
+    /// more than [`Self::LIGHT_STEP`]. A day passing in real time stays within these, and caches
+    /// follow it over a few frames; a cut to another time of day (a sunlit afternoon to after
+    /// sunset) does not, and would otherwise leave the old light fading out over a second or
+    /// more.
+    pub fn changed_abruptly(&self, next: &DistantLight) -> bool {
+        let close = |a: [f32; 3], b: [f32; 3]| {
+            a.iter()
+                .zip(b)
+                .all(|(a, b)| (a - b).abs() <= Self::LIGHT_STEP * a.abs().max(b.abs()))
+        };
+        let unlit = |lux: [f32; 3]| lux.iter().all(|v| *v <= 0.0);
+        let (a, b) = (
+            Vec3::from_array(self.sun_direction),
+            Vec3::from_array(next.sun_direction),
+        );
+        // With no sun in either frame, its direction lights nothing.
+        let turned = !(unlit(self.sun_lux) && unlit(next.sun_lux))
+            && a.dot(b) < a.length() * b.length() * Self::SUN_TURN_DEGREES.to_radians().cos();
+        turned || !close(self.sun_lux, next.sun_lux) || !close(self.sky, next.sky)
+    }
+}
+
 /// The exposure multiplier of a camera at `ev100` (`1 / (1.2 · 2^EV100)`: the saturation-based
 /// sensitivity convention, Lagarde & de Rousiers 2014).
 pub fn exposure_from_ev100(ev100: f32) -> f32 {
@@ -613,5 +655,47 @@ mod tests {
         assert!((cone(1.0) - 1.0).abs() < 1e-6 && cone(0.2f32.cos()) >= 1.0 - 1e-5);
         assert!(cone(0.4f32.cos()).abs() < 1e-5);
         assert_eq!(s.kind, 1);
+    }
+
+    #[test]
+    fn caches_start_over_only_when_the_light_jumps() {
+        let afternoon = DistantLight {
+            sun_lux: [90_000.0, 85_000.0, 80_000.0],
+            sun_direction: [0.3, 0.8, 0.52],
+            sky: [0.0; 3],
+        };
+        let with = |f: &dyn Fn(&mut DistantLight)| {
+            let mut l = afternoon;
+            f(&mut l);
+            l
+        };
+        assert!(!afternoon.changed_abruptly(&afternoon));
+        // A cut to after sunset: the sun's light gone.
+        let dusk = with(&|l| {
+            l.sun_lux = [0.0; 3];
+            l.sun_direction = [0.2, -0.3, 0.93];
+        });
+        assert!(afternoon.changed_abruptly(&dusk));
+        assert!(dusk.changed_abruptly(&afternoon));
+        // With the sun down, where it points does not matter.
+        assert!(!dusk.changed_abruptly(&with(&|l| {
+            l.sun_lux = [0.0; 3];
+            l.sun_direction = [0.0, -1.0, 0.0];
+        })));
+        // A frame of a day passing (the sun turning a fraction of a degree, its light a few
+        // per cent) is a step; a turn of 2° is a jump.
+        let turn = |degrees: f32| {
+            let a = degrees.to_radians();
+            let [x, y, z] = afternoon.sun_direction;
+            [x * a.cos() - y * a.sin(), x * a.sin() + y * a.cos(), z]
+        };
+        assert!(!afternoon.changed_abruptly(&with(&|l| {
+            l.sun_direction = turn(0.5);
+            l.sun_lux = l.sun_lux.map(|v| v * 0.97);
+        })));
+        assert!(afternoon.changed_abruptly(&with(&|l| l.sun_direction = turn(2.0))));
+        // Light changes of more than a quarter are jumps.
+        assert!(afternoon.changed_abruptly(&with(&|l| l.sun_lux[1] *= 0.7)));
+        assert!(afternoon.changed_abruptly(&with(&|l| l.sky = [0.5, 0.5, 0.6])));
     }
 }

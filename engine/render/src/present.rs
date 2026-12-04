@@ -559,6 +559,14 @@ impl GpuPresenter {
         }
     }
 
+    /// Volumetric fog's settings, or `None` for the height fog alone (see
+    /// [`crate::scene_gpu::SceneRenderer::set_volumetric_fog`]).
+    pub fn set_volumetric_fog(&mut self, settings: Option<crate::fog::VolumetricFogSettings>) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_volumetric_fog(settings);
+        }
+    }
+
     /// GTAO's settings, or `None` for off (see
     /// [`crate::scene_gpu::SceneRenderer::set_gtao`]).
     pub fn set_gtao(&mut self, settings: Option<crate::gtao::GtaoSettings>) {

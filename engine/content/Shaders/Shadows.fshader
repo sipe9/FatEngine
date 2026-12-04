@@ -23,6 +23,11 @@
       "stage": "compute"
     },
     {
+      "name": "vsm_mark_fog",
+      "function": "vsm_mark_fog",
+      "stage": "compute"
+    },
+    {
       "name": "vsm_allocate_a",
       "function": "vsm_allocate_a",
       "stage": "compute"

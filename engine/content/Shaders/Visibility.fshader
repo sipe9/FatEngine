@@ -76,6 +76,26 @@
       "name": "vis_gtao_blur",
       "function": "vis_gtao_blur",
       "stage": "compute"
+    },
+    {
+      "name": "fog_ambient_update",
+      "function": "fog_ambient_update",
+      "stage": "compute"
+    },
+    {
+      "name": "fog_inject",
+      "function": "fog_inject",
+      "stage": "compute"
+    },
+    {
+      "name": "fog_integrate",
+      "function": "fog_integrate",
+      "stage": "compute"
+    },
+    {
+      "name": "fog_apply",
+      "function": "fog_apply",
+      "stage": "compute"
     }
   ]
 }

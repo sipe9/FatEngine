@@ -1465,3 +1465,220 @@ void vis_gtao_blur(uint3 id : SV_DispatchThreadID)
     }
     blurred[id.xy] = float4(saturate(weight > 0.0 ? sum / weight : centre.x), centre.y, 0.0, 0.0);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Volumetric fog (M7.8, fe_render::fog): the froxels' medium and light, then their integration.
+
+// The largest light a froxel stores per metre (half floats end at 65,504).
+static const float FOG_MAX = 60000.0;
+
+// The sky's average radiance (the height fog's ambient light).
+float3 fog_sky_ambient()
+{
+    return atmosphere_on() ? sky_average() * frame.atmosphere_sun.rgb : frame.sky.rgb;
+}
+
+// The ambient light's coarse grid (with probe GI): half the froxels across, down and deep, in
+// a texture laid out as the froxels'.
+uint3 fog_ambient_grid()
+{
+    return uint3((frame.fog_grid.xy + 1) / 2, frame.fog_grid.z / 2);
+}
+
+int2 fog_ambient_texel(uint3 a)
+{
+    uint3 g = fog_ambient_grid();
+    return int2((a.z % FOG_ATLAS_COLUMNS) * g.x + a.x, (a.z / FOG_ATLAS_COLUMNS) * g.y + a.y);
+}
+
+// One thread per cell of the coarse grid (with probe GI): the ambient light at its centre, as
+// radiance averaged over directions: the probes' irradiance up and down (each the
+// cosine-weighted half of the sphere, so together 2π times the average radiance), blended into
+// the sky's average past the clipmap.
+[numthreads(8, 8, 1)]
+void fog_ambient_update(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= fog_ambient_grid().xy))
+    {
+        return;
+    }
+    float3 dir;
+    float3 world = fog_froxel_world((float3(id) + 0.5) * 2.0, dir);
+    GiLight g = gi_light(world, float3(0.0, 0.0, 0.0), float3(0.0, 1.0, 0.0), -dir, float3(0.0, -1.0, 0.0));
+    float3 ambient = lerp(fog_sky_ambient(), (g.diffuse + g.specular) / (2.0 * PI), g.coverage);
+    RWTexture2D<float4> grid = ResourceDescriptorHeap[frame.fog_lookup.z];
+    grid[fog_ambient_texel(id)] = float4(min(ambient, FOG_MAX), 0.0);
+}
+
+// The ambient light at froxel coordinates `c`: the coarse grid's, interpolated, with probe GI;
+// the sky's average without.
+float3 fog_ambient(float3 c)
+{
+    if (!gi_on())
+    {
+        return fog_sky_ambient();
+    }
+    RWTexture2D<float4> grid = ResourceDescriptorHeap[frame.fog_lookup.z];
+    uint3 g = fog_ambient_grid();
+    float3 p = clamp(c * 0.5 - 0.5, 0.0, float3(g) - 1.0);
+    uint3 a = uint3(p);
+    uint3 b = min(a + 1, g - 1);
+    float3 t = p - float3(a);
+    float3 ambient = 0.0;
+    [unroll]
+    for (uint k = 0; k < 8; k++)
+    {
+        uint3 corner = uint3(k, k >> 1, k >> 2) & 1;
+        float3 w = lerp(1.0 - t, t, float3(corner));
+        ambient += grid[fog_ambient_texel(select(corner != 0, b, a))].rgb * (w.x * w.y * w.z);
+    }
+    return ambient;
+}
+
+// One thread per froxel: a sample at this frame's point in the froxel (`frame.fog_jitter`)
+// takes the medium there and the light arriving: the sun through its shadow maps, the local
+// lights of the sample's light cluster through theirs (Henyey-Greenstein phase for both), the
+// ambient light. Light scattered towards the camera (per metre, not exposed) and extinction are
+// blended into the froxel's history, reprojected from where the previous frame saw it.
+[numthreads(8, 8, 1)]
+void fog_inject(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= frame.fog_grid.xy))
+    {
+        return;
+    }
+    float3 centre_dir;
+    float3 centre = fog_froxel_world(float3(id) + 0.5, centre_dir);
+    float3 dir;
+    float3 sample_at = float3(id) + 0.5 + frame.fog_jitter.xyz;
+    float3 world = fog_froxel_world(sample_at, dir);
+    float extinction = fog_extinction(world);
+    float3 light = 0.0;
+    if (extinction > 0.0)
+    {
+        SunShadow shadow = { params.shadow_atlas, params.shadow_pages, NO_TEXTURE };
+        // The level (or mip) matching the froxel's width, as `vsm_mark_fog` marks it.
+        float footprint = vsm_footprint(centre) * float(frame.fog_grid.w);
+        float g = frame.fog.w;
+        if (any(frame.sun_illuminance.rgb > 0.0))
+        {
+            float visible = sun_volume_visibility(shadow, world, footprint);
+            light += frame.sun_illuminance.rgb * henyey_greenstein(g, dot(dir, frame.sun_direction.xyz)) * visible;
+        }
+        light += fog_ambient(sample_at);
+        float2 pixel = (float2(id.xy) + 0.5 + frame.fog_jitter.xy) * float(frame.fog_grid.w);
+        uint2 range = frame.lights.x > 0 ? cluster_lights(cluster_index(pixel, world)) : uint2(0, 0);
+        if (range.y > 0)
+        {
+            StructuredBuffer<GpuLight> lights = ResourceDescriptorHeap[frame.lights.y];
+            StructuredBuffer<uint> list = ResourceDescriptorHeap[frame.clusters.y];
+            for (uint i = 0; i < range.y; i++)
+            {
+                GpuLight l = lights[frame.lights.z + list[range.x + i]];
+                float3 to = l.position - world;
+                float d2 = dot(to, to);
+                float3 towards = to * rsqrt(max(d2, 1e-8));
+                float falloff = local_falloff(l, d2, towards);
+                if (falloff <= 0.0)
+                {
+                    continue;
+                }
+                if (l.shadow != NO_SHADOW)
+                {
+                    falloff *= local_volume_visibility(shadow, l, world, footprint);
+                }
+                light += l.intensity * falloff * henyey_greenstein(g, dot(dir, towards));
+            }
+        }
+    }
+    float4 value = float4(min(light * frame.fog_albedo.rgb * extinction, FOG_MAX), min(extinction, FOG_MAX));
+    RWTexture2D<float4> history = ResourceDescriptorHeap[frame.fog_volume.x];
+    RWTexture2D<float4> froxels = ResourceDescriptorHeap[frame.fog_volume.y];
+    float keep = frame.fog_params.y;
+    if ((frame.fog_volume.w & FOG_VOLUME_HISTORY) != 0 && keep > 0.0)
+    {
+        // The froxel's centre where the previous frame saw it (`clip.w`: its view depth then).
+        float4 clip = mul(frame.prev_view_projection, float4(centre, 1.0));
+        if (clip.w > 0.0)
+        {
+            float2 ndc = clip.xy / clip.w;
+            float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+            float3 c = float3(uv * frame.viewport.xy / float(frame.fog_grid.w), fog_slice_of(clip.w));
+            if (all(c >= 0.0) && all(c <= float3(frame.fog_grid.xyz)))
+            {
+                value = lerp(value, fog_trilinear(history, c), keep);
+            }
+        }
+    }
+    froxels[fog_texel(id.xy, id.z)] = value;
+}
+
+// One thread per froxel column: front to back through the slices, each slice's medium taken as
+// constant along the ray's length through it, its in-scattering integrated exactly
+// (σs L (1 − T) / σt; Hillaire 2015) and seen through the transmittance before it; each froxel
+// gets the light scattered towards the camera up to its far side (pre-exposed) and the
+// transmittance there.
+[numthreads(8, 8, 1)]
+void fog_integrate(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= frame.fog_grid.xy))
+    {
+        return;
+    }
+    RWTexture2D<float4> froxels = ResourceDescriptorHeap[frame.fog_volume.y];
+    RWTexture2D<float4> volume = ResourceDescriptorHeap[frame.fog_volume.z];
+    float3 dir = pixel_ray((float2(id.xy) + 0.5) * float(frame.fog_grid.w));
+    float per_depth = 1.0 / max(dot(dir, frame.view_forward.xyz), 1e-4);
+    float exposure = frame.sun_direction.w;
+    float3 scattered = 0.0;
+    float transmittance = 1.0;
+    float near = 0.0;
+    for (uint s = 0; s < frame.fog_grid.z; s++)
+    {
+        float far = fog_slice_depth(float(s + 1));
+        float span = (far - near) * per_depth;
+        int2 texel = fog_texel(id.xy, s);
+        float4 f = froxels[texel];
+        float extinction = max(f.a, 0.0);
+        float t = exp(-extinction * span);
+        float3 inscatter = extinction > 1e-7 ? f.rgb * ((1.0 - t) / extinction) : f.rgb * span;
+        scattered += transmittance * inscatter * exposure;
+        transmittance *= t;
+        volume[texel] = float4(min(scattered, FOG_MAX), transmittance);
+        near = far;
+    }
+}
+
+// One thread per pixel (M7.8): the scene colour (shaded, reflections composited) behind the fog
+// between the camera and what the pixel shows: the volume up to its distance, then the height
+// fog (the background as far as `fog_sky_distance`).
+[numthreads(8, 8, 1)]
+void fog_apply(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)frame.viewport.xy))
+    {
+        return;
+    }
+    Texture2D<uint2> vis = ResourceDescriptorHeap[params.vis];
+    RWTexture2D<float4> scene_color = ResourceDescriptorHeap[params.scene_color];
+    float2 pixel = float2(id.xy) + 0.5;
+    uint depth = vis.Load(int3(id.xy, 0)).y;
+    float3 dir;
+    float distance;
+    if (depth == 0)
+    {
+        dir = pixel_ray(pixel);
+        distance = fog_sky_distance(dir);
+    }
+    else
+    {
+        float2 ndc = float2(pixel.x * frame.viewport.z * 2.0 - 1.0, 1.0 - pixel.y * frame.viewport.w * 2.0);
+        float4 h = mul(frame.inverse_view_projection, float4(ndc, asfloat(depth), 1.0));
+        float3 to = h.xyz / h.w - frame.camera.xyz;
+        distance = length(to);
+        dir = to / max(distance, 1e-6);
+    }
+    float4 fog = fog_along(dir, distance, pixel * frame.viewport.zw);
+    float4 color = scene_color[id.xy];
+    scene_color[id.xy] = float4(color.rgb * fog.a + fog.rgb, color.a);
+}

@@ -54,8 +54,8 @@ use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
     ATMOSPHERE_FOG, ATMOSPHERE_ON, CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE, DrawArgs,
-    GI_DEBUG, GI_HISTORY, GI_ON, GpuBvhNode, GpuChunk, GpuDraw, GpuGiCascade, GpuInstance,
-    GpuLight, GpuMaterial, GpuMesh, GpuMotion, GpuProbe, GpuShadowView, GpuVCluster,
+    GI_DEBUG, GI_HISTORY, GI_ON, GI_RESTART, GpuBvhNode, GpuChunk, GpuDraw, GpuGiCascade,
+    GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuMotion, GpuProbe, GpuShadowView, GpuVCluster,
     GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, MAX_HZB_LEVELS,
     MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED,
     RT_REFERENCE_PIXEL_CENTER, SHADOW_VIEW_RESET, SceneFrame, SceneParams, SceneVertex,
@@ -314,6 +314,8 @@ struct ShadowPipelines {
     update: ComputePipeline,
     invalidate: ComputePipeline,
     mark: ComputePipeline,
+    /// Volumetric fog (M7.8): the pages the froxels need.
+    mark_fog: ComputePipeline,
     allocate_a: ComputePipeline,
     allocate_b: ComputePipeline,
     allocate_c: ComputePipeline,
@@ -359,6 +361,7 @@ impl ShadowPipelines {
             update: compute("vsm_update")?,
             invalidate: compute("vsm_invalidate")?,
             mark: compute("vsm_mark")?,
+            mark_fog: compute("vsm_mark_fog")?,
             allocate_a: compute("vsm_allocate_a")?,
             allocate_b: compute("vsm_allocate_b")?,
             allocate_c: compute("vsm_allocate_c")?,
@@ -472,6 +475,12 @@ struct VisPipelines {
     /// GTAO (M7.6): the half-resolution horizons and their blur.
     gtao: ComputePipeline,
     gtao_blur: ComputePipeline,
+    /// Volumetric fog (M7.8): the froxels' medium and light, their integration, and the fog
+    /// applied to the scene colour.
+    fog_ambient: ComputePipeline,
+    fog_inject: ComputePipeline,
+    fog_integrate: ComputePipeline,
+    fog_apply: ComputePipeline,
     signature: CommandSignature,
     dispatch: CommandSignature,
     digest: [u8; 32],
@@ -511,6 +520,10 @@ impl VisPipelines {
             shade: compute("vis_shade")?,
             gtao: compute("vis_gtao")?,
             gtao_blur: compute("vis_gtao_blur")?,
+            fog_ambient: compute("fog_ambient_update")?,
+            fog_inject: compute("fog_inject")?,
+            fog_integrate: compute("fog_integrate")?,
+            fog_apply: compute("fog_apply")?,
             signature: device.create_dispatch_mesh_signature("fe.scene.vis_dispatch")?,
             dispatch: device.create_dispatch_signature("fe.scene.vis_select_dispatch")?,
             digest: library.digest,
@@ -941,6 +954,84 @@ struct ReflectionResources {
     depth_read: ResourceId,
     depth_write: ResourceId,
     denoised: ResourceId,
+}
+
+/// Volumetric fog's textures (M7.8, [`crate::fog`]), kept across frames: two froxel histories
+/// (one read, the other written, alternating; light scattered towards the camera and extinction,
+/// per metre, not exposed) and the integrated volume, with their UAVs and layouts.
+#[derive(Debug)]
+struct FogTextures {
+    grid: crate::fog::FogGrid,
+    textures: Vec<Texture>,
+    uavs: Vec<Descriptor>,
+    /// The integrated volume's SRV (shading samples it).
+    integrated_srv: Descriptor,
+    layouts: Vec<TextureLayout>,
+    /// The history written last frame (0 or 1).
+    current: usize,
+    /// The history holds a frame of this view.
+    valid: bool,
+    /// The medium the history holds (it starts over when this changes).
+    medium: Option<crate::atmosphere::HeightFog>,
+    /// Frames drawn (the sample jitter's index).
+    frames: u32,
+}
+
+impl FogTextures {
+    /// Texture indices: the histories (2), the integrated volume, the ambient light's coarse
+    /// grid.
+    const HISTORY: usize = 0;
+    const INTEGRATED: usize = 2;
+    const AMBIENT: usize = 3;
+    const NAMES: [&'static str; 4] = [
+        "fog froxels 0",
+        "fog froxels 1",
+        "fog volume",
+        "fog ambient",
+    ];
+
+    fn new(device: &Device, grid: crate::fog::FogGrid) -> Result<FogTextures> {
+        let usage = TextureUsage {
+            storage: true,
+            sampled: true,
+            ..TextureUsage::default()
+        };
+        let mut textures = Vec::new();
+        let mut uavs = Vec::new();
+        for (i, name) in Self::NAMES.into_iter().enumerate() {
+            let (w, h) = if i == Self::AMBIENT {
+                grid.ambient().atlas_size()
+            } else {
+                grid.atlas_size()
+            };
+            let name = format!("fe.scene.{}", name.replace(' ', "_"));
+            let texture = device.create_texture(w, h, Format::Rgba16Float, usage, &name)?;
+            uavs.push(device.create_texture_uav(&texture)?);
+            textures.push(texture);
+        }
+        Ok(FogTextures {
+            grid,
+            integrated_srv: device.create_texture_srv(&textures[Self::INTEGRATED])?,
+            textures,
+            uavs,
+            layouts: vec![TextureLayout::Undefined; Self::NAMES.len()],
+            current: 0,
+            valid: false,
+            medium: None,
+            frames: 0,
+        })
+    }
+}
+
+/// Volumetric fog's textures in this frame's graph (M7.8), and the froxel grid (across, down,
+/// slices).
+#[derive(Clone, Copy)]
+struct FogResources {
+    history_read: ResourceId,
+    history_write: ResourceId,
+    integrated: ResourceId,
+    ambient: ResourceId,
+    grid: (u32, u32, u32),
 }
 
 /// The instances' previous transforms (M6.8, motion vectors): a [`GpuMotion`] per instance slot,
@@ -1537,6 +1628,8 @@ pub struct SceneFrameData {
     gtao: bool,
     /// RT reflections this frame (M7.7; visibility path, ray tracing).
     reflections: bool,
+    /// Volumetric fog this frame (M7.8; visibility path): froxels across, down, slices.
+    fog: Option<(u32, u32, u32)>,
 }
 
 /// Draws a [`Scene`] through the render graph.
@@ -1676,12 +1769,17 @@ pub struct SceneRenderer {
     gi_updates: u32,
     /// The upload ring viewed as cascade records (M7.5).
     gi_cascades_srv: Descriptor,
+    /// The last frame's distant light (the probes and the fog start over when it jumps).
+    distant_light: Option<crate::lighting::DistantLight>,
     /// GTAO (M7.6): its settings (none: off) and its textures.
     gtao_settings: Option<crate::gtao::GtaoSettings>,
     gtao: Option<GtaoTextures>,
     /// RT reflections (M7.7): their settings (none: off) and their textures.
     reflection_settings: Option<crate::reflections::ReflectionSettings>,
     reflections: Option<ReflectionTextures>,
+    /// Volumetric fog (M7.8): its settings (none: off) and its textures.
+    fog_settings: Option<crate::fog::VolumetricFogSettings>,
+    fog: Option<FogTextures>,
 }
 
 /// Probe GI's frame constants (M7.3; `SceneFrame::gi*`), all zero with it off.
@@ -2060,10 +2158,13 @@ impl SceneRenderer {
             gi_sampler: device.create_sampler(Filter::Linear, AddressMode::Clamp)?,
             gi_updates: 0,
             gi_cascades_srv,
+            distant_light: None,
             gtao_settings: None,
             gtao: None,
             reflection_settings: None,
             reflections: None,
+            fog_settings: None,
+            fog: None,
         })
     }
 
@@ -2339,6 +2440,24 @@ impl SceneRenderer {
     /// RT reflections' settings, if on.
     pub fn reflections(&self) -> Option<crate::reflections::ReflectionSettings> {
         self.reflection_settings
+    }
+
+    /// Volumetric fog (M7.8, [`crate::fog`]; the visibility path without debug views, for a
+    /// scene with height fog): its settings, or `None` for the analytic height fog alone (the
+    /// default).
+    pub fn set_volumetric_fog(&mut self, settings: Option<crate::fog::VolumetricFogSettings>) {
+        let settings = settings.map(crate::fog::VolumetricFogSettings::validated);
+        if settings != self.fog_settings {
+            self.fog_settings = settings;
+            if let Some(f) = self.fog.as_mut() {
+                f.valid = false;
+            }
+        }
+    }
+
+    /// Volumetric fog's settings, if on.
+    pub fn volumetric_fog(&self) -> Option<crate::fog::VolumetricFogSettings> {
+        self.fog_settings
     }
 
     /// Probe GI's settings this frame: the set ones, or the defaults under the GI debug view.
@@ -2893,6 +3012,17 @@ impl SceneRenderer {
             let p = a.planet_position(scene.camera.position);
             atmosphere_camera = [p.x as f32, p.y as f32, p.z as f32, 1e-3];
         }
+        // Whether the distant light jumped since the last frame (a cut to another time of
+        // day): the probes and the fog's froxels start over rather than fade the old light out.
+        let distant = crate::lighting::DistantLight {
+            sun_lux,
+            sun_direction: sun.to_array(),
+            sky: scene.sky,
+        };
+        let light_jumped = self
+            .distant_light
+            .replace(distant)
+            .is_some_and(|l| l.changed_abruptly(&distant));
         // The sun's light space: z the direction light travels.
         let shadow_path =
             self.shadows && self.shadow_pipelines.is_some() && self.path == ScenePath::Visibility;
@@ -3044,7 +3174,11 @@ impl SceneRenderer {
                         } else {
                             0
                         }
-                        | if self.gi_state.updates > 0 {
+                        | if light_jumped {
+                            // Every probe starts over, and the rays' hits read none of the old
+                            // probes' light.
+                            GI_RESTART
+                        } else if self.gi_state.updates > 0 {
                             GI_HISTORY
                         } else {
                             0
@@ -3167,6 +3301,67 @@ impl SceneRenderer {
                 ([0; 4], [0; 4], [0.0; 4], [0; 4])
             }
         };
+        // Volumetric fog (M7.8): on the visibility path without debug views, for a scene with
+        // height fog; the froxel history alternates, and is valid while the grid and the
+        // settings stay, nothing clears, the distant light changes only gradually and the
+        // medium not at all.
+        let fog_settings = self.fog_settings.filter(|_| {
+            self.path == ScenePath::Visibility
+                && self.debug_view == DebugView::Off
+                && atmosphere_flags & ATMOSPHERE_FOG != 0
+        });
+        let (fog_volume, fog_grid, fog_params, fog_jitter, fog_lookup, fog_frame) =
+            match fog_settings {
+                Some(settings) => {
+                    let grid = settings.grid(size);
+                    if self.fog.as_ref().is_none_or(|f| f.grid != grid) {
+                        self.fog = Some(FogTextures::new(device, grid)?);
+                    }
+                    let f = self.fog.as_mut().expect("made above");
+                    let (read, write) = (f.current, 1 - f.current);
+                    let same_medium = f.medium.replace(fog) == Some(fog);
+                    let valid = f.valid && !clear && !light_jumped && same_medium;
+                    f.frames = f.frames.wrapping_add(1);
+                    let jitter = crate::fog::jitter(f.frames);
+                    let uav = |i: usize| f.uavs[i].index();
+                    let flags = crate::types::FOG_VOLUME_ON
+                        | if valid {
+                            crate::types::FOG_VOLUME_HISTORY
+                        } else {
+                            0
+                        };
+                    // This frame writes `write`, which the next one reads.
+                    f.current = write;
+                    f.valid = true;
+                    (
+                        [
+                            uav(FogTextures::HISTORY + read),
+                            uav(FogTextures::HISTORY + write),
+                            uav(FogTextures::INTEGRATED),
+                            flags,
+                        ],
+                        [grid.tiles.0, grid.tiles.1, grid.slices, settings.tile],
+                        [
+                            grid.distance,
+                            if valid { settings.history } else { 0.0 },
+                            0.0,
+                            0.0,
+                        ],
+                        [jitter[0], jitter[1], jitter[2], 0.0],
+                        [
+                            f.integrated_srv.index(),
+                            self.gi_sampler.index(),
+                            uav(FogTextures::AMBIENT),
+                            0,
+                        ],
+                        Some((grid.tiles.0, grid.tiles.1, grid.slices)),
+                    )
+                }
+                None => {
+                    self.fog = None;
+                    ([0; 4], [0; 4], [0.0; 4], [0.0; 4], [0; 4], None)
+                }
+            };
         let eye = scene.camera.position;
         let mut frame = SceneFrame {
             view_projection: view_projection.transpose().to_cols_array_2d(),
@@ -3380,6 +3575,11 @@ impl SceneRenderer {
             reflect_history,
             reflect_params,
             reflect_output,
+            fog_volume,
+            fog_grid,
+            fog_params,
+            fog_jitter,
+            fog_lookup,
         };
         // The reference on the scene (M7.2): accumulates while the view, lights and settings
         // stay, nothing moves and no BLAS or TLAS is built.
@@ -3465,6 +3665,7 @@ impl SceneRenderer {
             gi: gi_on,
             gtao: gtao_settings.is_some(),
             reflections: reflection_settings.is_some(),
+            fog: fog_frame,
         })
     }
 
@@ -4087,6 +4288,33 @@ impl SceneRenderer {
             }
             _ => None,
         };
+        // Volumetric fog (M7.8): the froxel histories (the one this frame reads and the one it
+        // writes) and the integrated volume shading reads.
+        let fog = match (self.fog.as_mut(), frame.fog) {
+            (Some(f), Some(grid)) => {
+                let write = f.current;
+                let read = 1 - write;
+                let mut ids = Vec::with_capacity(f.textures.len());
+                for i in 0..f.textures.len() {
+                    let from = std::mem::replace(&mut f.layouts[i], TextureLayout::UnorderedAccess);
+                    ids.push(graph.import_texture(
+                        FogTextures::NAMES[i],
+                        &f.textures[i],
+                        None,
+                        from,
+                        TextureLayout::UnorderedAccess,
+                    ));
+                }
+                Some(FogResources {
+                    history_read: ids[FogTextures::HISTORY + read],
+                    history_write: ids[FogTextures::HISTORY + write],
+                    integrated: ids[FogTextures::INTEGRATED],
+                    ambient: ids[FogTextures::AMBIENT],
+                    grid,
+                })
+            }
+            _ => None,
+        };
         // GTAO (M7.6): its raw and blurred textures, written before shading reads them.
         let gtao = match self.gtao.as_mut() {
             Some(t) if frame.gtao => {
@@ -4375,7 +4603,7 @@ impl SceneRenderer {
                         BufferAccess::CopyDest,
                     )
                 });
-            add_visibility_passes(
+            let vis_buffer = add_visibility_passes(
                 graph,
                 vis,
                 VisInputs {
@@ -4408,6 +4636,7 @@ impl SceneRenderer {
                     gi,
                     gtao,
                     reflections: reflections.map(|r| (r.surface, r.weight)),
+                    fog,
                 },
                 size,
                 frame,
@@ -4500,6 +4729,29 @@ impl SceneRenderer {
                             &SceneParams {
                                 rt_output: ctx.res.uav(scene_color),
                                 ..base
+                            },
+                        )?;
+                        ctx.cmd.dispatch(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+                        Ok(())
+                    });
+            }
+            // Volumetric fog (M7.8): every pixel, reflections included, behind the fog in front
+            // of it (the volume, then the height fog past it).
+            if let Some(f) = fog {
+                graph
+                    .add_pass("fog-apply")
+                    .texture(vis_buffer, TextureUse::Sampled)
+                    .texture(f.integrated, TextureUse::Sampled)
+                    .texture(scene_color, TextureUse::Storage)
+                    .execute(move |ctx| {
+                        ctx.cmd.set_compute_pipeline(&vis.fog_apply);
+                        ctx.cmd.set_frame_constants(frame.frame_constants);
+                        set_vis_constants(
+                            ctx.cmd,
+                            &VisParams {
+                                vis: ctx.res.srv(vis_buffer),
+                                scene_color: ctx.res.uav(scene_color),
+                                ..VisParams::default()
                             },
                         )?;
                         ctx.cmd.dispatch(size.0.div_ceil(8), size.1.div_ceil(8), 1);
@@ -5003,6 +5255,8 @@ struct VisInputs {
     gtao: Option<(ResourceId, ResourceId)>,
     /// RT reflections (M7.7): the surfaces and weights shading writes.
     reflections: Option<(ResourceId, ResourceId)>,
+    /// Volumetric fog (M7.8): its froxels and the integrated volume shading reads.
+    fog: Option<FogResources>,
 }
 
 /// The hierarchical depth buffer and what it holds.
@@ -5127,7 +5381,7 @@ fn add_visibility_passes<'a>(
     size: (u32, u32),
     frame: SceneFrameData,
     shadows: Option<ShadowInputs<'a>>,
-) {
+) -> ResourceId {
     let capacity = frame.cluster_capacity;
     let l = VisLists {
         // The hardware region, then the software region from element `capacity`.
@@ -5263,6 +5517,70 @@ fn add_visibility_passes<'a>(
                 Ok(())
             });
     }
+    // Volumetric fog (M7.8): the froxels' medium and light (sun and local light shadows from the
+    // pages just rendered, the probes), blended into their history, then integrated front to
+    // back for shading.
+    if let Some(f) = r.fog {
+        let (across, down, slices) = f.grid;
+        let groups = (across.div_ceil(8), down.div_ceil(8));
+        // With probe GI, the ambient light on the coarse grid first.
+        if let Some(g) = r.gi {
+            graph
+                .add_pass("fog-ambient")
+                .texture(f.ambient, TextureUse::Storage)
+                .texture(g.irradiance, TextureUse::Sampled)
+                .texture(g.visibility, TextureUse::Sampled)
+                .buffer(g.probes, BufferUse::ShaderRead(GI_PROBE))
+                .execute(move |ctx| {
+                    ctx.cmd.set_compute_pipeline(&vis.fog_ambient);
+                    ctx.cmd.set_frame_constants(frame.frame_constants);
+                    set_vis_constants(ctx.cmd, &VisParams::default())?;
+                    let (a, b) = (across.div_ceil(2), down.div_ceil(2));
+                    ctx.cmd.dispatch(a.div_ceil(8), b.div_ceil(8), slices / 2);
+                    Ok(())
+                });
+        }
+        let mut inject = graph
+            .add_pass("fog-inject")
+            .texture(f.history_read, TextureUse::Storage)
+            .texture(f.history_write, TextureUse::Storage)
+            .texture(f.ambient, TextureUse::Storage)
+            .buffer(r.light_records, BufferUse::ShaderRead(U32))
+            .buffer(r.light_indices, BufferUse::ShaderRead(U32));
+        if let Some((atlas, table)) = shadow {
+            inject = inject
+                .texture(atlas, TextureUse::Sampled)
+                .buffer(table, BufferUse::ShaderRead(U32));
+        }
+        if let Some(atmosphere) = r.atmosphere {
+            inject = inject.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
+        }
+        inject.execute(move |ctx| {
+            ctx.cmd.set_compute_pipeline(&vis.fog_inject);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            set_vis_constants(
+                ctx.cmd,
+                &VisParams {
+                    shadow_atlas: shadow.map_or(NO_TEXTURE, |(a, _)| ctx.res.srv(a)),
+                    shadow_pages: shadow.map_or(NO_TEXTURE, |(_, t)| ctx.res.buffer_srv(t, U32)),
+                    ..VisParams::default()
+                },
+            )?;
+            ctx.cmd.dispatch(groups.0, groups.1, slices);
+            Ok(())
+        });
+        graph
+            .add_pass("fog-integrate")
+            .texture(f.history_write, TextureUse::Storage)
+            .texture(f.integrated, TextureUse::Storage)
+            .execute(move |ctx| {
+                ctx.cmd.set_compute_pipeline(&vis.fog_integrate);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                set_vis_constants(ctx.cmd, &VisParams::default())?;
+                ctx.cmd.dispatch(groups.0, groups.1, 1);
+                Ok(())
+            });
+    }
     let mut shade = graph
         .add_pass("vis-shade")
         .texture(l.vis, TextureUse::Sampled)
@@ -5366,6 +5684,7 @@ fn add_visibility_passes<'a>(
                 Ok(())
             });
     }
+    l.vis
 }
 
 const ITEM: BufferView = BufferView::Structured { stride: 16 };
@@ -5501,6 +5820,29 @@ fn add_shadow_passes<'a>(
             ctx.cmd.dispatch(tiles.0, tiles.1, 1);
             Ok(())
         });
+    // Volumetric fog (M7.8): the pages the froxels read, at the levels matching their size.
+    if let Some(f) = r.fog {
+        let (across, down, slices) = f.grid;
+        graph
+            .add_pass("vsm-mark-fog")
+            .buffer(r.light_records, BufferUse::ShaderRead(U32))
+            .buffer(r.light_indices, BufferUse::ShaderRead(U32))
+            .buffer(marks, BufferUse::Storage(U32))
+            .execute(move |ctx| {
+                ctx.cmd.set_compute_pipeline(&sp.mark_fog);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                set_shadow_constants(
+                    ctx.cmd,
+                    &ShadowParams {
+                        marks: ctx.res.buffer_uav(marks, U32),
+                        ..base
+                    },
+                )?;
+                ctx.cmd
+                    .dispatch(across.div_ceil(8), down.div_ceil(8), slices);
+                Ok(())
+            });
+    }
     graph
         .add_pass("vsm-allocate")
         .buffer(marks, BufferUse::ShaderRead(U32))

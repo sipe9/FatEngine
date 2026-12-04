@@ -85,6 +85,9 @@ Options:
   --reflections <on|off>
                         Ray traced reflections for smooth surfaces, on the visibility path
                         (default: on with probe GI; turns ray tracing on).
+  --volumetric-fog <on|off>
+                        The height fog as a lit volume (sun and local light shadows, the
+                        probes' light), on the visibility path (default: on with probe GI).
   --atmosphere <on|off> A physically based sky and atmosphere (default: the map's; on gives a
                         map without one the Earth's).
   --fog <on|off>        Height fog (default: the map's; on gives a map without fog a light
@@ -190,6 +193,8 @@ pub struct LaunchArgs {
     pub ao: Option<bool>,
     /// `--reflections`; `None` = on with probe GI.
     pub reflections: Option<bool>,
+    /// `--volumetric-fog`; `None` = on with probe GI.
+    pub volumetric_fog: Option<bool>,
     pub gi_cascades: Option<u32>,
     pub gi_rays: Option<u32>,
     pub gi_debug: Option<String>,
@@ -265,6 +270,7 @@ impl Default for LaunchArgs {
             gi_spacing: None,
             ao: None,
             reflections: None,
+            volumetric_fog: None,
             gi_cascades: None,
             gi_rays: None,
             gi_debug: None,
@@ -717,6 +723,19 @@ where
                     }
                 });
             }
+            "--volumetric-fog" => {
+                let value = value_for("--volumetric-fog")?;
+                parsed.volumetric_fog = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--volumetric-fog".to_owned(),
+                            value,
+                        });
+                    }
+                });
+            }
             "--ao" => {
                 let value = value_for("--ao")?;
                 parsed.ao = Some(match value.as_str() {
@@ -928,6 +947,8 @@ mod tests {
             "off",
             "--reflections",
             "on",
+            "--volumetric-fog",
+            "off",
         ])
         .expect("valid");
         assert_eq!(
@@ -947,6 +968,8 @@ mod tests {
         assert_eq!(args.ao, Some(false));
         assert_eq!(args.reflections, Some(true));
         assert!(parse_strs(&["--reflections", "yes"]).is_err());
+        assert_eq!(args.volumetric_fog, Some(false));
+        assert!(parse_strs(&["--volumetric-fog", "thick"]).is_err());
         assert!(parse_strs(&["--ao", "maybe"]).is_err());
         assert!(parse_strs(&["--gi-spacing", "0"]).is_err());
         assert!(parse_strs(&["--gi-cascades", "7"]).is_err());

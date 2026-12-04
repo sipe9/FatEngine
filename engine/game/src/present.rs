@@ -61,6 +61,8 @@ pub(crate) struct SceneOptions<'a> {
     pub ao: Option<fe_render::gtao::GtaoSettings>,
     /// `--reflections` (M7.7): RT reflections' settings (on with probe GI by default).
     pub reflections: Option<fe_render::reflections::ReflectionSettings>,
+    /// `--volumetric-fog` (M7.8): volumetric fog's settings (on with probe GI by default).
+    pub volumetric_fog: Option<fe_render::fog::VolumetricFogSettings>,
 }
 
 /// Consecutive settled frames [`Presenter::settle_streaming`] waits for (the page requests
@@ -221,6 +223,7 @@ impl Presenter {
             gi,
             ao,
             reflections,
+            volumetric_fog,
         } = options;
         #[cfg(windows)]
         if let Presenter::Gpu(p) = self {
@@ -275,6 +278,10 @@ impl Presenter {
             }
             p.set_gtao(ao);
             p.set_reflections(reflections);
+            p.set_volumetric_fog(volumetric_fog);
+            if let Some(settings) = volumetric_fog {
+                tracing::info!(distance = settings.distance, "volumetric fog");
+            }
             if let Some(settings) = reflections {
                 tracing::info!(max_roughness = settings.max_roughness, "rt reflections");
             }

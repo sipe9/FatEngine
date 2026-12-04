@@ -611,6 +611,104 @@ float local_visibility(SunShadow shadow, GpuLight light, float3 world, float3 no
     return 1.0;
 }
 
+// Shadows in the air for volumetric fog (M7.8): a bilinear filter of the four texels around the
+// point, without the surface's normal offset (the froxels' moving samples and their history
+// soften it further), in the level whose texels match `footprint` metres or the nearest coarser
+// one holding the pages (`vsm_mark_fog` marks the level and the next); lit where no level has
+// them.
+float sun_volume_visibility(SunShadow shadow, float3 world, float footprint)
+{
+    if (!vsm_enabled() || shadow.atlas == NO_TEXTURE)
+    {
+        return 1.0;
+    }
+    Texture2D<float> atlas = ResourceDescriptorHeap[shadow.atlas];
+    StructuredBuffer<uint> table = ResourceDescriptorHeap[shadow.pages];
+    float3 light = vsm_light_space(world);
+    float first = ceil(log2(max(footprint / vsm_texel(0), 1e-6)));
+    for (uint level = uint(clamp(first, 0.0, float(VSM_LEVELS - 1))); level < VSM_LEVELS; level++)
+    {
+        SunLevel l = sun_level(level, light);
+        float depth = vsm_depth(light) + l.texel * VSM_DEPTH_BIAS / (2.0 * frame.vsm_y.w);
+        // Texel centres around the point, and the point's place between them.
+        float2 base = floor(l.centre - 0.5) + 0.5;
+        float2 f = l.centre - base;
+        float lit = 0.0;
+        bool complete = true;
+        [unroll]
+        for (uint k = 0; k < 4; k++)
+        {
+            float2 corner = float2(k & 1, k >> 1);
+            float stored = sun_level_tap(atlas, table, l, base + corner - l.centre);
+            if (stored < 0.0)
+            {
+                complete = false;
+                break;
+            }
+            float2 w = lerp(1.0 - f, f, corner);
+            lit += (depth >= stored ? 1.0 : 0.0) * w.x * w.y;
+        }
+        if (complete)
+        {
+            return lit;
+        }
+    }
+    return 1.0;
+}
+
+// A local light's shadow in the air (M7.8): as `sun_volume_visibility`, in the mip whose texels
+// match `footprint` metres or a coarser one holding the pages.
+float local_volume_visibility(SunShadow shadow, GpuLight light, float3 world, float footprint)
+{
+    uint view = vsm_light_view(light, world);
+    if (shadow.atlas == NO_TEXTURE || view >= vsm_view_count())
+    {
+        return 1.0;
+    }
+    GpuShadowView v = vsm_view(view);
+    float d = vsm_view_distance(v, world);
+    if (d <= v.position.w)
+    {
+        return 1.0;
+    }
+    Texture2D<float> atlas = ResourceDescriptorHeap[shadow.atlas];
+    StructuredBuffer<uint> table = ResourceDescriptorHeap[shadow.pages];
+    float4 clip = vsm_view_clip(v, world);
+    for (uint mip = vsm_view_mip(v, d, footprint); mip < VSM_LOCAL_MIPS; mip++)
+    {
+        float res = vsm_mip_res(mip);
+        float2 t = vsm_view_texel(clip, mip);
+        float texel = vsm_view_texel0(v, d) * float(1u << mip);
+        float depth = v.position.w / max(clip.w - texel * VSM_DEPTH_BIAS, v.position.w);
+        float2 base = floor(t - 0.5) + 0.5;
+        float2 f = saturate(t - base);
+        float lit = 0.0;
+        bool complete = true;
+        [unroll]
+        for (uint k = 0; k < 4; k++)
+        {
+            float2 corner = float2(k & 1, k >> 1);
+            float2 tap = clamp(base + corner, 0.5, res - 0.5);
+            uint2 page = uint2(tap / VSM_PAGE);
+            uint entry = table[vsm_local_index(view, mip, page)];
+            if ((entry & VSM_VALID) == 0)
+            {
+                complete = false;
+                break;
+            }
+            uint2 inside = min(uint2(tap - float2(page) * VSM_PAGE), uint2(VSM_PAGE - 1, VSM_PAGE - 1));
+            float stored = atlas.Load(int3(vsm_slot_origin(entry & VSM_SLOT_MASK) + inside, 0));
+            float2 w = lerp(1.0 - f, f, corner);
+            lit += (depth >= stored ? 1.0 : 0.0) * w.x * w.y;
+        }
+        if (complete)
+        {
+            return lit;
+        }
+    }
+    return 1.0;
+}
+
 // Screen-space contact shadows (M6.6): eight steps (four on TAA) from `world` towards the light (direction `l`,
 // at most `max_length` metres) through the visibility buffer's depth; shadowed (0) when a step
 // passes behind a surface by less than the assumed thickness. Catches contact and detail below
@@ -1007,12 +1105,13 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
     }
     // Emissive stays display-referred (not exposed) until materials carry luminance. Then the
     // atmosphere between the camera and the surface, and the fog (M6.7).
+    float4 transfer = atmosphere_transfer(world);
     if (share > 0.0)
     {
-        // The atmosphere's transmittance (grey: `apply_atmosphere` is affine).
-        shade_reflection_weight *= apply_atmosphere(1.0, world) - apply_atmosphere(0.0, world);
+        // The reflected light is seen through the atmosphere's transmittance too.
+        shade_reflection_weight *= transfer.a;
     }
-    return apply_atmosphere(lit * frame.sun_direction.w + sm.emissive, world);
+    return (lit * frame.sun_direction.w + sm.emissive) * transfer.a + transfer.rgb;
 }
 
 // |dN/dx|² + |dN/dy|² of an interpolated normal from its screen derivatives.
@@ -1046,6 +1145,24 @@ float2 unjittered_uv(float4 clip, float2 jitter)
 {
     float2 ndc = clip.xy / clip.w;
     return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) - jitter * frame.viewport.zw;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Volumetric fog's froxels (M7.8, fe_render::fog; the volume's lookups are in Atmosphere.hlsli).
+
+// The world position of froxel coordinates `c` (x and y in froxels across the screen, z a slice
+// coordinate; a froxel's centre is at +0.5), with the unit ray from the camera through it.
+float3 fog_froxel_world(float3 c, out float3 dir)
+{
+    dir = pixel_ray(c.xy * float(frame.fog_grid.w));
+    float depth = fog_slice_depth(c.z);
+    return frame.camera.xyz + dir * (depth / max(dot(dir, frame.view_forward.xyz), 1e-4));
+}
+
+// The height fog's extinction per metre at `world` (its scattering: times the albedo).
+float fog_extinction(float3 world)
+{
+    return frame.fog.x * exp(min(-frame.fog.z * (world.y - frame.fog.y), 80.0));
 }
 
 // Velocity (M6.8; both scene paths since M6.12): a point's screen movement since last frame in

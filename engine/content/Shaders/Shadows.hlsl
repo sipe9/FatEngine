@@ -452,6 +452,87 @@ void vsm_mark(uint3 id : SV_DispatchThreadID)
     }
 }
 
+// Volumetric fog (M7.8): one thread per froxel; the pages its samples read (`fog_inject`), at
+// the level (or mip) whose texels match the froxel's width and the next coarser one (a sample's
+// own level can be one coarser): those the froxel's bounding sphere covers.
+[numthreads(8, 8, 1)]
+void vsm_mark_fog(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= frame.fog_grid.xy))
+    {
+        return;
+    }
+    float3 dir;
+    float3 world = fog_froxel_world(float3(id) + 0.5, dir);
+    if (fog_extinction(world) <= 0.0)
+    {
+        return;
+    }
+    float width = vsm_footprint(world) * float(frame.fog_grid.w);
+    float deep = (fog_slice_depth(float(id.z + 1)) - fog_slice_depth(float(id.z))) / max(dot(dir, frame.view_forward.xyz), 1e-4);
+    float radius = 0.5 * sqrt(2.0 * width * width + deep * deep);
+    RWStructuredBuffer<uint> marks = ResourceDescriptorHeap[params.marks];
+    if (vsm_enabled())
+    {
+        float3 light = vsm_light_space(world);
+        uint first = uint(clamp(ceil(log2(max(width / vsm_texel(0), 1e-6))), 0.0, float(VSM_LEVELS - 1)));
+        for (uint level = first; level <= min(first + 1, VSM_LEVELS - 1); level++)
+        {
+            uint2 lo;
+            uint2 hi;
+            sphere_pages(light, radius, level, lo, hi);
+            for (uint y = lo.y; y <= hi.y; y++)
+            {
+                for (uint x = lo.x; x <= hi.x; x++)
+                {
+                    marks[vsm_page_index(level, uint2(x, y))] = 1;
+                }
+            }
+        }
+    }
+    if (vsm_view_count() == 0 || frame.lights.x == 0)
+    {
+        return;
+    }
+    // The shadowed local lights of the froxel's light cluster that can reach it.
+    uint2 range = cluster_lights(cluster_index((float2(id.xy) + 0.5) * float(frame.fog_grid.w), world));
+    StructuredBuffer<GpuLight> lights = ResourceDescriptorHeap[frame.lights.y];
+    StructuredBuffer<uint> list = ResourceDescriptorHeap[frame.clusters.y];
+    for (uint i = 0; i < range.y; i++)
+    {
+        GpuLight light = lights[frame.lights.z + list[range.x + i]];
+        uint view = vsm_light_view(light, world);
+        if (view >= vsm_view_count())
+        {
+            continue;
+        }
+        if (light.range > 0.0 && length(light.position - world) > light.range + radius)
+        {
+            continue;
+        }
+        GpuShadowView v = vsm_view(view);
+        float d = vsm_view_distance(v, world);
+        if (d + radius <= v.position.w)
+        {
+            continue;
+        }
+        uint first = vsm_view_mip(v, max(d, v.position.w), width);
+        for (uint mip = first; mip <= min(first + 1, VSM_LOCAL_MIPS - 1); mip++)
+        {
+            uint2 lo;
+            uint2 hi;
+            local_sphere_pages(v, world, radius, mip, lo, hi);
+            for (uint y = lo.y; y <= hi.y; y++)
+            {
+                for (uint x = lo.x; x <= hi.x; x++)
+                {
+                    marks[vsm_local_index(view, mip, uint2(x, y))] = 1;
+                }
+            }
+        }
+    }
+}
+
 // One thread per clipmap page: a marked page that is cached is kept (and goes on the render list
 // if dirty); one that is not goes on the need list.
 [numthreads(64, 1, 1)]

@@ -392,14 +392,15 @@ float4 aerial_perspective(float3 world)
     return lerp(a, b, f);
 }
 
-// Exponential height fog from the camera over `distance` metres along `dir` (unit): in-scattered
-// luminance (pre-exposed; rgb) and transmittance (a). `frame.fog`: density per metre at height,
-// height, falloff per metre, anisotropy.
-float4 height_fog(float3 dir, float distance)
+// Exponential height fog along `dir` (unit) from the camera, between `from` and `to` metres:
+// in-scattered luminance (pre-exposed; rgb) and transmittance (a). `frame.fog`: density per metre
+// at height, height, falloff per metre, anisotropy.
+float4 height_fog_segment(float3 dir, float from, float to)
 {
     float density = frame.fog.x;
     float falloff = frame.fog.z;
-    float base = density * exp(-falloff * (frame.camera.y - frame.fog.y));
+    float distance = max(to - from, 0.0);
+    float base = density * exp(-falloff * (frame.camera.y + dir.y * from - frame.fog.y));
     float k = falloff * dir.y * distance;
     float shape = abs(k) > 1e-4 ? (1.0 - exp(-k)) / k : 1.0;
     float t = exp(-base * distance * shape);
@@ -410,26 +411,172 @@ float4 height_fog(float3 dir, float distance)
     return float4(inscatter * (1.0 - t), t);
 }
 
-// Pre-exposed `color` of a surface at `world` behind the atmosphere and the fog.
-float3 apply_atmosphere(float3 color, float3 world)
+// Height fog from the camera over `distance` metres along `dir` (unit).
+float4 height_fog(float3 dir, float distance)
 {
+    return height_fog_segment(dir, 0.0, distance);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Volumetric fog (M7.8, fe_render::fog): froxels of `frame.fog_grid.w` pixels square, in
+// `frame.fog_grid.z` slices quadratic in view depth up to `frame.fog_params.x` metres; slices
+// side by side in rows of FOG_ATLAS_COLUMNS in one texture. The integrated volume holds, per
+// froxel, the light scattered towards the camera between it and the froxel's far side
+// (pre-exposed) and the transmittance over that.
+
+static const uint FOG_VOLUME_ON = 1;
+static const uint FOG_VOLUME_HISTORY = 2;
+static const uint FOG_ATLAS_COLUMNS = 8;
+
+bool fog_volume_on()
+{
+    return (frame.fog_volume.w & FOG_VOLUME_ON) != 0;
+}
+
+// The view depth of slice boundary `s` (0: the camera; a fraction is in between).
+float fog_slice_depth(float s)
+{
+    float u = s / float(frame.fog_grid.z);
+    return frame.fog_params.x * u * u;
+}
+
+// The slice coordinate of view depth `depth` (the inverse of `fog_slice_depth`).
+float fog_slice_of(float depth)
+{
+    return sqrt(max(depth, 0.0) / frame.fog_params.x) * float(frame.fog_grid.z);
+}
+
+// Where froxel `xy` of slice `s` sits in the volume's textures.
+int2 fog_texel(uint2 xy, uint s)
+{
+    return int2((s % FOG_ATLAS_COLUMNS) * frame.fog_grid.x + xy.x, (s / FOG_ATLAS_COLUMNS) * frame.fog_grid.y + xy.y);
+}
+
+// Slice `s` of `volume` between froxels at froxel coordinates `f` (centres at +0.5), clamped
+// to the grid.
+float4 fog_slice_bilinear(RWTexture2D<float4> volume, float2 f, uint s)
+{
+    float2 p = clamp(f - 0.5, 0.0, float2(frame.fog_grid.xy) - 1.0);
+    uint2 a = uint2(p);
+    uint2 b = min(a + 1, frame.fog_grid.xy - 1);
+    float2 t = p - float2(a);
+    float4 v00 = volume[fog_texel(a, s)];
+    float4 v10 = volume[fog_texel(uint2(b.x, a.y), s)];
+    float4 v01 = volume[fog_texel(uint2(a.x, b.y), s)];
+    float4 v11 = volume[fog_texel(b, s)];
+    return lerp(lerp(v00, v10, t.x), lerp(v01, v11, t.x), t.y);
+}
+
+// `volume` between froxels at froxel coordinates `c` (z a slice coordinate; centres at +0.5).
+float4 fog_trilinear(RWTexture2D<float4> volume, float3 c)
+{
+    float z = clamp(c.z - 0.5, 0.0, float(frame.fog_grid.z) - 1.0);
+    uint s = uint(z);
+    float4 a = fog_slice_bilinear(volume, c.xy, s);
+    float4 b = fog_slice_bilinear(volume, c.xy, min(s + 1, frame.fog_grid.z - 1));
+    return lerp(a, b, z - float(s));
+}
+
+// Slice `s` of the integrated volume between froxels at froxel coordinates `f`, by the sampler
+// (`f` held within the slice's froxel centres, so no neighbouring slice bleeds in).
+float4 fog_volume_slice(Texture2D<float4> volume, SamplerState linear_clamp, float2 f, uint s)
+{
+    float2 grid = float2(frame.fog_grid.xy);
+    float2 atlas = grid * float2(FOG_ATLAS_COLUMNS, (frame.fog_grid.z + FOG_ATLAS_COLUMNS - 1) / FOG_ATLAS_COLUMNS);
+    float2 origin = float2(s % FOG_ATLAS_COLUMNS, s / FOG_ATLAS_COLUMNS) * grid;
+    float2 texel = origin + clamp(f, 0.5, grid - 0.5);
+    return volume.SampleLevel(linear_clamp, texel / atlas, 0);
+}
+
+// The integrated volume at screen position `uv` and view depth `depth` (up to the volume's
+// distance): light scattered towards the camera (pre-exposed; rgb) and transmittance (a). Each
+// froxel holds the integral to its slice's far boundary, so a depth between two boundaries
+// interpolates their froxels; before the first boundary it fades in from nothing.
+float4 fog_volume_at(float2 uv, float depth)
+{
+    Texture2D<float4> volume = ResourceDescriptorHeap[frame.fog_lookup.x];
+    SamplerState linear_clamp = SamplerDescriptorHeap[frame.fog_lookup.y];
+    float2 f = uv * frame.viewport.xy / float(frame.fog_grid.w);
+    uint slices = frame.fog_grid.z;
+    float s = min(fog_slice_of(depth), float(slices));
+    if (s < 1.0)
+    {
+        return lerp(float4(0.0, 0.0, 0.0, 1.0), fog_volume_slice(volume, linear_clamp, f, 0), s);
+    }
+    if (s >= float(slices))
+    {
+        return fog_volume_slice(volume, linear_clamp, f, slices - 1);
+    }
+    float e = s - 1.0;
+    uint lo = min(uint(e), slices - 2);
+    float4 a = fog_volume_slice(volume, linear_clamp, f, lo);
+    float4 b = fog_volume_slice(volume, linear_clamp, f, lo + 1);
+    return lerp(a, b, saturate(e - float(lo)));
+}
+
+// The fog between the camera and `distance` metres along `dir` (unit) at screen position `uv`:
+// the volume up to its end, then the height fog from there.
+float4 fog_along(float3 dir, float distance, float2 uv)
+{
+    float cos_forward = max(dot(dir, frame.view_forward.xyz), 1e-4);
+    float depth = distance * cos_forward;
+    float end = frame.fog_params.x;
+    float4 near = fog_volume_at(uv, min(depth, end));
+    if (depth <= end)
+    {
+        return near;
+    }
+    // The far part, seen through the near part.
+    float4 far = height_fog_segment(dir, end / cos_forward, distance);
+    return float4(far.rgb * near.a + near.rgb, far.a * near.a);
+}
+
+// What the atmosphere and the fog between the camera and `world` do to light from there: the
+// light they add (pre-exposed; rgb) and their transmittance (a); `color · a + rgb`.
+float4 atmosphere_transfer(float3 world)
+{
+    float4 transfer = float4(0.0, 0.0, 0.0, 1.0);
     if (atmosphere_on())
     {
         float4 ap = aerial_perspective(world);
-        color = color * ap.a + ap.rgb * frame.atmosphere_sun.rgb * frame.sun_direction.w;
+        transfer = float4(ap.rgb * frame.atmosphere_sun.rgb * frame.sun_direction.w, ap.a);
     }
-    if ((frame.atmosphere.y & ATMO_FOG) != 0)
+    // With volumetric fog on, `fog_apply` fogs the scene colour after shading.
+    if ((frame.atmosphere.y & ATMO_FOG) != 0 && !fog_volume_on())
     {
         float3 to = world - frame.camera.xyz;
         float distance = length(to);
         float4 fog = height_fog(to / max(distance, 1e-6), distance);
-        color = color * fog.a + fog.rgb;
+        transfer = float4(transfer.rgb * fog.a + fog.rgb, transfer.a * fog.a);
     }
-    return color;
+    return transfer;
+}
+
+// Pre-exposed `color` of a surface at `world` behind the atmosphere and the fog.
+float3 apply_atmosphere(float3 color, float3 world)
+{
+    float4 transfer = atmosphere_transfer(world);
+    return color * transfer.a + transfer.rgb;
 }
 
 // Distance the background is fogged over, in metres.
 static const float FOG_SKY_DISTANCE = 100000.0;
+
+// How far the background along `dir` (unit) is fogged: as far as the atmosphere's ground, or
+// FOG_SKY_DISTANCE.
+float fog_sky_distance(float3 dir)
+{
+    float distance = FOG_SKY_DISTANCE;
+    if (atmosphere_on())
+    {
+        float ground = atmo_ground_distance(atmo_camera(), dir, atmosphere_model().bottom);
+        if (ground >= 0.0)
+        {
+            distance = min(distance, ground / frame.atmosphere_camera.w);
+        }
+    }
+    return distance;
+}
 
 // What is behind everything at a pixel (position in pixels): the background colour, or the sky
 // (pre-exposed, with the sun's disc), then the fog.
@@ -456,19 +603,10 @@ float3 sky_background(float2 pixel)
         // Half floats end at 65,504.
         color = min(l * frame.sun_direction.w, 60000.0);
     }
-    if ((frame.atmosphere.y & ATMO_FOG) != 0)
+    // With volumetric fog on, `fog_apply` fogs the scene colour after shading.
+    if ((frame.atmosphere.y & ATMO_FOG) != 0 && !fog_volume_on())
     {
-        // Fogged as far as the atmosphere's ground, or 100 km.
-        float distance = FOG_SKY_DISTANCE;
-        if (atmosphere_on())
-        {
-            float ground = atmo_ground_distance(atmo_camera(), dir, atmosphere_model().bottom);
-            if (ground >= 0.0)
-            {
-                distance = min(distance, ground / frame.atmosphere_camera.w);
-            }
-        }
-        float4 fog = height_fog(dir, distance);
+        float4 fog = height_fog(dir, fog_sky_distance(dir));
         color = color * fog.a + fog.rgb;
     }
     return color;
