@@ -1,6 +1,6 @@
 {
   "format": "fe.map",
-  "schema_version": 1,
+  "schema_version": 2,
   "guid": "a51c15e1-e4a0-4506-9cbb-1917a7c1de06",
   "name": "Sky",
   "notes": "M6.7 sky and atmosphere: the ImportedScene stage on a summer evening at 60° north (the sun from the time of day, low in the west-north-west), lit by a physically based atmosphere (Hillaire 2020: the sky behind the stage, sky lighting from its irradiance and prefiltered environment, the sun through the atmosphere, aerial perspective) and light height fog, seen through auto exposure and the AgX tonemapper (M6.8).",
@@ -21,8 +21,7 @@
         "rotation": [
           0.0,
           0.0,
-          0.0,
-          1.0
+          0.0
         ],
         "scale": 1.0
       },
@@ -36,8 +35,7 @@
         "rotation": [
           0.0,
           0.0,
-          0.0,
-          1.0
+          0.0
         ],
         "scale": 0.1
       },
@@ -51,8 +49,7 @@
         "rotation": [
           0.0,
           0.0,
-          0.0,
-          1.0
+          0.0
         ],
         "scale": 0.1
       }

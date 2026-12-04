@@ -17,11 +17,12 @@ use fe_editor_model::{EditorModel, TypedKind};
 /// A model with a kind for each format in `fe_cook::schema::formats()`.
 pub fn editor_model() -> EditorModel {
     let mut m = EditorModel::new();
-    m.register_kind(Arc::new(TypedKind::<MapSource>::new(
-        "fmap",
-        fe_cook::map_source::FORMAT,
-        |map, file| map.to_asset(file).map(|_| ()).map_err(|e| e.to_string()),
-    )));
+    m.register_kind(Arc::new(
+        TypedKind::<MapSource>::new("fmap", fe_cook::map_source::FORMAT, |map, file| {
+            map.to_asset(file).map(|_| ()).map_err(|e| e.to_string())
+        })
+        .with_upgrade(fe_cook::map_source::upgrade),
+    ));
     m.register_kind(Arc::new(TypedKind::<MeshSource>::new(
         MESH_EXTENSION,
         MESH_FORMAT,

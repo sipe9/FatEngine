@@ -27,6 +27,12 @@ pub trait DocumentKind: Send + Sync {
     fn check(&self, doc: &Node, file: &FilePath) -> Result<(), String>;
     /// The document's text as saved: canonical (D-008).
     fn to_text(&self, doc: &Node) -> Result<String, String>;
+    /// The document brought up from an older schema version (`None`: it is current). Runs on
+    /// what is read from disk, before [`DocumentKind::check`]; an upgraded document is dirty
+    /// until saved.
+    fn upgrade(&self, _doc: &Node) -> Result<Option<Node>, String> {
+        Ok(None)
+    }
 }
 
 /// Checks the D-008 header of every intermediate asset: an object whose `format` is
@@ -96,11 +102,16 @@ impl DocumentKind for JsonKind {
 /// The validation of a typed kind: the parsed source and the document's path.
 pub type Validate<T> = fn(&T, &FilePath) -> Result<(), String>;
 
+/// The cooker's upgrade of a typed kind's older schema versions (such as
+/// `fe_cook::map_source::upgrade`): changes the JSON in place, returns whether it did.
+pub type Upgrade = fn(&mut serde_json::Value) -> Result<bool, String>;
+
 /// A format with a Rust source type `T` (such as `fe_cook::MapSource`).
 pub struct TypedKind<T> {
     extension: String,
     format: String,
     validate: Validate<T>,
+    upgrade: Option<Upgrade>,
     _type: PhantomData<fn() -> T>,
 }
 
@@ -123,8 +134,16 @@ impl<T> TypedKind<T> {
             extension: extension.into(),
             format: format.into(),
             validate,
+            upgrade: None,
             _type: PhantomData,
         }
+    }
+
+    /// Upgrades older schema versions on open with the cooker's own function, so the editor
+    /// reads every file the cooker reads, the same way.
+    pub fn with_upgrade(mut self, upgrade: Upgrade) -> TypedKind<T> {
+        self.upgrade = Some(upgrade);
+        self
     }
 }
 
@@ -141,6 +160,17 @@ impl<T: Serialize + DeserializeOwned> DocumentKind for TypedKind<T> {
         check_header(doc, &self.format)?;
         let source: T = doc.to_typed().map_err(|e| e.0)?;
         (self.validate)(&source, file)
+    }
+
+    fn upgrade(&self, doc: &Node) -> Result<Option<Node>, String> {
+        let Some(upgrade) = self.upgrade else {
+            return Ok(None);
+        };
+        let mut value: serde_json::Value = doc.to_typed().map_err(|e| e.0)?;
+        if !upgrade(&mut value)? {
+            return Ok(None);
+        }
+        Node::from_serialize(&value).map(Some).map_err(|e| e.0)
     }
 
     /// Through the type: fields in schema order whatever order edits left them in, `f32`

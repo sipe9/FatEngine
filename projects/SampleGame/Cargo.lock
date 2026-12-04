@@ -419,6 +419,7 @@ dependencies = [
  "fe_core",
  "fe_ddc",
  "fe_io",
+ "fe_math",
  "fe_reflect",
  "fe_shader",
  "fe_vgeo_build",

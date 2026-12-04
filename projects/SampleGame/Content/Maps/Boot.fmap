@@ -1,6 +1,6 @@
 {
   "format": "fe.map",
-  "schema_version": 1,
+  "schema_version": 2,
   "guid": "d6eaf7e1-21bb-4cc1-b6b4-7c95d4fb8be5",
   "name": "Boot",
   "notes": "M1 boot map: clear color + input echo. Entities arrive with the ECS (M8).",

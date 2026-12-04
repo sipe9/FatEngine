@@ -1,6 +1,6 @@
 {
   "format": "fe.map",
-  "schema_version": 1,
+  "schema_version": 2,
   "guid": "04886e4c-b502-4963-859b-0d663d78d1e4",
   "name": "VTGallery",
   "notes": "M5 exit demo: a 48 m hall whose floor and walls carry four 8192² virtual textures and an 8192² occlusion map stacked with the floor's (SourceArt/VTGallery/make_gallery.py; about 455 MB of tiles, 13 MB on disk). Feedback-driven streaming under the cache budget, no visible holes; a scripted camera with hard cuts.",
@@ -21,8 +21,7 @@
         "rotation": [
           0.0,
           0.0,
-          0.0,
-          1.0
+          0.0
         ],
         "scale": 1.0
       }

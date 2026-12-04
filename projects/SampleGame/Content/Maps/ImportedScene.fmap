@@ -1,6 +1,6 @@
 {
   "format": "fe.map",
-  "schema_version": 1,
+  "schema_version": 2,
   "guid": "034c2f6b-d144-46de-a66b-17de71dd426c",
   "name": "ImportedScene",
   "notes": "M3 exit demo: a glTF stage (SourceArt/Stage, node hierarchy, shared and multi-material meshes, a repeating texture) with the imported helmet and suit on its pedestals. Cooked on demand in editor-standalone, from .fpak when packaged; golden images check that both match.",
@@ -21,8 +21,7 @@
         "rotation": [
           0.0,
           0.0,
-          0.0,
-          1.0
+          0.0
         ],
         "scale": 1.0
       },
@@ -36,8 +35,7 @@
         "rotation": [
           0.0,
           0.0,
-          0.0,
-          1.0
+          0.0
         ],
         "scale": 0.1
       },
@@ -51,8 +49,7 @@
         "rotation": [
           0.0,
           0.0,
-          0.0,
-          1.0
+          0.0
         ],
         "scale": 0.1
       }

@@ -1,6 +1,6 @@
 {
   "format": "fe.map",
-  "schema_version": 1,
+  "schema_version": 2,
   "guid": "8c5251c8-d3a7-4c2d-858c-baaf1111827a",
   "name": "LocalShadows",
   "notes": "M6.5 local light shadows: the ImportedScene stage at night, a shadowed spot light on each pedestal and a low shadowed point light between them (six cube faces), through virtual shadow maps with page caching; the lights' radii soften their shadows (M6.6).",
@@ -21,8 +21,7 @@
         "rotation": [
           0.0,
           0.0,
-          0.0,
-          1.0
+          0.0
         ],
         "scale": 1.0
       },
@@ -36,8 +35,7 @@
         "rotation": [
           0.0,
           0.0,
-          0.0,
-          1.0
+          0.0
         ],
         "scale": 0.1
       },
@@ -51,8 +49,7 @@
         "rotation": [
           0.0,
           0.0,
-          0.0,
-          1.0
+          0.0
         ],
         "scale": 0.1
       }

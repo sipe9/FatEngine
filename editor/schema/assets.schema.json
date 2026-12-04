@@ -1557,18 +1557,18 @@
           "default": [
             0.0,
             0.0,
-            0.0,
-            1.0
+            0.0
           ],
-          "doc": "Unit quaternion `[x, y, z, w]`.",
+          "doc": "Euler angles in degrees `[x, y, z]`, kept as typed (any value: 1200 stays 1200).\nRoll about Z first, then pitch about X, then yaw about Y; the cooker converts with\n`fe_math::rotation_from_euler_degrees`.",
           "hints": {
-            "widget": "quaternion"
+            "unit": "degrees",
+            "widget": "euler"
           },
           "name": "rotation",
           "optional": true,
           "type": {
             "kind": "array",
-            "len": 4,
+            "len": 3,
             "of": {
               "bits": 32,
               "kind": "float"

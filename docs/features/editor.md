@@ -220,17 +220,22 @@ The window's body is one dockview workspace (`dockview-react`, MIT; `editor/ui/s
 - **Search:** a "Search properties" box over the inspector keeps the rows whose label, field name or doc contains the text, with the sections on the way to them opened. A property whose own label matches shows all of itself; a category whose name matches shows all its fields; a list item or map entry shows when something in it matches; an unset value shows when what it would hold matches, so it can be added. Escape clears it.
 - **Checked through the real UI:** `fe-editor --auto` drags the red channel with the button held, checks the previews reached the model, presses Escape, releases, and checks the tint and the clean state are back; it also searches for "clear" (32 steps, stable over repeated runs).
 
+## Implemented (fifth slice): rotations in degrees (D-030)
+- **Authored placements are degrees:** a map placement's `rotation` is Euler degrees `[x, y, z]`, kept as typed (1200 stays 1200), and the inspector edits it as three unbounded numbers with a ° unit. The cooker converts with `fe_math::rotation_from_euler_degrees`, the only conversion.
+- **Imported nodes show degrees:** a `SceneNode` quaternion gets a `RotationField` (kit): X Y Z degrees, written back as the quaternion. Degrees typed into it are kept while the stored quaternion is still theirs, so 1200 shows as 1200 until something else changes the rotation.
+- **Older files open:** document kinds gained an upgrade step that runs on open and reload (`DocumentKind::upgrade`; `TypedKind::with_upgrade` takes the cooker's function). A version 1 map opens upgraded and unsaved; saving writes version 2.
+- **Unit symbols:** a `degrees` unit hint now reads as ° next to every number.
+
 ## Next steps
 In order; each is a slice with its own `fe ci --quick` and commit.
 
-1. **Rotations in degrees** (proposed, awaiting the decision): authored placements store Euler degrees as typed (YXZ, Y up; 1200° stays 1200°), converted to a quaternion in one `fe_math` function the cooker uses, so the editor's view, editor-standalone and packaged builds agree by construction. Imported scene nodes keep their quaternions and show as degrees. The map format's version goes up, with a migration.
-2. **Inspector follow-ups:**
+1. **Inspector follow-ups:**
    - An asset reference picker: the asset's name and kind instead of a bare GUID, choosing from the registry's assets of that kind (a new IPC request for the registry).
    - Directions with a small gizmo.
    - Multi-object editing once there is a selection of several objects (the kit's controls already show a mixed state).
-3. **Autosave, recovery and the file watcher in the app:** the model has them; the app supplies the timer, the folder and the watcher, and the UI shows recovered documents and changes made on disk.
-4. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set; a Window menu to reopen panels.
-5. **The viewport (work breakdown 3):** a dock panel whose area the runtime renderer draws into, as a DirectComposition visual under the UI; input routed by the host (D-018), camera controls and selection.
+2. **Autosave, recovery and the file watcher in the app:** the model has them; the app supplies the timer, the folder and the watcher, and the UI shows recovered documents and changes made on disk.
+3. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set; a Window menu to reopen panels.
+4. **The viewport (work breakdown 3):** a dock panel whose area the runtime renderer draws into, as a DirectComposition visual under the UI; input routed by the host (D-018), camera controls and selection.
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

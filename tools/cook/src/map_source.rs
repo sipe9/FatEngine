@@ -14,8 +14,9 @@ use crate::CookError;
 
 /// `format` header value of map files.
 pub const FORMAT: &str = "fe.map";
-/// Current intermediate map schema version.
-pub const SCHEMA_VERSION: u32 = 1;
+/// Current intermediate map schema version. 2: placement rotations are Euler degrees (1 had
+/// quaternions; [`upgrade`] converts).
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// An intermediate map file. Field order is the canonical serialization order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
@@ -462,20 +463,53 @@ pub struct ScenePlacementSource {
     #[serde(default)]
     #[reflect(unit = "m")]
     pub translation: [f32; 3],
-    /// Unit quaternion `[x, y, z, w]`.
-    #[serde(default = "identity")]
-    #[reflect(widget = "quaternion")]
-    pub rotation: [f32; 4],
+    /// Euler angles in degrees `[x, y, z]`, kept as typed (any value: 1200 stays 1200).
+    /// Roll about Z first, then pitch about X, then yaw about Y; the cooker converts with
+    /// `fe_math::rotation_from_euler_degrees`.
+    #[serde(default)]
+    #[reflect(unit = "degrees", widget = "euler")]
+    pub rotation: [f32; 3],
     #[serde(default = "one")]
     pub scale: f32,
 }
 
-fn identity() -> [f32; 4] {
-    [0.0, 0.0, 0.0, 1.0]
-}
-
 fn one() -> f32 {
     1.0
+}
+
+/// Brings map JSON of an older schema version up to [`SCHEMA_VERSION`] in place; returns
+/// whether it changed anything. Version 1 placement rotations (unit quaternions `[x, y, z, w]`)
+/// become Euler degrees (`fe_math::euler_degrees_from_rotation`). A version it does not know
+/// is left for [`MapSource::to_asset`] to refuse.
+pub fn upgrade(map: &mut serde_json::Value) -> Result<bool, String> {
+    use serde_json::Value;
+    if map.get("schema_version").and_then(Value::as_u64) != Some(1) {
+        return Ok(false);
+    }
+    let scenes = map
+        .pointer_mut("/settings/scenes")
+        .and_then(Value::as_array_mut);
+    for (i, placement) in scenes.into_iter().flatten().enumerate() {
+        let Some(rotation) = placement.get_mut("rotation") else {
+            continue;
+        };
+        let q: Vec<f32> = rotation
+            .as_array()
+            .filter(|q| q.len() == 4)
+            .and_then(|q| q.iter().map(|v| v.as_f64().map(|v| v as f32)).collect())
+            .ok_or_else(|| {
+                format!("settings.scenes[{i}].rotation: a version 1 rotation is [x, y, z, w]")
+            })?;
+        let q = fe_math::Quat::from_xyzw(q[0], q[1], q[2], q[3]);
+        if !q.is_finite() || q.length() < 1e-6 {
+            return Err(format!(
+                "settings.scenes[{i}].rotation: {q} is not a rotation"
+            ));
+        }
+        *rotation = serde_json::json!(fe_math::euler_degrees_from_rotation(q));
+    }
+    map["schema_version"] = SCHEMA_VERSION.into();
+    Ok(true)
 }
 
 /// Intermediate instance field settings.
@@ -501,12 +535,16 @@ impl MapSource {
         MapSource::parse(&text, path)
     }
 
-    /// Parses map text (`path` is used for error messages).
+    /// Parses map text (`path` is used for error messages), upgrading an older schema version.
     pub fn parse(text: &str, path: &Path) -> Result<MapSource, CookError> {
-        serde_json::from_str(text).map_err(|e| CookError::Parse {
+        let error = |error: String| CookError::Parse {
             path: path.to_path_buf(),
-            error: e.to_string(),
-        })
+            error,
+        };
+        let mut value: serde_json::Value =
+            serde_json::from_str(text).map_err(|e| error(e.to_string()))?;
+        upgrade(&mut value).map_err(error)?;
+        serde_json::from_value(value).map_err(|e| error(e.to_string()))
     }
 
     /// The canonical text form (D-008): 2-space indent, schema field order, trailing newline.
@@ -568,18 +606,17 @@ impl MapSource {
             ));
         }
         for (i, p) in self.settings.scenes.iter().enumerate() {
-            let length: f32 = p.rotation.iter().map(|v| v * v).sum::<f32>().sqrt();
-            let finite = p.translation.iter().all(|v| v.is_finite());
-            if p.scene.is_nil()
-                || !finite
-                || (length - 1.0).abs() > 1e-3
-                || !(p.scale.is_finite() && p.scale > 0.0)
-            {
+            let finite = p
+                .translation
+                .iter()
+                .chain(&p.rotation)
+                .all(|v| v.is_finite());
+            if p.scene.is_nil() || !finite || !(p.scale.is_finite() && p.scale > 0.0) {
                 return Err(CookError::invalid(
                     path,
                     format!(
-                        "settings.scenes[{i}]: needs a scene GUID, a finite translation, a unit \
-                         rotation and a positive scale"
+                        "settings.scenes[{i}]: needs a scene GUID, a finite translation and \
+                         rotation, and a positive scale"
                     ),
                 ));
             }
@@ -608,7 +645,7 @@ impl MapSource {
                     .map(|p| ScenePlacement {
                         scene: p.scene,
                         translation: p.translation,
-                        rotation: p.rotation,
+                        rotation: fe_math::rotation_from_euler_degrees(p.rotation).to_array(),
                         scale: p.scale,
                     })
                     .collect(),
@@ -706,7 +743,7 @@ mod tests {
         let p = parsed.settings.scenes[0];
         assert_eq!(
             (p.translation, p.rotation, p.scale),
-            ([0.0; 3], identity(), 1.0)
+            ([0.0; 3], [0.0; 3], 1.0)
         );
         let asset = parsed.to_asset(path).expect("valid");
         assert_eq!(asset.settings.scenes[0].scene, Guid::from_u128(9));
@@ -720,7 +757,7 @@ mod tests {
         for broken in [
             ScenePlacementSource { scale: 0.0, ..p },
             ScenePlacementSource {
-                rotation: [0.0; 4],
+                rotation: [0.0, f32::INFINITY, 0.0],
                 ..p
             },
             ScenePlacementSource {
@@ -739,11 +776,84 @@ mod tests {
     }
 
     #[test]
+    fn placement_degrees_are_kept_as_typed_and_cook_through_fe_math() {
+        let path = Path::new("Maps/Boot.fmap");
+        let mut map = source();
+        let degrees = [[0.0, 1200.0, 0.0], [-90.0, 0.0, 0.0], [12.5, -33.0, 400.0]];
+        map.settings.scenes = degrees
+            .iter()
+            .map(|&rotation| ScenePlacementSource {
+                scene: Guid::from_u128(9),
+                translation: [0.0; 3],
+                rotation,
+                scale: 1.0,
+            })
+            .collect();
+        let text = map.to_canonical_json();
+        assert!(
+            text.contains("1200.0"),
+            "kept as typed, not wrapped:\n{text}"
+        );
+        let parsed = MapSource::parse(&text, path).expect("parses");
+        assert_eq!(parsed, map);
+        let asset = parsed.to_asset(path).expect("valid");
+        for (placement, d) in asset.settings.scenes.iter().zip(degrees) {
+            assert_eq!(
+                placement.rotation,
+                fe_math::rotation_from_euler_degrees(d).to_array(),
+                "{d:?}"
+            );
+        }
+        // 1200 is a third of a turn past three whole turns: the same quaternion as 120.
+        assert_eq!(
+            asset.settings.scenes[0].rotation,
+            fe_math::rotation_from_euler_degrees([0.0, 120.0, 0.0]).to_array()
+        );
+    }
+
+    #[test]
+    fn version_1_quaternions_upgrade_to_degrees() {
+        let path = Path::new("Maps/Boot.fmap");
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        let v1 = format!(
+            r#"{{
+  "format": "fe.map",
+  "schema_version": 1,
+  "guid": "00000000-0000-0000-0000-000000000005",
+  "name": "Boot",
+  "settings": {{
+    "clear_color": [0.0, 0.0, 0.0],
+    "scenes": [
+      {{ "scene": "00000000-0000-0000-0000-000000000009", "rotation": [0.0, 0.0, 0.0, 1.0] }},
+      {{ "scene": "00000000-0000-0000-0000-000000000009", "rotation": [0.0, {half}, 0.0, {half}] }},
+      {{ "scene": "00000000-0000-0000-0000-000000000009" }}
+    ]
+  }}
+}}"#
+        );
+        let map = MapSource::parse(&v1, path).expect("upgrades");
+        assert_eq!(map.schema_version, SCHEMA_VERSION);
+        let rotations: Vec<_> = map.settings.scenes.iter().map(|p| p.rotation).collect();
+        assert_eq!(rotations, [[0.0; 3], [0.0, 90.0, 0.0], [0.0; 3]]);
+        // The cooked rotation is the one version 1 stored.
+        let asset = map.to_asset(path).expect("valid");
+        let cooked = fe_math::Quat::from_array(asset.settings.scenes[1].rotation);
+        assert!(cooked.dot(fe_math::Quat::from_xyzw(0.0, half, 0.0, half)) > 1.0 - 1e-6);
+        // The current version is left alone; a broken version 1 rotation is refused.
+        let mut current: serde_json::Value =
+            serde_json::from_str(&map.to_canonical_json()).expect("json");
+        assert_eq!(upgrade(&mut current), Ok(false));
+        let broken = v1.replace("[0.0, 0.0, 0.0, 1.0]", "[0.0, 0.0, 1.0]");
+        let e = MapSource::parse(&broken, path).expect_err("refused");
+        assert!(e.to_string().contains("settings.scenes[0].rotation"), "{e}");
+    }
+
+    #[test]
     fn lighting_parses_validates_and_converts() {
         let path = Path::new("Maps/Boot.fmap");
         let text = r#"{
   "format": "fe.map",
-  "schema_version": 1,
+  "schema_version": 2,
   "guid": "00000000-0000-0000-0000-000000000005",
   "name": "Boot",
   "settings": {
@@ -821,7 +931,7 @@ mod tests {
         let path = Path::new("Maps/Sky.fmap");
         let text = r#"{
   "format": "fe.map",
-  "schema_version": 1,
+  "schema_version": 2,
   "guid": "00000000-0000-0000-0000-000000000006",
   "name": "Sky",
   "settings": {

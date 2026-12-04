@@ -1,6 +1,6 @@
 {
   "format": "fe.map",
-  "schema_version": 1,
+  "schema_version": 2,
   "guid": "7e31aff1-7418-4ff5-bfac-818f15cb3eda",
   "name": "Instances100k",
   "notes": "M2.7 performance gate scene: 100,000 instances of the built-in meshes, GPU-culled; same seed and density in every Instances* map.",

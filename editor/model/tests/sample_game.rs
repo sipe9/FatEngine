@@ -20,11 +20,12 @@ fn content() -> PathBuf {
 /// The editor's kinds for the formats the cooker reads.
 fn model() -> EditorModel {
     let mut m = EditorModel::new();
-    m.register_kind(Arc::new(TypedKind::<MapSource>::new(
-        "fmap",
-        fe_cook::map_source::FORMAT,
-        |map, file| map.to_asset(file).map(|_| ()).map_err(|e| e.to_string()),
-    )));
+    m.register_kind(Arc::new(
+        TypedKind::<MapSource>::new("fmap", fe_cook::map_source::FORMAT, |map, file| {
+            map.to_asset(file).map(|_| ()).map_err(|e| e.to_string())
+        })
+        .with_upgrade(fe_cook::map_source::upgrade),
+    ));
     m.register_kind(Arc::new(TypedKind::<MeshSource>::new(
         MESH_EXTENSION,
         MESH_FORMAT,
@@ -180,4 +181,40 @@ fn a_map_survives_a_crash_through_autosave_and_reloads_from_disk() {
     assert!(!m.is_dirty(doc).unwrap());
     m.undo().unwrap();
     assert_eq!(m.text(doc).unwrap(), edited);
+}
+
+#[test]
+fn an_older_map_opens_upgraded_and_dirty_and_saves_as_the_current_version() {
+    let dir = tempfile::tempdir().expect("dir");
+    let file = dir.path().join("Meshes.fmap");
+    // A version 1 map: placement rotations were quaternions.
+    let current = std::fs::read_to_string(content().join("Maps/Meshes.fmap")).expect("read");
+    let v1 = current
+        .replace("\"schema_version\": 2,", "\"schema_version\": 1,")
+        .replace(
+            "\"rotation\": [\n          0.0,\n          0.0,\n          0.0\n        ]",
+            "\"rotation\": [\n          0.0,\n          0.0,\n          0.0,\n          1.0\n        ]",
+        );
+    assert_ne!(v1, current, "the fixture changed shape");
+    std::fs::write(&file, &v1).expect("write");
+
+    let mut m = model();
+    let doc = m.open(&file).expect("an older version opens");
+    assert!(m.is_dirty(doc).unwrap(), "upgraded: differs from the file");
+    let version = m
+        .get(doc, "/schema_version")
+        .unwrap()
+        .and_then(|n| n.as_u64());
+    assert_eq!(
+        version,
+        Some(u64::from(fe_cook::map_source::SCHEMA_VERSION))
+    );
+    m.save(doc).expect("save");
+    assert!(!m.is_dirty(doc).unwrap());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), current);
+
+    // Reloading a file that went back to version 1 leaves the document dirty again.
+    std::fs::write(&file, &v1).expect("write");
+    m.reload(doc).expect("reload");
+    assert!(m.is_dirty(doc).unwrap());
 }

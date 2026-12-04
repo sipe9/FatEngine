@@ -185,7 +185,7 @@ fn scenario() -> Vec<Step> {
             r#"(() => {
                 const notice = document.querySelector('[data-fe-id="status:notice"]');
                 const field = document.querySelector('[data-fe-id="value:/schema_version"]');
-                return notice?.classList.contains("error") === true && field?.value === "1";
+                return notice?.classList.contains("error") === true && field?.value === "2";
             })()"#,
         ),
         Step::Model("the refused edit changed nothing", |m, _| {
@@ -195,7 +195,7 @@ fn scenario() -> Vec<Step> {
                 .map_err(|e| e.to_string())?
                 .and_then(|n| n.as_u64());
             match (version, m.is_dirty(doc)) {
-                (Some(1), Ok(false)) => Ok(()),
+                (Some(2), Ok(false)) => Ok(()),
                 other => Err(format!("schema_version and dirty: {other:?}")),
             }
         }),

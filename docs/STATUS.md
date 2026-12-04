@@ -288,19 +288,18 @@ _As of 2026-12-03, after M7.3._
   - **DirectStorage DLL redistribution:** the licence decision is still open (see [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md)); it must be made before shipping a game.
 
 ### Editor track: where we are and what's next
-_As of 2026-12-04, after the inspector's defaults and search. Details and the full list in [editor.md](features/editor.md#next-steps)._
+_As of 2026-12-04, after rotations in degrees. Details and the full list in [editor.md](features/editor.md#next-steps)._
 - **Working now:**
   - **The core:** `fe_editor_model` (documents as ordered JSON trees, transactions, undo with merging, selection, autosave and recovery, reload from disk) and `fe_editor_ipc` (messages, a session, generated TypeScript, the UI's client and mirror).
   - **The app:** `fe editor` runs `fe-editor`, a Win32 window hosting the React UI in WebView2 composition mode, with a dock workspace (Content, a panel per document, Output Log; the layout saved and resettable), undo/redo/save, and every format the cooker reads, checked by the cooker's own validation.
   - **The UI kit:** tokens and one control per kind of data (number with arithmetic and drag to scrub, vector, slider, colour, checkbox, text, dropdown), rows, sections, panels and buttons; `#gallery` shows them.
-  - **The inspector:** laid out from `assets.schema.json` through one table of schema type to control; a drag is one undo step. Fields show their serde defaults (from `fe_reflect`) with reset to default, and a search box filters the properties.
+  - **The inspector:** laid out from `assets.schema.json` through one table of schema type to control; a drag is one undo step. Fields show their serde defaults (from `fe_reflect`) with reset to default, and a search box filters the properties. Rotations are degrees (D-030): authored placements store them as typed, imported quaternions show as degrees.
   - **Verified:** `fe-editor --auto` drives the real UI in the `fe ci` smoke suite; Node tests cover the kit's arithmetic, the control table over every format and the edit binding.
 - **Next, in order:**
-  1. **Rotations in degrees** (proposed, awaiting the decision): authored placements store Euler degrees as typed, converted in one `fe_math` function the cooker uses; imported nodes keep quaternions and show as degrees.
-  2. **Inspector follow-ups:** an asset reference picker by kind (a registry request over IPC), direction gizmos, multi-object editing.
-  3. **Wire the model's autosave, recovery and file watcher into the app**, and show changes made on disk.
-  4. **Settings, the command palette and a light/high-contrast theme** (a second token set), and a Window menu to reopen panels.
-  5. **The viewport (work breakdown 3):** the runtime renderer as a DirectComposition visual under the UI, with camera and selection.
+  1. **Inspector follow-ups:** an asset reference picker by kind (a registry request over IPC), direction gizmos, multi-object editing.
+  2. **Wire the model's autosave, recovery and file watcher into the app**, and show changes made on disk.
+  3. **Settings, the command palette and a light/high-contrast theme** (a second token set), and a Window menu to reopen panels.
+  4. **The viewport (work breakdown 3):** the runtime renderer as a DirectComposition visual under the UI, with camera and selection.
 - **Open items:**
   - **Cancel by undo leaves a redo entry:** Escape during a drag undoes the merged step, so Redo can bring the drag back. A model-level "abandon step" would avoid it.
   - **Colours are shown as stored** (linear values, no transfer function), so the swatch looks darker than the value would render; decide whether swatches show sRGB.
@@ -342,6 +341,7 @@ _As of 2026-12-04, after the inspector's defaults and search. Details and the fu
   - **Verified:** Node tests (every field of every format gets a real control; the edit binding against a fake core) and the `fe-editor --auto` scenario on the new inspector.
 - **2026-12-04**: Editor docking ([editor.md](features/editor.md#implemented-third-slice-docking)): the window's body is a dockview workspace with Content, a panel per open document (following the core's open documents) and an Output Log of every notice. The layout is saved in the WebView2 profile, with Reset layout in the toolbar. `fe-editor --auto` now reports page errors on failure and checks the log and the reset (25 steps).
 - **2026-12-04**: Inspector defaults and search ([editor.md](features/editor.md#implemented-fourth-slice-inspector-defaults-search-and-cancel-checked-end-to-end)): `fe_reflect` records each field's serde default (schema `default`, TypeScript `@default`, checked against serde), and the inspector shows missing fields at their defaults with reset to default. A search box filters the properties. `fe-editor --auto` now drags a value, presses Escape and checks the model is back (32 steps).
+- **2026-12-04**: Rotations in degrees ([D-030](DECISIONS.md), [editor.md](features/editor.md#implemented-fifth-slice-rotations-in-degrees-d-030)): map placements store Euler degrees `[x, y, z]` as typed (1200 stays 1200), and the cooker converts them with `fe_math::rotation_from_euler_degrees`, the one conversion. `fe.map` is schema version 2: the cooker upgrades version 1 files on read, the editor on open (they open unsaved), and the sample maps were migrated. Imported scene-node quaternions show as degrees in the inspector.
 - **2026-12-03**: Reflection: `fe_reflect` (D-029, our own instead of `bevy_reflect`), ahead of the editor's inspector and IPC.
   - **What it does:** `#[derive(Reflect)]` describes a type's JSON form as serde reads and writes it: fields, variants, optional fields, docs and editor hints (range, unit, widget, category). It reads serde's attributes and refuses the ones it doesn't model.
   - **Applied to:** all seven intermediate formats of the cooker. The generated TypeScript types and inspector schemas are in `editor/schema/` (checked in, tested for staleness).

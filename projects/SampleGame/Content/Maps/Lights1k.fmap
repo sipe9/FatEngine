@@ -1,6 +1,6 @@
 {
   "format": "fe.map",
-  "schema_version": 1,
+  "schema_version": 2,
   "guid": "1d83b362-6273-42f0-a610-923318f7bcd9",
   "name": "Lights1k",
   "notes": "M6.3 many-light scene: the Instances1k field at night, lit by 1,000 coloured point lights (light_field) through clustered light culling.",

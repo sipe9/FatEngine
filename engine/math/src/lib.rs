@@ -127,6 +127,36 @@ impl Camera {
     }
 }
 
+/// The rotation of authored Euler angles in degrees `[x, y, z]` (D-016: right-handed, Y up):
+/// roll about Z first, then pitch about X, then yaw about Y (glam's `EulerRot::YXZ`, the
+/// camera's order). This is the only conversion from authored angles: the cooker turns map
+/// placements into the runtime quaternion with it, and anything that previews an authored
+/// rotation (the editor's viewport) must use it too, so a placement looks the same authored,
+/// cooked and packaged.
+///
+/// Any angle is accepted and kept as typed in the source (1200 stays 1200, so animation and
+/// interaction never see a flip); it is reduced to `[0, 360)` here, in `f64`, so angles a
+/// whole turn apart give the identical quaternion (360 cooks exactly as 0).
+pub fn rotation_from_euler_degrees(degrees: [f32; 3]) -> Quat {
+    let [x, y, z] = degrees.map(|d| f64::from(d).rem_euclid(360.0).to_radians());
+    glam::DQuat::from_euler(glam::EulerRot::YXZ, y, x, z)
+        .normalize()
+        .as_quat()
+}
+
+/// Euler angles in degrees `[x, y, z]` of a rotation, in
+/// [`rotation_from_euler_degrees`]'s order: yaw in `(-180, 180]`, pitch in `[-90, 90]`, roll
+/// in `(-180, 180]`. One of the many angle triples of the rotation, for showing a quaternion
+/// as degrees or migrating one to authored angles; rounded to 1e-4 degrees.
+pub fn euler_degrees_from_rotation(rotation: Quat) -> [f32; 3] {
+    let (y, x, z) = rotation
+        .as_dquat()
+        .normalize()
+        .to_euler(glam::EulerRot::YXZ);
+    // `+ 0.0` turns -0 into 0.
+    [x, y, z].map(|r| ((r.to_degrees() * 1e4).round() / 1e4 + 0.0) as f32)
+}
+
 /// splitmix64: a small deterministic generator for procedural content (identical on every
 /// machine; not for cryptography).
 #[derive(Debug, Clone)]
@@ -160,6 +190,76 @@ impl SplitMix64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn same_rotation(a: Quat, b: Quat) -> bool {
+        a.dot(b).abs() > 1.0 - 1e-6
+    }
+
+    #[test]
+    fn euler_degrees_rotate_roll_then_pitch_then_yaw() {
+        let q = rotation_from_euler_degrees([0.0, 90.0, 0.0]);
+        assert!(
+            (q * Vec3::NEG_Z - Vec3::NEG_X).length() < 1e-6,
+            "yaw turns -Z to -X"
+        );
+        let q = rotation_from_euler_degrees([90.0, 0.0, 0.0]);
+        assert!(
+            (q * Vec3::NEG_Z - Vec3::Y).length() < 1e-6,
+            "pitch raises -Z to +Y"
+        );
+        let q = rotation_from_euler_degrees([0.0, 0.0, 90.0]);
+        assert!(
+            (q * Vec3::X - Vec3::Y).length() < 1e-6,
+            "roll turns +X to +Y"
+        );
+        // The camera's order: yaw outermost.
+        let (x, y, z) = (0.3f32, 1.1f32, -0.7f32);
+        let want = Quat::from_euler(glam::EulerRot::YXZ, y, x, z);
+        let got = rotation_from_euler_degrees([x, y, z].map(f32::to_degrees));
+        assert!(same_rotation(got, want), "{got} {want}");
+        // The editor UI's mirror (editor/ui/src/kit/rotation.test.ts) checks the same numbers.
+        let q = rotation_from_euler_degrees([10.0, 20.0, 30.0]);
+        let ui = Quat::from_xyzw(0.127_679_44, 0.144_878_13, 0.239_298_34, 0.951_548_5);
+        assert!((q - ui).length() < 1e-6, "{q}");
+    }
+
+    #[test]
+    fn angles_a_whole_turn_apart_give_the_identical_quaternion() {
+        assert_eq!(rotation_from_euler_degrees([0.0; 3]), Quat::IDENTITY);
+        assert_eq!(
+            rotation_from_euler_degrees([360.0, -720.0, 1080.0]),
+            Quat::IDENTITY
+        );
+        assert_eq!(
+            rotation_from_euler_degrees([1200.0, -90.0, 45.5]),
+            rotation_from_euler_degrees([120.0, 270.0, 405.5]),
+        );
+        let q = rotation_from_euler_degrees([12.5, 1200.0, -33.0]);
+        assert!(q.is_normalized());
+    }
+
+    #[test]
+    fn degrees_of_a_rotation_give_it_back() {
+        for d in [
+            [0.0, 0.0, 0.0],
+            [10.0, 20.0, 30.0],
+            [-45.0, 170.0, -120.0],
+            [89.0, -30.0, 5.0],
+            [0.0, 180.0, 0.0],
+        ] {
+            let q = rotation_from_euler_degrees(d);
+            let back = euler_degrees_from_rotation(q);
+            assert!(
+                same_rotation(rotation_from_euler_degrees(back), q),
+                "{d:?} -> {back:?}"
+            );
+        }
+        assert_eq!(euler_degrees_from_rotation(Quat::IDENTITY), [0.0; 3]);
+        assert_eq!(
+            euler_degrees_from_rotation(rotation_from_euler_degrees([10.0, 20.0, 30.0])),
+            [10.0, 20.0, 30.0]
+        );
+    }
 
     fn camera() -> (Camera, Mat4) {
         let camera = Camera {

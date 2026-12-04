@@ -18,6 +18,7 @@ import {
   IconButton,
   NumberField,
   PropertyRow,
+  RotationField,
   Section,
   SliderField,
   TextField,
@@ -360,6 +361,10 @@ function Leaf({ control, value, path, readOnly, fallback }: { control: Control; 
           id={id}
           onEdit={edit}
         />
+      ) : fallback;
+    case "rotation":
+      return numbers !== null && numbers.length === 4 ? (
+        <RotationField value={numbers} readOnly={readOnly} id={id} onEdit={edit} />
       ) : fallback;
     case "color":
       return numbers !== null && numbers.length === control.len ? (

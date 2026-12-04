@@ -1,6 +1,6 @@
 {
   "format": "fe.map",
-  "schema_version": 1,
+  "schema_version": 2,
   "guid": "3128e28d-12df-4b12-90ec-9ca4230155a9",
   "name": "Meshes",
   "notes": "M3.4 renderer scene: the imported helmet and suit (indexed meshes, bindless material textures, simple shading), orbited by the camera.",
@@ -21,8 +21,7 @@
         "rotation": [
           0.0,
           0.0,
-          0.0,
-          1.0
+          0.0
         ],
         "scale": 1.0
       },
@@ -36,8 +35,7 @@
         "rotation": [
           0.0,
           0.0,
-          0.0,
-          1.0
+          0.0
         ],
         "scale": 1.0
       }

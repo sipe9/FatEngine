@@ -539,12 +539,15 @@ export interface ScenePlacementSource {
    */
   translation?: [number, number, number];
   /**
-   * Unit quaternion `[x, y, z, w]`.
+   * Euler angles in degrees `[x, y, z]`, kept as typed (any value: 1200 stays 1200).
+   * Roll about Z first, then pitch about X, then yaw about Y; the cooker converts with
+   * `fe_math::rotation_from_euler_degrees`.
    *
-   * @widget quaternion
-   * @default [0.0,0.0,0.0,1.0]
+   * @unit degrees
+   * @widget euler
+   * @default [0.0,0.0,0.0]
    */
-  rotation?: [number, number, number, number];
+  rotation?: [number, number, number];
   /** @default 1.0 */
   scale?: number;
 }

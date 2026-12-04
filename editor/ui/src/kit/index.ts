@@ -31,5 +31,13 @@ export {
 } from "./layout.tsx";
 export { NumberField, type NumberFieldProps } from "./NumberField.tsx";
 export { clampNumber, formatNumber, type NumberFormat, stepFor } from "./numbers.ts";
+export { RotationField, type RotationFieldProps } from "./RotationField.tsx";
+export {
+  degreesFromQuaternion,
+  type EulerDegrees,
+  type Quaternion,
+  quaternionFromDegrees,
+  sameRotation,
+} from "./rotation.ts";
 export { SliderField, type SliderFieldProps } from "./SliderField.tsx";
 export { VectorField, type VectorFieldProps } from "./VectorField.tsx";

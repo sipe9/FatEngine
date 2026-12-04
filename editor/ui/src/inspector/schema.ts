@@ -19,7 +19,8 @@ export interface Hints {
   min?: number;
   max?: number;
   unit?: string;
-  /** "color", "direction" or "quaternion". */
+  /** "color", "direction", "quaternion" (stored `[x, y, z, w]`, shown as degrees) or "euler"
+   *  (degrees `[x, y, z]`, kept as typed). */
   widget?: string;
   /** Groups a struct's fields under a sub-heading. */
   category?: string;

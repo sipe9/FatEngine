@@ -1,6 +1,6 @@
 {
   "format": "fe.map",
-  "schema_version": 1,
+  "schema_version": 2,
   "guid": "abd3a1cf-6c71-4314-8720-ff5b6a51c2e8",
   "name": "VGeoField",
   "notes": "M4 exit demo: 4,096 instances of two virtual geometry meshes (a 327,680-triangle rock and a 263,168-triangle column; about 1.26 billion source triangles, SourceArt/VGeoField/make_field.py) on a regular ground plane. Cluster-LOD DAG, GPU culling, hardware and software raster and page streaming; a scripted low flight with camera cuts.",
@@ -21,8 +21,7 @@
         "rotation": [
           0.0,
           0.0,
-          0.0,
-          1.0
+          0.0
         ],
         "scale": 1.0
       },
@@ -36,8 +35,7 @@
         "rotation": [
           0.0,
           0.0,
-          0.0,
-          1.0
+          0.0
         ],
         "scale": 1.0
       }

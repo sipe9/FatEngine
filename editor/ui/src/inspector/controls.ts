@@ -24,6 +24,8 @@ export type Control =
       labels?: readonly string[];
     }
   | { control: "color"; len: number; max: number }
+  /** A quaternion `[x, y, z, w]` shown and edited as degrees. */
+  | { control: "rotation" }
   | { control: "text"; mono: boolean; readOnly: boolean; asset?: string }
   | { control: "enum"; options: EnumChoice[] }
   | { control: "struct"; name: string; def: StructDef }
@@ -32,6 +34,9 @@ export type Control =
   | { control: "map"; key: SchemaType; value: SchemaType; keys?: EnumChoice[] }
   /** No better control: the generic JSON tree. */
   | { control: "json" };
+
+/** How a unit hint reads next to a number. */
+const UNIT_SYMBOLS: Record<string, string> = { degrees: "°" };
 
 /** A slider only suits a range a drag can cover; wider ranges get a clamped number field. */
 export const SLIDER_SPAN = 100;
@@ -54,7 +59,7 @@ function isNumeric(type: SchemaType): type is { kind: "int"; bits: number; signe
 export function controlFor(schema: Schema, type: SchemaType, hints: Hints = {}): Control {
   const { min, max, unit, widget } = hints;
   const range = { ...(min === undefined ? {} : { min }), ...(max === undefined ? {} : { max }) };
-  const units = unit === undefined ? {} : { unit };
+  const units = unit === undefined ? {} : { unit: UNIT_SYMBOLS[unit] ?? unit };
   switch (type.kind) {
     case "bool":
       return { control: "checkbox" };
@@ -76,8 +81,9 @@ export function controlFor(schema: Schema, type: SchemaType, hints: Hints = {}):
       if (numeric && widget === "color" && (type.len === 3 || type.len === 4)) {
         return { control: "color", len: type.len, max: max ?? 1 };
       }
+      if (numeric && widget === "quaternion" && type.len === 4) return { control: "rotation" };
       if (numeric && type.len >= 2 && type.len <= 4) {
-        const decimals = widget === "quaternion" ? 4 : widget === "direction" ? 3 : undefined;
+        const decimals = widget === "direction" ? 3 : undefined;
         return {
           control: "vector",
           len: type.len,

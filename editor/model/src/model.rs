@@ -306,9 +306,14 @@ impl EditorModel {
             file: file.clone(),
             error,
         })?;
-        let root = parse(&file, &text)?;
+        let (root, upgraded) = upgrade(&*kind, parse(&file, &text)?, &file)?;
         let disk = blake3::hash(text.as_bytes());
-        self.add(file, kind, root, Some(disk))
+        let doc = self.add(file, kind, root, Some(disk))?;
+        if upgraded {
+            self.docs.get_mut(&doc).expect("added").saved = None;
+            self.events.push(Event::DirtyChanged { doc, dirty: true });
+        }
+        Ok(doc)
     }
 
     /// A new document for `file` (not written until saved): dirty from the start.
@@ -905,16 +910,19 @@ impl EditorModel {
             file: file.clone(),
             error,
         })?;
-        let root = parse(&file, &text)?;
+        let (root, upgraded) = upgrade(&*d.kind, parse(&file, &text)?, &file)?;
         let ops = diff(&d.root, &root);
         let was_dirty = d.dirty();
         if ops.is_empty() {
             let d = self.docs.get_mut(&doc).expect("checked above");
-            d.saved = Some(d.state());
+            d.saved = (!upgraded).then(|| d.state());
             d.disk = Some(blake3::hash(text.as_bytes()));
             self.merge_open = false;
-            if was_dirty {
-                self.events.push(Event::DirtyChanged { doc, dirty: false });
+            if was_dirty != upgraded {
+                self.events.push(Event::DirtyChanged {
+                    doc,
+                    dirty: upgraded,
+                });
             }
             return Ok(());
         }
@@ -922,8 +930,31 @@ impl EditorModel {
         self.run(&label, None, Some(doc), |tx| {
             ops.into_iter().try_for_each(|op| tx.apply(doc, op))
         })?;
-        self.docs.get_mut(&doc).expect("open").disk = Some(blake3::hash(text.as_bytes()));
+        let d = self.docs.get_mut(&doc).expect("open");
+        d.disk = Some(blake3::hash(text.as_bytes()));
+        if upgraded {
+            d.saved = None;
+            self.events.push(Event::DirtyChanged { doc, dirty: true });
+        }
         Ok(())
+    }
+}
+
+/// A document read from `file`, brought up from an older schema version by its kind; true
+/// when it was (it then differs from the file until saved).
+fn upgrade(
+    kind: &dyn DocumentKind,
+    root: Node,
+    file: &FilePath,
+) -> Result<(Node, bool), EditError> {
+    match kind.upgrade(&root) {
+        Ok(Some(upgraded)) => Ok((upgraded, true)),
+        Ok(None) => Ok((root, false)),
+        Err(message) => Err(EditError::Invalid {
+            doc: None,
+            file: file.to_path_buf(),
+            message,
+        }),
     }
 }
 

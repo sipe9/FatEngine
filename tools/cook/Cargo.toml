@@ -22,6 +22,7 @@ fe_core.workspace = true
 fe_ddc.workspace = true
 fe_reflect.workspace = true
 fe_io.workspace = true
+fe_math.workspace = true
 fe_shader.workspace = true
 fe_vgeo_build.workspace = true
 fontdue.workspace = true

@@ -35,6 +35,10 @@ test("each kind of data gets its control", () => {
   assert.deepEqual(control("MapSource", "name"), { control: "text", mono: false, readOnly: false });
   assert.equal(control("MapSource", "settings").control, "struct");
   assert.deepEqual(control("TextureBinding", "texture"), { control: "text", mono: true, readOnly: false, asset: "texture" });
+  // Authored degrees: three unbounded numbers, kept as typed. Imported quaternions: degrees too.
+  assert.deepEqual(control("ScenePlacementSource", "rotation"), { control: "vector", len: 3, integer: false, unit: "°" });
+  assert.deepEqual(control("SceneNode", "rotation"), { control: "rotation" });
+  assert.equal((control("SpotSource", "inner_degrees") as { unit?: string }).unit, "°", "a unit hint reads as its symbol");
 });
 
 test("a range too wide to drag across is a clamped number field, not a slider", () => {
@@ -190,7 +194,7 @@ test("fields with a serde default carry it, and adding uses it", () => {
   const scale = field("ScenePlacementSource", "scale");
   assert.equal(scale.default, 1);
   assert.equal(fieldDefault(schema, scale, scale.type), 1);
-  assert.deepEqual(field("ScenePlacementSource", "rotation").default, [0, 0, 0, 1]);
+  assert.deepEqual(field("ScenePlacementSource", "rotation").default, [0, 0, 0]);
   // An Option has none: unset is its default, and adding falls back to a starting value.
   const notes = field("MapSource", "notes");
   assert.equal(notes.default, undefined);
