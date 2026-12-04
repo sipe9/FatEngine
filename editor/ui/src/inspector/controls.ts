@@ -28,6 +28,8 @@ export type Control =
   | { control: "color"; len: number; max: number }
   /** A quaternion `[x, y, z, w]` shown and edited as degrees. */
   | { control: "rotation" }
+  /** A direction `[x, y, z]`: X Y Z, a gizmo, azimuth and elevation. */
+  | { control: "direction" }
   | { control: "text"; mono: boolean; readOnly: boolean; asset?: string }
   | { control: "enum"; options: EnumChoice[] }
   | { control: "struct"; name: string; def: StructDef }
@@ -84,15 +86,14 @@ export function controlFor(schema: Schema, type: SchemaType, hints: Hints = {}):
         return { control: "color", len: type.len, max: max ?? 1 };
       }
       if (numeric && widget === "quaternion" && type.len === 4) return { control: "rotation" };
+      if (numeric && widget === "direction" && type.len === 3) return { control: "direction" };
       if (numeric && type.len >= 2 && type.len <= 4) {
-        const decimals = widget === "direction" ? 3 : undefined;
         return {
           control: "vector",
           len: type.len,
           integer: type.of.kind === "int",
           ...range,
           ...units,
-          ...(decimals === undefined ? {} : { decimals }),
         };
       }
       return { control: "tuple", len: type.len, of: type.of };

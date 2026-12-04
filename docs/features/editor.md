@@ -233,11 +233,16 @@ The window's body is one dockview workspace (`dockview-react`, MIT; `editor/ui/s
 - **Map placements pick scenes:** `ScenePlacementSource.scene` is now an `AssetRef<Scene>` (the same GUID in the file), so it gets the picker; the formats now reference meshes, materials, textures and scenes.
 - **Checked through the real UI:** `fe-editor --auto` opens `ImportedScene.fmap`, checks the helmet placement reads "Helmet", opens the picker (scenes only), chooses the suit, checks the model, undoes, and opens the placed scene from the field (43 steps).
 
+## Implemented (seventh slice): direction gizmos
+- **Directions read as headings:** a `widget = "direction"` field (a spot's direction, the sun's) gets a `DirectionField` (kit): its X Y Z, a gizmo that shows the direction from above, and its azimuth and elevation in degrees. Azimuth runs from −Z towards +X (the engine's convention: with north at −Z, 90 is east), elevation from −90 (straight down) to 90.
+- **The gizmo:** the rim is the horizon and the rings 30° and 60° up; a filled dot points above the horizon, a hollow one below. Dragging aims the direction and keeps its side of the horizon; it previews while dragging, commits on release (one undo step) and Escape puts it back.
+- **What is written:** the file still holds a vector (the cooker is unchanged). Angle edits keep its length; gizmo drags write a unit vector. Both round to 1e-4.
+- **Checked through the real UI:** `fe-editor --auto` opens `LocalShadows.fmap`, reads the spot's angles, types an elevation, drags the gizmo (the preview reaches the model), releases, and undoes the drag as one step (53 steps). It caught the angle fields collapsing to no height in the first version.
+
 ## Next steps
 In order; each is a slice with its own `fe ci --quick` and commit.
 
 1. **Inspector follow-ups:**
-   - Directions with a small gizmo.
    - Multi-object editing once there is a selection of several objects (the kit's controls already show a mixed state).
 2. **Autosave, recovery and the file watcher in the app:** the model has them; the app supplies the timer, the folder and the watcher, and the UI shows recovered documents and changes made on disk.
 3. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set; a Window menu to reopen panels.

@@ -15,6 +15,7 @@ import {
   AssetField,
   Checkbox,
   ColorField,
+  DirectionField,
   type EditPhase,
   EnumField,
   IconButton,
@@ -388,6 +389,10 @@ function Leaf({ control, value, path, readOnly, fallback }: { control: Control; 
           id={id}
           onEdit={edit}
         />
+      ) : fallback;
+    case "direction":
+      return numbers !== null && numbers.length === 3 ? (
+        <DirectionField value={numbers} readOnly={readOnly} id={id} onEdit={edit} />
       ) : fallback;
     case "rotation":
       return numbers !== null && numbers.length === 4 ? (

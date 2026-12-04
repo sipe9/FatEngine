@@ -264,7 +264,79 @@ fn scenario() -> Vec<Step> {
                 .then_some(())
                 .ok_or_else(|| "Helmet.fscene is not open".to_owned())
         }),
+        Step::Click(
+            "open LocalShadows.fmap, a map with spot lights",
+            "file:Maps/LocalShadows.fmap",
+        ),
+        Step::Page(
+            "the spot's direction reads as azimuth 0 and elevation -59.35",
+            r#"(() => {
+                const az = document.querySelector('[data-fe-id="value:/settings/lighting/lights/0/spot/direction:azimuth"]');
+                const el = document.querySelector('[data-fe-id="value:/settings/lighting/lights/0/spot/direction:elevation"]');
+                return az?.value === "0.0" && el?.value === "-59.35"
+                    && !!document.querySelector('[data-fe-id="value:/settings/lighting/lights/0/spot/direction:gizmo"]');
+            })()"#,
+        ),
+        Step::Type(
+            "type an elevation of -90",
+            "value:/settings/lighting/lights/0/spot/direction:elevation",
+            "-90",
+        ),
+        Step::Model("the spot points straight down", |m, _| {
+            expect_spot(m, [0.0, -1.0, 0.0], true)
+        }),
+        Step::Drag(
+            "drag the gizmo half its radius towards +X",
+            "value:/settings/lighting/lights/0/spot/direction:gizmo",
+            12,
+        ),
+        Step::Model(
+            "the drag previews in the model, still below the horizon",
+            |m, _| expect_spot(m, [0.5, -0.866, 0.0], true),
+        ),
+        Step::Release("release the gizmo"),
+        Step::Page(
+            "the angles follow the drag",
+            r#"document.querySelector('[data-fe-id="value:/settings/lighting/lights/0/spot/direction:azimuth"]')?.value === "90.0""#,
+        ),
+        Step::Click("click Undo", "toolbar:undo"),
+        Step::Model("undo took back the whole drag", |m, _| {
+            expect_spot(m, [0.0, -1.0, 0.0], true)
+        }),
     ]
+}
+
+/// LocalShadows.fmap's first spot points along `want` (within the drag's pixel rounding),
+/// and the map is (or is not) dirty.
+fn expect_spot(m: &EditorModel, want: [f64; 3], dirty: bool) -> Result<(), String> {
+    let doc = m
+        .documents()
+        .into_iter()
+        .find(|&d| {
+            m.file(d)
+                .is_ok_and(|f| f.ends_with("Maps/LocalShadows.fmap"))
+        })
+        .ok_or("LocalShadows.fmap is not open")?;
+    let got: Vec<f64> = (0..3)
+        .filter_map(|i| {
+            m.get(
+                doc,
+                &format!("/settings/lighting/lights/0/spot/direction/{i}"),
+            )
+            .ok()
+            .flatten()
+            .and_then(|n| n.as_f64())
+        })
+        .collect();
+    let is_dirty = m.is_dirty(doc).map_err(|e| e.to_string())?;
+    let near = got.len() == 3 && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.05);
+    if near && is_dirty == dirty {
+        Ok(())
+    } else {
+        Err(format!(
+            "direction {got:?} dirty {is_dirty}, expected about {want:?} dirty {dirty}"
+        ))
+    }
 }
 
 /// The placement the picker steps edit, and the scenes they choose between.

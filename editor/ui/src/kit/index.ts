@@ -7,6 +7,8 @@ export { evalArithmetic } from "./arithmetic.ts";
 export { AssetField, type AssetFieldProps } from "./AssetField.tsx";
 export { type AssetChoice, asGuid, assetLabel, filterAssets, type Resolved, resolveAsset } from "./assets.ts";
 export { ColorField, type ColorFieldProps } from "./ColorField.tsx";
+export { DirectionField, type DirectionFieldProps } from "./DirectionField.tsx";
+export { diskPoint, fromAngles, fromDisk, toAngles } from "./direction.ts";
 export type { EditPhase, Mixed, OnEdit } from "./edit.ts";
 export {
   Checkbox,

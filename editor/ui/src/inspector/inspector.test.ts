@@ -38,6 +38,8 @@ test("each kind of data gets its control", () => {
   // Authored degrees: three unbounded numbers, kept as typed. Imported quaternions: degrees too.
   assert.deepEqual(control("ScenePlacementSource", "rotation"), { control: "vector", len: 3, integer: false, unit: "°" });
   assert.deepEqual(control("SceneNode", "rotation"), { control: "rotation" });
+  assert.deepEqual(control("SpotSource", "direction"), { control: "direction" });
+  assert.deepEqual(control("LightingSource", "sun_direction"), { control: "direction" });
   assert.equal((control("SpotSource", "inner_degrees") as { unit?: string }).unit, "°", "a unit hint reads as its symbol");
 });
 

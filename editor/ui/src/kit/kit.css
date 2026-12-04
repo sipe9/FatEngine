@@ -582,6 +582,79 @@
   color: var(--text-dim);
 }
 
+/* ---- Directions: X Y Z, a gizmo seen from above, azimuth and elevation ---- */
+
+.fe-direction {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  width: 100%;
+  min-width: 0;
+}
+
+.fe-direction-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.fe-direction-gizmo {
+  flex: none;
+  border-radius: 50%;
+  background: var(--field);
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.fe-direction-gizmo.read-only {
+  cursor: default;
+}
+
+.fe-direction-horizon {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 1;
+}
+
+.fe-direction-ring,
+.fe-direction-axes {
+  fill: none;
+  stroke: var(--raised);
+  stroke-width: 1;
+}
+
+.fe-direction-north {
+  fill: var(--axis-2);
+}
+
+.fe-direction-arm {
+  stroke: var(--text-dim);
+  stroke-width: 1;
+}
+
+.fe-direction-dot {
+  fill: var(--field);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.fe-direction-dot.up {
+  fill: var(--accent);
+}
+
+.fe-direction-angles {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--s1);
+  min-width: 0;
+}
+
+/* Number fields grow along a row; stacked here they keep their height. */
+.fe-direction-angles .fe-number {
+  flex: none;
+}
+
 /* ---- Buttons ---- */
 
 .fe-button {
