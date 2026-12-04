@@ -3,7 +3,7 @@
 // its own tree, so they read this from context like any other component.
 
 import { createContext, useContext } from "react";
-import type { DocumentState, Item } from "../../schema/ipc";
+import type { DocumentState, FileEntry, Item } from "../../schema/ipc";
 
 export interface LogEntry {
   n: number;
@@ -21,6 +21,11 @@ export interface Workbench {
   setShown: (doc: number) => void;
   attempt: <T>(work: () => Promise<T>) => Promise<T | undefined>;
   open: (file: string) => void;
+  /** The content files with their asset headers (`null` until listed): the Content panel's
+   *  list and every asset picker's choices. */
+  files: FileEntry[] | null;
+  /** Lists the files again. */
+  refreshFiles: () => void;
   /** Asks first when the document has unsaved changes. */
   close: (doc: number) => void;
   log: readonly LogEntry[];

@@ -3,6 +3,7 @@
 // document is showing, the log of notices, the dock's layout).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { FileEntry } from "../../schema/ipc";
 import { Dock, resetDockLayout } from "./dock/Dock.tsx";
 import { type Notice, useClient, useEditorState } from "./editor.ts";
 import { baseName, errorText, shortenPaths } from "./text.ts";
@@ -21,6 +22,7 @@ export function App() {
   const started = useRef(false);
 
   const [log, setLog] = useState<LogEntry[]>([]);
+  const [files, setFiles] = useState<FileEntry[] | null>(null);
 
   const report = useCallback((text: string, error = false) => {
     setNotice({ text, error });
@@ -48,6 +50,16 @@ export function App() {
     client.onError((e) => report(errorText(e), true));
     client.hello().catch((e: unknown) => setFailed(errorText(e)));
   }, [client, report]);
+
+  const refreshFiles = useCallback(async () => {
+    const listing = await attempt(() => client.files());
+    setFiles(listing?.files ?? []);
+  }, [attempt, client]);
+  // Listed once connected (requests wait for hello); the Content panel and pickers refresh it.
+  const connected = state !== null;
+  useEffect(() => {
+    if (connected) void refreshFiles();
+  }, [connected, refreshFiles]);
 
   // The tab showing: the active document while it is open, else the last one opened.
   const documents = useMemo(() => (state === null ? [] : [...state.documents.values()]), [state]);
@@ -126,11 +138,13 @@ export function App() {
       setShown: setActive,
       attempt,
       open: (file) => void open(file),
+      files,
+      refreshFiles: () => void refreshFiles(),
       close,
       log,
       clearLog,
     }),
-    [documents, state?.selection, shown?.doc, attempt, open, close, log, clearLog],
+    [documents, state?.selection, shown?.doc, attempt, open, files, refreshFiles, close, log, clearLog],
   );
 
   if (failed !== null) {

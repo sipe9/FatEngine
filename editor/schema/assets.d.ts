@@ -531,7 +531,7 @@ export interface SceneNode {
 
 /** A scene asset placed in a map: its GUID and a transform (uniform scale). */
 export interface ScenePlacementSource {
-  /** @format guid */
+  /** @asset scene */
   scene: string;
   /**
    * @unit m

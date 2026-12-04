@@ -533,6 +533,7 @@ dependencies = [
 name = "fe_editor_ipc"
 version = "0.1.0"
 dependencies = [
+ "fe_asset",
  "fe_editor_model",
  "fe_reflect",
  "serde",

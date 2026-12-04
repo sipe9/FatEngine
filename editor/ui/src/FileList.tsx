@@ -1,29 +1,20 @@
 // The project's content files the editor can open, under their folders (the list is sorted
 // by name, so each folder's files are together).
 
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import type { DocumentState, FileEntry } from "../../schema/ipc";
-import { useClient } from "./editor.ts";
 import { IconButton } from "./kit/index.ts";
 
 interface Props {
   documents: DocumentState[];
+  /** `null` until listed. */
+  files: FileEntry[] | null;
   onOpen: (file: string) => void;
-  attempt: <T>(work: () => Promise<T>) => Promise<T | undefined>;
+  onRefresh: () => void;
 }
 
-export function FileList({ documents, onOpen, attempt }: Props) {
-  const client = useClient();
-  const [files, setFiles] = useState<FileEntry[] | null>(null);
+export function FileList({ documents, files, onOpen, onRefresh }: Props) {
   const [filter, setFilter] = useState("");
-
-  const refresh = useCallback(async () => {
-    const listing = await attempt(() => client.files());
-    setFiles(listing?.files ?? []);
-  }, [attempt, client]);
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
 
   const byFile = new Map(documents.map((d) => [d.file, d]));
   const needle = filter.trim().toLowerCase();
@@ -39,7 +30,7 @@ export function FileList({ documents, onOpen, attempt }: Props) {
           data-fe-id="files:filter"
           onChange={(e) => setFilter(e.target.value)}
         />
-        <IconButton icon="refresh" label="Refresh the list" id="files:refresh" onClick={() => void refresh()} />
+        <IconButton icon="refresh" label="Refresh the list" id="files:refresh" onClick={onRefresh} />
       </div>
       <ul className="file-list" role="listbox" aria-label="Content files">
         {files === null && <li className="dim">Listing...</li>}

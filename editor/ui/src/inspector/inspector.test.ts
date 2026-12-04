@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { controlFor, defaultFor, fieldControl, fieldDefault, fieldWords, groupFields, labelOf, matchesSearch, sameJson, SLIDER_SPAN, unwrapOption } from "./controls.ts";
+import { assetChoices, controlFor, defaultFor, fieldControl, fieldDefault, fieldWords, groupFields, labelOf, matchesSearch, sameJson, SLIDER_SPAN, unwrapOption } from "./controls.ts";
 import { Edits } from "./edits.ts";
-import { rootOf, type Schema, type StructDef } from "./schema.ts";
+import { rootOf, type Schema, type SchemaType, type StructDef } from "./schema.ts";
 
 const schema: Schema = JSON.parse(
   readFileSync(join(import.meta.dirname, "../../../schema/assets.schema.json"), "utf8"),
@@ -226,4 +226,26 @@ test("search finds a property by label, name or doc, and the containers on the w
   assert.ok(matchesSearch(schema, fieldWords(textures), textures.type, { base_color: { texture: "", uv: 0 } }, "base color"));
   assert.ok(!matchesSearch(schema, fieldWords(textures), textures.type, {}, "base color"));
   assert.ok(m("LightSource", "lumens", 1000, ""));
+});
+
+test("every asset kind a reference names is a format, and its files are the choices", () => {
+  const kinds = new Set<string>();
+  const visit = (t: SchemaType): void => {
+    if (t.kind === "asset_ref") kinds.add(t.asset);
+    if (t.kind === "array" || t.kind === "list" || t.kind === "option") visit(t.of);
+    if (t.kind === "map") visit(t.value);
+  };
+  for (const def of Object.values(schema.types)) {
+    if (def.kind === "struct") def.fields.forEach((f) => visit(f.type));
+  }
+  assert.deepEqual([...kinds].sort(), ["material", "mesh", "scene", "texture"]);
+  for (const kind of kinds) assert.ok(schema.roots[`fe.${kind}`], `no fe.${kind} format`);
+
+  const files = [
+    { name: "Maps/Boot.fmap", path: "C:/c/Maps/Boot.fmap", format: "fe.map", guid: "a" },
+    { name: "Scenes/Stage.fscene", path: "C:/c/Scenes/Stage.fscene", format: "fe.scene", guid: "b" },
+    { name: "Scenes/Broken.fscene", path: "C:/c/Scenes/Broken.fscene" },
+  ];
+  assert.deepEqual(assetChoices(files, "scene"), [{ guid: "b", name: "Scenes/Stage.fscene" }]);
+  assert.equal(assetChoices(null, "scene"), null);
 });

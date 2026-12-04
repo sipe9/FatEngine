@@ -129,6 +129,12 @@ fn files_lists_what_open_can_open_by_the_path_documents_will_have() {
     assert_eq!(root.as_deref(), Some(content.as_path()));
     let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["A.fthing", "Maps/Sub/B.fthing"]);
+    // Each with its header: what an asset picker offers and a reference holds.
+    assert_eq!(files[1].format.as_deref(), Some("fe.thing"));
+    assert_eq!(
+        files[1].guid.map(|g| g.to_string()).as_deref(),
+        Some(GUIDS[1])
+    );
     let out = send(
         &mut s,
         &mut m,

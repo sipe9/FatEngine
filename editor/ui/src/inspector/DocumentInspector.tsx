@@ -9,8 +9,10 @@ import "./inspector.css";
 import { createContext, type ReactNode, useContext, useMemo, useState } from "react";
 import type { DocumentState, Item, JsonValue } from "../../../schema/ipc";
 import { useClient } from "../editor.ts";
+import { useWorkbench } from "../workbench.ts";
 import { JsonTree } from "../JsonTree.tsx";
 import {
+  AssetField,
   Checkbox,
   ColorField,
   type EditPhase,
@@ -26,6 +28,7 @@ import {
 } from "../kit/index.ts";
 import { childPointer } from "../text.ts";
 import {
+  assetChoices,
   type Control,
   controlFor,
   defaultFor,
@@ -121,6 +124,30 @@ export function DocumentInspector({ document, selection, attempt }: Props) {
         </div>
       </div>
     </Ctx>
+  );
+}
+
+/** A reference to another asset: picked from the content files of its kind, opened in its own
+ *  panel. */
+function AssetRefField(props: { kind: string; value: string; readOnly: boolean; id: string; onEdit: (v: Json, phase: EditPhase) => void }) {
+  const { kind, value, readOnly, id, onEdit } = props;
+  const wb = useWorkbench();
+  const choices = useMemo(() => assetChoices(wb.files, kind), [wb.files, kind]);
+  const paths = useMemo(() => new Map((wb.files ?? []).map((f) => [f.name, f.path])), [wb.files]);
+  return (
+    <AssetField
+      value={value}
+      kind={kind}
+      choices={choices}
+      readOnly={readOnly}
+      id={id}
+      onEdit={onEdit}
+      onBrowse={wb.refreshFiles}
+      onOpen={(choice) => {
+        const path = paths.get(choice.name);
+        if (path !== undefined) wb.open(path);
+      }}
+    />
   );
 }
 
@@ -371,6 +398,9 @@ function Leaf({ control, value, path, readOnly, fallback }: { control: Control; 
         <ColorField value={numbers} max={control.max} readOnly={readOnly} id={id} onEdit={edit} />
       ) : fallback;
     case "text":
+      if (control.asset !== undefined && typeof value === "string") {
+        return <AssetRefField kind={control.asset} value={value} readOnly={readOnly} id={id} onEdit={edit} />;
+      }
       return typeof value === "string" ? (
         <TextField
           value={value}

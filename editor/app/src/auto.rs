@@ -216,8 +216,84 @@ fn scenario() -> Vec<Step> {
             r#"!!document.querySelector('[data-fe-id="value:/settings/clear_color/0"]')
                 && !document.querySelector('[data-fe-id="value:/name"]')"#,
         ),
+        Step::Click(
+            "open ImportedScene.fmap, a map that places scenes",
+            "file:Maps/ImportedScene.fmap",
+        ),
+        Step::Page(
+            "the helmet placement shows its scene by name",
+            r#"(document.querySelector('[data-fe-id="value:/settings/scenes/1/scene"]')?.textContent ?? "").includes("Helmet")"#,
+        ),
+        Step::Click("open the scene picker", PLACED),
+        Step::Page(
+            "the picker lists the scenes and nothing else",
+            r#"(() => {
+                const names = [...document.querySelectorAll('.fe-asset-choice')].map((e) => e.dataset.feId ?? "");
+                return names.some((n) => n.endsWith(":choice:Imported/Suit.fscene"))
+                    && names.every((n) => n.endsWith(".fscene"));
+            })()"#,
+        ),
         Step::Screenshot("screenshot"),
+        Step::Click(
+            "choose the suit",
+            "value:/settings/scenes/1/scene:choice:Imported/Suit.fscene",
+        ),
+        Step::Model("the placement holds the suit's GUID", |m, _| {
+            expect_placed(m, SUIT, true)
+        }),
+        Step::Page(
+            "the field shows the suit and the picker closed",
+            r#"(document.querySelector('[data-fe-id="value:/settings/scenes/1/scene"]')?.textContent ?? "").includes("Suit")
+                && !document.querySelector('.fe-asset-popup')"#,
+        ),
+        Step::Click("click Undo", "toolbar:undo"),
+        Step::Model("undo put the helmet back", |m, _| {
+            expect_placed(m, HELMET, false)
+        }),
+        Step::Click(
+            "open the placed scene from its field",
+            "value:/settings/scenes/1/scene:open",
+        ),
+        Step::Model("Helmet.fscene is open", |m, _| {
+            m.documents()
+                .into_iter()
+                .any(|d| {
+                    m.file(d)
+                        .is_ok_and(|f| f.ends_with("Imported/Helmet.fscene"))
+                })
+                .then_some(())
+                .ok_or_else(|| "Helmet.fscene is not open".to_owned())
+        }),
     ]
+}
+
+/// The placement the picker steps edit, and the scenes they choose between.
+const PLACED: &str = "value:/settings/scenes/1/scene";
+const HELMET: &str = "084da671-a653-4c51-83c4-0bc9ee3befb7";
+const SUIT: &str = "dcc53c6e-743c-4a2b-87ec-c55fb46ee6f2";
+
+/// ImportedScene.fmap's second placement holds `scene`, and the map is (or is not) dirty.
+fn expect_placed(m: &EditorModel, scene: &str, dirty: bool) -> Result<(), String> {
+    let doc = m
+        .documents()
+        .into_iter()
+        .find(|&d| {
+            m.file(d)
+                .is_ok_and(|f| f.ends_with("Maps/ImportedScene.fmap"))
+        })
+        .ok_or("ImportedScene.fmap is not open")?;
+    let placed = m
+        .get(doc, "/settings/scenes/1/scene")
+        .map_err(|e| e.to_string())?
+        .and_then(|n| n.as_str().map(str::to_owned));
+    let is_dirty = m.is_dirty(doc).map_err(|e| e.to_string())?;
+    if placed.as_deref() == Some(scene) && is_dirty == dirty {
+        Ok(())
+    } else {
+        Err(format!(
+            "scene {placed:?} dirty {is_dirty}, expected {scene} dirty {dirty}"
+        ))
+    }
 }
 
 fn boot(m: &EditorModel) -> Result<DocId, String> {

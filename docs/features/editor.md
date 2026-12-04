@@ -132,7 +132,7 @@
 ## Implemented (groundwork): the IPC layer
 `fe_editor_ipc` (`editor/ipc`) is what the UI and the core say to each other. Each message is one JSON object sent as text. It knows no transport: the app shell will carry it over WebView2's `postMessage` (D-018), and tests carry it directly.
 
-- **Requests** (UI to core) carry an id the UI picks: `hello`, `snapshot`, `execute` (a command, optionally merging with a `merge_key`), `seal`, `undo`, `redo`, `open`, `close`, `save`, `save_all`, `reload` and `files` (the files under the project's content folder that `open` can open, each with the path its document will have).
+- **Requests** (UI to core) carry an id the UI picks: `hello`, `snapshot`, `execute` (a command, optionally merging with a `merge_key`), `seal`, `undo`, `redo`, `open`, `close`, `save`, `save_all`, `reload` and `files` (the files under the project's content folder that `open` can open, each with the path its document will have and its header's `format` and `guid`, which the asset pickers offer).
 - **The core replies** to each request, or sends an error with a code, a message and the document and path it concerns. A failed request changes nothing.
 - **The core forwards the model's events**, and the events a request caused come before its reply. When the UI sees a reply, its copy of the state already includes what the request did.
 - **The events are a complete log.** `opened` carries the file and its tree, and `history_changed` carries the undo and redo labels. A snapshot plus the events after it rebuilds the core's state with nothing else to ask for.
@@ -226,11 +226,17 @@ The window's body is one dockview workspace (`dockview-react`, MIT; `editor/ui/s
 - **Older files open:** document kinds gained an upgrade step that runs on open and reload (`DocumentKind::upgrade`; `TypedKind::with_upgrade` takes the cooker's function). A version 1 map opens upgraded and unsaved; saving writes version 2.
 - **Unit symbols:** a `degrees` unit hint now reads as ° next to every number.
 
+## Implemented (sixth slice): the asset reference picker
+- **References read as names:** an asset reference field (`AssetField` in the kit) shows the asset's file name with its folder dimmed, "No mesh" when unset, and "Missing mesh 1a2b3c4d" in the error colour for a GUID no asset has. Its arrow button opens the referenced asset in its own panel.
+- **Choosing:** a click opens a searchable list of the assets of the field's kind (every word typed must appear in the name); arrow keys and Enter pick, Escape closes, and a pasted GUID can be used as is. The current asset is marked.
+- **Where the choices come from:** the `files` reply now carries each file's `format` and `guid` from its header, and the workbench holds one listing for the Content panel and every picker (refreshed when a picker opens). A reference of kind `k` offers the files of format `fe.k`; a test checks every kind the schema references has that format.
+- **Map placements pick scenes:** `ScenePlacementSource.scene` is now an `AssetRef<Scene>` (the same GUID in the file), so it gets the picker; the formats now reference meshes, materials, textures and scenes.
+- **Checked through the real UI:** `fe-editor --auto` opens `ImportedScene.fmap`, checks the helmet placement reads "Helmet", opens the picker (scenes only), chooses the suit, checks the model, undoes, and opens the placed scene from the field (43 steps).
+
 ## Next steps
 In order; each is a slice with its own `fe ci --quick` and commit.
 
 1. **Inspector follow-ups:**
-   - An asset reference picker: the asset's name and kind instead of a bare GUID, choosing from the registry's assets of that kind (a new IPC request for the registry).
    - Directions with a small gizmo.
    - Multi-object editing once there is a selection of several objects (the kit's controls already show a mixed state).
 2. **Autosave, recovery and the file watcher in the app:** the model has them; the app supplies the timer, the folder and the watcher, and the UI shows recovered documents and changes made on disk.

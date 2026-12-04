@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
+use fe_asset::Guid;
 use fe_editor_model::{EditError, EditorModel};
 
 use crate::protocol::{
@@ -185,7 +186,13 @@ fn files(model: &EditorModel, root: Option<&Path>) -> Result<Reply, EditError> {
             if entry.file_type().map_err(io)?.is_dir() {
                 walk(model, &path, &format!("{name}/"), out)?;
             } else if model.can_open(&path) {
-                out.push(FileEntry { name, path });
+                let (format, guid) = header(&path);
+                out.push(FileEntry {
+                    name,
+                    path,
+                    format,
+                    guid,
+                });
             }
         }
         Ok(())
@@ -199,6 +206,23 @@ fn files(model: &EditorModel, root: Option<&Path>) -> Result<Reply, EditError> {
         root: root.map(Path::to_path_buf),
         files,
     })
+}
+
+/// An intermediate file's `format` and `guid` (D-008 header), each `None` when unreadable: a
+/// file that does not parse still lists, so it can be opened and its error seen.
+fn header(file: &Path) -> (Option<String>, Option<Guid>) {
+    #[derive(serde::Deserialize)]
+    struct Header {
+        format: Option<String>,
+        guid: Option<String>,
+    }
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return (None, None);
+    };
+    match serde_json::from_str::<Header>(&text) {
+        Ok(h) => (h.format, h.guid.and_then(|g| g.parse().ok())),
+        Err(_) => (None, None),
+    }
 }
 
 /// The model's state as the UI mirrors it.

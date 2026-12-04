@@ -2,15 +2,16 @@
 
 use std::path::Path;
 
-use fe_asset::Guid;
 use fe_asset::map::{
     InstanceFieldSettings, LightFieldSettings, MapAsset, MapAtmosphere, MapAutoExposure, MapFog,
     MapLight, MapLighting, MapSettings, MapSpot, MapTimeOfDay, ScenePlacement,
 };
+use fe_asset::{AssetRef, Guid};
 use fe_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
 use crate::CookError;
+use crate::imported::Scene;
 
 /// `format` header value of map files.
 pub const FORMAT: &str = "fe.map";
@@ -459,7 +460,7 @@ impl LightingSource {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct ScenePlacementSource {
-    pub scene: Guid,
+    pub scene: AssetRef<Scene>,
     #[serde(default)]
     #[reflect(unit = "m")]
     pub translation: [f32; 3],
@@ -611,7 +612,7 @@ impl MapSource {
                 .iter()
                 .chain(&p.rotation)
                 .all(|v| v.is_finite());
-            if p.scene.is_nil() || !finite || !(p.scale.is_finite() && p.scale > 0.0) {
+            if p.scene.guid().is_nil() || !finite || !(p.scale.is_finite() && p.scale > 0.0) {
                 return Err(CookError::invalid(
                     path,
                     format!(
@@ -643,7 +644,7 @@ impl MapSource {
                     .scenes
                     .iter()
                     .map(|p| ScenePlacement {
-                        scene: p.scene,
+                        scene: p.scene.guid(),
                         translation: p.translation,
                         rotation: fe_math::rotation_from_euler_degrees(p.rotation).to_array(),
                         scale: p.scale,
@@ -761,7 +762,7 @@ mod tests {
                 ..p
             },
             ScenePlacementSource {
-                scene: Guid::NIL,
+                scene: AssetRef::new(Guid::NIL),
                 ..p
             },
             ScenePlacementSource {
@@ -783,7 +784,7 @@ mod tests {
         map.settings.scenes = degrees
             .iter()
             .map(|&rotation| ScenePlacementSource {
-                scene: Guid::from_u128(9),
+                scene: AssetRef::new(Guid::from_u128(9)),
                 translation: [0.0; 3],
                 rotation,
                 scale: 1.0,

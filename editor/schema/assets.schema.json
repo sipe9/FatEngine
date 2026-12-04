@@ -1528,8 +1528,8 @@
           "name": "scene",
           "optional": false,
           "type": {
-            "format": "guid",
-            "kind": "string"
+            "asset": "scene",
+            "kind": "asset_ref"
           }
         },
         {

@@ -43,6 +43,9 @@ pub enum Mesh {}
 pub enum Material {}
 #[derive(Debug)]
 pub enum Texture {}
+/// A scene (`fe.scene`): what a map places.
+#[derive(Debug)]
+pub enum Scene {}
 
 impl fe_reflect::AssetKind for Mesh {
     const NAME: &'static str = "mesh";
@@ -52,6 +55,9 @@ impl fe_reflect::AssetKind for Material {
 }
 impl fe_reflect::AssetKind for Texture {
     const NAME: &'static str = "texture";
+}
+impl fe_reflect::AssetKind for Scene {
+    const NAME: &'static str = "scene";
 }
 
 // ---------------------------------------------------------------------------------------------

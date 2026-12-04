@@ -441,6 +441,147 @@
   overflow: auto;
 }
 
+/* ---- Asset references: the asset's name, a searchable list of its kind ---- */
+
+.fe-asset {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  width: 100%;
+  min-width: 0;
+}
+
+.fe-asset-value {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  min-width: 0;
+  height: var(--control);
+  padding: 0 22px 0 var(--s2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--field);
+  color: var(--text);
+  font: var(--size) / 1 var(--font);
+  text-align: left;
+  cursor: pointer;
+}
+
+.fe-asset-value:hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
+
+.fe-asset-value:focus-visible,
+.fe-asset-value[aria-expanded="true"] {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+
+.fe-asset-value:disabled {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: default;
+}
+
+.fe-asset-value.missing {
+  color: var(--error);
+}
+
+.fe-asset-chevron {
+  position: absolute;
+  top: 50%;
+  right: var(--s2);
+  transform: translateY(-50%);
+  color: var(--text-dim);
+  pointer-events: none;
+}
+
+.fe-asset-text {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.fe-asset-text.mono,
+.fe-asset-name.mono {
+  font-family: var(--mono);
+}
+
+.fe-asset-none {
+  color: var(--text-off);
+}
+
+.fe-asset-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fe-asset-folder {
+  flex: none;
+  color: var(--text-dim);
+  font-size: var(--size-small);
+}
+
+.fe-asset-popup {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  padding: var(--s1);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--raised);
+}
+
+.fe-asset-list {
+  max-height: 240px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.fe-asset-choice {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  width: 100%;
+  height: var(--row);
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text);
+  font: var(--size) / 1 var(--font);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.fe-asset-choice.active {
+  background: var(--hover);
+}
+
+.fe-asset-choice[aria-selected="true"] .fe-asset-name {
+  color: var(--accent);
+}
+
+.fe-asset-empty {
+  padding: var(--s1) var(--s2);
+  color: var(--text-dim);
+}
+
 /* ---- Buttons ---- */
 
 .fe-button {

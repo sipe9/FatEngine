@@ -28,7 +28,7 @@ function ContentPanel() {
   const wb = useWorkbench();
   return (
     <div className="dock-panel">
-      <FileList documents={wb.documents} onOpen={wb.open} attempt={wb.attempt} />
+      <FileList documents={wb.documents} files={wb.files} onOpen={wb.open} onRefresh={wb.refreshFiles} />
     </div>
   );
 }

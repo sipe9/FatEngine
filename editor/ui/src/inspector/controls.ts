@@ -2,6 +2,8 @@
 // schema data goes through `controlFor`, so a float with a range is the same slider
 // everywhere, a colour the same swatch, and so on. Pure: tested under Node.
 
+import type { FileEntry } from "../../../schema/ipc";
+import type { AssetChoice } from "../kit/assets.ts";
 import type { EnumDef, FieldDef, Hints, Schema, SchemaType, StructDef } from "./schema.ts";
 
 export interface EnumChoice {
@@ -113,6 +115,14 @@ export function controlFor(schema: Schema, type: SchemaType, hints: Hints = {}):
       return options === undefined ? { control: "json" } : { control: "enum", options };
     }
   }
+}
+
+/** The assets a reference of `kind` can point at: the content files whose format is
+ *  `fe.<kind>` (every asset kind names its format so), with a GUID; `null` while listing. */
+export function assetChoices(files: readonly FileEntry[] | null, kind: string): AssetChoice[] | null {
+  if (files === null) return null;
+  const format = `fe.${kind}`;
+  return files.flatMap((f) => (f.format === format && f.guid ? [{ guid: f.guid, name: f.name }] : []));
 }
 
 /** Fields the user must not change from the inspector: the format id says what the file is. */

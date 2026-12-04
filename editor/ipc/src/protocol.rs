@@ -11,6 +11,7 @@
 
 use std::path::PathBuf;
 
+use fe_asset::Guid;
 use fe_editor_model::{CommandInfo, DocId, Event, Item, Node, Path};
 use fe_reflect::Reflect;
 use serde::{Deserialize, Serialize};
@@ -69,7 +70,8 @@ pub enum Request {
     Reload {
         doc: DocId,
     },
-    /// The files under the project's content folder that `open` can open (`files`).
+    /// The files under the project's content folder that `open` can open, with each asset's
+    /// format and GUID (`files`): the file list, and the asset pickers' choices.
     Files,
 }
 
@@ -135,6 +137,12 @@ pub struct FileEntry {
     pub name: String,
     /// The path to open: the same text as a document's `file` once it is open.
     pub path: PathBuf,
+    /// Its header's `format` (`fe.mesh`); `null` when the file has no readable header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// Its header's `guid`, what references to it hold; `null` without a readable header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guid: Option<Guid>,
 }
 
 /// The core's state, as the UI mirrors it.

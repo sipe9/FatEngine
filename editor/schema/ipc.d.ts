@@ -104,6 +104,14 @@ export interface FileEntry {
    * @format path
    */
   path: string;
+  /** Its header's `format` (`fe.mesh`); `null` when the file has no readable header. */
+  format?: string | null;
+  /**
+   * Its header's `guid`, what references to it hold; `null` without a readable header.
+   *
+   * @format guid
+   */
+  guid?: string | null;
 }
 
 /** Why a request failed. */
@@ -176,7 +184,7 @@ export type Reply =
  * - `save`
  * - `save_all`: Saves every dirty document (`docs`: the ones saved).
  * - `reload`: Reloads a document from its file as one undoable edit (`done`).
- * - `files`: The files under the project's content folder that `open` can open (`files`).
+ * - `files`: The files under the project's content folder that `open` can open, with each asset's format and GUID (`files`): the file list, and the asset pickers' choices.
  */
 export type Request =
   | { type: "hello"; protocol: number }
