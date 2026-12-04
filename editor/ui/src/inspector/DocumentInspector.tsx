@@ -6,7 +6,7 @@
 
 import "./inspector.css";
 
-import { createContext, type ReactNode, useContext, useMemo } from "react";
+import { createContext, type ReactNode, useContext, useMemo, useState } from "react";
 import type { DocumentState, Item, JsonValue } from "../../../schema/ipc";
 import { useClient } from "../editor.ts";
 import { JsonTree } from "../JsonTree.tsx";
@@ -24,7 +24,20 @@ import {
   VectorField,
 } from "../kit/index.ts";
 import { childPointer } from "../text.ts";
-import { type Control, controlFor, defaultFor, fieldControl, groupFields, type Json, labelOf, unwrapOption } from "./controls.ts";
+import {
+  type Control,
+  controlFor,
+  defaultFor,
+  fieldControl,
+  fieldDefault,
+  fieldWords,
+  groupFields,
+  type Json,
+  labelOf,
+  matchesSearch,
+  sameJson,
+  unwrapOption,
+} from "./controls.ts";
 import { Edits } from "./edits.ts";
 import { type FieldDef, rootOf, type Schema, type SchemaType, type StructDef } from "./schema.ts";
 import { schema } from "./schemaData.ts";
@@ -51,6 +64,10 @@ interface Context {
 
 const Ctx = createContext<Context | null>(null);
 
+/** The search text, lower case: rows show when they or something inside them match. Inside a
+ *  property whose own label matched it is "" again, so all of it shows. */
+const Search = createContext("");
+
 function useCtx(): Context {
   const c = useContext(Ctx);
   if (c === null) throw new Error("outside a DocumentInspector");
@@ -64,6 +81,7 @@ export function DocumentInspector({ document, selection, attempt }: Props) {
     () => new Edits(client, (e) => void attempt(() => Promise.reject(e instanceof Error ? e : new Error(String(e))))),
     [client, attempt],
   );
+  const [search, setSearch] = useState("");
   const selected = new Set(selection.filter((s) => s.doc === document.doc).map((s) => s.path));
   const doc = document.doc;
   const ctx: Context = {
@@ -80,8 +98,26 @@ export function DocumentInspector({ document, selection, attempt }: Props) {
   }
   return (
     <Ctx value={ctx}>
-      <div className="inspector" aria-label={document.file} data-fe-id="inspector">
-        <StructFields def={root} value={document.root} path="" depth={0} />
+      <div className="inspector-panel">
+        <div className="inspector-search">
+          <input
+            className="fe-text"
+            type="search"
+            placeholder="Search properties"
+            value={search}
+            spellCheck={false}
+            data-fe-id="inspector:search"
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setSearch("");
+            }}
+          />
+        </div>
+        <div className="inspector" aria-label={document.file} data-fe-id="inspector">
+          <Search value={search.trim().toLowerCase()}>
+            <StructFields def={root} value={document.root} path="" depth={0} />
+          </Search>
+        </div>
       </div>
     </Ctx>
   );
@@ -94,12 +130,18 @@ function isObject(value: unknown): value is { [key: string]: JsonValue } {
 /** A struct's fields: uncategorized ones as rows, then a sub-section per category. Fields the
  *  file has but the schema does not know are shown as JSON at the end. */
 function StructFields({ def, value, path, depth }: { def: StructDef; value: { [key: string]: JsonValue }; path: string; depth: number }) {
+  const ctx = useCtx();
+  const needle = useContext(Search);
   const known = new Set(def.fields.map((f) => f.name));
-  const extra = Object.keys(value).filter((k) => !known.has(k));
+  const extra = Object.keys(value).filter((k) => !known.has(k) && k.toLowerCase().includes(needle));
   return (
     <>
       {groupFields(def).map((group) => {
-        const rows = group.fields.map((f) => (
+        // A category whose name matches shows all its fields.
+        const whole = needle !== "" && group.category?.toLowerCase().includes(needle) === true;
+        const shown = whole ? group.fields : group.fields.filter((f) => matchesSearch(ctx.schema, fieldWords(f), f.type, value[f.name], needle));
+        if (shown.length === 0) return null;
+        const rows = shown.map((f) => (
           <FieldView key={f.name} field={f} value={value[f.name]} path={childPointer(path, f.name)} depth={depth} />
         ));
         return group.category === undefined ? (
@@ -111,8 +153,9 @@ function StructFields({ def, value, path, depth }: { def: StructDef; value: { [k
             stateKey={`category:${path}/${group.category}`}
             depth={depth}
             id={`toggle:${path}#${group.category}`}
+            forceOpen={needle !== ""}
           >
-            {rows}
+            {whole ? <Search value="">{rows}</Search> : rows}
           </Section>
         );
       })}
@@ -125,11 +168,34 @@ function StructFields({ def, value, path, depth }: { def: StructDef; value: { [k
   );
 }
 
-function FieldView({ field, value, path, depth }: { field: FieldDef; value: JsonValue | undefined; path: string; depth: number }) {
+/** A field, with all of it shown when its own label, name or doc matches the search. */
+function FieldView(props: { field: FieldDef; value: JsonValue | undefined; path: string; depth: number }) {
+  const needle = useContext(Search);
+  const view = <FieldValue {...props} />;
+  return needle !== "" && fieldWords(props.field).toLowerCase().includes(needle) ? <Search value="">{view}</Search> : view;
+}
+
+function FieldValue({ field, value, path, depth }: { field: FieldDef; value: JsonValue | undefined; path: string; depth: number }) {
   const ctx = useCtx();
   const { type, optional } = unwrapOption(field.type, field.optional);
   const label = labelOf(field.name);
   const doc = field.doc || undefined;
+  const fallback = field.default as JsonValue | undefined;
+  // Missing, with a default: show the default (what the cooker reads); editing sets the field.
+  if ((value === undefined || value === null) && fallback !== undefined) {
+    return (
+      <ValueView
+        control={fieldControl(ctx.schema, field)}
+        label={label}
+        doc={doc ? `${doc} (default)` : "Default"}
+        value={fallback}
+        path={path}
+        depth={depth}
+        readOnly={false}
+        absent
+      />
+    );
+  }
   if (value === undefined || value === null) {
     return (
       <PropertyRow
@@ -142,7 +208,7 @@ function FieldView({ field, value, path, depth }: { field: FieldDef; value: Json
             icon="add"
             label={`Add ${label}`}
             id={`add:${path}`}
-            onClick={() => ctx.set(path, defaultFor(ctx.schema, type, field.hints))}
+            onClick={() => ctx.set(path, fieldDefault(ctx.schema, field, type))}
           />
         }
       >
@@ -150,9 +216,22 @@ function FieldView({ field, value, path, depth }: { field: FieldDef; value: Json
       </PropertyRow>
     );
   }
-  const remove = optional ? (
-    <IconButton icon="remove" label={`Remove ${label}`} id={`remove:${path}`} onClick={() => ctx.remove(path)} />
-  ) : undefined;
+  // With a default, a changed value resets to it (a missing field reads as its default);
+  // without one, an optional value can be removed.
+  const action =
+    fallback !== undefined ? (
+      sameJson(value, fallback) ? undefined : (
+        <IconButton
+          icon="reset"
+          label={`Reset ${label}`}
+          title={`Reset to the default, ${JSON.stringify(fallback)}`}
+          id={`reset:${path}`}
+          onClick={() => ctx.remove(path)}
+        />
+      )
+    ) : optional ? (
+      <IconButton icon="remove" label={`Remove ${label}`} id={`remove:${path}`} onClick={() => ctx.remove(path)} />
+    ) : undefined;
   return (
     <ValueView
       control={fieldControl(ctx.schema, field)}
@@ -161,7 +240,7 @@ function FieldView({ field, value, path, depth }: { field: FieldDef; value: Json
       value={value}
       path={path}
       depth={depth}
-      action={remove}
+      action={action}
       readOnly={false}
     />
   );
@@ -176,12 +255,15 @@ interface ValueProps {
   depth: number;
   action?: ReactNode;
   readOnly: boolean;
+  /** The field is missing and `value` is its default: adding to a list or map sets it. */
+  absent?: boolean;
 }
 
 /** One value: a section for containers, a property row with a kit control otherwise. */
 function ValueView(props: ValueProps) {
   const { control, label, doc, value, path, depth, action } = props;
   const ctx = useCtx();
+  const needle = useContext(Search);
   const section = (note: string | undefined, actions: ReactNode, body: ReactNode) => (
     <Section
       title={label}
@@ -189,6 +271,7 @@ function ValueView(props: ValueProps) {
       stateKey={`value:${ctx.doc}:${path}`}
       depth={depth}
       id={`toggle:${path}`}
+      forceOpen={needle !== ""}
       actions={
         actions || action ? (
           <>
@@ -207,7 +290,7 @@ function ValueView(props: ValueProps) {
         ? section(undefined, null, <StructFields def={control.def} value={value} path={path} depth={depth + 1} />)
         : <Mismatch {...props} />;
     case "list":
-      return Array.isArray(value) ? section(count(value.length), <AddToList of={control.of} path={path} />, <ListEntries of={control.of} value={value} path={path} depth={depth + 1} />) : <Mismatch {...props} />;
+      return Array.isArray(value) ? section(count(value.length), <AddToList of={control.of} path={path} absent={props.absent} />, <ListEntries of={control.of} value={value} path={path} depth={depth + 1} />) : <Mismatch {...props} />;
     case "tuple":
       return Array.isArray(value)
         ? section(undefined, null, value.map((v, i) => (
@@ -224,7 +307,7 @@ function ValueView(props: ValueProps) {
         : <Mismatch {...props} />;
     case "map":
       return isObject(value)
-        ? section(count(Object.keys(value).length), <AddToMap control={control} value={value} path={path} />, <MapEntries control={control} value={value} path={path} depth={depth + 1} />)
+        ? section(count(Object.keys(value).length), <AddToMap control={control} value={value} path={path} absent={props.absent} />, <MapEntries control={control} value={value} path={path} depth={depth + 1} />)
         : <Mismatch {...props} />;
     default:
       return (
@@ -318,11 +401,13 @@ function titleOf(value: JsonValue, fallback: string): string {
 
 function ListEntries({ of, value, path, depth }: { of: SchemaType; value: JsonValue[]; path: string; depth: number }) {
   const ctx = useCtx();
+  const needle = useContext(Search);
   const control = controlFor(ctx.schema, unwrapOption(of).type);
   return (
     <>
       {value.slice(0, MAX_ENTRIES).map((v, i) => {
         const at = childPointer(path, String(i));
+        if (!matchesSearch(ctx.schema, titleOf(v, String(i)), of, v, needle)) return null;
         return (
           <ValueView
             key={i}
@@ -341,14 +426,18 @@ function ListEntries({ of, value, path, depth }: { of: SchemaType; value: JsonVa
   );
 }
 
-function AddToList({ of, path }: { of: SchemaType; path: string }) {
+function AddToList({ of, path, absent }: { of: SchemaType; path: string; absent?: boolean }) {
   const ctx = useCtx();
   return (
     <IconButton
       icon="add"
       label="Add an item"
       id={`add:${path}`}
-      onClick={() => ctx.insert(childPointer(path, "-"), defaultFor(ctx.schema, of))}
+      onClick={() => {
+        const item = defaultFor(ctx.schema, of);
+        if (absent) ctx.set(path, [item]);
+        else ctx.insert(childPointer(path, "-"), item);
+      }}
     />
   );
 }
@@ -357,12 +446,14 @@ type MapControl = Extract<Control, { control: "map" }>;
 
 function MapEntries({ control, value, path, depth }: { control: MapControl; value: { [key: string]: JsonValue }; path: string; depth: number }) {
   const ctx = useCtx();
+  const needle = useContext(Search);
   const valueControl = controlFor(ctx.schema, unwrapOption(control.value).type);
   const entries = Object.entries(value);
   return (
     <>
       {entries.slice(0, MAX_ENTRIES).map(([k, v]) => {
         const at = childPointer(path, k);
+        if (!matchesSearch(ctx.schema, `${labelOf(k)} ${k}`, control.value, v, needle)) return null;
         return (
           <ValueView
             key={k}
@@ -382,7 +473,7 @@ function MapEntries({ control, value, path, depth }: { control: MapControl; valu
 }
 
 /** With enum keys: a menu of the keys not yet present. */
-function AddToMap({ control, value, path }: { control: MapControl; value: { [key: string]: JsonValue }; path: string }) {
+function AddToMap({ control, value, path, absent }: { control: MapControl; value: { [key: string]: JsonValue }; path: string; absent?: boolean }) {
   const ctx = useCtx();
   const free = (control.keys ?? []).filter((k) => !(k.value in value));
   if (free.length === 0) return null;
@@ -393,7 +484,10 @@ function AddToMap({ control, value, path }: { control: MapControl; value: { [key
         options={[{ value: "", label: "Add…" }, ...free.map((k) => ({ value: k.value, label: labelOf(k.value), doc: k.doc }))]}
         id={`add:${path}`}
         onEdit={(key) => {
-          if (key !== "") ctx.set(childPointer(path, key), defaultFor(ctx.schema, control.value));
+          if (key === "") return;
+          const entry = defaultFor(ctx.schema, control.value);
+          if (absent) ctx.set(path, { ...value, [key]: entry });
+          else ctx.set(childPointer(path, key), entry);
         }}
       />
     </div>

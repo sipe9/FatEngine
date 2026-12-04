@@ -125,7 +125,7 @@
 - **Property schemas (`fe_reflect`, D-029):** the cooker's intermediate formats derive `Reflect`.
   - `fe_cook::schema::formats()` maps each extension and `format` to its root type.
   - `editor/schema/assets.d.ts` holds the generated TypeScript types: an interface per struct, a union per enum, docs and hints as JSDoc, and `AssetFormats` keyed by format.
-  - `editor/schema/assets.schema.json` holds the inspector's schemas: field order, docs, optional fields, ranges, units, widgets (`color`, `direction`, `quaternion`), categories, enum variants and asset reference kinds.
+  - `editor/schema/assets.schema.json` holds the inspector's schemas: field order, docs, optional fields and their serde defaults, ranges, units, widgets (`color`, `direction`, `quaternion`), categories, enum variants and asset reference kinds.
   - Both are checked in and tested for staleness. `fe lint` type-checks the TypeScript with `tsc --strict` against every asset. Ranges are the cooker's own, so the inspector can clamp a slider to exactly what the cooker accepts.
 - **Not done yet:** the inspector's use of the schemas (and checking edits with `fe_reflect::check` before the cooker's validation), commands exposed as MCP tools, and file-level commands (save, reload, open) for the command surface. The editor still has to supply the autosave timer, its folder (one editor per folder) and the file watcher.
 
@@ -201,7 +201,7 @@ Every panel builds from one shared kit (`editor/ui/src/kit`), so fonts, colours,
 - **Edits** (`inspector/edits.ts`): a typed value or a toggle is one `doc.set`. A drag sends its previews as `execute` with a merge key, so the core merges them into one undo step. While a preview is in flight, newer ones replace the queued one, so a fast drag sends only what the core keeps up with. Commit sends the last value and `seal`s. Escape undoes the step, if a preview made one. Adding uses `doc.set` (a missing field) or `doc.insert` (`-` appends to a list); removing uses `doc.remove`.
 - **The shell** (toolbar, content panel, tabs, status bar) is restyled on the tokens and uses the kit's `Panel` and `Button`.
 - **Verified:** Node tests for the arithmetic, the control table over every field of every format (none falls back to JSON), defaults, labels, and the edit binding against a fake core (merging, collapsing previews, cancel). The `fe-editor --auto` scenario passes on the new inspector, typing into the colour's red channel.
-- **Not done yet:** multi-object editing, asset pickers, direction and rotation gizmos, and a property search filter.
+- **Not done yet:** multi-object editing, asset pickers, direction and rotation gizmos (the search filter and defaults came in the [fourth slice](#implemented-fourth-slice-inspector-defaults-search-and-cancel-checked-end-to-end)).
 
 ## Implemented (third slice): docking
 The window's body is one dockview workspace (`dockview-react`, MIT; `editor/ui/src/dock`), as in WebModeler.
@@ -214,19 +214,23 @@ The window's body is one dockview workspace (`dockview-react`, MIT; `editor/ui/s
 - **The automated run** records page errors (uncaught errors, rejected promises, `console.error`, where React reports a render that threw) on every page and puts them, the URL and the page's body in the report of a failure. It now also checks that the log shows the refusal and that Reset layout keeps the document and the fixed panels (25 steps).
 - **Found on the way:** in current Chromium `scrollIntoView` returns a promise, so an effect written as `() => el.scrollIntoView()` hands React a promise as its cleanup, and React throws when it calls it. Effects take block bodies.
 
+## Implemented (fourth slice): inspector defaults, search, and cancel checked end to end
+- **Defaults in the schema:** `fe_reflect::Field` carries `default_value`, the JSON serde fills in for a missing field: from the field's `#[serde(default)]` (the type's `Default`), its `default = "path"`, or the struct's `#[serde(default)]` (that field of the struct's default). The schema writes it as `default` (an `Option`'s `None` is implied and left out) and the TypeScript as `@default`. A derive test checks each against what serde actually fills in. The 17 such fields in the formats now say what they default to (a placement's scale 1, its rotation the identity, a light's colour white).
+- **The inspector uses them:** a missing field with a default shows the default (what the cooker reads) and editing it sets the field; a set field that differs from its default has a reset button, which removes the field (missing reads as the default); "Add" puts in the default. Lists and maps with a default (`[]`, `{}`) show as empty sections whose add button creates them.
+- **Search:** a "Search properties" box over the inspector keeps the rows whose label, field name or doc contains the text, with the sections on the way to them opened. A property whose own label matches shows all of itself; a category whose name matches shows all its fields; a list item or map entry shows when something in it matches; an unset value shows when what it would hold matches, so it can be added. Escape clears it.
+- **Checked through the real UI:** `fe-editor --auto` drags the red channel with the button held, checks the previews reached the model, presses Escape, releases, and checks the tint and the clean state are back; it also searches for "clear" (32 steps, stable over repeated runs).
+
 ## Next steps
 In order; each is a slice with its own `fe ci --quick` and commit.
 
-1. **Inspector follow-ups:**
-   - A property search filter over labels and docs (as WebModeler's details panel has).
-   - Defaults in the schema: `fe_reflect` emits each field's default, so rows can offer reset to default (the kit's `PropertyRow` already has the slot).
-   - An asset reference picker: the asset's name and kind instead of a bare GUID, choosing from the registry's assets of that kind.
-   - Quaternions shown and edited as Euler angles; directions with a small gizmo.
+1. **Rotations in degrees** (proposed, awaiting the decision): authored placements store Euler degrees as typed (YXZ, Y up; 1200° stays 1200°), converted to a quaternion in one `fe_math` function the cooker uses, so the editor's view, editor-standalone and packaged builds agree by construction. Imported scene nodes keep their quaternions and show as degrees. The map format's version goes up, with a migration.
+2. **Inspector follow-ups:**
+   - An asset reference picker: the asset's name and kind instead of a bare GUID, choosing from the registry's assets of that kind (a new IPC request for the registry).
+   - Directions with a small gizmo.
    - Multi-object editing once there is a selection of several objects (the kit's controls already show a mixed state).
-   - A drag-then-Escape step in the `--auto` scenario, so merging and cancel are checked through the real UI.
-2. **Autosave, recovery and the file watcher in the app:** the model has them; the app supplies the timer, the folder and the watcher, and the UI shows recovered documents and changes made on disk.
-3. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set; a Window menu to reopen panels.
-4. **The viewport (work breakdown 3):** a dock panel whose area the runtime renderer draws into, as a DirectComposition visual under the UI; input routed by the host (D-018), camera controls and selection.
+3. **Autosave, recovery and the file watcher in the app:** the model has them; the app supplies the timer, the folder and the watcher, and the UI shows recovered documents and changes made on disk.
+4. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set; a Window menu to reopen panels.
+5. **The viewport (work breakdown 3):** a dock panel whose area the runtime renderer draws into, as a DirectComposition visual under the UI; input routed by the host (D-018), camera controls and selection.
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

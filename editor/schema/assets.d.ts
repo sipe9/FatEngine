@@ -121,6 +121,7 @@ export interface FogSource {
    * World height in metres where the density is `density`.
    *
    * @unit m
+   * @default 0.0
    */
   height?: number;
   /**
@@ -137,6 +138,7 @@ export interface FogSource {
    * @minimum 0
    * @maximum 1
    * @widget color
+   * @default [1.0,1.0,1.0]
    */
   color?: [number, number, number];
   /**
@@ -144,6 +146,7 @@ export interface FogSource {
    *
    * @minimum -0.99
    * @maximum 0.99
+   * @default 0.0
    */
   anisotropy?: number;
 }
@@ -176,6 +179,7 @@ export interface FontSource {
   sdf_spread: number;
   /** `ascii` (U+0020–U+007E). */
   characters: string;
+  /** @default "" */
   extra_characters?: string;
 }
 
@@ -273,6 +277,7 @@ export interface LightSource {
    * @minimum 0
    * @maximum 1
    * @widget color
+   * @default [1.0,1.0,1.0]
    */
   color?: [number, number, number];
   /**
@@ -280,10 +285,15 @@ export interface LightSource {
    *
    * @minimum 0
    * @unit m
+   * @default 0.0
    */
   range?: number;
   spot?: SpotSource | null;
-  /** Casts shadows (M6.5; a spot light takes one shadow view, a point light six). */
+  /**
+   * Casts shadows (M6.5; a spot light takes one shadow view, a point light six).
+   *
+   * @default false
+   */
   shadows?: boolean;
   /**
    * Radius of the emitting sphere in metres, 0 to 10 (soft shadows, M6.6; 0: hard).
@@ -291,6 +301,7 @@ export interface LightSource {
    * @minimum 0
    * @maximum 10
    * @unit m
+   * @default 0.0
    */
   radius?: number;
 }
@@ -350,7 +361,10 @@ export interface LightingSource {
    * @category Sun
    */
   sun_angle_degrees?: number | null;
-  /** @category Local lights */
+  /**
+   * @category Local lights
+   * @default []
+   */
   lights?: LightSource[];
   /** @category Local lights */
   light_field?: LightFieldSource | null;
@@ -394,7 +408,11 @@ export interface MapSettingsSource {
   clear_color: [number, number, number];
   /** Procedural instanced test content (see `fe_asset::map::InstanceFieldSettings`). */
   instance_field?: InstanceFieldSource | null;
-  /** Scene assets placed in the map. */
+  /**
+   * Scene assets placed in the map.
+   *
+   * @default []
+   */
   scenes?: ScenePlacementSource[];
   /** Sun, sky, exposure and local lights (M6.3). */
   lighting?: LightingSource | null;
@@ -484,6 +502,8 @@ export interface MeshSource {
   /**
    * Cook the mesh as virtual geometry (M4): a cluster-LOD DAG in the cooked mesh, whose
    * regular streams then hold the proxy mesh.
+   *
+   * @default false
    */
   virtual_geometry?: boolean;
   /** Exactly one sidecar: the vertex and index data. */
@@ -513,14 +533,19 @@ export interface SceneNode {
 export interface ScenePlacementSource {
   /** @format guid */
   scene: string;
-  /** @unit m */
+  /**
+   * @unit m
+   * @default [0.0,0.0,0.0]
+   */
   translation?: [number, number, number];
   /**
    * Unit quaternion `[x, y, z, w]`.
    *
    * @widget quaternion
+   * @default [0.0,0.0,0.0,1.0]
    */
   rotation?: [number, number, number, number];
+  /** @default 1.0 */
   scale?: number;
 }
 
@@ -544,6 +569,7 @@ export interface ShaderSource {
   notes?: string | null;
   /** HLSL file, relative to this asset's directory. */
   source: string;
+  /** @default [] */
   features?: string[];
   max_permutations: number;
   entries: EntrySource[];
@@ -617,6 +643,8 @@ export interface TextureSettings {
   /**
    * Cook as a virtual texture (M5): tiles streamed on demand. The image must be square, a
    * power of two and at least 256 texels across.
+   *
+   * @default false
    */
   virtual_texture?: boolean;
 }
@@ -697,6 +725,7 @@ export interface TimeOfDaySource {
    * World heading of north in degrees from -Z towards +X (0: north is -Z, east +X).
    *
    * @unit degrees
+   * @default 0.0
    */
   north?: number;
 }

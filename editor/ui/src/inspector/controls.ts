@@ -190,3 +190,47 @@ export function labelOf(name: string): string {
     .map((w, i) => (ACRONYMS.has(w) ? w.toUpperCase() : i === 0 ? w.charAt(0).toUpperCase() + w.slice(1) : w))
     .join(" ");
 }
+
+/** What "Add" puts in: the schema's default, else a valid starting value. */
+export function fieldDefault(schema: Schema, field: FieldDef, type: SchemaType): Json {
+  return field.default !== undefined ? (field.default as Json) : defaultFor(schema, type, field.hints);
+}
+
+/** Equal as JSON (key order ignored). */
+export function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  return ka.length === kb.length && ka.every((k) => sameJson((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+}
+
+/** Whether a property belongs in the inspector's search results for `needle` (lower case):
+ *  its label, field name or doc contains it, or something inside it does (a struct's fields,
+ *  a list's items, a map's keys and values; for a value not set, what it would hold). */
+export function matchesSearch(schema: Schema, words: string, type: SchemaType, value: unknown, needle: string, depth = 0): boolean {
+  if (needle === "" || words.toLowerCase().includes(needle)) return true;
+  if (depth > 24) return false;
+  const inner = unwrapOption(type).type;
+  if (inner.kind === "named") {
+    const def = schema.types[inner.name];
+    if (def?.kind !== "struct") return false;
+    const object = typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+    return def.fields.some((f) => matchesSearch(schema, fieldWords(f), f.type, object[f.name], needle, depth + 1));
+  }
+  if (inner.kind === "list") {
+    const items = Array.isArray(value) ? value : [];
+    return items.some((v) => matchesSearch(schema, "", inner.of, v, needle, depth + 1));
+  }
+  if (inner.kind === "map") {
+    const entries = typeof value === "object" && value !== null ? Object.entries(value) : [];
+    return entries.some(([k, v]) => matchesSearch(schema, `${labelOf(k)} ${k}`, inner.value, v, needle, depth + 1));
+  }
+  return false;
+}
+
+/** What the search looks in for a field: its label, its name and its doc. */
+export function fieldWords(field: FieldDef): string {
+  return `${labelOf(field.name)} ${field.name} ${field.doc}`;
+}

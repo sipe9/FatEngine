@@ -8,10 +8,8 @@ publish.workspace = true
 
 [dependencies]
 fe_reflect_derive.workspace = true
-serde_json.workspace = true
-
-[dev-dependencies]
 serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

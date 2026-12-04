@@ -118,6 +118,12 @@ fn fields_json(fields: &[Field]) -> Value {
                     .expect("an object")
                     .insert("hints".into(), hints_json(&f.hints));
             }
+            // What serde fills in when the field is missing (an `Option`'s `None` is implied).
+            if let Some(value) = f.default_value.map(|d| d()).filter(|v| !v.is_null()) {
+                out.as_object_mut()
+                    .expect("an object")
+                    .insert("default".into(), value);
+            }
             out
         })
         .collect()

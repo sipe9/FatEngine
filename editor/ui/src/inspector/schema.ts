@@ -32,6 +32,9 @@ export interface FieldDef {
   optional: boolean;
   type: SchemaType;
   hints?: Hints;
+  /** What serde fills in when the field is missing (absent for an `Option`, whose default is
+   *  unset). */
+  default?: unknown;
 }
 
 export interface StructDef {

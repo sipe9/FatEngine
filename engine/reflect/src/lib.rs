@@ -32,6 +32,16 @@
 // The derive names `::fe_reflect`, which this crate's own tests use too.
 extern crate self as fe_reflect;
 
+#[doc(hidden)]
+pub use serde_json;
+
+/// A field's default value as JSON (used by the derive). A value that does not serialize
+/// counts as none.
+#[doc(hidden)]
+pub fn default_json<T: serde::Serialize>(value: &T) -> serde_json::Value {
+    serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
+}
+
 mod check;
 mod impls;
 mod registry;
@@ -128,6 +138,8 @@ pub struct Field {
     pub doc: &'static str,
     /// serde fills in a default when it is missing.
     pub default: bool,
+    /// That default as JSON (from `Default` or serde's `default = "path"`).
+    pub default_value: Option<fn() -> serde_json::Value>,
     /// serde leaves it out when it has its default value (`skip_serializing_if`).
     pub skip_if_default: bool,
     pub hints: Hints,

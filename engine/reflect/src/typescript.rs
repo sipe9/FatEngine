@@ -208,6 +208,9 @@ fn field_tags(field: &Field) -> Vec<String> {
         Type::AssetRef { kind } => tags.push(format!("@asset {kind}")),
         _ => {}
     }
+    if let Some(value) = field.default_value.map(|d| d()).filter(|v| !v.is_null()) {
+        tags.push(format!("@default {value}"));
+    }
     tags
 }
 

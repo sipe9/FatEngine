@@ -390,7 +390,7 @@ fn typescript_and_schema_follow_the_descriptions() {
         "  f: [number, number];",
         "  g: Record<string, number>;",
         "  type: number;",
-        "  /** @format u64 */\n  h?: number;",
+        "  /**\n   * @format u64\n   * @default 7\n   */\n  h?: number;",
         "export type Slot = \"base_color\" | \"normal\" | \"spec\";",
         " * - `base_color`: The first.",
         "  | { Record: { x: number; slots: Partial<Record<Slot, boolean>> } };",
@@ -474,4 +474,82 @@ fn any_json_is_described_as_json() {
     let mut plain = Registry::new();
     plain.add(Plain::reflect()).unwrap();
     assert!(!fe_reflect::typescript::generate(&plain, "x").contains("JsonValue"));
+}
+
+fn half() -> f32 {
+    0.5
+}
+
+/// Each way serde can fill in a missing field.
+#[derive(Reflect, Serialize, Deserialize, Debug)]
+struct FieldDefaults {
+    required: u32,
+    #[serde(default)]
+    from_type: [f32; 3],
+    #[serde(default = "half")]
+    from_path: f32,
+    #[serde(default)]
+    unset: Option<u32>,
+}
+
+#[derive(Reflect, Serialize, Deserialize, Debug)]
+#[serde(default)]
+struct StructDefault {
+    scale: f32,
+    name: String,
+}
+
+impl Default for StructDefault {
+    fn default() -> Self {
+        StructDefault {
+            scale: 1.0,
+            name: "unnamed".into(),
+        }
+    }
+}
+
+/// What a description gives as each field's default.
+fn defaults(ty: Type) -> BTreeMap<&'static str, Value> {
+    let Type::Struct(info) = ty else {
+        panic!("a struct")
+    };
+    info.fields
+        .iter()
+        .filter_map(|f| f.default_value.map(|d| (f.name, d())))
+        .collect()
+}
+
+#[test]
+fn defaults_are_what_serde_fills_in() {
+    agrees::<FieldDefaults>();
+    agrees::<StructDefault>();
+    let filled = serde_json::to_value(
+        serde_json::from_value::<FieldDefaults>(json!({"required": 1})).unwrap(),
+    )
+    .unwrap();
+    let described = defaults(FieldDefaults::reflect());
+    assert_eq!(
+        described.keys().copied().collect::<Vec<_>>(),
+        ["from_path", "from_type", "unset"]
+    );
+    for (name, value) in &described {
+        assert_eq!(&filled[name], value, "{name}");
+    }
+    let filled =
+        serde_json::to_value(serde_json::from_value::<StructDefault>(json!({})).unwrap()).unwrap();
+    for (name, value) in defaults(StructDefault::reflect()) {
+        assert_eq!(filled[name], value, "{name}");
+    }
+    // The schema carries them (an Option's None is implied, so it is left out).
+    let mut r = Registry::new();
+    r.add(FieldDefaults::reflect()).unwrap();
+    let schema = fe_reflect::schema::to_json(&r);
+    let fields = schema["types"]["FieldDefaults"]["fields"]
+        .as_array()
+        .unwrap();
+    let by_name = |n: &str| fields.iter().find(|f| f["name"] == n).unwrap();
+    assert_eq!(by_name("from_path")["default"], json!(0.5));
+    assert_eq!(by_name("from_type")["default"], json!([0.0, 0.0, 0.0]));
+    assert!(by_name("unset").get("default").is_none());
+    assert!(by_name("required").get("default").is_none());
 }

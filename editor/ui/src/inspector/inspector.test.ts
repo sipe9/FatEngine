@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { controlFor, defaultFor, fieldControl, groupFields, labelOf, SLIDER_SPAN, unwrapOption } from "./controls.ts";
+import { controlFor, defaultFor, fieldControl, fieldDefault, fieldWords, groupFields, labelOf, matchesSearch, sameJson, SLIDER_SPAN, unwrapOption } from "./controls.ts";
 import { Edits } from "./edits.ts";
 import { rootOf, type Schema, type StructDef } from "./schema.ts";
 
@@ -184,4 +184,42 @@ test("field names read as labels", () => {
   assert.equal(labelOf("ev100"), "EV100");
   assert.equal(labelOf("uv"), "UV");
   assert.equal(labelOf("texture_guid"), "Texture GUID");
+});
+
+test("fields with a serde default carry it, and adding uses it", () => {
+  const scale = field("ScenePlacementSource", "scale");
+  assert.equal(scale.default, 1);
+  assert.equal(fieldDefault(schema, scale, scale.type), 1);
+  assert.deepEqual(field("ScenePlacementSource", "rotation").default, [0, 0, 0, 1]);
+  // An Option has none: unset is its default, and adding falls back to a starting value.
+  const notes = field("MapSource", "notes");
+  assert.equal(notes.default, undefined);
+  assert.equal(fieldDefault(schema, notes, unwrapOption(notes.type).type), "");
+});
+
+test("JSON equality ignores key order", () => {
+  assert.ok(sameJson({ a: 1, b: [1, 2] }, { b: [1, 2], a: 1 }));
+  assert.ok(!sameJson([1, 2], [2, 1]));
+  assert.ok(!sameJson({ a: 1 }, { a: 1, b: 2 }));
+  assert.ok(!sameJson([], {}));
+  assert.ok(sameJson(1, 1.0));
+});
+
+test("search finds a property by label, name or doc, and the containers on the way to it", () => {
+  const m = (type: string, name: string, value: unknown, needle: string) => {
+    const f = field(type, name);
+    return matchesSearch(schema, fieldWords(f), f.type, value, needle);
+  };
+  assert.ok(m("LightSource", "lumens", 1000, "lum"));
+  assert.ok(m("LightSource", "lumens", 1000, "luminous power")); // the doc
+  assert.ok(!m("LightSource", "lumens", 1000, "radius"));
+  // Settings holds clear_color.
+  assert.ok(m("MapSource", "settings", { clear_color: [0, 0, 0] }, "clear color"));
+  // Lighting is unset, but would hold the sun: it shows, so the sun can be added.
+  assert.ok(m("MapSettingsSource", "lighting", undefined, "sun lux"));
+  // A map matches through its keys.
+  const textures = struct("MaterialSource").fields.find((f) => f.type.kind === "map") ?? assert.fail();
+  assert.ok(matchesSearch(schema, fieldWords(textures), textures.type, { base_color: { texture: "", uv: 0 } }, "base color"));
+  assert.ok(!matchesSearch(schema, fieldWords(textures), textures.type, {}, "base color"));
+  assert.ok(m("LightSource", "lumens", 1000, ""));
 });

@@ -57,12 +57,15 @@ export interface SectionProps {
   actions?: ReactNode;
   depth?: number;
   id?: string;
+  /** Shown open whatever its state (while a search filters the rows inside). */
+  forceOpen?: boolean;
   children: ReactNode;
 }
 
 /** A header that opens and closes its body. */
-export function Section({ title, stateKey, defaultOpen = true, note, actions, depth = 0, id, children }: SectionProps) {
-  const [open, setOpenState] = useState(() => (stateKey ? openSections.get(stateKey) : undefined) ?? defaultOpen);
+export function Section({ title, stateKey, defaultOpen = true, note, actions, depth = 0, id, forceOpen, children }: SectionProps) {
+  const [stateOpen, setOpenState] = useState(() => (stateKey ? openSections.get(stateKey) : undefined) ?? defaultOpen);
+  const open = forceOpen === true || stateOpen;
   const setOpen = (next: boolean) => {
     if (stateKey) openSections.set(stateKey, next);
     setOpenState(next);

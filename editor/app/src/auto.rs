@@ -64,6 +64,12 @@ enum Step {
     Screenshot(&'static str),
     /// Runs a script on every page the browser creates from now on.
     OnEveryPage(&'static str, &'static str),
+    /// Presses on the element and drags this many CSS pixels right, keeping the button down.
+    Drag(&'static str, &'static str, i32),
+    /// Presses and releases a key (a DevTools key event; `key` and its Windows key code).
+    Key(&'static str, &'static str, i32),
+    /// Releases the button a `Drag` holds, where the drag ended.
+    Release(&'static str),
 }
 
 impl Step {
@@ -75,7 +81,10 @@ impl Step {
             | Step::Model(w, _)
             | Step::Reload(w)
             | Step::Screenshot(w)
-            | Step::OnEveryPage(w, _) => w,
+            | Step::OnEveryPage(w, _)
+            | Step::Drag(w, _, _)
+            | Step::Key(w, _, _)
+            | Step::Release(w) => w,
         }
     }
 }
@@ -146,6 +155,26 @@ fn scenario() -> Vec<Step> {
             "the status bar says it saved",
             r#"document.querySelector('[data-fe-id="status:notice"]')?.textContent === "Saved Boot.fmap""#,
         ),
+        // A drag previews into the model as one undo step; Escape takes it back.
+        Step::Drag(
+            "drag the red channel to the right",
+            "value:/settings/clear_color/0",
+            40,
+        ),
+        Step::Model(
+            "the drag's previews reach the model",
+            |m, _| match expect_tint(m, 0.25, false) {
+                Ok(()) => Err("the tint has not moved".into()),
+                Err(_) if m.is_dirty(boot(m)?).map_err(|e| e.to_string())? => Ok(()),
+                Err(why) => Err(why),
+            },
+        ),
+        Step::Key("press Escape during the drag", "Escape", 27),
+        Step::Release("release the mouse"),
+        Step::Model(
+            "Escape restored the tint and the document is clean again",
+            |m, _| expect_tint(m, 0.25, false),
+        ),
         Step::Type(
             "type a schema version the cooker refuses",
             "value:/schema_version",
@@ -181,6 +210,12 @@ fn scenario() -> Vec<Step> {
                 && !!document.querySelector('[data-fe-id^="tab:"]')
                 && !!document.querySelector('[data-fe-id="value:/settings/clear_color/0"]'))()"#,
         ),
+        Step::Type("search the properties", "inspector:search", "clear"),
+        Step::Page(
+            "the search keeps the clear colour and hides the rest",
+            r#"!!document.querySelector('[data-fe-id="value:/settings/clear_color/0"]')
+                && !document.querySelector('[data-fe-id="value:/name"]')"#,
+        ),
         Step::Screenshot("screenshot"),
     ]
 }
@@ -210,6 +245,14 @@ fn expect_tint(m: &EditorModel, value: f32, dirty: bool) -> Result<(), String> {
     }
 }
 
+/// Posts a mouse message for the window procedure to forward (see `WM_AUTO_MOUSE`).
+fn post_mouse(host: &Host, msg: u32, keys: usize, at: (i32, i32)) {
+    let lparam = LPARAM((((at.1 & 0xFFFF) << 16) | (at.0 & 0xFFFF)) as isize);
+    let wparam = WPARAM(((msg as usize) << 16) | keys);
+    // SAFETY: our own window.
+    let _ = unsafe { PostMessageW(Some(host.hwnd), WM_AUTO_MOUSE, wparam, lparam) };
+}
+
 /// A script that finds an element by `data-fe-id`: its centre in CSS pixels and the
 /// device pixel ratio, or null.
 fn locate(target: &str) -> String {
@@ -232,6 +275,8 @@ pub(crate) struct Auto {
     phase: u32,
     /// Where the click in progress is, in window pixels.
     at: (i32, i32),
+    /// Window pixels per CSS pixel, from the last element located.
+    dpr: f64,
     pending: Option<Pending>,
     step_started: Instant,
     next_try: Instant,
@@ -263,6 +308,7 @@ impl Auto {
             index: 0,
             phase: 0,
             at: (0, 0),
+            dpr: 1.0,
             pending: None,
             step_started: Instant::now(),
             next_try: Instant::now(),
@@ -432,6 +478,29 @@ impl Auto {
                     Some(Ok(_)) => Tick::Done,
                 }
             }
+            Step::Drag(_, target, dx) => self.drag(host, target, dx),
+            Step::Key(_, key, code) => {
+                let event = |kind: &str| {
+                    json!({
+                        "type": kind, "key": key, "code": key,
+                        "windowsVirtualKeyCode": code, "nativeVirtualKeyCode": code,
+                    })
+                };
+                let kind = if self.phase == 0 { "rawKeyDown" } else { "keyUp" };
+                match self.call(|| host.devtools("Input.dispatchKeyEvent", &event(kind))) {
+                    None => Tick::Busy,
+                    Some(Err(e)) => Tick::Fail(e),
+                    Some(Ok(_)) if self.phase == 0 => {
+                        self.phase = 1;
+                        Tick::Busy
+                    }
+                    Some(Ok(_)) => Tick::Done,
+                }
+            }
+            Step::Release(_) => {
+                post_mouse(host, WM_LBUTTONUP, 0, self.at);
+                Tick::Done
+            }
             Step::Screenshot(_) => {
                 match self.call(|| host.devtools("Page.captureScreenshot", &json!({"format": "png"})))
                 {
@@ -449,12 +518,7 @@ impl Auto {
     /// Finds the element and clicks its centre: a move, a press and a release, a poll apart,
     /// through the window procedure. Uses phases 0 to 3 (`self.phase` relative to `base`).
     fn click(&mut self, host: &Host, target: &str, base: u32) -> Tick {
-        let post = |msg: u32, keys: usize, at: (i32, i32)| {
-            let lparam = LPARAM((((at.1 & 0xFFFF) << 16) | (at.0 & 0xFFFF)) as isize);
-            let wparam = WPARAM(((msg as usize) << 16) | keys);
-            // SAFETY: our own window.
-            let _ = unsafe { PostMessageW(Some(host.hwnd), WM_AUTO_MOUSE, wparam, lparam) };
-        };
+        let post = |msg: u32, keys: usize, at: (i32, i32)| post_mouse(host, msg, keys, at);
         match self.phase - base {
             0 => match self.call(|| host.script(&locate(target))) {
                 None => Tick::Busy,
@@ -462,6 +526,7 @@ impl Auto {
                 Some(Ok(Value::Null)) => Tick::Retry(format!("no element {target}")),
                 Some(Ok(at)) => {
                     let dpr = at["dpr"].as_f64().unwrap_or(1.0);
+                    self.dpr = dpr;
                     let x = (at["x"].as_f64().unwrap_or(0.0) * dpr).round() as i32;
                     let y = (at["y"].as_f64().unwrap_or(0.0) * dpr).round() as i32;
                     self.at = (x, y);
@@ -479,6 +544,23 @@ impl Auto {
                 post(WM_LBUTTONUP, 0, self.at);
                 Tick::Done
             }
+        }
+    }
+
+    /// Presses on the element (as `click` does) and moves right in four steps, a poll apart,
+    /// with the button held.
+    fn drag(&mut self, host: &Host, target: &str, dx: i32) -> Tick {
+        const MOVES: u32 = 4;
+        match self.phase {
+            0 | 1 => self.click(host, target, 0),
+            n if n < 2 + MOVES => {
+                let dpr_dx = (f64::from(dx) * self.dpr / f64::from(MOVES)).round() as i32;
+                self.at.0 += dpr_dx;
+                post_mouse(host, WM_MOUSEMOVE, 0x0001, self.at);
+                self.phase += 1;
+                Tick::Retry("dragging".into())
+            }
+            _ => Tick::Done,
         }
     }
 

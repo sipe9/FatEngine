@@ -308,6 +308,7 @@
           }
         },
         {
+          "default": 0.0,
           "doc": "World height in metres where the density is `density`.",
           "hints": {
             "unit": "m"
@@ -334,6 +335,11 @@
           }
         },
         {
+          "default": [
+            1.0,
+            1.0,
+            1.0
+          ],
           "doc": "Linear RGB albedo, each channel in [0, 1].",
           "hints": {
             "max": 1.0,
@@ -352,6 +358,7 @@
           }
         },
         {
+          "default": 0.0,
           "doc": "Forward scattering towards the sun, -0.99 to 0.99.",
           "hints": {
             "max": 0.99,
@@ -464,6 +471,7 @@
           }
         },
         {
+          "default": "",
           "doc": "",
           "name": "extra_characters",
           "optional": true,
@@ -720,6 +728,11 @@
           }
         },
         {
+          "default": [
+            1.0,
+            1.0,
+            1.0
+          ],
           "doc": "Linear RGB tint, each channel in [0, 1].",
           "hints": {
             "max": 1.0,
@@ -738,6 +751,7 @@
           }
         },
         {
+          "default": 0.0,
           "doc": "Distance where it fades out, in metres (0: unlimited).",
           "hints": {
             "min": 0.0,
@@ -763,6 +777,7 @@
           }
         },
         {
+          "default": false,
           "doc": "Casts shadows (M6.5; a spot light takes one shadow view, a point light six).",
           "name": "shadows",
           "optional": true,
@@ -771,6 +786,7 @@
           }
         },
         {
+          "default": 0.0,
           "doc": "Radius of the emitting sphere in metres, 0 to 10 (soft shadows, M6.6; 0: hard).",
           "hints": {
             "max": 10.0,
@@ -906,6 +922,7 @@
           }
         },
         {
+          "default": [],
           "doc": "",
           "hints": {
             "category": "Local lights"
@@ -1033,6 +1050,7 @@
           }
         },
         {
+          "default": [],
           "doc": "Scene assets placed in the map.",
           "name": "scenes",
           "optional": true,
@@ -1373,6 +1391,7 @@
           }
         },
         {
+          "default": false,
           "doc": "Cook the mesh as virtual geometry (M4): a cluster-LOD DAG in the cooked mesh, whose\nregular streams then hold the proxy mesh.",
           "name": "virtual_geometry",
           "optional": true,
@@ -1514,6 +1533,11 @@
           }
         },
         {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
           "doc": "",
           "hints": {
             "unit": "m"
@@ -1530,6 +1554,12 @@
           }
         },
         {
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
           "doc": "Unit quaternion `[x, y, z, w]`.",
           "hints": {
             "widget": "quaternion"
@@ -1546,6 +1576,7 @@
           }
         },
         {
+          "default": 1.0,
           "doc": "",
           "name": "scale",
           "optional": true,
@@ -1670,6 +1701,7 @@
           }
         },
         {
+          "default": [],
           "doc": "",
           "name": "features",
           "optional": true,
@@ -1933,6 +1965,7 @@
           }
         },
         {
+          "default": false,
           "doc": "Cook as a virtual texture (M5): tiles streamed on demand. The image must be square, a\npower of two and at least 256 texels across.",
           "name": "virtual_texture",
           "optional": true,
@@ -2141,6 +2174,7 @@
           }
         },
         {
+          "default": 0.0,
           "doc": "World heading of north in degrees from -Z towards +X (0: north is -Z, east +X).",
           "hints": {
             "unit": "degrees"

@@ -40,7 +40,10 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
                 let fields = fields(
                     named.named.iter(),
                     container.rename_all.as_deref(),
-                    container.default,
+                    container.default.then_some(ContainerDefault {
+                        name,
+                        path: container.default_path.as_deref(),
+                    }),
                 )?;
                 let closed = container.deny_unknown_fields;
                 quote! {
@@ -109,7 +112,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
                     }
                     Fields::Named(f) => {
                         // serde's enum-level rename_all names variants, not their fields.
-                        let fields = fields(f.named.iter(), None, false)?;
+                        let fields = fields(f.named.iter(), None, None)?;
                         quote! { ::fe_reflect::VariantKind::Struct(&[#(#fields),*]) }
                     }
                     Fields::Unnamed(_) => {
@@ -152,11 +155,18 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
     })
 }
 
+/// A struct's `#[serde(default)]` (or `default = "path"`): missing fields come from its
+/// default value.
+struct ContainerDefault<'a> {
+    name: &'a syn::Ident,
+    path: Option<&'a str>,
+}
+
 /// The fields' descriptions (skipped fields left out).
 fn fields<'a>(
     fields: impl Iterator<Item = &'a syn::Field>,
     rename_all: Option<&str>,
-    container_default: bool,
+    container_default: Option<ContainerDefault<'_>>,
 ) -> syn::Result<Vec<Tokens>> {
     let mut out = Vec::new();
     for field in fields {
@@ -172,15 +182,45 @@ fn fields<'a>(
             .unwrap_or_else(|| rename_field(rust_name, rename_all));
         let ty = &field.ty;
         let doc = doc(&field.attrs);
-        let default = attrs.default || container_default;
+        let default = attrs.default || container_default.is_some();
         let skip_if = attrs.skip_serializing_if;
         let hints = Hints::parse(&field.attrs)?.tokens();
+        // The value serde fills in, as JSON: the field's own default first, else the struct's.
+        let value = if let Some(path) = &attrs.default_path {
+            let path: syn::ExprPath = syn::parse_str(path)?;
+            Some(quote! { #path() })
+        } else if attrs.default {
+            Some(quote! { <#ty as ::core::default::Default>::default() })
+        } else if let Some(c) = &container_default {
+            let name = c.name;
+            Some(match c.path {
+                Some(path) => {
+                    let path: syn::ExprPath = syn::parse_str(path)?;
+                    quote! { #path().#ident }
+                }
+                None => quote! { <#name as ::core::default::Default>::default().#ident },
+            })
+        } else {
+            None
+        };
+        let default_value = match value {
+            Some(value) => quote! {
+                ::core::option::Option::Some({
+                    fn default_value() -> ::fe_reflect::serde_json::Value {
+                        ::fe_reflect::default_json(&#value)
+                    }
+                    default_value as fn() -> ::fe_reflect::serde_json::Value
+                })
+            },
+            None => quote! { ::core::option::Option::None },
+        };
         out.push(quote! {
             ::fe_reflect::Field {
                 name: #name,
                 ty: <#ty as ::fe_reflect::Reflect>::reflect,
                 doc: #doc,
                 default: #default,
+                default_value: #default_value,
                 skip_if_default: #skip_if,
                 hints: #hints,
             }
@@ -236,6 +276,7 @@ struct Container {
     rename_all: Option<String>,
     deny_unknown_fields: bool,
     default: bool,
+    default_path: Option<String>,
     tag: Option<String>,
     content: Option<String>,
     untagged: bool,
@@ -258,7 +299,7 @@ impl Container {
                     c.deny_unknown_fields = true;
                 } else if p.is_ident("default") {
                     if meta.input.peek(syn::Token![=]) {
-                        ignore_value(&meta)?;
+                        c.default_path = Some(meta.value()?.parse::<LitStr>()?.value());
                     }
                     c.default = true;
                 } else if p.is_ident("tag") {
@@ -306,6 +347,7 @@ impl Container {
 struct FieldAttrs {
     rename: Option<String>,
     default: bool,
+    default_path: Option<String>,
     skip_serializing_if: bool,
     skip: bool,
 }
@@ -320,7 +362,7 @@ impl FieldAttrs {
                     f.rename = Some(meta.value()?.parse::<LitStr>()?.value());
                 } else if p.is_ident("default") {
                     if meta.input.peek(syn::Token![=]) {
-                        ignore_value(&meta)?;
+                        f.default_path = Some(meta.value()?.parse::<LitStr>()?.value());
                     }
                     f.default = true;
                 } else if p.is_ident("skip_serializing_if") {

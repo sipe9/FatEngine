@@ -18,3 +18,17 @@
 .inspector-add-key .fe-select select {
   height: 20px;
 }
+
+/* The inspector: a search bar over the scrolling properties. */
+.inspector-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.inspector-search {
+  flex: none;
+  padding: var(--s2);
+  border-bottom: 1px solid var(--line);
+}

@@ -543,6 +543,7 @@ name = "fe_reflect"
 version = "0.1.0"
 dependencies = [
  "fe_reflect_derive",
+ "serde",
  "serde_json",
 ]
 
