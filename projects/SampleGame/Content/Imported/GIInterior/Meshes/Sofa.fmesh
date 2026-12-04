@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "34b63ca2-7f81-4edc-9d4d-2956c742c741",
+  "name": "Sofa",
+  "vertex_count": 48,
+  "index_count": 72,
+  "bounds": {
+    "min": [
+      1.2,
+      0.0,
+      0.0
+    ],
+    "max": [
+      3.4,
+      0.9,
+      0.9
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 576
+    }
+  ],
+  "index_offset": 1152,
+  "submeshes": [
+    {
+      "slot": "Sofa",
+      "material": "23251409-bdc4-44ab-92e0-c078e6f0cd31",
+      "first_index": 0,
+      "index_count": 72
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Sofa.fmesh.bulk",
+      "hash": "a1607ba1e0fd583770b3f1f97ac3fcd7030fa165d3ef0aa57072868c96111d29"
+    }
+  ]
+}

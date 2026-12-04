@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "dabcd674-6571-44b1-92a5-297dc5510d14",
+  "name": "Shelf",
+  "vertex_count": 24,
+  "index_count": 36,
+  "bounds": {
+    "min": [
+      5.6,
+      0.0,
+      1.0
+    ],
+    "max": [
+      6.0,
+      2.0,
+      2.6
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 288
+    }
+  ],
+  "index_offset": 576,
+  "submeshes": [
+    {
+      "slot": "Shelf",
+      "material": "88d4ad3d-b280-45c5-b89e-255fa2d4cb64",
+      "first_index": 0,
+      "index_count": 36
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Shelf.fmesh.bulk",
+      "hash": "9fc714a6762abf502fae52c149c6d26ffade010fa984725e53edbe847be5a257"
+    }
+  ]
+}

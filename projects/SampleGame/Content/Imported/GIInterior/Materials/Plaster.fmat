@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "0e853b1f-7685-48bf-b689-617b8858098b",
+  "name": "Plaster",
+  "base_color": [
+    0.75,
+    0.73,
+    0.7,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.9,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

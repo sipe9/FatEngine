@@ -30,6 +30,10 @@ struct Slot {
     label: Option<String>,
 }
 
+/// The timing of a whole frame (M7.9): from its first pass's start to its last pass's end, so
+/// passes the GPU overlaps count once (their own timings each include the overlap).
+pub const FRAME_SCOPE: &str = "frame";
+
 /// Separates a frame label from the pass name in [`GpuProfiler::recorded`] keys.
 pub const LABEL_SEPARATOR: char = '|';
 
@@ -83,9 +87,18 @@ impl GpuProfiler {
         if slot_state.pending && !slot_state.scopes.is_empty() {
             let used = slot_state.scopes.len() as u32 * 2;
             let ticks = self.pool.read(base, used);
-            for (i, (name, _)) in slot_state.scopes.iter().enumerate() {
-                let (start, end) = (ticks[i * 2], ticks[i * 2 + 1]);
-                let ms = end.saturating_sub(start) as f64 * 1000.0 / self.frequency;
+            // The frame's span, from the first pass's start to the last one's end (`frame`,
+            // M7.9): passes that overlap on the GPU count once.
+            let first = (0..slot_state.scopes.len()).map(|i| ticks[i * 2]).min();
+            let last = (0..slot_state.scopes.len()).map(|i| ticks[i * 2 + 1]).max();
+            let span = first.zip(last).map(|(a, b)| b.saturating_sub(a));
+            let frame = span.map(|t| (FRAME_SCOPE.to_owned(), t));
+            let scopes = slot_state.scopes.iter().enumerate().map(|(i, (name, _))| {
+                (name.clone(), ticks[i * 2 + 1].saturating_sub(ticks[i * 2]))
+            });
+            for (name, t) in scopes.chain(frame) {
+                let name = &name;
+                let ms = t as f64 * 1000.0 / self.frequency;
                 let window = self.windows.entry(name.clone()).or_default();
                 if window.len() == WINDOW {
                     window.pop_front();

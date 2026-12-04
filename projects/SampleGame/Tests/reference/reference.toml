@@ -12,3 +12,49 @@ reference_frames = 16384
 mean_ratio = 0.05
 median_block = 0.08
 p90_block = 0.25
+
+# GIInterior, held at three moments (`hold_at`, `--hold-at`): the sun and sky through the
+# window alone, the door open, and the lamp on with the door open. GI runs 600 frames past the
+# hold; the reference accumulates from the moment's last change (ticks 0, 420 and 720).
+[[demo]]
+name = "giinterior-window"
+map = "Maps/GIInterior"
+hold_at = 300
+frames = 900
+reference_frames = 16384
+mean_ratio = 0.05
+median_block = 0.08
+p90_block = 0.25
+
+[[demo]]
+name = "giinterior-door"
+map = "Maps/GIInterior"
+hold_at = 700
+frames = 1300
+reference_frames = 17100
+mean_ratio = 0.05
+median_block = 0.08
+p90_block = 0.25
+
+[[demo]]
+name = "giinterior-lamp"
+map = "Maps/GIInterior"
+hold_at = 1000
+frames = 1600
+reference_frames = 17100
+mean_ratio = 0.05
+median_block = 0.08
+p90_block = 0.25
+
+# Convergence after a change: 40 frames (two thirds of a second) after the door and the lamp
+# shut at tick 1080, GI (not held) against the window moment's reference, which has the same
+# light. (At 10 and 20 frames it is 7 % bright, at 30 frames 2 %.)
+[[demo]]
+name = "giinterior-converge"
+map = "Maps/GIInterior"
+frames = 1120
+reference_hold_at = 300
+reference_frames = 16384
+mean_ratio = 0.05
+median_block = 0.1
+p90_block = 0.25

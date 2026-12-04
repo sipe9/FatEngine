@@ -15,6 +15,8 @@ Usage: <game> [options]
 
 Options:
   --frames <N>          Exit after N simulation ticks (default: run until closed).
+  --hold-at <TICK>      The game presents tick TICK for every later frame (one moment of an
+                        animated map held still, e.g. for the reference path tracer).
   --window <MODE>       windowed (default), borderless or hidden.
   --headless            No OS window at all; runs unpaced (tests, CI, servers).
   --width <PX>          Client width for windowed/hidden (default 1280).
@@ -147,6 +149,8 @@ pub enum ExposureArg {
 pub struct LaunchArgs {
     /// Stop after this many ticks; `None` = run until a quit is requested.
     pub frames: Option<u64>,
+    /// `--hold-at`: the last tick presentation sees; `None` = the current one.
+    pub hold_at: Option<u64>,
     pub window: WindowMode,
     pub headless: bool,
     pub width: u32,
@@ -246,6 +250,7 @@ impl Default for LaunchArgs {
     fn default() -> Self {
         LaunchArgs {
             frames: None,
+            hold_at: None,
             window: WindowMode::Windowed,
             headless: false,
             width: 1280,
@@ -363,6 +368,7 @@ where
         };
         match arg.as_str() {
             "--frames" => parsed.frames = Some(number("--frames", value_for("--frames")?)?),
+            "--hold-at" => parsed.hold_at = Some(number("--hold-at", value_for("--hold-at")?)?),
             "--window" => {
                 let value = value_for("--window")?;
                 parsed.window =
@@ -959,6 +965,8 @@ mod tests {
             "5",
             "--gi-quality",
             "low",
+            "--hold-at",
+            "300",
             "--gi-debug",
             "irradiance",
             "--ao",
@@ -984,6 +992,7 @@ mod tests {
         );
         assert_eq!(args.gi_cascades, Some(5));
         assert_eq!(args.gi_quality, Some(fe_render::gi::GiQuality::Low));
+        assert_eq!(args.hold_at, Some(300));
         assert!(parse_strs(&["--gi-quality", "epic"]).is_err());
         assert_eq!(args.ao, Some(false));
         assert_eq!(args.reflections, Some(true));

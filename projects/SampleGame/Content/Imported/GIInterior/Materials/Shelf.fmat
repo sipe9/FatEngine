@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "88d4ad3d-b280-45c5-b89e-255fa2d4cb64",
+  "name": "Shelf",
+  "base_color": [
+    0.12,
+    0.2,
+    0.5,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.9,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

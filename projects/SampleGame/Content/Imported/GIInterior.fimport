@@ -1,0 +1,143 @@
+{
+  "format": "fe.import",
+  "schema_version": 1,
+  "source": "../../SourceArt/GIInterior/interior.gltf",
+  "importer": "fe.gltf",
+  "importer_version": 1,
+  "settings": {
+    "scale": 1.0,
+    "up": "+y",
+    "forward": "-z",
+    "normals": "import",
+    "discover_textures": false
+  },
+  "inputs": {
+    "interior.bin": "927df45d87b1407ab9798dde20a6267256ce7e5a2f66791c3189334bef523999",
+    "interior.gltf": "7ad520203977baa3373bd7bfd7132a3d8c8314d64ead707d2e6d86945f776523"
+  },
+  "assets": {
+    "material/Ceiling": {
+      "guid": "33e5480b-01cb-4b18-b544-07523324dded",
+      "files": [
+        "Imported/GIInterior/Materials/Ceiling.fmat"
+      ]
+    },
+    "material/Door": {
+      "guid": "d7acb120-bd25-49a0-b3f6-d7f408bff6c8",
+      "files": [
+        "Imported/GIInterior/Materials/Door.fmat"
+      ]
+    },
+    "material/Floor": {
+      "guid": "2fb74c48-ddc7-42e3-afbc-c4710985d0e2",
+      "files": [
+        "Imported/GIInterior/Materials/Floor.fmat"
+      ]
+    },
+    "material/Ground": {
+      "guid": "5067c1ca-dd4c-48df-aee5-a9596bb741f9",
+      "files": [
+        "Imported/GIInterior/Materials/Ground.fmat"
+      ]
+    },
+    "material/Lamp": {
+      "guid": "55e6fad0-6df3-4c6d-964e-3ec2157f9d89",
+      "files": [
+        "Imported/GIInterior/Materials/Lamp.fmat"
+      ]
+    },
+    "material/Plaster": {
+      "guid": "0e853b1f-7685-48bf-b689-617b8858098b",
+      "files": [
+        "Imported/GIInterior/Materials/Plaster.fmat"
+      ]
+    },
+    "material/Shelf": {
+      "guid": "88d4ad3d-b280-45c5-b89e-255fa2d4cb64",
+      "files": [
+        "Imported/GIInterior/Materials/Shelf.fmat"
+      ]
+    },
+    "material/Sofa": {
+      "guid": "23251409-bdc4-44ab-92e0-c078e6f0cd31",
+      "files": [
+        "Imported/GIInterior/Materials/Sofa.fmat"
+      ]
+    },
+    "material/Table": {
+      "guid": "c3d965c9-7a0e-495b-af76-d9fa94dd681e",
+      "files": [
+        "Imported/GIInterior/Materials/Table.fmat"
+      ]
+    },
+    "mesh/Ceiling": {
+      "guid": "70f7d9e1-3ae7-47e9-b671-cc27a974e50a",
+      "files": [
+        "Imported/GIInterior/Meshes/Ceiling.fmesh",
+        "Imported/GIInterior/Meshes/Ceiling.fmesh.bulk"
+      ]
+    },
+    "mesh/Door": {
+      "guid": "0b73b7c6-bedc-4c77-af8b-ac552d60416d",
+      "files": [
+        "Imported/GIInterior/Meshes/Door.fmesh",
+        "Imported/GIInterior/Meshes/Door.fmesh.bulk"
+      ]
+    },
+    "mesh/Floor": {
+      "guid": "97ef0ca0-4e82-48d1-9870-f34b3a0adf50",
+      "files": [
+        "Imported/GIInterior/Meshes/Floor.fmesh",
+        "Imported/GIInterior/Meshes/Floor.fmesh.bulk"
+      ]
+    },
+    "mesh/Ground": {
+      "guid": "1fce398a-b954-4506-a57c-66941848ebf8",
+      "files": [
+        "Imported/GIInterior/Meshes/Ground.fmesh",
+        "Imported/GIInterior/Meshes/Ground.fmesh.bulk"
+      ]
+    },
+    "mesh/Lamp": {
+      "guid": "9e26a2e4-1071-496c-b608-96cf22611359",
+      "files": [
+        "Imported/GIInterior/Meshes/Lamp.fmesh",
+        "Imported/GIInterior/Meshes/Lamp.fmesh.bulk"
+      ]
+    },
+    "mesh/Shelf": {
+      "guid": "dabcd674-6571-44b1-92a5-297dc5510d14",
+      "files": [
+        "Imported/GIInterior/Meshes/Shelf.fmesh",
+        "Imported/GIInterior/Meshes/Shelf.fmesh.bulk"
+      ]
+    },
+    "mesh/Sofa": {
+      "guid": "34b63ca2-7f81-4edc-9d4d-2956c742c741",
+      "files": [
+        "Imported/GIInterior/Meshes/Sofa.fmesh",
+        "Imported/GIInterior/Meshes/Sofa.fmesh.bulk"
+      ]
+    },
+    "mesh/Table": {
+      "guid": "0af7602c-9c0d-4170-9208-5c887694a1be",
+      "files": [
+        "Imported/GIInterior/Meshes/Table.fmesh",
+        "Imported/GIInterior/Meshes/Table.fmesh.bulk"
+      ]
+    },
+    "mesh/Walls": {
+      "guid": "53a49746-57f5-44f0-a315-99d02488da01",
+      "files": [
+        "Imported/GIInterior/Meshes/Walls.fmesh",
+        "Imported/GIInterior/Meshes/Walls.fmesh.bulk"
+      ]
+    },
+    "scene": {
+      "guid": "2b43bfff-26d1-463d-8091-397aedb83b55",
+      "files": [
+        "Imported/GIInterior.fscene"
+      ]
+    }
+  }
+}

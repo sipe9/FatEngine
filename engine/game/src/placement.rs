@@ -301,11 +301,27 @@ fn placement_transform(p: &ScenePlacement) -> Affine3A {
 }
 
 /// One instance of a placed scene node.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct PlacedInstance {
     key: u64,
     mesh: Guid,
     transform: Affine3A,
+    /// The node's name and the renderer's mesh, for [`PlacedNode`].
+    name: String,
+    mesh_id: MeshId,
+}
+
+/// A scene node a map placed as an instance (M7.9; `InitContext::placed_nodes`): what a game
+/// needs to find it by name and move it (`Scene::set` with `key`, `mesh` and a new transform).
+/// Hot reload of its scene places it again under a new key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedNode {
+    /// The node's name in its scene (the glTF node's).
+    pub name: String,
+    pub key: u64,
+    pub mesh: MeshId,
+    /// World transform as placed.
+    pub transform: Affine3A,
 }
 
 /// A scene the map places, and the instances its nodes became.
@@ -326,6 +342,20 @@ pub struct Placement {
 }
 
 impl Placement {
+    /// Every placed node, in placement order.
+    pub fn nodes(&self) -> Vec<PlacedNode> {
+        self.scenes
+            .iter()
+            .flat_map(|s| &s.instances)
+            .map(|i| PlacedNode {
+                name: i.name.clone(),
+                key: i.key,
+                mesh: i.mesh_id,
+                transform: i.transform,
+            })
+            .collect()
+    }
+
     /// Loads every scene `map` places (in parallel, with everything they reference) and adds
     /// their nodes to `scene` as instances (white tint: materials give the color).
     pub fn place(
@@ -403,6 +433,8 @@ impl Placement {
                 key,
                 mesh: mesh_guid,
                 transform,
+                name: node.name.clone(),
+                mesh_id: mesh,
             });
         }
         Ok(())

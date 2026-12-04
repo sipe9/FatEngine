@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "1fce398a-b954-4506-a57c-66941848ebf8",
+  "name": "Ground",
+  "vertex_count": 24,
+  "index_count": 36,
+  "bounds": {
+    "min": [
+      -20.0,
+      -0.3,
+      -20.0
+    ],
+    "max": [
+      20.0,
+      -0.02,
+      20.0
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 288
+    }
+  ],
+  "index_offset": 576,
+  "submeshes": [
+    {
+      "slot": "Ground",
+      "material": "5067c1ca-dd4c-48df-aee5-a9596bb741f9",
+      "first_index": 0,
+      "index_count": 36
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Ground.fmesh.bulk",
+      "hash": "1ef9736aac4ee33bc5d6cfb281e4f7cf2672b7b9d201296e03c0a1002edecd50"
+    }
+  ]
+}

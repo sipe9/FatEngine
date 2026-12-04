@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "2fb74c48-ddc7-42e3-afbc-c4710985d0e2",
+  "name": "Floor",
+  "base_color": [
+    0.45,
+    0.3,
+    0.18,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.9,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

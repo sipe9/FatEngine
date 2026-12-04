@@ -1,0 +1,188 @@
+{
+  "format": "fe.scene",
+  "schema_version": 1,
+  "guid": "2b43bfff-26d1-463d-8091-397aedb83b55",
+  "name": "GIInterior",
+  "nodes": [
+    {
+      "name": "Floor",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "97ef0ca0-4e82-48d1-9870-f34b3a0adf50"
+    },
+    {
+      "name": "Ceiling",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "70f7d9e1-3ae7-47e9-b671-cc27a974e50a"
+    },
+    {
+      "name": "Walls",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "53a49746-57f5-44f0-a315-99d02488da01"
+    },
+    {
+      "name": "Ground",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "1fce398a-b954-4506-a57c-66941848ebf8"
+    },
+    {
+      "name": "Door",
+      "translation": [
+        3.8,
+        0.0,
+        5.125
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "0b73b7c6-bedc-4c77-af8b-ac552d60416d"
+    },
+    {
+      "name": "Sofa",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "34b63ca2-7f81-4edc-9d4d-2956c742c741"
+    },
+    {
+      "name": "Table",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "0af7602c-9c0d-4170-9208-5c887694a1be"
+    },
+    {
+      "name": "Shelf",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "dabcd674-6571-44b1-92a5-297dc5510d14"
+    },
+    {
+      "name": "Lamp",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "9e26a2e4-1071-496c-b608-96cf22611359"
+    }
+  ]
+}

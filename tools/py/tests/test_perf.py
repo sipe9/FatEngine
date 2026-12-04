@@ -106,6 +106,9 @@ def test_vgeo_map_runs_at_its_settings_and_reports_the_targets() -> None:
 
     args = perf.RunSettings().game_args(Path("r.json"), perf.VGEO_MAP)
     assert args[args.index("--width") + 1] == "2560"
+    interior = perf.RunSettings().game_args(perf.Path("r.json"), "Maps/GIInterior#off")
+    assert interior[interior.index("--frames") + 1] == "1440"
+    assert interior[interior.index("--gi") + 1] == "off"
     assert args[args.index("--height") + 1] == "1440"
     assert args[args.index("--window") + 1] == "hidden"
     assert args[args.index("--page-pool") + 1] == "6"
@@ -145,6 +148,9 @@ def test_vt_map_runs_with_a_small_cache_and_reports_the_target() -> None:
     args = perf.RunSettings().game_args(Path("r.json"), perf.VT_MAP)
     assert args[args.index("--vt-cache") + 1] == "32"
     assert args[args.index("--width") + 1] == "2560"
+    interior = perf.RunSettings().game_args(perf.Path("r.json"), "Maps/GIInterior#off")
+    assert interior[interior.index("--frames") + 1] == "1440"
+    assert interior[interior.index("--gi") + 1] == "off"
     report = _report(1.0, 0.2)
     report["gpu_pass_ms"] = {
         "vt-clear": {"median": 0.002, "p95": 0.003},
@@ -198,20 +204,24 @@ def test_gi_demos_run_per_tier_and_report_the_tier_targets() -> None:
     assert args[args.index("--map") + 1] == "Maps/GICornell"
     assert args[args.index("--gi-quality") + 1] == "low"
     assert args[args.index("--width") + 1] == "2560"
+    interior = perf.RunSettings().game_args(perf.Path("r.json"), "Maps/GIInterior#off")
+    assert interior[interior.index("--frames") + 1] == "1440"
+    assert interior[interior.index("--gi") + 1] == "off"
 
-    def report(passes: dict[str, float], shade: float) -> dict[str, Any]:
+    def report(passes: dict[str, float], frame: float) -> dict[str, Any]:
         r = _report(1.0, 0.1)
         r["gpu_pass_ms"] = {
-            name: {"median": ms, "p95": ms} for name, ms in {**passes, "vis-shade": shade}.items()
+            name: {"median": ms, "p95": ms} for name, ms in {**passes, "frame": frame}.items()
         }
         return r
 
     reports: dict[str | None, list[dict[str, Any]]] = {
-        "Maps/GICornell#low": [report({"gi-trace": 0.2, "gtao": 0.2}, 1.4)],
-        "Maps/GICornell#medium": [report({"gi-trace": 0.6, "rt-reflect": 0.5}, 3.0)],
-        "Maps/GICornell#off": [report({}, 0.5)],
+        "Maps/GICornell#low": [report({"gi-trace": 0.2, "gtao": 0.2}, 3.3)],
+        "Maps/GICornell#medium": [report({"gi-trace": 0.6, "rt-reflect": 0.5}, 5.6)],
+        "Maps/GICornell#off": [report({}, 2.0)],
     }
     result = perf.build_result(reports, perf.RunSettings(), "abc")
+    assert result["metrics"]["GICornell.low.gi_passes_ms"] == pytest.approx(0.4)
     assert result["metrics"]["GICornell.gi_low_ms"] == pytest.approx(1.3)
     assert result["metrics"]["GICornell.gi_medium_ms"] == pytest.approx(3.6)
     targets = result["gi_targets"]

@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "70f7d9e1-3ae7-47e9-b671-cc27a974e50a",
+  "name": "Ceiling",
+  "vertex_count": 24,
+  "index_count": 36,
+  "bounds": {
+    "min": [
+      -0.25,
+      3.0,
+      -0.25
+    ],
+    "max": [
+      6.25,
+      3.25,
+      5.25
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 288
+    }
+  ],
+  "index_offset": 576,
+  "submeshes": [
+    {
+      "slot": "Ceiling",
+      "material": "33e5480b-01cb-4b18-b544-07523324dded",
+      "first_index": 0,
+      "index_count": 36
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Ceiling.fmesh.bulk",
+      "hash": "709503a2a0aa723242a3b80392ad1364fe39f5b692663eb768ec2756e8b66cf4"
+    }
+  ]
+}

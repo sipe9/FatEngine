@@ -1,0 +1,61 @@
+{
+  "format": "fe.map",
+  "schema_version": 2,
+  "guid": "d0be4e93-8bdf-446f-b9dc-b6c20405466d",
+  "name": "GIInterior",
+  "notes": "M7.9 GI exit demo: a room lit by the sun and sky through a small window; SampleGame opens the door at 6 s, switches the ceiling lamp on at 12 s, and shuts both at 18 s (a 24 s loop). Leaks, sky occlusion and convergence after changes, against the reference path tracer.",
+  "settings": {
+    "clear_color": [
+      0.6,
+      0.75,
+      0.95
+    ],
+    "scenes": [
+      {
+        "scene": "2b43bfff-26d1-463d-8091-397aedb83b55",
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": 1.0
+      }
+    ],
+    "lighting": {
+      "sun_direction": [
+        -0.8,
+        0.5,
+        0.33
+      ],
+      "sun_lux": 100000.0,
+      "sky_nits": 4000.0,
+      "ev100": 9.5,
+      "lights": [
+        {
+          "position": [
+            3.0,
+            2.75,
+            2.5
+          ],
+          "lumens": 1500.0,
+          "color": [
+            1.0,
+            0.85,
+            0.65
+          ],
+          "range": 0.0,
+          "shadows": true,
+          "radius": 0.05
+        }
+      ],
+      "gi": {
+        "spacing": 0.5
+      }
+    }
+  }
+}

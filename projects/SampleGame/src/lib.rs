@@ -7,7 +7,7 @@
 use fe_game::math::{Affine3A, Camera, Quat, Sphere, Vec3};
 use fe_game::{
     BuiltinMesh, Game, GamepadAxis, InitContext, InputCommand, InstanceDesc, InstanceField, Key,
-    LinearRgb, PresentContext, SimContext, TimeOfDay,
+    LinearRgb, PlacedNode, PresentContext, SimContext, TimeOfDay,
 };
 
 /// Boot map layout constants, shared with screenshot tests (and agents, M1.5).
@@ -52,7 +52,17 @@ pub struct SampleGame {
     pub field: Option<InstanceField>,
     /// World bounds of the scene assets the map places (maps such as `Meshes`).
     pub placed: Option<Sphere>,
+    /// `GIInterior`: its door node and its lamp's power (the map's first light).
+    pub interior: Option<InteriorProps>,
     quit: bool,
+}
+
+/// What `GIInterior`'s timeline moves: the door (turned about its hinge, the node's origin) and
+/// the lamp (switched by its luminous power).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InteriorProps {
+    pub door: PlacedNode,
+    pub lamp_lumens: f32,
 }
 
 /// Instances that spin every frame on 3D maps: a constant per-frame scene update, whatever the
@@ -279,6 +289,69 @@ pub fn cornell_camera() -> Camera {
     }
 }
 
+/// The map whose camera and timeline are [`interior_camera`] and [`interior_shot`] (M7.9, a
+/// global illumination exit demo).
+pub const GI_INTERIOR_MAP: &str = "GIInterior";
+
+/// Ticks of one `GIInterior` cycle (24 s at 60 Hz).
+pub const INTERIOR_CYCLE: u64 = 1440;
+
+/// One moment of `GIInterior`'s cycle: its label (`window`, `door`, `lamp`, `closed`), the
+/// door's opening angle in radians and whether the lamp is on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InteriorShot {
+    pub label: &'static str,
+    pub door: f32,
+    pub lamp: bool,
+}
+
+/// `GIInterior`'s cycle: the sun and sky through the window alone (0 to 6 s); the door opens
+/// over a second (6 s) and stays open; the lamp comes on (12 s); both shut at once (18 s), so the
+/// light goes back to the first shot's.
+pub fn interior_shot(tick: u64) -> InteriorShot {
+    let t = tick % INTERIOR_CYCLE;
+    let open = std::f32::consts::FRAC_PI_2;
+    match t {
+        0..360 => InteriorShot {
+            label: "window",
+            door: 0.0,
+            lamp: false,
+        },
+        360..720 => {
+            let s = ((t - 360) as f32 / 60.0).min(1.0);
+            InteriorShot {
+                label: "door",
+                door: open * s * s * (3.0 - 2.0 * s),
+                lamp: false,
+            }
+        }
+        720..1080 => InteriorShot {
+            label: "lamp",
+            door: open,
+            lamp: true,
+        },
+        _ => InteriorShot {
+            label: "closed",
+            door: 0.0,
+            lamp: false,
+        },
+    }
+}
+
+/// The `GIInterior` camera: from the north-east corner at eye height, the window (west wall),
+/// the door (south wall) and the floor between them in view. The room spans x 0 to 6 m, y 0 to
+/// 3 m and z 0 to 5 m (`make_interior.py`).
+pub fn interior_camera() -> Camera {
+    Camera {
+        position: Vec3::new(5.5, 1.6, 0.5),
+        target: Vec3::new(1.5, 0.9, 4.0),
+        up: Vec3::Y,
+        fov_y: 70f32.to_radians(),
+        near: 0.05,
+        far: 100.0,
+    }
+}
+
 /// Summary of recent input, for the Boot map's on-screen echo.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct InputEcho {
@@ -346,6 +419,13 @@ impl Game for SampleGame {
             spacing: f.spacing,
         });
         self.placed = ctx.placed_bounds;
+        if self.map_name == GI_INTERIOR_MAP {
+            let door = ctx.placed_nodes.iter().find(|n| n.name == "Door").cloned();
+            let lamp = ctx.map.settings.lighting.lights.first().map(|l| l.lumens);
+            self.interior = door
+                .zip(lamp)
+                .map(|(door, lamp_lumens)| InteriorProps { door, lamp_lumens });
+        }
     }
 
     fn simulate(&mut self, ctx: &SimContext<'_>) {
@@ -435,6 +515,22 @@ impl Game for SampleGame {
             } else if self.map_name == GI_CORNELL_MAP {
                 ctx.scene.frame_label = Some("still");
                 cornell_camera()
+            } else if let Some(props) = &self.interior {
+                let shot = interior_shot(ctx.tick.0);
+                ctx.scene.frame_label = Some(shot.label);
+                // Unchanged transforms and lights change nothing (`Scene::set`).
+                ctx.scene.set(
+                    props.door.key,
+                    &InstanceDesc {
+                        mesh: props.door.mesh,
+                        transform: props.door.transform * Affine3A::from_rotation_y(shot.door),
+                        color: [1.0; 3],
+                    },
+                );
+                if let Some(lamp) = ctx.scene.lights.first_mut() {
+                    lamp.lumens = if shot.lamp { props.lamp_lumens } else { 0.0 };
+                }
+                interior_camera()
             } else {
                 orbit_camera(bounds, ctx.tick.0)
             };
@@ -779,5 +875,18 @@ mod tests {
             texts.iter().any(|t| t.contains("keys held   W")),
             "{texts:?}"
         );
+    }
+
+    #[test]
+    fn the_interior_cycle_opens_the_door_switches_the_lamp_and_shuts_both() {
+        let open = std::f32::consts::FRAC_PI_2;
+        let at = |tick| interior_shot(tick);
+        assert_eq!((at(0).label, at(0).door, at(0).lamp), ("window", 0.0, false));
+        assert_eq!(at(360).door, 0.0);
+        assert!(at(390).door > 0.0 && at(390).door < open);
+        assert_eq!((at(420).door, at(420).lamp), (open, false));
+        assert_eq!((at(720).label, at(720).door, at(720).lamp), ("lamp", open, true));
+        assert_eq!((at(1080).label, at(1080).door, at(1080).lamp), ("closed", 0.0, false));
+        assert_eq!(at(INTERIOR_CYCLE + 30), at(30));
     }
 }

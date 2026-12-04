@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "0b73b7c6-bedc-4c77-af8b-ac552d60416d",
+  "name": "Door",
+  "vertex_count": 24,
+  "index_count": 36,
+  "bounds": {
+    "min": [
+      0.0,
+      0.0,
+      -0.025
+    ],
+    "max": [
+      1.0,
+      2.1,
+      0.025
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 288
+    }
+  ],
+  "index_offset": 576,
+  "submeshes": [
+    {
+      "slot": "Door",
+      "material": "d7acb120-bd25-49a0-b3f6-d7f408bff6c8",
+      "first_index": 0,
+      "index_count": 36
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Door.fmesh.bulk",
+      "hash": "6697fb72b91896f0ddab6a64528b87a9da9f729a6fa8754c0a2e202c7d0dd75f"
+    }
+  ]
+}

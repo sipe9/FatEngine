@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "9e26a2e4-1071-496c-b608-96cf22611359",
+  "name": "Lamp",
+  "vertex_count": 24,
+  "index_count": 36,
+  "bounds": {
+    "min": [
+      2.8,
+      2.85,
+      2.3
+    ],
+    "max": [
+      3.2,
+      3.0,
+      2.7
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 288
+    }
+  ],
+  "index_offset": 576,
+  "submeshes": [
+    {
+      "slot": "Lamp",
+      "material": "55e6fad0-6df3-4c6d-964e-3ec2157f9d89",
+      "first_index": 0,
+      "index_count": 36
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Lamp.fmesh.bulk",
+      "hash": "659bfbae203711e0d03afb74a2f6f7aeb1c29e86b0a28b0392ea2253e7683c03"
+    }
+  ]
+}

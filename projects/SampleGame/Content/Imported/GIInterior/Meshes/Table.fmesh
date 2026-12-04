@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "0af7602c-9c0d-4170-9208-5c887694a1be",
+  "name": "Table",
+  "vertex_count": 120,
+  "index_count": 180,
+  "bounds": {
+    "min": [
+      2.2,
+      0.0,
+      2.0
+    ],
+    "max": [
+      3.8,
+      0.75,
+      3.0
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 1440
+    }
+  ],
+  "index_offset": 2880,
+  "submeshes": [
+    {
+      "slot": "Table",
+      "material": "c3d965c9-7a0e-495b-af76-d9fa94dd681e",
+      "first_index": 0,
+      "index_count": 180
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Table.fmesh.bulk",
+      "hash": "0e11e29d7b94989811f2870a20b921d6f3bd1f4c2094b3ba7edb338476a6af88"
+    }
+  ]
+}

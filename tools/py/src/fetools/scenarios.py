@@ -49,6 +49,20 @@ SCENARIOS: tuple[Scenario, ...] = (
         group=GI,
     ),
     Scenario(
+        "giinterior",
+        "GIInterior: window, door, lamp, shut (a 24 s cycle; M7.9)",
+        "Maps/GIInterior",
+        group=GI,
+        frames=240,
+    ),
+    Scenario(
+        "giinterior-lamp-reference",
+        "GIInterior: the lamp moment through the reference path tracer (--hold-at 1000)",
+        "Maps/GIInterior",
+        args=("--hold-at", "1000", "--rt-debug", "reference"),
+        group=GI,
+    ),
+    Scenario(
         "gicornell-reference",
         "GICornell: the reference path tracer (--rt-debug reference)",
         "Maps/GICornell",

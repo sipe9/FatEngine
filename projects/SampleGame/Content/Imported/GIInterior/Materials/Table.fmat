@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "c3d965c9-7a0e-495b-af76-d9fa94dd681e",
+  "name": "Table",
+  "base_color": [
+    0.55,
+    0.52,
+    0.45,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.35,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

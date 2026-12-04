@@ -25,10 +25,12 @@ copy with fixed settings and `--perf-report`, and writes the median of the runs 
   (reported, not gated: they are set for an RTX 3070-class GPU);
 - the M7 exit demos ([`GI_MAPS`]) at 2560x1440, each three times ([`GI_VARIANTS`], keys such as
   `Maps/GICornell#low`, metrics prefixed `GICornell.low.`): at the Low and the Medium quality
-  tier and with probe GI off. A tier's cost (`GICornell.gi_low_ms`, `gi_medium_ms`) is its GI
-  passes (`gi_passes_ms`: the probes, GTAO, RT reflections) plus the probes' share of material
-  shading (its `vis-shade` less the GI-off run's), against global-illumination.md's targets of
-  1.5 and 3 ms (reported, not gated: they are set for an RTX 3070-class GPU).
+  tier and with probe GI off. A tier's cost (`GICornell.gi_low_ms`, `gi_medium_ms`) is how much
+  longer its GPU frame is (`gpu_pass_ms.frame`: the first pass's start to the last one's end)
+  than the GI-off run's: the GI passes, the probes' share of material shading and any overlap,
+  counted once. `gi_passes_ms` sums the GI passes alone (the probes, GTAO, RT reflections).
+  Against global-illumination.md's targets of 1.5 and 3 ms (reported, not gated: they are set
+  for an RTX 3070-class GPU).
 
 Runs are interleaved (every map once, then again), so slow drift of the machine's state affects
 all maps alike. The **gate** (TESTING.md): median CPU frame time at 100k instances <= 1.10x the
@@ -75,7 +77,9 @@ LAB_STATIC_VSM_MS = 0.5
 LAB_ROTATION_VSM_MS = 2.5
 LAB_DUSK_LIGHTS_MS = 1.5
 # GI targets (global-illumination.md, v1 quality tiers): GI passes plus the probes' shading share.
-GI_MAPS = ("Maps/GICornell",)
+GI_MAPS = ("Maps/GICornell", "Maps/GIInterior")
+# Frames of a GI demo's runs when not the run's: GIInterior's whole cycle (door, lamp).
+GI_FRAMES = {"Maps/GIInterior": 1440}
 GI_VARIANTS = {
     "low": ("--gi-quality", "low"),
     "medium": ("--gi-quality", "medium"),
@@ -122,7 +126,7 @@ MAP_RUNS: dict[str, MapRun] = {
     LAB_MAP: MapRun(2560, 1440, window="hidden", frames=960),
     # The M7 demos: each at both tiers and without GI.
     **{
-        f"{m}#{variant}": MapRun(2560, 1440, window="hidden", extra=extra)
+        f"{m}#{variant}": MapRun(2560, 1440, window="hidden", extra=extra, frames=GI_FRAMES.get(m))
         for m in GI_MAPS
         for variant, extra in GI_VARIANTS.items()
     },
@@ -285,18 +289,17 @@ def lab_targets(metrics_by_name: dict[str, float]) -> dict[str, Any] | None:
 
 
 def gi_costs(metrics_by_name: dict[str, float]) -> dict[str, float]:
-    """Each GI demo's cost per tier (`GICornell.gi_low_ms`, ...): the tier's GI passes plus its
-    material shading less the GI-off run's."""
+    """Each GI demo's cost per tier (`GICornell.gi_low_ms`, ...): how much longer the tier's GPU
+    frame is than the GI-off run's."""
     out: dict[str, float] = {}
     for m in GI_MAPS:
         name = m.rsplit("/", 1)[-1]
-        shade = "gpu_pass_ms.vis-shade.median"
-        off = metrics_by_name.get(f"{name}.off.{shade}")
+        frame = "gpu_pass_ms.frame.median"
+        off = metrics_by_name.get(f"{name}.off.{frame}")
         for tier in GI_TIER_MS:
-            passes = metrics_by_name.get(f"{name}.{tier}.gi_passes_ms")
-            shading = metrics_by_name.get(f"{name}.{tier}.{shade}")
-            if off is not None and passes is not None and shading is not None:
-                out[f"{name}.gi_{tier}_ms"] = passes + max(shading - off, 0.0)
+            on = metrics_by_name.get(f"{name}.{tier}.{frame}")
+            if off is not None and on is not None:
+                out[f"{name}.gi_{tier}_ms"] = max(on - off, 0.0)
     return out
 
 

@@ -7,6 +7,11 @@ renders the map twice on the machine's GPU, both from the same tick so the scene
 - with `--rt-debug reference`, the reference path tracer on the same scene (one sample per
   pixel a frame, accumulating while nothing changes), after `reference_frames` ticks.
 
+An animated map is held at one moment with `hold_at` (`--hold-at`: the game presents that tick
+from then on), so both renders see the same scene and the reference accumulates from the
+moment's last change. `reference_hold_at` holds the reference alone (convergence after a
+change: GI a little after it against the reference of a moment with the same light).
+
 Each run writes a GPU capture; the two linear scene colours are compared by the mean of every
 16 x 16 pixel block, per channel. Block means average the reference's noise away, and what GI
 gets wrong (a leak, a missing bounce, colour that does not bleed) covers blocks rather than
@@ -50,6 +55,9 @@ class Demo:
     mean_ratio: float
     median_block: float
     p90_block: float
+    hold_at: int | None = None
+    # The reference's hold when it differs from GI's.
+    reference_hold_at: int | None = None
 
 
 def load_specs(project_dir: Path) -> list[Demo]:
@@ -70,6 +78,10 @@ def load_specs(project_dir: Path) -> list[Demo]:
                     mean_ratio=float(raw["mean_ratio"]),
                     median_block=float(raw["median_block"]),
                     p90_block=float(raw["p90_block"]),
+                    hold_at=int(raw["hold_at"]) if "hold_at" in raw else None,
+                    reference_hold_at=int(raw.get("reference_hold_at", raw.get("hold_at", -1)))
+                    if "reference_hold_at" in raw or "hold_at" in raw
+                    else None,
                 )
             )
         except KeyError as e:
@@ -122,7 +134,9 @@ def problems(demo: Demo, m: Measure) -> list[str]:
     return found
 
 
-def game_args(map_name: str, frames: int, out_dir: Path, reference: bool) -> list[str]:
+def game_args(
+    map_name: str, frames: int, out_dir: Path, reference: bool, hold_at: int | None = None
+) -> list[str]:
     args = [
         "--map",
         map_name,
@@ -142,6 +156,8 @@ def game_args(map_name: str, frames: int, out_dir: Path, reference: bool) -> lis
     ]
     if reference:
         args += ["--rt-debug", "reference"]
+    if hold_at is not None:
+        args += ["--hold-at", str(hold_at)]
     return args
 
 
@@ -167,11 +183,17 @@ def run(exe: Path, cwd: Path, project_dir: Path, out: Path, only: str | None) ->
         gi_dir, ref_dir = out / demo.name / "gi", out / demo.name / "reference"
         for d in (gi_dir, ref_dir):
             d.mkdir(parents=True, exist_ok=True)
-        gi = capture(exe, cwd, game_args(demo.map, demo.frames, gi_dir, False), demo.frames, gi_dir)
+        gi = capture(
+            exe,
+            cwd,
+            game_args(demo.map, demo.frames, gi_dir, False, demo.hold_at),
+            demo.frames,
+            gi_dir,
+        )
         reference = capture(
             exe,
             cwd,
-            game_args(demo.map, demo.reference_frames, ref_dir, True),
+            game_args(demo.map, demo.reference_frames, ref_dir, True, demo.reference_hold_at),
             demo.reference_frames,
             ref_dir,
         )

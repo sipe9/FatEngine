@@ -59,6 +59,7 @@ pub use fe_render::mesh::{BuiltinMesh, MeshId};
 pub use fe_render::scene::{InstanceDesc, InstanceField, Scene};
 pub use gpu::GpuArg;
 pub use input::{GamepadState, InputAccumulator, InputCommand};
+pub use placement::PlacedNode;
 pub use run_mode::RunMode;
 pub use serde_json;
 
@@ -172,6 +173,8 @@ pub struct InitContext<'a> {
     /// World bounds of the scene assets the map places (`None` if it places none), e.g. to
     /// frame a camera.
     pub placed_bounds: Option<fe_math::Sphere>,
+    /// The scene nodes the map placed as instances (M7.9), to find one by name and move it.
+    pub placed_nodes: &'a [placement::PlacedNode],
 }
 
 /// Information available to one simulation step.
@@ -925,6 +928,7 @@ pub fn run_in_mode<G: Game>(
     // How long placing the map's scenes took (perf reports).
     let mut scenes_load_ms = None;
     let mut asset_reload = None;
+    let mut placed_nodes = Vec::new();
     if !map.settings.scenes.is_empty() {
         let started = std::time::Instant::now();
         let (placement, placed) = placement::Placement::place(&assets, &map, &mut scene)
@@ -945,6 +949,7 @@ pub fn run_in_mode<G: Game>(
         placed_bounds = placed.bounds;
         scenes_load_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
         scene.activate();
+        placed_nodes = placement.nodes();
         asset_reload = hot_reload::AssetReload::new(&content, placement);
     }
     let mut presenter = presenter;
@@ -1088,6 +1093,7 @@ pub fn run_in_mode<G: Game>(
         step,
         map: &map,
         placed_bounds,
+        placed_nodes: &placed_nodes,
     });
     let info = RunInfo {
         project,
@@ -1436,7 +1442,8 @@ fn main_loop<G: Game>(
                     &mut PresentContext {
                         size: surface.client_size(),
                         scale: surface.scale_factor(),
-                        tick,
+                        // `--hold-at`: one moment of an animated map, held.
+                        tick: args.hold_at.map_or(tick, |hold| Tick(tick.0.min(hold))),
                         draw: &mut *draw,
                         scene: &mut services.scene,
                     },
