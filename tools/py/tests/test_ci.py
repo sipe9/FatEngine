@@ -5,6 +5,7 @@ from fetools.suites import (
     GPU_TESTS_SLOWEST,
     cargo_test_executables,
     feature_gated_packages,
+    lock_bumps_packages,
     slowest_first,
     touches_rendering,
 )
@@ -45,7 +46,14 @@ def test_the_quick_tier_runs_the_slow_gpu_tests_only_for_render_side_changes() -
     assert touches_rendering(["docs/STATUS.md", "engine/render/src/gi.rs"])
     assert touches_rendering(["engine/content/Shaders/Probes.hlsli"])
     assert touches_rendering(["tools/gpu_tests/tests/gi_probes.rs"])
-    assert touches_rendering(["Cargo.lock"])
+    # The lock counts when an external package changes, not for our crates' dependency lists.
+    internal = '@@ -1 +1 @@\n name = "fe_editor_ipc"\n dependencies = [\n+ "fe_asset",\n'
+    bump = '-version = "1.0.1"\n+version = "1.0.2"\n-checksum = "ab"\n+checksum = "cd"\n'
+    assert not lock_bumps_packages(internal)
+    assert lock_bumps_packages(bump)
+    assert not touches_rendering(["Cargo.lock"], internal)
+    assert touches_rendering(["Cargo.lock"], bump)
+    assert touches_rendering(["Cargo.lock"], None)
     assert touches_rendering(None)
 
 

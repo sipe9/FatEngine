@@ -592,7 +592,9 @@ GPU_TESTS_SLOWEST = ("gi_probes", "gi_clipmap", "scene", "vtex", "rt_hit", "ligh
 GPU_FAILURE_LINES = 150
 # Paths (relative to the repository, `/`-separated prefixes) whose changes can change what the
 # GPU tests see: the renderer, the RHI, the math, shaders and their tooling, virtual geometry
-# builds, the reference, the tests, and dependency or toolchain bumps.
+# builds, the reference, the tests, and the workspace manifest or toolchain. `Cargo.lock` counts
+# only when an external package changes (`lock_bumps_packages`): a crate gaining a dependency
+# on another of ours changes the lock too.
 RENDER_PATHS = (
     "engine/math/",
     "engine/render/",
@@ -606,29 +608,48 @@ RENDER_PATHS = (
     "tools/ref/",
     "tools/shader/",
     "tools/vgeo_build/",
-    "Cargo.lock",
     "Cargo.toml",
     "rust-toolchain.toml",
 )
+
+
+def _diff_from_upstream(root: Path, *args: str) -> str | None:
+    """`git diff <upstream> <args>`, or against HEAD without an upstream; None when git fails."""
+    for rev in ("@{upstream}", "HEAD"):
+        diff = proc.capture(["git", "-C", str(root), "diff", rev, *args])
+        if diff.returncode == 0:
+            return diff.stdout
+    return None
 
 
 def changed_paths(root: Path) -> list[str] | None:
     """Files that differ from the upstream branch (committed or not, and untracked ones), or
     from HEAD without an upstream; None when git cannot say (callers then assume anything
     changed)."""
-    git = ["git", "-C", str(root)]
-    diff = proc.capture([*git, "diff", "--name-only", "@{upstream}"])
-    if diff.returncode != 0:
-        diff = proc.capture([*git, "diff", "--name-only", "HEAD"])
-    untracked = proc.capture([*git, "ls-files", "--others", "--exclude-standard"])
-    if diff.returncode != 0 or untracked.returncode != 0:
+    names = _diff_from_upstream(root, "--name-only")
+    untracked = proc.capture(["git", "-C", str(root), "ls-files", "--others", "--exclude-standard"])
+    if names is None or untracked.returncode != 0:
         return None
-    return sorted({*diff.stdout.split("\n"), *untracked.stdout.split("\n")} - {""})
+    return sorted({*names.split("\n"), *untracked.stdout.split("\n")} - {""})
 
 
-def touches_rendering(paths: list[str] | None) -> bool:
-    """Any of `paths` (None: unknown) can affect the GPU tests."""
-    return paths is None or any(p.startswith(RENDER_PATHS) for p in paths)
+def lock_bumps_packages(diff: str) -> bool:
+    """A `Cargo.lock` diff adds, removes or moves a package (a `version`, `source` or
+    `checksum` line changed), rather than only editing our crates' dependency lists."""
+    for line in diff.splitlines():
+        if line.startswith(("+++", "---")) or not line.startswith(("+", "-")):
+            continue
+        if line[1:].lstrip().startswith(("version = ", "source = ", "checksum = ")):
+            return True
+    return False
+
+
+def touches_rendering(paths: list[str] | None, lock_diff: str | None = "") -> bool:
+    """Any of `paths` (None: unknown) can affect the GPU tests; `lock_diff` is the
+    `Cargo.lock` diff when the lock is among them (None: unknown)."""
+    if paths is None or any(p.startswith(RENDER_PATHS) for p in paths):
+        return True
+    return "Cargo.lock" in paths and (lock_diff is None or lock_bumps_packages(lock_diff))
 
 
 def slowest_first(names: list[str]) -> list[str]:
@@ -717,7 +738,11 @@ def unit(ctx: Context, report: Report, *, quick: bool = False) -> None:
             ]
         ),
     )
-    if quick and not touches_rendering(changed_paths(ctx.root)):
+    paths = changed_paths(ctx.root) if quick else None
+    lock = (
+        _diff_from_upstream(ctx.root, "--", "Cargo.lock") if paths and "Cargo.lock" in paths else ""
+    )
+    if quick and not touches_rendering(paths, lock):
         report.add("rust: GPU tests skipped (nothing render-side changed; fe ci runs them)", [])
     else:
         gpu_tests(ctx, report)
