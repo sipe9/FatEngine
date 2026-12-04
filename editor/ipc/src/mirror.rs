@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use fe_editor_model::{CommandInfo, DocId, Event, Item};
 
-use crate::protocol::{DocumentState, Reply, ServerMessage, Snapshot};
+use crate::protocol::{DiskConflict, DocumentState, RecoveryEntry, Reply, ServerMessage, Snapshot};
 
 /// The state a UI sees.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -16,6 +16,8 @@ pub struct Mirror {
     pub undo: Option<String>,
     pub redo: Option<String>,
     pub commands: Vec<CommandInfo>,
+    pub recovery: Vec<RecoveryEntry>,
+    pub disk: Vec<DiskConflict>,
 }
 
 fn doc_mut<'a>(
@@ -35,6 +37,8 @@ impl Mirror {
             undo: snapshot.undo,
             redo: snapshot.redo,
             commands: snapshot.commands,
+            recovery: snapshot.recovery,
+            disk: snapshot.disk,
         }
     }
 
@@ -46,6 +50,8 @@ impl Mirror {
             undo: self.undo.clone(),
             redo: self.redo.clone(),
             commands: self.commands.clone(),
+            recovery: self.recovery.clone(),
+            disk: self.disk.clone(),
         }
     }
 
@@ -61,7 +67,18 @@ impl Mirror {
                 *self = Mirror::from_snapshot(snapshot.clone());
                 Ok(())
             }
-            ServerMessage::Reply { .. } | ServerMessage::Error { .. } => Ok(()),
+            ServerMessage::Recovery { recoverable } => {
+                self.recovery = recoverable.clone();
+                Ok(())
+            }
+            ServerMessage::Disk { changes } => {
+                self.disk = changes.clone();
+                Ok(())
+            }
+            ServerMessage::Reply { .. }
+            | ServerMessage::Error { .. }
+            | ServerMessage::Notice { .. }
+            | ServerMessage::FilesChanged => Ok(()),
         }
     }
 

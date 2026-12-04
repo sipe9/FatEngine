@@ -26,6 +26,23 @@ export interface CommandInfo {
   arguments: string;
 }
 
+/**
+ * How a document's file differs from what the model last read or wrote.
+ *
+ * - `modified`: Different bytes (or, for a document never saved, a file that appeared).
+ * - `deleted`
+ */
+export type DiskChange = "modified" | "deleted";
+
+/**
+ * An open document whose file changed on disk: `modified` while it had unsaved changes (or
+ * its new content would not load), or `deleted`.
+ */
+export interface DiskConflict {
+  doc: number;
+  change: DiskChange;
+}
+
 /** An open document. */
 export interface DocumentState {
   doc: number;
@@ -148,6 +165,19 @@ export type Op =
   | { op: "insert"; path: string; value: JsonValue; at?: number | null }
   | { op: "remove"; path: string };
 
+/** A document with autosaved changes to recover. */
+export interface RecoveryEntry {
+  /** @format path */
+  file: string;
+  /** The document had never been saved. */
+  new: boolean;
+  /**
+   * The file changed since the changes were made (a pull, another editor): recovering
+   * replaces that version.
+   */
+  disk_changed: boolean;
+}
+
 /**
  * A request's result.
  *
@@ -185,6 +215,9 @@ export type Reply =
  * - `save_all`: Saves every dirty document (`docs`: the ones saved).
  * - `reload`: Reloads a document from its file as one undoable edit (`done`).
  * - `files`: The files under the project's content folder that `open` can open, with each asset's format and GUID (`files`): the file list, and the asset pickers' choices.
+ * - `recover`: Recovers these files' autosaved changes from a session that did not close cleanly (`docs`: the documents, each opened with the changes as one undoable edit).
+ * - `discard_recovery`: Throws away what is left to recover (`done`).
+ * - `keep_changes`: Keeps the editor's version of a document whose file changed on disk (`done`): the notice goes, and saving writes over the file.
  */
 export type Request =
   | { type: "hello"; protocol: number }
@@ -198,7 +231,10 @@ export type Request =
   | { type: "save"; doc: number }
   | { type: "save_all" }
   | { type: "reload"; doc: number }
-  | { type: "files" };
+  | { type: "files" }
+  | { type: "recover"; files: string[] }
+  | { type: "discard_recovery" }
+  | { type: "keep_changes"; doc: number };
 
 /**
  * A message from the core.
@@ -206,11 +242,19 @@ export type Request =
  * - `events`: What changed, in order: the events of the request about to be replied to, or of work outside requests (a script, the file watcher).
  * - `reply`
  * - `error`: A request failed and changed nothing (`id` is `null` when the message had none).
+ * - `recovery`: What is left to recover now (the whole list).
+ * - `disk`: The open documents whose files changed on disk and wait for a decision now (the whole list).
+ * - `notice`: Something to tell the user that no request asked for (a document reloaded because its file changed, autosave failing).
+ * - `files_changed`: Files were added, removed or renamed under the content folder: list them again.
  */
 export type ServerMessage =
   | { type: "events"; events: Event[] }
   | { type: "reply"; id: number; reply: Reply }
-  | { type: "error"; id?: number | null; error: IpcError };
+  | { type: "error"; id?: number | null; error: IpcError }
+  | { type: "recovery"; recoverable: RecoveryEntry[] }
+  | { type: "disk"; changes: DiskConflict[] }
+  | { type: "notice"; text: string; error: boolean }
+  | { type: "files_changed" };
 
 /** The core's state, as the UI mirrors it. */
 export interface Snapshot {
@@ -224,7 +268,11 @@ export interface Snapshot {
   redo?: string | null;
   /** The commands `execute` runs, by name. */
   commands: CommandInfo[];
+  /** Autosaved changes a session that did not close cleanly left to recover. */
+  recovery: RecoveryEntry[];
+  /** Open documents whose files changed on disk, waiting for a decision. */
+  disk: DiskConflict[];
 }
 
 /** The protocol version `hello` sends (`PROTOCOL_VERSION`). */
-export type ProtocolVersion = 1;
+export type ProtocolVersion = 2;

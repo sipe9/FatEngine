@@ -9,20 +9,28 @@
 //! strings by WebView2's `postMessage`; the host hands each to the IPC [`Session`], which runs
 //! it against the [`EditorModel`] and returns the events and the reply to post back.
 //!
+//! The host autosaves the dirty documents to the project's `Saved/Editor/Autosave` on a timer
+//! and offers what a session that did not exit cleanly left there for recovery (`recovery`).
+//! It watches the content folder, so files changed outside the editor reload or ask first
+//! (`watch`).
+//!
 //! `--auto REPORT` drives the real UI through a scenario (open a map, edit a value, reload the
-//! UI, undo, redo, save, a refused edit) on a copy of the project's content, checking the
-//! model after each step, and writes a JSON report (`fe ci`).
+//! UI, undo, redo, save, a refused edit, recovery, files changed on disk) on a copy of the
+//! project's content, checking the model after each step, and writes a JSON report (`fe ci`).
 //!
 //! [`Session`]: fe_editor_ipc::Session
 //! [`EditorModel`]: fe_editor_model::EditorModel
 
 mod args;
 pub mod kinds;
+mod recovery;
 
 #[cfg(windows)]
 mod auto;
 #[cfg(windows)]
 mod host;
+#[cfg(windows)]
+mod watch;
 
 pub use args::{Args, USAGE, Ui};
 

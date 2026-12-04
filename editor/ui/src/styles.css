@@ -57,6 +57,32 @@ code {
   background: var(--line);
 }
 
+.shell.with-banner {
+  grid-template-rows: 36px auto minmax(0, 1fr) 24px;
+}
+
+/* A decision about files: autosaved changes to recover (under the toolbar), a document whose
+   file changed on disk (top of its panel). */
+.file-notice {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  border-left: 3px solid var(--accent);
+  background: var(--raised);
+}
+
+.file-notice-text {
+  flex: 1 1 0;
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.file-notice-files {
+  font-family: var(--mono);
+}
+
 .workspace {
   min-width: 0;
   min-height: 0;

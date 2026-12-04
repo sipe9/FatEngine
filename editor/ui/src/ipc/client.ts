@@ -17,7 +17,7 @@ import type {
 import { MirrorError, receive, type State } from "./mirror.ts";
 
 /** The protocol this client speaks (the type fails to compile when the core's changes). */
-export const PROTOCOL: ProtocolVersion = 1;
+export const PROTOCOL: ProtocolVersion = 2;
 
 /** A request the core refused (it changed nothing). */
 export class IpcRequestError extends Error {
@@ -46,6 +46,8 @@ export class Client {
   #state: State | null = null;
   readonly #listeners = new Set<(state: State) => void>();
   readonly #errorListeners = new Set<(error: Error) => void>();
+  readonly #noticeListeners = new Set<(text: string, error: boolean) => void>();
+  readonly #filesListeners = new Set<() => void>();
 
   constructor(send: (text: string) => void) {
     this.#send = send;
@@ -71,11 +73,28 @@ export class Client {
     return () => this.#errorListeners.delete(listener);
   }
 
+  /** Calls `listener` with each notice the core sends outside requests (a document reloaded
+   *  because its file changed, autosave failing). */
+  onNotice(listener: (text: string, error: boolean) => void): () => void {
+    this.#noticeListeners.add(listener);
+    return () => this.#noticeListeners.delete(listener);
+  }
+
+  /** Calls `listener` when files were added, removed or renamed under the content folder. */
+  onFilesChanged(listener: () => void): () => void {
+    this.#filesListeners.add(listener);
+    return () => this.#filesListeners.delete(listener);
+  }
+
   /** Takes in a text the core sent. */
   receive(text: string): void {
     const message = JSON.parse(text) as ServerMessage;
     this.#mirror(message);
-    if (message.type === "reply") {
+    if (message.type === "notice") {
+      for (const listener of this.#noticeListeners) listener(message.text, message.error);
+    } else if (message.type === "files_changed") {
+      for (const listener of this.#filesListeners) listener();
+    } else if (message.type === "reply") {
       this.#settle(message.id)?.resolve(message.reply);
     } else if (message.type === "error") {
       const e = message.error;
@@ -145,6 +164,21 @@ export class Client {
 
   async reload(doc: number): Promise<void> {
     expect(await this.request({ type: "reload", doc }), "done");
+  }
+
+  /** Recovers these files' autosaved changes; resolves with their documents. */
+  async recover(files: string[]): Promise<number[]> {
+    return expect(await this.request({ type: "recover", files }), "docs").docs;
+  }
+
+  /** Throws away what is left to recover. */
+  async discardRecovery(): Promise<void> {
+    expect(await this.request({ type: "discard_recovery" }), "done");
+  }
+
+  /** Keeps the editor's version of a document whose file changed on disk. */
+  async keepChanges(doc: number): Promise<void> {
+    expect(await this.request({ type: "keep_changes", doc }), "done");
   }
 
   /** The files `open` can open, under the project's content folder. */

@@ -19,7 +19,7 @@
 //!
 //! let mut model = EditorModel::new();
 //! let mut session = Session::new();
-//! let out = session.handle_text(&mut model, r#"{"id": 1, "request": {"type": "hello", "protocol": 1}}"#);
+//! let out = session.handle_text(&mut model, r#"{"id": 1, "request": {"type": "hello", "protocol": 2}}"#);
 //! assert!(out[0].starts_with(r#"{"type":"reply","id":1,"reply":{"kind":"welcome""#));
 //! let out = session.handle_text(&mut model, r#"{"id": 2, "request": {"type": "undo"}}"#);
 //! assert_eq!(out, [r#"{"type":"reply","id":2,"reply":{"kind":"label","label":null}}"#]);
@@ -32,7 +32,7 @@ pub mod typescript;
 
 pub use mirror::Mirror;
 pub use protocol::{
-    ClientMessage, DocumentState, ErrorCode, FileEntry, IpcError, PROTOCOL_VERSION, Reply, Request,
-    ServerMessage, Snapshot,
+    ClientMessage, DiskConflict, DocumentState, ErrorCode, FileEntry, IpcError, PROTOCOL_VERSION,
+    RecoveryEntry, Reply, Request, ServerMessage, Snapshot,
 };
 pub use session::{Session, ipc_error, snapshot};

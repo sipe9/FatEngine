@@ -3,7 +3,7 @@
 // its own tree, so they read this from context like any other component.
 
 import { createContext, useContext } from "react";
-import type { DocumentState, FileEntry, Item } from "../../schema/ipc";
+import type { DiskConflict, DocumentState, FileEntry, Item } from "../../schema/ipc";
 
 export interface LogEntry {
   n: number;
@@ -30,6 +30,12 @@ export interface Workbench {
   close: (doc: number) => void;
   log: readonly LogEntry[];
   clearLog: () => void;
+  /** Open documents whose files changed on disk, waiting for a decision. */
+  disk: readonly DiskConflict[];
+  /** Reloads a document from its file (one undoable edit). */
+  reload: (doc: number) => void;
+  /** Keeps the editor's version of a document whose file changed. */
+  keepChanges: (doc: number) => void;
 }
 
 export const WorkbenchContext = createContext<Workbench | null>(null);

@@ -78,6 +78,13 @@ export function Section(props: SectionProps) {
     if (stateKey) openSections.set(stateKey, next);
     setOpenState(next);
   };
+  // A press focuses the button without scrolling: the browser's scroll-on-focus could move
+  // the list under the pointer before the release (a header at the scroller's edge).
+  const focusInPlace = (e: MouseEvent<HTMLButtonElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.focus({ preventScroll: true });
+  };
   const caret = (
     <svg className="fe-caret" viewBox="0 0 8 8" width="8" height="8" aria-hidden="true">
       <path d={open ? "M0 2h8L4 7z" : "M2 0v8l5-4z"} fill="currentColor" />
@@ -96,7 +103,14 @@ export function Section(props: SectionProps) {
         style={depth > 0 ? { paddingLeft: `calc(var(--s2) + ${depth * 12}px)` } : undefined}
       >
         {onSelect === undefined ? (
-          <button type="button" className="fe-section-toggle" aria-expanded={open} data-fe-id={id} onClick={() => setOpen(!open)}>
+          <button
+            type="button"
+            className="fe-section-toggle"
+            aria-expanded={open}
+            data-fe-id={id}
+            onMouseDown={focusInPlace}
+            onClick={() => setOpen(!open)}
+          >
             {caret}
             {label}
           </button>
@@ -108,6 +122,7 @@ export function Section(props: SectionProps) {
               aria-expanded={open}
               aria-label={open ? `Collapse ${title}` : `Expand ${title}`}
               data-fe-id={id}
+              onMouseDown={focusInPlace}
               onClick={() => setOpen(!open)}
             >
               {caret}
@@ -118,6 +133,7 @@ export function Section(props: SectionProps) {
               aria-pressed={selected === true}
               title="Click to select; Ctrl+click adds, Shift+click selects the run"
               data-fe-id={selectId}
+              onMouseDown={focusInPlace}
               onClick={onSelect}
               onDoubleClick={() => setOpen(!open)}
             >

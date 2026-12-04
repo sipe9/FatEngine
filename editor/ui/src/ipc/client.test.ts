@@ -15,6 +15,8 @@ const snapshot: Snapshot = {
   undo: null,
   redo: null,
   commands: [],
+  recovery: [],
+  disk: [],
 };
 
 /** A client whose sent requests are collected. */
@@ -133,4 +135,26 @@ test("a mirror that parts from the core asks for a new snapshot", async () => {
   assert.deepEqual(sent.at(-1)?.request, { type: "snapshot" });
   send(c, { type: "reply", id: sent.at(-1)!.id, reply: { kind: "snapshot", snapshot } });
   assert.equal(state()?.documents.size, 1);
+});
+
+test("recovery and disk lists replace the mirror's; notices and file changes go to their listeners", async () => {
+  const { client: c } = client();
+  const hello = c.hello();
+  send(c, { type: "reply", id: 1, reply: { kind: "welcome", protocol: PROTOCOL, snapshot } });
+  await hello;
+  const notices: [string, boolean][] = [];
+  let listed = 0;
+  c.onNotice((text, error) => notices.push([text, error]));
+  c.onFilesChanged(() => listed++);
+  send(c, { type: "recovery", recoverable: [{ file: "A.fthing", new: false, disk_changed: true }] });
+  send(c, { type: "disk", changes: [{ doc: 1, change: "modified" }] });
+  send(c, { type: "notice", text: "Reloaded A.fthing: it changed on disk", error: false });
+  send(c, { type: "files_changed" });
+  const state = () => c.state;
+  assert.equal(state()?.recovery[0]?.disk_changed, true);
+  assert.deepEqual(state()?.disk, [{ doc: 1, change: "modified" }]);
+  assert.deepEqual(notices, [["Reloaded A.fthing: it changed on disk", false]]);
+  assert.equal(listed, 1);
+  send(c, { type: "disk", changes: [] });
+  assert.deepEqual(state()?.disk, []);
 });

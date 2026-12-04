@@ -6,9 +6,10 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
-use fe_editor_ipc::Session;
-use fe_editor_model::EditorModel;
+use fe_editor_ipc::{ServerMessage, Session};
+use fe_editor_model::{DocId, EditorModel};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_COLOR, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
     COREWEBVIEW2_MOUSE_EVENT_KIND, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS,
@@ -49,6 +50,8 @@ use windows::core::{HSTRING, Interface, PCWSTR, w};
 
 use crate::args::{Args, Ui};
 use crate::auto::Auto;
+use crate::recovery::{self, AUTOSAVE_INTERVAL, Report, Start};
+use crate::watch::ContentWatch;
 use crate::{BoxError, EXIT_NO_WEBVIEW2};
 
 /// The virtual host the UI's build is served from (`.example` is reserved: never a real site).
@@ -114,16 +117,23 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
     // that also holds a fresh browser profile.
     let scratch = tempfile::Builder::new().prefix("fe-editor-").tempdir()?;
     let model = crate::kinds::editor_model();
-    let (content, data_dir) = if args.auto.is_some() {
+    let (content, saved) = if args.auto.is_some() {
         let copy = scratch.path().join("Content");
         crate::kinds::copy_assets(&model, &project.join("Content"), &copy)?;
-        (copy, scratch.path().join("WebView2"))
+        let saved = scratch.path().join("Saved/Editor");
+        // As if the last session crashed with unsaved changes: the scenario recovers them.
+        crate::auto::seed_crash(&copy, &saved)?;
+        (copy, saved)
     } else {
-        (
-            project.join("Content"),
-            project.join("Saved/Editor/WebView2"),
-        )
+        (project.join("Content"), project.join("Saved/Editor"))
     };
+    let data_dir = saved.join("WebView2");
+    let interval = if args.auto.is_some() {
+        Duration::from_millis(500)
+    } else {
+        AUTOSAVE_INTERVAL
+    };
+    let start = recovery::start(&saved, interval)?;
     // SAFETY: process-wide setup before any window exists; WebView2 needs an STA thread.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -139,6 +149,33 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
         Session::with_content(&content),
     )?;
     host.webview2_version = version;
+    let mut autosave = match start {
+        Start::Owned {
+            autosave,
+            recovery,
+            recoverable,
+        } => {
+            host.session.set_recovery(recovery, recoverable);
+            Some(autosave)
+        }
+        Start::Busy => {
+            host.session.notify(
+                "Another editor has this project open: autosave is off in this one",
+                true,
+            );
+            None
+        }
+    };
+    let mut watch = match ContentWatch::new(&content, &host.model) {
+        Ok(w) => Some(w),
+        Err(e) => {
+            host.session.notify(
+                format!("Files changed outside the editor will not be noticed: {e}"),
+                true,
+            );
+            None
+        }
+    };
     let mut auto = args
         .auto
         .as_ref()
@@ -146,8 +183,16 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
 
     'outer: loop {
         let timeout = if auto.is_some() { 10 } else { 100 };
-        // SAFETY: waits on this thread's message queue only.
-        unsafe { MsgWaitForMultipleObjects(None, false, timeout, QS_ALLINPUT) };
+        let handles = watch.as_ref().map(ContentWatch::handles);
+        // SAFETY: waits on this thread's message queue and the watch's own handles.
+        unsafe {
+            MsgWaitForMultipleObjects(
+                handles.as_ref().map(|h| &h[..]),
+                false,
+                timeout,
+                QS_ALLINPUT,
+            )
+        };
         let mut msg = MSG::default();
         // SAFETY: standard message pump on the UI thread.
         unsafe {
@@ -163,6 +208,25 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
             host.fit()?;
         }
         host.serve();
+        let now = Instant::now();
+        if let Some(w) = watch.as_mut() {
+            w.track(&host.model);
+            let changes = w.poll(&host.model, now);
+            if changes.files {
+                let out = host.session.files_changed();
+                host.post_all(&out);
+            }
+            if !changes.docs.is_empty() {
+                host.check_disk(&changes.docs);
+            }
+        }
+        if let Some(report) = autosave.as_mut().and_then(|a| a.tick(&mut host.model, now)) {
+            let out = match report {
+                Report::Failed(e) => host.session.notify(format!("Autosave failed: {e}"), true),
+                Report::Recovered => host.session.notify("Autosave works again", false),
+            };
+            host.post_all(&out);
+        }
         if CLOSE_REQUESTED.with(|c| c.replace(false)) && (auto.is_some() || host.confirm_close()) {
             // SAFETY: our window; WM_DESTROY posts the quit message.
             unsafe { DestroyWindow(host.hwnd)? };
@@ -177,6 +241,11 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
         Some(a) => a.finish(&host)?,
         None => 0,
     };
+    // A clean exit: what was unsaved was saved or discarded on purpose.
+    if let Some(a) = autosave {
+        a.finish()?;
+    }
+    drop(watch);
     drop(host);
     drop(scratch);
     Ok(code)
@@ -470,6 +539,18 @@ impl Host {
         for events in self.session.pump_text(&mut self.model) {
             self.post(&events);
         }
+    }
+
+    fn post_all(&self, messages: &[ServerMessage]) {
+        for m in messages {
+            self.post(&m.to_text());
+        }
+    }
+
+    /// The watcher saw these documents' files change.
+    pub(crate) fn check_disk(&mut self, docs: &[DocId]) {
+        let out = self.session.check_disk(&mut self.model, docs);
+        self.post_all(&out);
     }
 
     fn post(&self, text: &str) {

@@ -10,11 +10,13 @@
 
 import type {
   CommandInfo,
+  DiskConflict,
   DocumentState,
   Event,
   Item,
   JsonValue,
   Op,
+  RecoveryEntry,
   ServerMessage,
   Snapshot,
 } from "../../../schema/ipc";
@@ -30,6 +32,10 @@ export interface State {
   readonly redo: string | null;
   /** The commands `execute` runs, by name. */
   readonly commands: readonly CommandInfo[];
+  /** Autosaved changes a session that did not close cleanly left to recover. */
+  readonly recovery: readonly RecoveryEntry[];
+  /** Open documents whose files changed on disk, waiting for a decision. */
+  readonly disk: readonly DiskConflict[];
 }
 
 /** An event that does not fit the state: the mirror and the core have parted. */
@@ -46,6 +52,8 @@ export function fromSnapshot(snapshot: Snapshot): State {
     undo: snapshot.undo ?? null,
     redo: snapshot.redo ?? null,
     commands: snapshot.commands,
+    recovery: snapshot.recovery,
+    disk: snapshot.disk,
   };
 }
 
@@ -58,12 +66,14 @@ export function toSnapshot(state: State): Snapshot {
     undo: state.undo,
     redo: state.redo,
     commands: [...state.commands],
+    recovery: [...state.recovery],
+    disk: [...state.disk],
   };
 }
 
 /**
- * Takes in a message: events change the state, a snapshot replaces it, other replies and
- * errors leave it as it is.
+ * Takes in a message: events change the state, a snapshot replaces it, `recovery` and `disk`
+ * replace their lists, other replies, errors and notices leave it as it is.
  */
 export function receive(state: State | null, message: ServerMessage): State | null {
   switch (message.type) {
@@ -77,7 +87,13 @@ export function receive(state: State | null, message: ServerMessage): State | nu
         return fromSnapshot(message.reply.snapshot);
       }
       return state;
+    case "recovery":
+      return state === null ? null : { ...state, recovery: message.recoverable };
+    case "disk":
+      return state === null ? null : { ...state, disk: message.changes };
     case "error":
+    case "notice":
+    case "files_changed":
       return state;
   }
 }

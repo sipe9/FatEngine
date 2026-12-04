@@ -36,10 +36,28 @@ const RECORDER: &str = r#"(() => {
     window.feMouse = [];
     window.feErrors = [];
     const keep = (text) => { if (window.feErrors.length < 20) window.feErrors.push(String(text).slice(0, 2000)); };
-    for (const kind of ["mousedown", "mouseup", "click"]) {
-        document.addEventListener(kind, (e) => window.feMouse.push(
-            [kind, e.clientX, e.clientY, e.target?.closest?.("[data-fe-id]")?.dataset.feId ?? null]), true);
+    // Each event: its kind, where (or for focus and scroll, the time in ms), its target, what
+    // is under the point now (another element than the target means a capture), and the
+    // inspector's scroll position. Focus moves and inspector scrolls are what can move the page
+    // under a click.
+    const id = (el) => el?.closest?.("[data-fe-id]")?.dataset.feId ?? null;
+    const t0 = performance.now();
+    const log = (entry) => {
+        window.feMouse.push(entry);
+        if (window.feMouse.length > 400) window.feMouse.shift();
+    };
+    for (const kind of ["mousedown", "mouseup", "click", "gotpointercapture", "lostpointercapture"]) {
+        document.addEventListener(kind, (e) => log([kind, e.clientX, e.clientY, id(e.target),
+            id(document.elementFromPoint(e.clientX, e.clientY)),
+            e.target?.closest?.(".inspector")?.scrollTop ?? null]), true);
     }
+    document.addEventListener("focusin", (e) =>
+        log(["focusin", Math.round(performance.now() - t0), 0, id(e.target), null, null]), true);
+    document.addEventListener("scroll", (e) => {
+        if (e.target?.classList?.contains("inspector")) {
+            log(["scroll", Math.round(performance.now() - t0), 0, id(document.activeElement), null, e.target.scrollTop]);
+        }
+    }, true);
     window.addEventListener("error", (e) => keep(e.error?.stack ?? e.message));
     window.addEventListener("unhandledrejection", (e) => keep("unhandled rejection: " + (e.reason?.stack ?? e.reason)));
     const error = console.error.bind(console);
@@ -72,6 +90,8 @@ enum Step {
     Key(&'static str, &'static str, i32),
     /// Releases the button a `Drag` holds, where the drag ended.
     Release(&'static str),
+    /// Changes files in the content folder, as another tool would.
+    Disk(&'static str, Check),
 }
 
 impl Step {
@@ -87,7 +107,8 @@ impl Step {
             | Step::OnEveryPage(w, _)
             | Step::Drag(w, _, _)
             | Step::Key(w, _, _)
-            | Step::Release(w) => w,
+            | Step::Release(w)
+            | Step::Disk(w, _) => w,
         }
     }
 }
@@ -103,6 +124,43 @@ fn scenario() -> Vec<Step> {
                     && !!document.querySelector('[data-fe-id="file:Maps/Boot.fmap"]');
             })()"#,
         ),
+        Step::Page(
+            "the recovery banner offers the crashed session's Meshes.fmap",
+            r#"(document.querySelector('[data-fe-id="recovery"]')?.textContent ?? "").includes("Meshes.fmap")"#,
+        ),
+        Step::Click("recover it", "recovery:recover"),
+        Step::Model(
+            "Meshes.fmap is open with the recovered change, unsaved, as one undo step",
+            |m, _| {
+                let doc = open_doc(m, "Maps/Meshes.fmap")?;
+                let notes = text_at(m, doc, "/notes");
+                let dirty = m.is_dirty(doc).map_err(|e| e.to_string())?;
+                if notes.as_deref() == Some(RECOVERED)
+                    && dirty
+                    && m.undo_label() == Some("Recover Meshes.fmap")
+                {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "notes {notes:?} dirty {dirty} undo {:?}",
+                        m.undo_label()
+                    ))
+                }
+            },
+        ),
+        Step::Page(
+            "the banner is gone",
+            r#"!document.querySelector('[data-fe-id="recovery"]')"#,
+        ),
+        Step::Click("undo the recovery", "toolbar:undo"),
+        Step::Model("undo brought back the file's version", |m, _| {
+            let doc = open_doc(m, "Maps/Meshes.fmap")?;
+            let dirty = m.is_dirty(doc).map_err(|e| e.to_string())?;
+            let notes = text_at(m, doc, "/notes");
+            (!dirty && notes.as_deref() != Some(RECOVERED))
+                .then_some(())
+                .ok_or_else(|| format!("notes {notes:?} dirty {dirty}"))
+        }),
         Step::Click("open Boot.fmap from the file list", "file:Maps/Boot.fmap"),
         Step::Model("Boot.fmap is open in the model", |m, _| boot(m).map(|_| ())),
         Step::Type(
@@ -113,6 +171,32 @@ fn scenario() -> Vec<Step> {
         Step::Model("the edit reached the model", |m, _| {
             expect_tint(m, 0.25, true)
         }),
+        Step::Model(
+            "autosave keeps the unsaved tint, and nothing for the clean Meshes.fmap",
+            |_, content| {
+                let dir = content.join("../Saved/Editor/Autosave");
+                let found = fe_editor_model::recoverable(&dir).map_err(|e| e.to_string())?;
+                let names: Vec<String> = found
+                    .iter()
+                    .map(|r| {
+                        r.file
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                    .collect();
+                let copy = found
+                    .first()
+                    .map(|r| std::fs::read_to_string(&r.copy).unwrap_or_default())
+                    .unwrap_or_default();
+                if names == ["Boot.fmap"] && copy.contains("0.25") {
+                    Ok(())
+                } else {
+                    Err(format!("autosaved {names:?}"))
+                }
+            },
+        ),
         Step::Page(
             "the tab shows unsaved changes",
             r#"!!document.querySelector('[data-fe-id^="tab:"][data-fe-dirty="true"]')"#,
@@ -355,7 +439,113 @@ fn scenario() -> Vec<Step> {
             "the second spot and the point light are selected",
             |m, _| expect_selected(m, &[LIGHT[1], LIGHT[2]]),
         ),
+        Step::Disk(
+            "another tool rewrites ImportedScene.fmap, open with no unsaved changes",
+            |_, content| rewrite_notes(&content.join("Maps/ImportedScene.fmap")),
+        ),
+        Step::Model("it reloaded by itself, as one undo step", |m, _| {
+            let doc = open_doc(m, "Maps/ImportedScene.fmap")?;
+            let notes = text_at(m, doc, "/notes");
+            let dirty = m.is_dirty(doc).map_err(|e| e.to_string())?;
+            if notes.as_deref() == Some(OUTSIDE)
+                && !dirty
+                && m.undo_label() == Some("Reload ImportedScene.fmap")
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "notes {notes:?} dirty {dirty} undo {:?}",
+                    m.undo_label()
+                ))
+            }
+        }),
+        Step::Page(
+            "the status bar says why",
+            r#"(document.querySelector('[data-fe-id="status:notice"]')?.textContent ?? "").includes("Reloaded ImportedScene.fmap")"#,
+        ),
+        Step::Disk(
+            "another tool rewrites LocalShadows.fmap, which has unsaved changes",
+            |_, content| rewrite_notes(&content.join("Maps/LocalShadows.fmap")),
+        ),
+        Step::Page(
+            "its panel asks whether to reload or keep the changes",
+            r#"!!document.querySelector('[data-fe-id="disk:reload"]') && !!document.querySelector('[data-fe-id="disk:keep"]')"#,
+        ),
+        Step::Model("nothing was reloaded behind its back", |m, _| {
+            let doc = open_doc(m, "Maps/LocalShadows.fmap")?;
+            let dirty = m.is_dirty(doc).map_err(|e| e.to_string())?;
+            (dirty && text_at(m, doc, "/notes").as_deref() != Some(OUTSIDE))
+                .then_some(())
+                .ok_or_else(|| format!("dirty {dirty}"))
+        }),
+        Step::Click("reload it from disk", "disk:reload"),
+        Step::Model("it has the file's version, saved", |m, _| {
+            let doc = open_doc(m, "Maps/LocalShadows.fmap")?;
+            let dirty = m.is_dirty(doc).map_err(|e| e.to_string())?;
+            (!dirty && text_at(m, doc, "/notes").as_deref() == Some(OUTSIDE))
+                .then_some(())
+                .ok_or_else(|| format!("dirty {dirty}"))
+        }),
+        Step::Page(
+            "the question is gone",
+            r#"!document.querySelector('[data-fe-id="disk:reload"]')"#,
+        ),
+        Step::Disk("another tool adds a map", |_, content| {
+            std::fs::copy(
+                content.join("Maps/Boot.fmap"),
+                content.join("Maps/Added.fmap"),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        }),
+        Step::Page(
+            "the file list shows it",
+            r#"!!document.querySelector('[data-fe-id="file:Maps/Added.fmap"]')"#,
+        ),
     ]
+}
+
+/// The notes the crashed session left in Meshes.fmap, and those another tool writes.
+const RECOVERED: &str = "Unsaved notes from a session that crashed";
+const OUTSIDE: &str = "Changed outside the editor";
+
+/// Before the editor starts: edits Meshes.fmap and autosaves into `saved`, as a session
+/// that then crashed.
+pub(crate) fn seed_crash(content: &Path, saved: &Path) -> Result<(), BoxError> {
+    let mut model = crate::kinds::editor_model();
+    let doc = model.open(content.join("Maps/Meshes.fmap"))?;
+    model.execute(
+        "doc.set",
+        &fe_editor_model::Node::from_serialize(
+            &json!({"doc": doc, "path": "/notes", "value": RECOVERED}),
+        )?,
+    )?;
+    model.autosave(saved.join("Autosave"))?;
+    Ok(())
+}
+
+/// Sets a map's notes on disk, keeping the rest.
+fn rewrite_notes(file: &Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+    let mut value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    value["notes"] = json!(OUTSIDE);
+    let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+    std::fs::write(file, text + "\n").map_err(|e| e.to_string())
+}
+
+/// The open document whose file ends with `name`.
+fn open_doc(m: &EditorModel, name: &str) -> Result<DocId, String> {
+    m.documents()
+        .into_iter()
+        .find(|&d| m.file(d).is_ok_and(|f| f.ends_with(name)))
+        .ok_or_else(|| format!("{name} is not open"))
+}
+
+fn text_at(m: &EditorModel, doc: DocId, path: &str) -> Option<String> {
+    m.get(doc, path)
+        .ok()
+        .flatten()
+        .and_then(|n| n.as_str().map(str::to_owned))
 }
 
 /// The selection is exactly these paths, in order.
@@ -506,14 +696,19 @@ fn post_mouse(host: &Host, msg: u32, keys: usize, at: (i32, i32)) {
     let _ = unsafe { PostMessageW(Some(host.hwnd), WM_AUTO_MOUSE, wparam, lparam) };
 }
 
-/// A script that finds an element by `data-fe-id`: its centre in CSS pixels and the
-/// device pixel ratio, or null.
-fn locate(target: &str) -> String {
+/// A script that finds an element by `data-fe-id` (scrolled into view first, with `scroll`):
+/// its centre in CSS pixels and the device pixel ratio, or null.
+fn locate(target: &str, scroll: bool) -> String {
     let selector = serde_json::to_string(&format!("[data-fe-id={}]", json!(target)))
         .expect("a string serializes");
+    let scroll = if scroll {
+        "e.scrollIntoView({block: 'nearest'});"
+    } else {
+        ""
+    };
     format!(
         "(() => {{ const e = document.querySelector({selector}); if (!e) return null; \
-         e.scrollIntoView({{block: 'nearest'}}); const r = e.getBoundingClientRect(); \
+         {scroll} const r = e.getBoundingClientRect(); \
          if (r.width === 0 || r.height === 0) return null; \
          return {{x: r.x + r.width / 2, y: r.y + r.height / 2, dpr: devicePixelRatio}}; }})()"
     )
@@ -733,6 +928,10 @@ impl Auto {
                 }
             }
             Step::Drag(_, target, dx) => self.drag(host, target, dx),
+            Step::Disk(_, change) => match change(&host.model, &self.content) {
+                Ok(()) => Tick::Done,
+                Err(why) => Tick::Fail(why),
+            },
             Step::Key(_, key, code) => {
                 let event = |kind: &str| {
                     json!({
@@ -771,24 +970,36 @@ impl Auto {
 
     /// Finds the element and clicks its centre: a move, a press and a release, a poll apart,
     /// through the window procedure. Uses phases 0 to 3 (`self.phase` relative to `base`).
+    /// Moves to the element, presses once its position has held for a poll (a late render
+    /// can still move it), and releases, failing if the press moved it.
     fn click(&mut self, host: &Host, target: &str, base: u32, keys: usize) -> Tick {
         let post = |msg: u32, keys: usize, at: (i32, i32)| post_mouse(host, msg, keys, at);
-        match self.phase - base {
-            0 => match self.call(|| host.script(&locate(target))) {
-                None => Tick::Busy,
-                Some(Err(e)) => Tick::Fail(e),
-                Some(Ok(Value::Null)) => Tick::Retry(format!("no element {target}")),
-                Some(Ok(at)) => {
-                    let dpr = at["dpr"].as_f64().unwrap_or(1.0);
-                    self.dpr = dpr;
-                    let x = (at["x"].as_f64().unwrap_or(0.0) * dpr).round() as i32;
-                    let y = (at["y"].as_f64().unwrap_or(0.0) * dpr).round() as i32;
-                    self.at = (x, y);
-                    post(WM_MOUSEMOVE, keys, self.at);
-                    self.phase += 1;
-                    Tick::Retry("moved".into())
-                }
-            },
+        let phase = self.phase - base;
+        // Only the first look scrolls: later ones must see the element move, not move it.
+        let found = match self.call(|| host.script(&locate(target, phase == 0))) {
+            None => return Tick::Busy,
+            Some(Err(e)) => return Tick::Fail(e),
+            Some(Ok(Value::Null)) => return Tick::Retry(format!("no element {target}")),
+            Some(Ok(at)) => at,
+        };
+        let dpr = found["dpr"].as_f64().unwrap_or(1.0);
+        let at = (
+            (found["x"].as_f64().unwrap_or(0.0) * dpr).round() as i32,
+            (found["y"].as_f64().unwrap_or(0.0) * dpr).round() as i32,
+        );
+        match phase {
+            0 => {
+                self.dpr = dpr;
+                self.at = at;
+                post(WM_MOUSEMOVE, keys, self.at);
+                self.phase += 1;
+                Tick::Retry("moved".into())
+            }
+            1 if at != self.at => {
+                self.at = at;
+                post(WM_MOUSEMOVE, keys, self.at);
+                Tick::Retry(format!("{target} is still moving"))
+            }
             1 => {
                 post(WM_LBUTTONDOWN, MK_LBUTTON | keys, self.at);
                 self.phase += 1;
@@ -796,7 +1007,14 @@ impl Auto {
             }
             _ => {
                 post(WM_LBUTTONUP, keys, self.at);
-                Tick::Done
+                if at == self.at {
+                    Tick::Done
+                } else {
+                    Tick::Fail(format!(
+                        "{target} moved under the press, from {:?} to {at:?} (device pixels)",
+                        self.at
+                    ))
+                }
             }
         }
     }

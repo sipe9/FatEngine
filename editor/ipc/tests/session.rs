@@ -8,9 +8,10 @@ use std::process::Command;
 use std::sync::Arc;
 
 use fe_editor_ipc::{
-    ErrorCode, Mirror, PROTOCOL_VERSION, Reply, ServerMessage, Session, Snapshot, snapshot,
+    DiskConflict, ErrorCode, Mirror, PROTOCOL_VERSION, RecoveryEntry, Reply, ServerMessage,
+    Session, Snapshot,
 };
-use fe_editor_model::{EditorModel, JsonKind, Node, Path};
+use fe_editor_model::{DiskChange, EditorModel, JsonKind, Node, Path};
 use serde_json::{Value, json};
 
 const GUIDS: [&str; 4] = [
@@ -389,12 +390,20 @@ impl Walk {
         self.take(out);
     }
 
-    /// The mirror equals the model (field order included); recorded for the replay.
+    /// The host's file watcher reports these documents.
+    fn watch(&mut self, docs: &[fe_editor_model::DocId]) {
+        let out = self.session.check_disk(&mut self.model, docs);
+        let texts = out.iter().map(ServerMessage::to_text).collect();
+        self.take(texts);
+    }
+
+    /// The mirror equals the model and the session (field order included); recorded for the
+    /// replay.
     fn check(&mut self, step: usize) {
         if !self.session.greeted() {
             return;
         }
-        let core = snapshot(&self.model);
+        let core = self.session.snapshot(&self.model);
         assert_eq!(
             self.mirror.snapshot(),
             core,
@@ -523,7 +532,18 @@ fn step(w: &mut Walk, rng: &mut Rng) {
                 }
             };
             std::fs::write(&file, text).expect("write");
-            w.request(json!({"type": "reload", "doc": doc}));
+            // The UI asks for a reload, or the file watcher reports it (a clean document
+            // reloads; the others wait for a decision, which the UI sometimes makes).
+            if rng.chance(50) {
+                w.request(json!({"type": "reload", "doc": doc}));
+            } else {
+                w.watch(&[doc]);
+                if let Some(c) = w.session.disk_conflicts().first().copied()
+                    && rng.chance(40)
+                {
+                    w.request(json!({"type": "keep_changes", "doc": c.doc}));
+                }
+            }
         }
         (91..94, Some(doc)) => {
             // A script edits the model directly; the host pumps its events.
@@ -598,10 +618,208 @@ fn the_mirror_follows_a_random_session() {
         r#""code":"protocol""#,
         r#""label":"Reload "#,
         r#""label":"Script""#,
+        r#""type":"disk","changes":[{"#,
+        r#""type":"notice""#,
+        r#""change":"modified""#,
         r#""at":"#,
     ] {
         assert!(all.contains(needle), "the walk never sent {needle}");
     }
+}
+
+/// Edits the first file in a model of its own and autosaves to `dir`, as a session that
+/// then crashed.
+fn crashed_session(file: &FilePath, dir: &FilePath) {
+    let mut m = model();
+    let doc = m.open(file).unwrap();
+    m.execute(
+        "doc.set",
+        &Node::parse(&format!(
+            r#"{{"doc": {}, "path": "/size", "value": 42}}"#,
+            doc.0
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(m.autosave(dir).unwrap(), 1);
+}
+
+#[test]
+fn autosaved_changes_are_offered_recovered_and_discarded() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("T0.fthing");
+    std::fs::write(&file, thing(GUIDS[0])).unwrap();
+    let autosave = dir.path().join("Recovery");
+    crashed_session(&file, &autosave);
+
+    let mut m = model();
+    let mut s = Session::new();
+    let found = fe_editor_model::recoverable(&autosave).unwrap();
+    assert!(s.set_recovery(&autosave, found).is_empty(), "no UI yet");
+    let snap = hello(&mut s, &mut m);
+    let entry = RecoveryEntry {
+        file: file.clone(),
+        new: false,
+        disk_changed: false,
+    };
+    assert_eq!(snap.recovery, [entry]);
+
+    // Nothing to recover for another file: refused, and nothing changes.
+    let out = send(
+        &mut s,
+        &mut m,
+        2,
+        json!({"type": "recover", "files": [dir.path().join("T9.fthing")]}),
+    );
+    assert!(
+        matches!(out.as_slice(), [ServerMessage::Error { error, .. }] if error.code == ErrorCode::BadArguments)
+    );
+
+    let out = send(
+        &mut s,
+        &mut m,
+        3,
+        json!({"type": "recover", "files": [file]}),
+    );
+    let n = out.len();
+    assert!(
+        matches!(&out[n - 2], ServerMessage::Recovery { recoverable } if recoverable.is_empty())
+    );
+    let ServerMessage::Reply {
+        reply: Reply::Docs { docs },
+        ..
+    } = &out[n - 1]
+    else {
+        panic!("not docs: {out:?}");
+    };
+    let doc = docs[0];
+    assert_eq!(
+        m.get(doc, "/size").unwrap().and_then(|n| n.as_f64()),
+        Some(42.0)
+    );
+    assert!(m.is_dirty(doc).unwrap());
+    assert_eq!(m.undo_label(), Some("Recover T0.fthing"));
+    assert!(
+        !autosave.exists(),
+        "nothing left to recover: the folder is gone"
+    );
+
+    // Discarding instead deletes the copies.
+    crashed_session(&file, &autosave);
+    let mut s = Session::new();
+    s.set_recovery(&autosave, fe_editor_model::recoverable(&autosave).unwrap());
+    hello(&mut s, &mut model());
+    let out = send(&mut s, &mut model(), 2, json!({"type": "discard_recovery"}));
+    assert!(matches!(&out[0], ServerMessage::Recovery { recoverable } if recoverable.is_empty()));
+    assert!(s.recoverable().is_empty());
+    assert!(!autosave.exists());
+}
+
+#[test]
+fn files_changed_on_disk_reload_clean_documents_and_wait_on_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<PathBuf> = (0..2)
+        .map(|i| {
+            let f = dir.path().join(format!("T{i}.fthing"));
+            std::fs::write(&f, thing(GUIDS[i])).unwrap();
+            f
+        })
+        .collect();
+    let mut m = model();
+    let mut s = Session::new();
+    // A notice before any UI waits for the welcome.
+    assert!(s.notify("autosave is off", true).is_empty());
+    let out = send(
+        &mut s,
+        &mut m,
+        1,
+        json!({"type": "hello", "protocol": PROTOCOL_VERSION}),
+    );
+    assert!(
+        matches!(&out[1], ServerMessage::Notice { text, error: true } if text == "autosave is off")
+    );
+    let (a, b) = (m.open(&files[0]).unwrap(), m.open(&files[1]).unwrap());
+    send(
+        &mut s,
+        &mut m,
+        2,
+        json!({"type": "execute", "command": "doc.set",
+        "arguments": {"doc": b.0, "path": "/size", "value": 5}}),
+    );
+
+    // Both files change; nothing that did not change is reported.
+    assert!(s.check_disk(&mut m, &[a, b]).is_empty());
+    for (f, g) in files.iter().zip(GUIDS) {
+        std::fs::write(f, thing(g).replace(r#""size": 1"#, r#""size": 9"#)).unwrap();
+    }
+    let out = s.check_disk(&mut m, &[a, b]);
+    assert!(
+        matches!(&out[0], ServerMessage::Events { .. }),
+        "the reload's events first"
+    );
+    assert_eq!(
+        m.get(a, "/size").unwrap().and_then(|n| n.as_f64()),
+        Some(9.0),
+        "clean: reloaded"
+    );
+    assert!(!m.is_dirty(a).unwrap());
+    assert_eq!(m.undo_label(), Some("Reload T0.fthing"));
+    assert_eq!(
+        m.get(b, "/size").unwrap().and_then(|n| n.as_f64()),
+        Some(5.0),
+        "dirty: kept"
+    );
+    let waiting = [DiskConflict {
+        doc: b,
+        change: DiskChange::Modified,
+    }];
+    assert!(out.contains(&ServerMessage::Disk {
+        changes: waiting.to_vec()
+    }));
+    assert!(out.contains(&ServerMessage::Notice {
+        text: "Reloaded T0.fthing: it changed on disk".into(),
+        error: false
+    }));
+    assert_eq!(s.snapshot(&m).disk, waiting);
+
+    // Keeping the editor's version settles it.
+    let out = send(
+        &mut s,
+        &mut m,
+        3,
+        json!({"type": "keep_changes", "doc": b.0}),
+    );
+    assert_eq!(out[0], ServerMessage::Disk { changes: vec![] });
+    assert!(m.is_dirty(b).unwrap());
+
+    // A deleted file waits too, until the document closes.
+    std::fs::remove_file(&files[0]).unwrap();
+    s.check_disk(&mut m, &[a]);
+    assert_eq!(
+        s.disk_conflicts(),
+        [DiskConflict {
+            doc: a,
+            change: DiskChange::Deleted
+        }]
+    );
+    let out = send(&mut s, &mut m, 4, json!({"type": "close", "doc": a.0}));
+    assert!(out.contains(&ServerMessage::Disk { changes: vec![] }));
+
+    // New content that does not load waits, with an error, even for a clean document.
+    send(&mut s, &mut m, 5, json!({"type": "reload", "doc": b.0}));
+    std::fs::write(&files[1], "{ not json").unwrap();
+    let out = s.check_disk(&mut m, &[b]);
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, ServerMessage::Notice { error: true, .. }))
+    );
+    assert_eq!(
+        s.disk_conflicts(),
+        [DiskConflict {
+            doc: b,
+            change: DiskChange::Modified
+        }]
+    );
 }
 
 /// The same session through the TypeScript client and mirror. Needs Node (24 or later, which

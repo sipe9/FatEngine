@@ -138,7 +138,10 @@ mod tests {
             let out = s.handle_text(m, &text);
             serde_json::from_str::<ServerMessage>(out.last().unwrap()).unwrap()
         };
-        send(&mut m, serde_json::json!({"type": "hello", "protocol": 1}));
+        send(
+            &mut m,
+            serde_json::json!({"type": "hello", "protocol": fe_editor_ipc::PROTOCOL_VERSION}),
+        );
         let ServerMessage::Reply {
             reply: Reply::Files { files, .. },
             ..

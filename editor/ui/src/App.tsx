@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FileEntry } from "../../schema/ipc";
 import { Dock, resetDockLayout } from "./dock/Dock.tsx";
 import { type Notice, useClient, useEditorState } from "./editor.ts";
+import { RecoveryBanner } from "./FileNotices.tsx";
 import { baseName, errorText, shortenPaths } from "./text.ts";
 import { Toolbar } from "./Toolbar.tsx";
 import { type LogEntry, type Workbench, WorkbenchContext } from "./workbench.ts";
@@ -48,6 +49,7 @@ export function App() {
     }
     started.current = true;
     client.onError((e) => report(errorText(e), true));
+    client.onNotice((text, error) => report(text, error));
     client.hello().catch((e: unknown) => setFailed(errorText(e)));
   }, [client, report]);
 
@@ -55,6 +57,8 @@ export function App() {
     const listing = await attempt(() => client.files());
     setFiles(listing?.files ?? []);
   }, [attempt, client]);
+  // Files added, removed or renamed outside the editor.
+  useEffect(() => client.onFilesChanged(() => void refreshFiles()), [client, refreshFiles]);
   // Listed once connected (requests wait for hello); the Content panel and pickers refresh it.
   const connected = state !== null;
   useEffect(() => {
@@ -130,6 +134,35 @@ export function App() {
     [attempt, client, state],
   );
   const clearLog = useCallback(() => setLog([]), []);
+  const reload = useCallback(
+    async (doc: number) => {
+      const file = state?.documents.get(doc)?.file;
+      const done = await attempt(async () => {
+        await client.reload(doc);
+        return true;
+      });
+      if (done && file !== undefined) report(`Reloaded ${baseName(file)} from disk`);
+    },
+    [attempt, client, report, state],
+  );
+  const keepChanges = useCallback((doc: number) => void attempt(() => client.keepChanges(doc)), [attempt, client]);
+  const recovery = state?.recovery ?? [];
+  const recover = useCallback(async () => {
+    const docs = await attempt(() => client.recover(recovery.map((e) => e.file)));
+    if (docs !== undefined) {
+      report(docs.length === 1 ? "Recovered 1 file: unsaved, undo shows the saved version" : `Recovered ${docs.length} files: unsaved, undo shows the saved versions`);
+      const last = docs.at(-1);
+      if (last !== undefined) setActive(last);
+    }
+  }, [attempt, client, recovery, report]);
+  const discardRecovery = useCallback(async () => {
+    if (!window.confirm("Throw away the unsaved changes the last session left? This cannot be undone.")) return;
+    const done = await attempt(async () => {
+      await client.discardRecovery();
+      return true;
+    });
+    if (done) report("Discarded the recovered changes");
+  }, [attempt, client, report]);
   const workbench = useMemo<Workbench>(
     () => ({
       documents,
@@ -143,8 +176,11 @@ export function App() {
       close,
       log,
       clearLog,
+      disk: state?.disk ?? [],
+      reload: (doc) => void reload(doc),
+      keepChanges,
     }),
-    [documents, state?.selection, shown?.doc, attempt, open, files, refreshFiles, close, log, clearLog],
+    [documents, state?.selection, shown?.doc, attempt, open, files, refreshFiles, close, log, clearLog, state?.disk, reload, keepChanges],
   );
 
   if (failed !== null) {
@@ -156,7 +192,7 @@ export function App() {
   const dirty = documents.filter((d) => d.dirty).length;
   return (
     <WorkbenchContext value={workbench}>
-      <div className="shell">
+      <div className={recovery.length > 0 ? "shell with-banner" : "shell"}>
         <Toolbar
           state={state}
           canSave={shown?.dirty ?? false}
@@ -167,6 +203,9 @@ export function App() {
           onSaveAll={saveAll}
           onResetLayout={resetDockLayout}
         />
+        {recovery.length > 0 && (
+          <RecoveryBanner entries={recovery} onRecover={() => void recover()} onDiscard={() => void discardRecovery()} />
+        )}
         <main className="workspace">
           <Dock />
         </main>

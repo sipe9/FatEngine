@@ -8,16 +8,19 @@
 //! - **The first request is `hello`**, which checks the protocol version and answers with a
 //!   [`Snapshot`]. From then on the snapshot plus the events rebuild the core's state
 //!   ([`crate::Mirror`]). A UI that reloads says hello again and starts over.
+//! - **Beside the model's state**, the snapshot holds what the host knows about files: the
+//!   documents a crashed session left to recover, and open documents whose files changed on
+//!   disk and wait for a decision. `recovery` and `disk` messages replace those lists whole.
 
 use std::path::PathBuf;
 
 use fe_asset::Guid;
-use fe_editor_model::{CommandInfo, DocId, Event, Item, Node, Path};
+use fe_editor_model::{CommandInfo, DiskChange, DocId, Event, Item, Node, Path};
 use fe_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
 /// The protocol's version: a UI and a core must agree on it (`hello`).
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// A request from the UI.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
@@ -73,6 +76,18 @@ pub enum Request {
     /// The files under the project's content folder that `open` can open, with each asset's
     /// format and GUID (`files`): the file list, and the asset pickers' choices.
     Files,
+    /// Recovers these files' autosaved changes from a session that did not close cleanly
+    /// (`docs`: the documents, each opened with the changes as one undoable edit).
+    Recover {
+        files: Vec<PathBuf>,
+    },
+    /// Throws away what is left to recover (`done`).
+    DiscardRecovery,
+    /// Keeps the editor's version of a document whose file changed on disk (`done`): the
+    /// notice goes, and saving writes over the file.
+    KeepChanges {
+        doc: DocId,
+    },
 }
 
 /// A message from the core.
@@ -93,6 +108,30 @@ pub enum ServerMessage {
         id: Option<u64>,
         error: IpcError,
     },
+    /// What is left to recover now (the whole list).
+    Recovery {
+        recoverable: Vec<RecoveryEntry>,
+    },
+    /// The open documents whose files changed on disk and wait for a decision now (the whole
+    /// list).
+    Disk {
+        changes: Vec<DiskConflict>,
+    },
+    /// Something to tell the user that no request asked for (a document reloaded because its
+    /// file changed, autosave failing).
+    Notice {
+        text: String,
+        error: bool,
+    },
+    /// Files were added, removed or renamed under the content folder: list them again.
+    FilesChanged,
+}
+
+impl ServerMessage {
+    /// The message as the JSON text sent.
+    pub fn to_text(&self) -> String {
+        serde_json::to_string(self).expect("messages serialize")
+    }
 }
 
 /// A request's result.
@@ -158,6 +197,29 @@ pub struct Snapshot {
     pub redo: Option<String>,
     /// The commands `execute` runs, by name.
     pub commands: Vec<CommandInfo>,
+    /// Autosaved changes a session that did not close cleanly left to recover.
+    pub recovery: Vec<RecoveryEntry>,
+    /// Open documents whose files changed on disk, waiting for a decision.
+    pub disk: Vec<DiskConflict>,
+}
+
+/// A document with autosaved changes to recover.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub struct RecoveryEntry {
+    pub file: PathBuf,
+    /// The document had never been saved.
+    pub new: bool,
+    /// The file changed since the changes were made (a pull, another editor): recovering
+    /// replaces that version.
+    pub disk_changed: bool,
+}
+
+/// An open document whose file changed on disk: `modified` while it had unsaved changes (or
+/// its new content would not load), or `deleted`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+pub struct DiskConflict {
+    pub doc: DocId,
+    pub change: DiskChange,
 }
 
 /// An open document.

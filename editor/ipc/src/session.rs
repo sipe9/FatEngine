@@ -4,16 +4,28 @@
 //!
 //! The session is the model's event consumer: it drains the model's events after each request
 //! (and in [`Session::pump`], after work outside requests) and forwards them. Before `hello`
-//! nothing is forwarded, since the snapshot `hello` answers with already holds it all.
+//! nothing is forwarded, since the snapshot `hello` answers with already holds it all; notices
+//! wait and follow the welcome.
+//!
+//! It also holds what the host knows about files, which the snapshot carries beside the model:
+//!
+//! - **Recovery:** the documents a session that did not close cleanly autosaved
+//!   ([`Session::set_recovery`]). The UI recovers them (`recover`) or throws them away
+//!   (`discard_recovery`); once nothing is left, the folder is deleted.
+//! - **Files changed on disk:** the host's file watcher names the documents whose files may
+//!   have changed ([`Session::check_disk`]). A clean document reloads at once, as one
+//!   undoable edit, with a notice. One with unsaved changes, one whose new content does not
+//!   load, and one whose file was deleted wait for the UI's decision: `reload`, `close` or
+//!   `keep_changes`.
 
 use std::path::{Path, PathBuf};
 
 use fe_asset::Guid;
-use fe_editor_model::{EditError, EditorModel};
+use fe_editor_model::{DiskChange, DocId, EditError, EditorModel, Recoverable};
 
 use crate::protocol::{
-    ClientMessage, DocumentState, ErrorCode, FileEntry, IpcError, PROTOCOL_VERSION, Reply, Request,
-    ServerMessage, Snapshot,
+    ClientMessage, DiskConflict, DocumentState, ErrorCode, FileEntry, IpcError, PROTOCOL_VERSION,
+    RecoveryEntry, Reply, Request, ServerMessage, Snapshot,
 };
 
 /// One UI's session.
@@ -22,6 +34,13 @@ pub struct Session {
     greeted: bool,
     /// The project's content folder, which `files` lists.
     content: Option<PathBuf>,
+    /// The folder holding the autosave to recover, and what is left in it.
+    recovery: Option<PathBuf>,
+    recoverable: Vec<Recoverable>,
+    /// Documents whose files changed on disk, waiting for a decision (by document id).
+    disk: Vec<DiskConflict>,
+    /// Notices from before `hello`, sent after the welcome.
+    queued: Vec<ServerMessage>,
 }
 
 impl Session {
@@ -33,9 +52,179 @@ impl Session {
     pub fn with_content(dir: impl AsRef<Path>) -> Session {
         let dir = dir.as_ref();
         Session {
-            greeted: false,
             content: Some(std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())),
+            ..Session::default()
         }
+    }
+
+    /// Offers the documents an autosave folder holds for recovery (see
+    /// [`fe_editor_model::recoverable`]); returns the `recovery` message for a UI already
+    /// connected.
+    pub fn set_recovery(
+        &mut self,
+        dir: impl AsRef<Path>,
+        recoverable: Vec<Recoverable>,
+    ) -> Vec<ServerMessage> {
+        self.recovery = Some(dir.as_ref().to_path_buf());
+        self.recoverable = recoverable;
+        self.if_greeted(self.recovery_message())
+    }
+
+    /// The documents left to recover.
+    pub fn recoverable(&self) -> &[Recoverable] {
+        &self.recoverable
+    }
+
+    /// The documents whose files changed on disk and wait for a decision.
+    pub fn disk_conflicts(&self) -> &[DiskConflict] {
+        &self.disk
+    }
+
+    /// The host's file watcher saw these documents' files change (or may have): reloads the
+    /// clean ones that did, and lists the rest for the UI. Returns the messages to send: the
+    /// reloads' events, the new `disk` list, and notices.
+    pub fn check_disk(&mut self, model: &mut EditorModel, docs: &[DocId]) -> Vec<ServerMessage> {
+        let before = self.disk.clone();
+        let mut notices = Vec::new();
+        for &doc in docs {
+            let Ok(file) = model.file(doc).map(display_name) else {
+                continue;
+            };
+            let change = match model.disk_change(doc) {
+                Ok(change) => change,
+                Err(e) => {
+                    notices.push(notice(format!("Could not check {file} on disk: {e}"), true));
+                    continue;
+                }
+            };
+            self.disk.retain(|c| c.doc != doc);
+            match change {
+                None => {}
+                Some(DiskChange::Modified) if !model.is_dirty(doc).unwrap_or(true) => {
+                    match model.reload(doc) {
+                        Ok(()) => notices.push(notice(
+                            format!("Reloaded {file}: it changed on disk"),
+                            false,
+                        )),
+                        Err(e) => {
+                            notices.push(notice(
+                                format!("{file} changed on disk but does not load: {e}"),
+                                true,
+                            ));
+                            self.disk.push(DiskConflict {
+                                doc,
+                                change: DiskChange::Modified,
+                            });
+                        }
+                    }
+                }
+                Some(change) => self.disk.push(DiskConflict { doc, change }),
+            }
+        }
+        self.disk.sort_by_key(|c| c.doc);
+        let mut out = self.pump(model);
+        if self.disk != before {
+            out.extend(self.if_greeted(self.disk_message()));
+        }
+        for n in notices {
+            out.extend(self.say(n));
+        }
+        out
+    }
+
+    /// A notice for the user: sent now, or after the welcome when no UI is connected yet.
+    pub fn notify(&mut self, text: impl Into<String>, error: bool) -> Vec<ServerMessage> {
+        self.say(notice(text.into(), error))
+    }
+
+    /// Tells a connected UI to list the content files again.
+    pub fn files_changed(&self) -> Vec<ServerMessage> {
+        self.if_greeted(ServerMessage::FilesChanged)
+    }
+
+    /// The model's state and the session's, as the UI mirrors them.
+    pub fn snapshot(&self, model: &EditorModel) -> Snapshot {
+        Snapshot {
+            recovery: self.recovery_entries(),
+            disk: self.disk.clone(),
+            ..snapshot(model)
+        }
+    }
+
+    fn say(&mut self, message: ServerMessage) -> Vec<ServerMessage> {
+        if self.greeted {
+            vec![message]
+        } else {
+            self.queued.push(message);
+            Vec::new()
+        }
+    }
+
+    fn if_greeted(&self, message: ServerMessage) -> Vec<ServerMessage> {
+        if self.greeted {
+            vec![message]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn recovery_entries(&self) -> Vec<RecoveryEntry> {
+        self.recoverable
+            .iter()
+            .map(|r| RecoveryEntry {
+                file: r.file.clone(),
+                new: r.new,
+                disk_changed: r.disk_changed,
+            })
+            .collect()
+    }
+
+    fn recovery_message(&self) -> ServerMessage {
+        ServerMessage::Recovery {
+            recoverable: self.recovery_entries(),
+        }
+    }
+
+    fn disk_message(&self) -> ServerMessage {
+        ServerMessage::Disk {
+            changes: self.disk.clone(),
+        }
+    }
+
+    /// Recovers these files' autosaved changes, in order; the rest stay offered. With nothing
+    /// left, the folder goes.
+    fn recover(&mut self, model: &mut EditorModel, files: &[PathBuf]) -> Result<Reply, IpcError> {
+        let picks: Vec<Recoverable> = files
+            .iter()
+            .map(|f| {
+                self.recoverable
+                    .iter()
+                    .find(|r| same_file(&r.file, f))
+                    .cloned()
+                    .ok_or_else(|| {
+                        bad_arguments("recover", format!("nothing to recover for {}", f.display()))
+                    })
+            })
+            .collect::<Result<_, _>>()?;
+        let mut docs = Vec::new();
+        for r in picks {
+            docs.push(model.recover(&r).map_err(|e| ipc_error(&e))?);
+            self.recoverable.retain(|x| !same_file(&x.file, &r.file));
+        }
+        if self.recoverable.is_empty() {
+            self.discard_recovery().map_err(|e| ipc_error(&e))?;
+        }
+        Ok(Reply::Docs { docs })
+    }
+
+    fn discard_recovery(&mut self) -> Result<(), EditError> {
+        self.recoverable.clear();
+        if let Some(dir) = self.recovery.take() {
+            fe_editor_model::discard_autosave(&dir)?;
+            // Gone, unless something else was put there.
+            let _ = std::fs::remove_dir(&dir);
+        }
+        Ok(())
     }
 
     /// The UI has said hello with a matching protocol.
@@ -71,6 +260,9 @@ impl Session {
         message: ClientMessage,
     ) -> Vec<ServerMessage> {
         let ClientMessage { id, request } = message;
+        let (recovery, disk) = (self.recoverable.len(), self.disk.clone());
+        let welcome =
+            matches!(request, Request::Hello { protocol } if protocol == PROTOCOL_VERSION);
         let result = match request {
             Request::Hello { protocol } if protocol == PROTOCOL_VERSION => {
                 // The snapshot holds every change so far: start the event stream after it.
@@ -78,7 +270,7 @@ impl Session {
                 self.greeted = true;
                 Ok(Reply::Welcome {
                     protocol,
-                    snapshot: snapshot(model),
+                    snapshot: self.snapshot(model),
                 })
             }
             Request::Hello { protocol } => {
@@ -89,9 +281,38 @@ impl Session {
             }
             _ if !self.greeted => Err(protocol_error("the first request must be hello".into())),
             Request::Files => files(model, self.content.as_deref()).map_err(|e| ipc_error(&e)),
+            Request::Snapshot => Ok(Reply::Snapshot {
+                snapshot: self.snapshot(model),
+            }),
+            Request::Recover { files } => self.recover(model, &files),
+            Request::DiscardRecovery => self
+                .discard_recovery()
+                .map(|()| Reply::Done)
+                .map_err(|e| ipc_error(&e)),
+            Request::KeepChanges { doc } => model
+                .file(doc)
+                .map(|_| {
+                    self.disk.retain(|c| c.doc != doc);
+                    Reply::Done
+                })
+                .map_err(|e| ipc_error(&e)),
+            Request::Reload { doc } => run(model, Request::Reload { doc })
+                .inspect(|_| self.disk.retain(|c| c.doc != doc))
+                .map_err(|e| ipc_error(&e)),
             request => run(model, request).map_err(|e| ipc_error(&e)),
         };
+        // Closed documents need no decision.
+        let open = model.documents();
+        self.disk.retain(|c| open.contains(&c.doc));
         let mut out = self.pump(model);
+        if self.greeted && !welcome {
+            if self.recoverable.len() != recovery {
+                out.push(self.recovery_message());
+            }
+            if self.disk != disk {
+                out.push(self.disk_message());
+            }
+        }
         out.push(match result {
             Ok(reply) => ServerMessage::Reply { id, reply },
             Err(error) => ServerMessage::Error {
@@ -99,6 +320,9 @@ impl Session {
                 error,
             },
         });
+        if welcome {
+            out.append(&mut self.queued);
+        }
         out
     }
 
@@ -120,10 +344,12 @@ impl Session {
 
 fn run(model: &mut EditorModel, request: Request) -> Result<Reply, EditError> {
     Ok(match request {
-        Request::Hello { .. } | Request::Files => unreachable!("handled by the session"),
-        Request::Snapshot => Reply::Snapshot {
-            snapshot: snapshot(model),
-        },
+        Request::Hello { .. }
+        | Request::Files
+        | Request::Snapshot
+        | Request::Recover { .. }
+        | Request::DiscardRecovery
+        | Request::KeepChanges { .. } => unreachable!("handled by the session"),
         Request::Execute {
             command,
             arguments,
@@ -225,7 +451,29 @@ fn header(file: &Path) -> (Option<String>, Option<Guid>) {
     }
 }
 
-/// The model's state as the UI mirrors it.
+fn notice(text: String, error: bool) -> ServerMessage {
+    ServerMessage::Notice { text, error }
+}
+
+fn display_name(file: &Path) -> String {
+    file.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file.display().to_string())
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    std::path::absolute(a).ok() == std::path::absolute(b).ok()
+}
+
+fn bad_arguments(command: &str, message: String) -> IpcError {
+    ipc_error(&EditError::BadArguments {
+        command: command.to_owned(),
+        message,
+    })
+}
+
+/// The model's state as the UI mirrors it, with no recovery or disk changes (see
+/// [`Session::snapshot`] for the session's).
 pub fn snapshot(model: &EditorModel) -> Snapshot {
     let documents = model
         .documents()
@@ -243,6 +491,8 @@ pub fn snapshot(model: &EditorModel) -> Snapshot {
         undo: model.undo_label().map(str::to_owned),
         redo: model.redo_label().map(str::to_owned),
         commands: model.commands().cloned().collect(),
+        recovery: Vec::new(),
+        disk: Vec::new(),
     }
 }
 
@@ -281,5 +531,5 @@ pub fn ipc_error(e: &EditError) -> IpcError {
 }
 
 fn to_text(message: &ServerMessage) -> String {
-    serde_json::to_string(message).expect("messages serialize")
+    message.to_text()
 }

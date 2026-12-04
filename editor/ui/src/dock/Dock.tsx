@@ -8,6 +8,7 @@ import "./dock.css";
 
 import { type DockviewApi, DockviewReact, type DockviewReadyEvent, type IDockviewPanelHeaderProps, type IDockviewPanelProps, themeDark } from "dockview-react";
 import { useEffect, useState } from "react";
+import { DiskNotice } from "../FileNotices.tsx";
 import { FileList } from "../FileList.tsx";
 import { DocumentInspector } from "../inspector/DocumentInspector.tsx";
 import { baseName } from "../text.ts";
@@ -36,8 +37,18 @@ function ContentPanel() {
 function DocumentPanel({ params }: IDockviewPanelProps<{ doc: number }>) {
   const wb = useWorkbench();
   const document = wb.documents.find((d) => d.doc === params.doc);
+  const conflict = wb.disk.find((c) => c.doc === params.doc);
   return (
     <div className="dock-panel">
+      {document !== undefined && conflict !== undefined && (
+        <DiskNotice
+          conflict={conflict}
+          document={document}
+          onReload={() => wb.reload(document.doc)}
+          onKeep={() => wb.keepChanges(document.doc)}
+          onClose={() => wb.close(document.doc)}
+        />
+      )}
       {document !== undefined && <DocumentInspector key={document.doc} document={document} selection={wb.selection} attempt={wb.attempt} />}
     </div>
   );
