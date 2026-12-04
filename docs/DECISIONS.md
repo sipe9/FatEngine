@@ -222,6 +222,7 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
 ## D-011: Physics engine — **Open**
 - Options: (a) Jolt Physics via C bindings; (b) Rapier (pure Rust); (c) custom.
 - Leaning towards (a): proven in shipped games, fast, deterministic mode, good character controllers. (b) is the fallback if FFI/platform cost becomes a problem.
+- A GPU solver (AVBD) was considered and rejected as the backend: it cannot run headless or roll back (N9), and it is not deterministic across GPUs. It remains a candidate for later visual-only effects physics; see [physics.md](features/physics.md#later-gpu-effects-physics-avbd).
 
 ## D-012: Source control is Git + Git LFS — **Accepted** (2026-11-29, "for now")
 - Code, docs, intermediate **text** assets and world files go in regular Git, where they diff and merge (D-008).
