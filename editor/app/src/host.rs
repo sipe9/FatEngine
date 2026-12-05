@@ -661,6 +661,10 @@ impl Host {
             let out = self.session.notify(problem, true);
             self.post_all(&out);
         }
+        for (viewport, stats) in &outcome.stats {
+            let out = self.session.viewport_stats(viewport, *stats);
+            self.post_all(&out);
+        }
         // A click in a viewport selected something: the UI hears the selection as from any
         // change, then that a viewport made it (Details shows it).
         if let Some((doc, pointers)) = outcome.select {

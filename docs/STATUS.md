@@ -59,7 +59,7 @@ The design rules for networking ([networking.md](features/networking.md) N1–N1
 | Global illumination | [global-illumination.md](features/global-illumination.md) | M7 / M11 | ⬜ |
 | World streaming & large worlds | [world-streaming.md](features/world-streaming.md) | M8 | ⬜ |
 | Terrain | [terrain.md](features/terrain.md) | M8 | ⬜ |
-| Editor (web UI over Rust core) | [editor.md](features/editor.md) | M9 (UI host spike done in M2.9; the editor model, `fe_editor_model`, and the IPC layer, `fe_editor_ipc`, as groundwork; the app shell's first slice, `fe-editor`, and its UI kit and schema-driven inspector; the viewport's first slice; the Outliner and Details; camera controls; selection and hover; Details for Content's choice; the menu bar and in-page dialogs; the Outliner's folders, show and lock; the content browser) | 🟨 |
+| Editor (web UI over Rust core) | [editor.md](features/editor.md) | M9 (UI host spike done in M2.9; the editor model, `fe_editor_model`, and the IPC layer, `fe_editor_ipc`, as groundwork; the app shell's first slice, `fe-editor`, and its UI kit and schema-driven inspector; the viewport's first slice; the Outliner and Details; camera controls; selection and hover; Details for Content's choice; the menu bar and in-page dialogs; the Outliner's folders, show and lock; the content browser; on-screen stats and view modes) | 🟨 |
 | Gameplay framework (ECS, scripting) | [gameplay-framework.md](features/gameplay-framework.md) | M8 / M10 | ⬜ |
 | Physics | [physics.md](features/physics.md) | M10 | ⬜ |
 | Animation | [animation.md](features/animation.md) | M10 | ⬜ |
@@ -298,7 +298,7 @@ _As of 2026-12-04, after M7.8._
   - **DirectStorage DLL redistribution:** the licence decision is still open (see [runtime-io-and-packaging.md](features/runtime-io-and-packaging.md)); it must be made before shipping a game.
 
 ### Editor track: where we are and what's next
-_As of 2026-12-05, after the content browser. Details and the full list in [editor.md](features/editor.md#next-steps)._
+_As of 2026-12-05, after on-screen stats and view modes. Details and the full list in [editor.md](features/editor.md#next-steps)._
 - **Working now:**
   - **The core:** `fe_editor_model` (documents as ordered JSON trees, transactions, undo with merging, selection, autosave and recovery, reload from disk) and `fe_editor_ipc` (messages, a session, generated TypeScript, the UI's client and mirror).
   - **The app:** `fe editor` runs `fe-editor`, a Win32 window hosting the React UI in WebView2 composition mode, with a dock workspace (Content, a panel per document, Output Log; the layout saved and resettable), undo/redo/save, and every format the cooker reads, checked by the cooker's own validation. It autosaves every 10 seconds and offers a crashed session's changes for recovery; files changed outside the editor reload (clean) or ask (unsaved changes, deleted).
@@ -308,7 +308,7 @@ _As of 2026-12-05, after the content browser. Details and the full list in [edit
   - **The level:** a map opens as the level: the Viewport in the centre, the Outliner (the map's environment, placements and lights) over Details on the right, Content and the Output Log below. A click in Content shows the file in Details (an asset's properties; a map is opened only by a double-click or Open).
   - **The Outliner:** Add (placed scenes, lights, folders), search and a filter by kind; folders that entities are dragged into; show and lock (hidden entities are not drawn, locked ones not picked); rename, duplicate and delete, also from the Edit menu and Delete and Ctrl+D. All of it is kept in an optional editor section of the map that the cooker ignores.
   - **The content browser:** a folder tree beside the folder's items as tiles or a list (with a size slider), search and a filter by kind, new folders, maps, materials and scenes, rename, duplicate, delete (to the recycle bin, listing the files that use it), drag and drop moves and context menus. Open documents follow their files; files an import made cannot be renamed, moved or deleted.
-  - **The viewport:** the runtime renderer in a DirectComposition visual under the UI, rendering the open map's document on demand, with camera controls routed by the host (look and fly, orbit, pan, dolly, frame). A click selects the placement under the cursor (a GPU pick) in step with the Outliner and Details, and selected placements are outlined; the placement under the cursor is outlined faintly and tinted.
+  - **The viewport:** the runtime renderer in a DirectComposition visual under the UI, rendering the open map's document on demand, with camera controls routed by the host (look and fly, orbit, pan, dolly, frame). A click selects the placement under the cursor (a GPU pick) in step with the Outliner and Details, and selected placements are outlined; the placement under the cursor is outlined faintly and tinted. Over the picture: stats (triangles, instances, size, GPU time, frame rate), a render-every-frame toggle and a view mode menu with the renderer's debug views.
   - **Verified:** `fe-editor --auto` drives the real UI in the `fe ci` smoke suite (on WARP there); Node tests cover the kit's arithmetic, the control table over every format and the edit binding.
 - **Next, in order:**
   1. **Lights in the viewport:** markers, picked by a click like placements.

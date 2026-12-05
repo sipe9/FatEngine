@@ -50,6 +50,8 @@ pub struct Scene {
     mesh_instances: Vec<u32>,
     /// Draws (submeshes) per mesh.
     mesh_draws: Vec<u32>,
+    /// Triangles of each mesh at full detail (a virtual mesh's source triangles).
+    mesh_triangles: Vec<u64>,
     /// Meshes and textures added but not yet taken by the GPU scene.
     new_meshes: Vec<MeshData>,
     new_textures: Vec<TextureData>,
@@ -118,6 +120,7 @@ impl Scene {
             mesh_bounds: Vec::new(),
             mesh_instances: Vec::new(),
             mesh_draws: Vec::new(),
+            mesh_triangles: Vec::new(),
             new_meshes: Vec::new(),
             new_textures: Vec::new(),
             texture_count: 0,
@@ -149,6 +152,11 @@ impl Scene {
         self.mesh_bounds.push(mesh.bounds);
         self.mesh_instances.push(0);
         self.mesh_draws.push(mesh.submeshes.len() as u32);
+        self.mesh_triangles.push(
+            mesh.virtual_geometry
+                .as_ref()
+                .map_or(mesh.indices.len() as u64 / 3, |v| v.source_triangles),
+        );
         self.new_meshes.push(mesh);
         id
     }
@@ -246,6 +254,12 @@ impl Scene {
     /// Bounds of mesh `mesh` (object space).
     pub fn mesh_bounds(&self, mesh: MeshId) -> Option<Sphere> {
         self.mesh_bounds.get(mesh.0 as usize).copied()
+    }
+
+    /// Triangles of each mesh at full detail (a virtual mesh's source triangles), in
+    /// [`MeshId`] order.
+    pub fn mesh_triangles(&self) -> &[u64] {
+        &self.mesh_triangles
     }
 
     /// Draws (submeshes) of each mesh, in [`MeshId`] order.

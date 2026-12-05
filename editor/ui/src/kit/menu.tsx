@@ -19,6 +19,8 @@ export type MenuEntry =
       disabled?: boolean;
       /** Destroys something (Delete): drawn in the error colour. */
       danger?: boolean;
+      /** One of a set of choices (a view mode): `true` marks the current one with a tick. */
+      checked?: boolean;
       onSelect: () => void;
     }
   | { kind: "check"; id: string; label: string; checked: boolean; onToggle: (checked: boolean) => void }
@@ -164,7 +166,7 @@ export function Menu({ entries, at, onClose, id, ignore, autoFocus = true, onBac
     e.stopPropagation();
   };
 
-  const hasChecks = entries.some((x) => x.kind === "check");
+  const hasChecks = entries.some((x) => x.kind === "check" || (x.kind === "item" && x.checked !== undefined));
   const open = sub === null ? undefined : entries[sub.index];
   const subButton = sub === null ? null : itemRefs.current[sub.index];
 
@@ -203,8 +205,8 @@ export function Menu({ entries, at, onClose, id, ignore, autoFocus = true, onBac
               itemRefs.current[i] = el;
             }}
             type="button"
-            role={entry.kind === "check" ? "menuitemcheckbox" : "menuitem"}
-            aria-checked={entry.kind === "check" ? entry.checked : undefined}
+            role={entry.kind === "check" ? "menuitemcheckbox" : entry.kind === "item" && entry.checked !== undefined ? "menuitemradio" : "menuitem"}
+            aria-checked={entry.kind === "check" || entry.kind === "item" ? entry.checked : undefined}
             aria-haspopup={entry.kind === "submenu" ? "menu" : undefined}
             aria-expanded={entry.kind === "submenu" ? sub?.index === i : undefined}
             className={classes.filter(Boolean).join(" ")}
@@ -218,7 +220,12 @@ export function Menu({ entries, at, onClose, id, ignore, autoFocus = true, onBac
             }}
             onClick={() => choose(i, false)}
           >
-            {hasChecks && <span className="fe-menu-check">{entry.kind === "check" && <CheckBox on={entry.checked} />}</span>}
+            {hasChecks && (
+              <span className="fe-menu-check">
+                {entry.kind === "check" && <CheckBox on={entry.checked} />}
+                {entry.kind === "item" && entry.checked === true && <Tick />}
+              </span>
+            )}
             <span className="fe-menu-label">{entry.label}</span>
             {entry.kind === "item" && entry.shortcut !== undefined && <span className="fe-menu-shortcut">{entry.shortcut}</span>}
             {entry.kind === "submenu" && (
@@ -260,6 +267,15 @@ function subAt(item: Element, parent: Element | null): MenuPlace {
   const r = item.getBoundingClientRect();
   const p = parent?.getBoundingClientRect() ?? r;
   return { x: p.right - 2, y: r.top - 5, flipX: p.left + 2 };
+}
+
+/** The current choice's mark: a tick in the accent colour, no box. */
+function Tick() {
+  return (
+    <svg className="fe-menu-tick" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+      <path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="2" />
+    </svg>
+  );
 }
 
 function CheckBox({ on }: { on: boolean }) {

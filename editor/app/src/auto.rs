@@ -139,6 +139,9 @@ enum Step {
     /// Waits until the main viewport hovers this placement (`None`: none). Passes at once
     /// when the viewports are turned off.
     ViewportHovered(&'static str, Option<usize>),
+    /// Waits until the main viewport shows this debug view (`off`: the lit picture). Passes at
+    /// once when the viewports are turned off.
+    ViewportDebug(&'static str, &'static str),
     /// Waits until the model passes the check, a check on what viewport input did. Passes at
     /// once when the viewports are turned off.
     ViewportModel(&'static str, Check),
@@ -177,6 +180,7 @@ impl Step {
             | Step::ViewportSelected(w, _)
             | Step::ViewportHoverAt(w, _)
             | Step::ViewportHovered(w, _)
+            | Step::ViewportDebug(w, _)
             | Step::ViewportModel(w, _)
             | Step::DragTo(w, ..)
             | Step::ViewportClick(w, _)
@@ -1108,6 +1112,30 @@ fn scenario() -> Vec<Step> {
             "the file list shows it",
             r#"!!document.querySelector('[data-fe-id="file:Maps/Added.fmap"]')"#,
         ),
+        // The viewport's stats and view modes.
+        Step::Click("show the viewport's stats", "viewport:stats"),
+        Step::Page(
+            "the stats count triangles and instances",
+            r#"(() => {
+                const t = document.querySelector('[data-fe-id="viewport:stats-text"]')?.textContent ?? "";
+                return /\d tris/.test(t) && /\d instances?/.test(t) && /fps|idle/.test(t);
+            })()"#,
+        ),
+        Step::Click("open the view modes", "viewport:mode"),
+        Step::Click("show triangles", "viewport:mode:menu:triangles"),
+        Step::ViewportDebug("the viewport shows triangles", "triangles"),
+        Step::Page(
+            "the button names the mode",
+            r#"document.querySelector('[data-fe-id="viewport:mode"]')?.textContent === "Triangles""#,
+        ),
+        Step::Click("open the view modes again", "viewport:mode"),
+        Step::Click("back to the lit picture", "viewport:mode:menu:lit"),
+        Step::ViewportDebug("the viewport is lit again", "off"),
+        Step::Click("hide the stats", "viewport:stats"),
+        Step::Page(
+            "the stats are gone",
+            r#"!document.querySelector('[data-fe-id="viewport:stats-text"]')"#,
+        ),
         // The content browser: folders, new assets, moves, copies, renames, deletes.
         Step::Click("open Content's Add menu", "content:add"),
         Step::Click("add a folder", "content:add:menu:new-folder"),
@@ -1882,6 +1910,16 @@ impl Auto {
                     Tick::Done
                 }
             },
+            Step::ViewportDebug(_, want) => {
+                if !host.viewports.enabled() {
+                    return Tick::Done;
+                }
+                let want = want.parse::<fe_game::view::DebugView>().ok();
+                match host.viewports.debug_view(VIEWPORT) {
+                    got if got == want => Tick::Done,
+                    got => Tick::Retry(format!("showing {got:?}")),
+                }
+            }
             Step::ViewportHovered(_, want) => {
                 if !host.viewports.enabled() {
                     return Tick::Done;

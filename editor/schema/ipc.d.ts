@@ -299,6 +299,7 @@ export type Request =
  * - `notice`: Something to tell the user that no request asked for (a document reloaded because its file changed, autosave failing).
  * - `files_changed`: Files were added, removed or renamed under the content folder: list them again.
  * - `picked`: A click in a viewport changed the selection in document `doc` (the selection itself came in events before this): Details shows it.
+ * - `viewport_stats`: A viewport's stats, for viewports that asked (`stats`).
  * - `confirm_close`: The window is closing with unsaved changes in these files: the UI asks whether to save them, then sends `quit`, or nothing to stay open.
  */
 export type ServerMessage =
@@ -311,6 +312,7 @@ export type ServerMessage =
   | { type: "notice"; text: string; error: boolean }
   | { type: "files_changed" }
   | { type: "picked"; doc: number }
+  | { type: "viewport_stats"; viewport: string; stats: ViewportStats }
   | { type: "confirm_close"; files: string[] };
 
 /** The core's state, as the UI mirrors it. */
@@ -346,6 +348,64 @@ export interface ViewportRect {
   y: number;
   width: number;
   height: number;
+  /**
+   * The renderer's debug view shown instead of the lit picture, by its `--vgeo-debug`
+   * name (`clusters`, `triangles`, `gi`, ...); empty or `off`: lit.
+   *
+   * @default ""
+   */
+  debug_view?: string;
+  /**
+   * Render every frame, not only after a change (frame rates and GPU times mean
+   * something, a path tracer keeps adding samples).
+   *
+   * @default false
+   */
+  realtime?: boolean;
+  /**
+   * Send its `viewport_stats` (a few times a second while they change).
+   *
+   * @default false
+   */
+  stats?: boolean;
+}
+
+/** What a viewport shows and how fast, for its on-screen stats. */
+export interface ViewportStats {
+  /**
+   * Frames rendered in the last second (0 when nothing changed: viewports render on
+   * demand unless `realtime`).
+   */
+  fps: number;
+  /** The GPU's time for a frame, the median of recent frames (`null` before any). */
+  gpu_ms?: number | null;
+  /** In physical pixels. */
+  width: number;
+  height: number;
+  /** @format u64 */
+  instances: number;
+  /** @format u64 */
+  meshes: number;
+  /**
+   * Triangles at full detail (virtual meshes: their source triangles).
+   *
+   * @format u64
+   */
+  triangles: number;
+  /**
+   * Local lights.
+   *
+   * @format u64
+   */
+  lights: number;
+  /**
+   * The selected placements' instances and triangles.
+   *
+   * @format u64
+   */
+  selected_instances: number;
+  /** @format u64 */
+  selected_triangles: number;
 }
 
 /** The protocol version `hello` sends (`PROTOCOL_VERSION`). */

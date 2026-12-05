@@ -30,17 +30,17 @@
 //!   change from one CPU scene, so two views of one map hold two copies until views can
 //!   share one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use fe_cook::MapSource;
 use fe_cook::map_source::EditorEntitySource;
-use fe_editor_ipc::{RendererState, ViewportLayout};
+use fe_editor_ipc::{RendererState, ViewportLayout, ViewportStats};
 use fe_editor_model::{DocId, EditorModel, Item, Path as JsonPath};
 use fe_game::GpuArg;
-use fe_game::view::{MapView, MapWorld, ViewEngine, framing_camera};
+use fe_game::view::{DebugView, MapView, MapWorld, ViewEngine, framing_camera};
 use fe_math::Camera;
 
 use crate::camera::ViewCamera;
@@ -132,9 +132,24 @@ struct Viewport {
     /// whether its answer is still to come.
     hover_at: Option<(u32, u32)>,
     hover_pending: bool,
+    /// What it shows instead of the lit picture (the UI's choice).
+    debug: DebugView,
+    /// Renders every frame (the UI's choice).
+    realtime: bool,
+    /// Sends its stats to the UI, the last ones sent, and when they were last worked out.
+    stats: bool,
+    sent: Option<ViewportStats>,
+    stats_at: Option<Instant>,
+    /// When the frames of the last second were rendered.
+    frames: VecDeque<Instant>,
 }
 
 impl Viewport {
+    /// Renders every frame: asked to, or a path tracer adding samples.
+    fn live(&self) -> bool {
+        self.realtime || self.debug == DebugView::Reference
+    }
+
     /// Something it shows changed: render until it settles again.
     fn changed(&mut self) {
         self.settle_until = Some(Instant::now() + SETTLE);
@@ -192,6 +207,46 @@ pub(crate) struct Outcome {
     /// A click changed the selection to these (document, JSON pointers; the last the primary
     /// one): apply it.
     pub select: Option<(DocId, Vec<String>)>,
+    /// Viewports' stats to send (those that changed), by viewport id.
+    pub stats: Vec<(String, ViewportStats)>,
+}
+
+/// How often a viewport's stats are worked out (and sent, when they changed).
+const STATS_EVERY: Duration = Duration::from_millis(250);
+
+/// Viewport `v`'s stats, when it sends them, it is time and they changed.
+fn take_stats(v: &mut Viewport, now: Instant) -> Option<ViewportStats> {
+    while v
+        .frames
+        .front()
+        .is_some_and(|&t| now.saturating_duration_since(t) > Duration::from_secs(1))
+    {
+        v.frames.pop_front();
+    }
+    if !v.stats || v.stats_at.is_some_and(|t| now < t + STATS_EVERY) {
+        return None;
+    }
+    v.stats_at = Some(now);
+    let shown = v.shown.as_ref()?;
+    let world = shown.world.stats();
+    let stats = ViewportStats {
+        fps: v.frames.len() as f64,
+        // Rounded to a tenth: noise below that would resend every time.
+        gpu_ms: shown.view.gpu_ms().map(|ms| (ms * 10.0).round() / 10.0),
+        width: v.rect.2,
+        height: v.rect.3,
+        instances: world.instances,
+        meshes: world.meshes,
+        triangles: world.triangles,
+        lights: world.lights,
+        selected_instances: world.selected_instances,
+        selected_triangles: world.selected_triangles,
+    };
+    if v.sent == Some(stats) {
+        return None;
+    }
+    v.sent = Some(stats);
+    Some(stats)
 }
 
 /// The placements' list in a map document.
@@ -257,14 +312,21 @@ impl Viewports {
                 || self.views.values().any(|v| {
                     v.shown.as_ref().is_some_and(|s| {
                         v.visible()
-                            && (v.settle_until.is_some_and(|t| now < t) || s.view.pick_pending())
+                            && (v.live()
+                                || v.settle_until.is_some_and(|t| now < t)
+                                || s.view.pick_pending())
                     })
                 }));
-        rendering.then(|| {
-            self.next_frame.map_or(Duration::ZERO, |t| {
+        if rendering {
+            return Some(self.next_frame.map_or(Duration::ZERO, |t| {
                 t.saturating_duration_since(Instant::now())
-            })
-        })
+            }));
+        }
+        // Stats on screen: a frame rate that fell to nothing still shows as such.
+        self.views
+            .values()
+            .any(|v| v.stats && v.visible())
+            .then_some(STATS_EVERY)
     }
 
     /// Takes in the UI's layout: creates, moves and removes visuals (under `web`, the web UI's
@@ -322,9 +384,33 @@ impl Viewports {
                         pick: None,
                         hover_at: None,
                         hover_pending: false,
+                        debug: DebugView::Off,
+                        realtime: false,
+                        stats: false,
+                        sent: None,
+                        stats_at: None,
+                        frames: VecDeque::new(),
                     })
                 }
             };
+            // An unknown name shows the lit picture.
+            let debug = match r.debug_view.as_str() {
+                "" => DebugView::Off,
+                name => name.parse().unwrap_or(DebugView::Off),
+            };
+            if v.debug != debug {
+                v.debug = debug;
+                if let Some(shown) = v.shown.as_mut() {
+                    shown.view.set_debug_view(debug);
+                }
+                v.changed();
+            }
+            v.realtime = r.realtime;
+            if v.stats != r.stats {
+                v.stats = r.stats;
+                v.sent = None;
+                v.stats_at = None;
+            }
             if v.rect.2 != rect.2 || v.rect.3 != rect.3 {
                 v.changed();
             }
@@ -381,6 +467,11 @@ impl Viewports {
     pub(crate) fn hovered(&self, id: &str) -> Option<usize> {
         let shown = self.views.get(id)?.shown.as_ref()?;
         shown.placements.doc_index(shown.world.hovered()?)
+    }
+
+    /// What viewport `id` shows instead of the lit picture (`None`: no such viewport).
+    pub(crate) fn debug_view(&self, id: &str) -> Option<DebugView> {
+        self.views.get(id).map(|v| v.debug)
     }
 
     /// Whether a click in viewport `id` still waits for its pick's answer (or to be taken).
@@ -568,10 +659,12 @@ impl Viewports {
                 if w == 0 || h == 0 {
                     return Ok(());
                 }
+                let live = v.realtime || v.debug == DebugView::Reference;
                 match v.settle_until {
                     Some(t) if started < t => {}
                     // A pick waits for frames to answer it.
                     _ if shown.view.pick_pending() => {}
+                    _ if live => {}
                     _ => {
                         v.settle_until = None;
                         return Ok(());
@@ -581,8 +674,13 @@ impl Viewports {
                 shown
                     .view
                     .render(&mut shown.world, camera, (w, h))
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.to_string())?;
+                v.frames.push_back(Instant::now());
+                Ok(())
             });
+            if let Some(stats) = take_stats(v, started) {
+                out.stats.push((id.clone(), stats));
+            }
             match result {
                 Ok(()) => v.problem = None,
                 Err(e) => {
@@ -743,7 +841,8 @@ fn follow(
     }
     let world = MapWorld::build(engine, map).map_err(|e| e.to_string())?;
     let (_, _, w, h) = v.rect;
-    let view = MapView::new(engine, &world, w.max(1), h.max(1)).map_err(|e| e.to_string())?;
+    let mut view = MapView::new(engine, &world, w.max(1), h.max(1)).map_err(|e| e.to_string())?;
+    view.set_debug_view(v.debug);
     let swapchain = view
         .swapchain()
         .ok_or("the view has no swapchain")?

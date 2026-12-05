@@ -169,6 +169,39 @@ pub struct ViewportRect {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// The renderer's debug view shown instead of the lit picture, by its `--vgeo-debug`
+    /// name (`clusters`, `triangles`, `gi`, ...); empty or `off`: lit.
+    #[serde(default)]
+    pub debug_view: String,
+    /// Render every frame, not only after a change (frame rates and GPU times mean
+    /// something, a path tracer keeps adding samples).
+    #[serde(default)]
+    pub realtime: bool,
+    /// Send its `viewport_stats` (a few times a second while they change).
+    #[serde(default)]
+    pub stats: bool,
+}
+
+/// What a viewport shows and how fast, for its on-screen stats.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct ViewportStats {
+    /// Frames rendered in the last second (0 when nothing changed: viewports render on
+    /// demand unless `realtime`).
+    pub fps: f64,
+    /// The GPU's time for a frame, the median of recent frames (`null` before any).
+    pub gpu_ms: Option<f64>,
+    /// In physical pixels.
+    pub width: u32,
+    pub height: u32,
+    pub instances: u64,
+    pub meshes: u64,
+    /// Triangles at full detail (virtual meshes: their source triangles).
+    pub triangles: u64,
+    /// Local lights.
+    pub lights: u64,
+    /// The selected placements' instances and triangles.
+    pub selected_instances: u64,
+    pub selected_triangles: u64,
 }
 
 /// A message from the core.
@@ -214,6 +247,11 @@ pub enum ServerMessage {
     /// came in events before this): Details shows it.
     Picked {
         doc: DocId,
+    },
+    /// A viewport's stats, for viewports that asked (`stats`).
+    ViewportStats {
+        viewport: String,
+        stats: ViewportStats,
     },
     /// The window is closing with unsaved changes in these files: the UI asks whether to save
     /// them, then sends `quit`, or nothing to stay open.

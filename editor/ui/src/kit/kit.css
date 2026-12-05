@@ -876,6 +876,10 @@
   width: 14px;
 }
 
+.fe-menu-tick {
+  color: var(--accent);
+}
+
 .fe-menu-box {
   display: grid;
   place-items: center;

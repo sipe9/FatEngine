@@ -31,6 +31,7 @@ use crate::content::{self, Content, Trash};
 use crate::protocol::{
     ClientMessage, DiskConflict, DocumentState, ErrorCode, FileEntry, IpcError, PROTOCOL_VERSION,
     PageRect, RecoveryEntry, RendererState, Reply, Request, ServerMessage, Snapshot, ViewportRect,
+    ViewportStats,
 };
 
 /// Where the UI shows its viewports (`viewports`): device pixels per CSS pixel, and each
@@ -181,6 +182,14 @@ impl Session {
     /// Tells a connected UI that a viewport click changed the selection in `doc`.
     pub fn picked(&self, doc: DocId) -> Vec<ServerMessage> {
         self.if_greeted(ServerMessage::Picked { doc })
+    }
+
+    /// Tells a connected UI viewport `viewport`'s stats.
+    pub fn viewport_stats(&self, viewport: &str, stats: ViewportStats) -> Vec<ServerMessage> {
+        self.if_greeted(ServerMessage::ViewportStats {
+            viewport: viewport.to_owned(),
+            stats,
+        })
     }
 
     /// The model's state and the session's, as the UI mirrors them.

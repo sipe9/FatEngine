@@ -13,6 +13,7 @@ import type {
   Reply,
   Request,
   ServerMessage,
+  ViewportStats,
 } from "../../../schema/ipc";
 import { MirrorError, receive, type State } from "./mirror.ts";
 
@@ -49,6 +50,7 @@ export class Client {
   readonly #noticeListeners = new Set<(text: string, error: boolean) => void>();
   readonly #filesListeners = new Set<() => void>();
   readonly #pickedListeners = new Set<(doc: number) => void>();
+  readonly #statsListeners = new Set<(viewport: string, stats: ViewportStats) => void>();
   readonly #closeListeners = new Set<(files: string[]) => void>();
 
   constructor(send: (text: string) => void) {
@@ -94,6 +96,12 @@ export class Client {
     return () => this.#pickedListeners.delete(listener);
   }
 
+  /** Calls `listener` with a viewport's stats (sent for viewports that ask for them). */
+  onViewportStats(listener: (viewport: string, stats: ViewportStats) => void): () => void {
+    this.#statsListeners.add(listener);
+    return () => this.#statsListeners.delete(listener);
+  }
+
   /** Calls `listener` with the unsaved files when the window is closing: the UI asks, then
    *  calls `quit` (or nothing, to stay open). */
   onConfirmClose(listener: (files: string[]) => void): () => void {
@@ -111,6 +119,8 @@ export class Client {
       for (const listener of this.#filesListeners) listener();
     } else if (message.type === "picked") {
       for (const listener of this.#pickedListeners) listener(message.doc);
+    } else if (message.type === "viewport_stats") {
+      for (const listener of this.#statsListeners) listener(message.viewport, message.stats);
     } else if (message.type === "confirm_close") {
       for (const listener of this.#closeListeners) listener(message.files);
     } else if (message.type === "reply") {

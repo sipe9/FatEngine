@@ -29,6 +29,25 @@ use crate::content::{Content, ContentError};
 use crate::data::DataRoots;
 use crate::gpu::{self, Gpu, GpuArg};
 use crate::placement::Placement;
+
+/// The renderer's debug views, for a view's [`MapView::set_debug_view`].
+pub use fe_render::scene_gpu::DebugView;
+
+/// What a world holds, for an editor's on-screen stats.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorldStats {
+    /// Live instances (placed scene nodes and the instance field).
+    pub instances: u64,
+    /// Meshes with at least one instance.
+    pub meshes: u64,
+    /// Triangles of every instance at full detail (virtual meshes: their source triangles).
+    pub triangles: u64,
+    /// Local lights (point and spot).
+    pub lights: u64,
+    /// The selected placements' instances and their triangles.
+    pub selected_instances: u64,
+    pub selected_triangles: u64,
+}
 use crate::present::Presenter;
 use crate::shaders::Shaders;
 use crate::{LaunchArgs, RunError, RunMode};
@@ -227,6 +246,31 @@ impl MapWorld {
         &self.map
     }
 
+    /// Counts of what the world holds and of the selection.
+    pub fn stats(&self) -> WorldStats {
+        let scene = &self.scene;
+        let triangles = scene.mesh_triangles();
+        let mut stats = WorldStats {
+            instances: scene.len() as u64,
+            lights: scene.lights.len() as u64,
+            ..WorldStats::default()
+        };
+        for (mesh, &count) in scene.mesh_instances().iter().enumerate() {
+            if count > 0 {
+                stats.meshes += 1;
+                stats.triangles += u64::from(count) * triangles.get(mesh).copied().unwrap_or(0);
+            }
+        }
+        for key in self.selected.iter().flat_map(|&i| &self.placed[i]) {
+            if let Some(slot) = scene.slot_of(*key) {
+                let mesh = scene.slot(slot as usize).mesh as usize;
+                stats.selected_instances += 1;
+                stats.selected_triangles += triangles.get(mesh).copied().unwrap_or(0);
+            }
+        }
+        stats
+    }
+
     /// What the world holds, for framing a camera on it.
     pub fn bounds(&self) -> Option<Sphere> {
         self.bounds
@@ -360,6 +404,26 @@ impl MapView {
             tracing::error!("viewport picking unavailable: {e}");
         }
         Ok(MapView { presenter })
+    }
+
+    /// Shows `view` instead of the lit picture ([`DebugView::Off`]: the lit picture again).
+    pub fn set_debug_view(&mut self, view: DebugView) {
+        if let Presenter::Gpu(p) = &mut self.presenter {
+            p.set_debug_view(view);
+        }
+    }
+
+    /// The GPU's time for a frame, the median of recent frames, in milliseconds (`None`
+    /// before the first frames are timed).
+    pub fn gpu_ms(&self) -> Option<f64> {
+        match &self.presenter {
+            Presenter::Gpu(p) => p
+                .gpu_timings()
+                .into_iter()
+                .find(|t| t.name == fe_render::profiler::FRAME_SCOPE)
+                .map(|t| t.median_ms),
+            Presenter::Software => None,
+        }
     }
 
     /// Asks which placement is at `pixel` (from the top left) of the next frame rendered; the

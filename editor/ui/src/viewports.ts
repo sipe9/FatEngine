@@ -8,9 +8,19 @@
 import type { PageRect, ViewportRect } from "../../schema/ipc";
 import type { Client } from "./ipc/client.ts";
 
+/** How a viewport renders, as the UI chose it (see `ViewportRect`). */
+export interface ViewOptions {
+  debug_view: string;
+  realtime: boolean;
+  stats: boolean;
+}
+
+export const DEFAULT_VIEW: ViewOptions = { debug_view: "", realtime: false, stats: false };
+
 interface Entry {
   element: HTMLElement;
   doc: number | null;
+  view: ViewOptions;
 }
 
 const entries = new Map<string, Entry>();
@@ -25,9 +35,9 @@ export function setViewportClient(c: Client | null) {
   schedule();
 }
 
-/** Shows a viewport over `element`'s box, showing map document `doc`. */
-export function registerViewport(id: string, element: HTMLElement, doc: number | null) {
-  entries.set(id, { element, doc });
+/** Shows a viewport over `element`'s box, showing map document `doc` as `view` says. */
+export function registerViewport(id: string, element: HTMLElement, doc: number | null, view: ViewOptions = DEFAULT_VIEW) {
+  entries.set(id, { element, doc, view });
   schedule();
 }
 
@@ -38,7 +48,7 @@ export function unregisterViewport(id: string) {
 
 /** The places as the core takes them; a hidden element (no box) has width and height 0. */
 export function measure(list: ReadonlyMap<string, Entry>): ViewportRect[] {
-  return [...list].map(([id, { element, doc }]) => {
+  return [...list].map(([id, { element, doc, view }]) => {
     const r = element.getBoundingClientRect();
     const shown = element.isConnected && r.width > 0 && r.height > 0;
     return {
@@ -48,6 +58,7 @@ export function measure(list: ReadonlyMap<string, Entry>): ViewportRect[] {
       y: shown ? r.top : 0,
       width: shown ? r.width : 0,
       height: shown ? r.height : 0,
+      ...view,
     };
   });
 }
