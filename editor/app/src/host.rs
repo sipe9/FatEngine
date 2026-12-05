@@ -37,13 +37,14 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GetClientRect, HTCLIENT, IDC_ARROW, IDNO, IDYES, LoadCursorW, MB_ICONERROR,
-    MB_ICONWARNING, MB_OK, MB_YESNOCANCEL, MSG, MessageBoxW, MsgWaitForMultipleObjects, PM_REMOVE,
-    PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassExW, SM_CXICON, SM_CXSMICON, SW_SHOW,
-    SetCursor, SetForegroundWindow, ShowWindow, TranslateMessage, WM_CAPTURECHANGED, WM_CLOSE,
-    WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
+    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
+    DestroyWindow, DispatchMessageW, GetClientRect, HTCLIENT, IDC_ARROW, IDNO, IDYES, LoadCursorW,
+    MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNOCANCEL, MSG, MessageBoxW,
+    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT,
+    RegisterClassExW, SM_CXICON, SM_CXSMICON, SW_SHOW, SetCursor, SetForegroundWindow, ShowWindow,
+    TranslateMessage, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
     WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW,
     WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW,
 };
@@ -415,7 +416,8 @@ fn forward_mouse(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
         data = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32 as u32;
     }
     match msg {
-        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK
+        | WM_MBUTTONDBLCLK => {
             // SAFETY: plain Win32 calls on the UI thread.
             unsafe { SetCapture(hwnd) };
         }
@@ -427,7 +429,8 @@ fn forward_mouse(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
     }
     COMPOSITION.with(|c| {
         if let Some(c) = c.borrow().as_ref() {
-            // SAFETY: valid controller; the mouse kinds equal the window message ids.
+            // SAFETY: valid controller; the mouse kinds equal the window message ids (a
+            // double-click's second press too, which the page counts as one).
             let _ = unsafe {
                 c.SendMouseInput(
                     COREWEBVIEW2_MOUSE_EVENT_KIND(msg as i32),
@@ -462,7 +465,8 @@ impl Host {
             let instance = GetModuleHandleW(None)?;
             let class = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
-                style: CS_HREDRAW | CS_VREDRAW,
+                // Double-clicks for the page (Content opens a file on one).
+                style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
                 lpfnWndProc: Some(wndproc),
                 hInstance: instance.into(),
                 hCursor: LoadCursorW(None, IDC_ARROW)?,

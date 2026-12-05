@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    PostMessageW, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
 use crate::BoxError;
@@ -90,6 +90,8 @@ enum Step {
     Click(&'static str, &'static str),
     /// Clicks it holding modifier keys (`MK_CONTROL`, `MK_SHIFT`).
     ClickWith(&'static str, &'static str, usize),
+    /// Clicks it, then presses again as Windows reports a double-click's second press.
+    DoubleClick(&'static str, &'static str),
     /// Clicks a field, selects its text, types over it and presses Enter.
     Type(&'static str, &'static str, &'static str),
     /// Waits until the model passes the check.
@@ -145,6 +147,7 @@ impl Step {
             Step::Page(w, _)
             | Step::Click(w, _)
             | Step::ClickWith(w, _, _)
+            | Step::DoubleClick(w, _)
             | Step::Type(w, _, _)
             | Step::Model(w, _)
             | Step::Reload(w)
@@ -216,7 +219,29 @@ fn scenario() -> Vec<Step> {
                 .then_some(())
                 .ok_or_else(|| format!("notes {notes:?} dirty {dirty}"))
         }),
-        Step::Click("open Boot.fmap from the file list", "file:Maps/Boot.fmap"),
+        // Another map than the one double-clicked next: two clicks on one file, however far
+        // apart the steps are, may count as a double-click.
+        Step::Click(
+            "choose LocalShadows.fmap in Content",
+            "file:Maps/LocalShadows.fmap",
+        ),
+        Step::Page(
+            "Details offers to open the map",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "file"
+                && document.querySelector('[data-fe-id="details:open"]')?.textContent === "Open as the level""#,
+        ),
+        Step::Model("choosing LocalShadows.fmap did not open it", |m, _| {
+            if is_open(m, "Maps/LocalShadows.fmap") {
+                Err("LocalShadows.fmap is open".into())
+            } else {
+                Ok(())
+            }
+        }),
+        Step::DoubleClick("double-click Boot.fmap to open it", "file:Maps/Boot.fmap"),
+        Step::Page(
+            "Details shows the level, Boot.fmap",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "all""#,
+        ),
         Step::Model("Boot.fmap is open in the model", |m, _| boot(m).map(|_| ())),
         Step::Type(
             "type a new tint into the inspector",
@@ -359,13 +384,15 @@ fn scenario() -> Vec<Step> {
             r#"!!document.querySelector('[data-fe-id="value:/settings/clear_color/0"]')
                 && !document.querySelector('[data-fe-id="value:/name"]')"#,
         ),
-        Step::Click(
+        Step::DoubleClick(
             "open ImportedScene.fmap, a map that places scenes",
             "file:Maps/ImportedScene.fmap",
         ),
         Step::Page(
-            "the helmet placement shows its scene by name",
-            r#"(document.querySelector('[data-fe-id="value:/settings/scenes/1/scene"]')?.textContent ?? "").includes("Helmet")"#,
+            "the Outliner names the helmet placement by its scene; Details counts the placements",
+            r#"(document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:/settings/scenes/1"]')?.textContent ?? "").includes("Helmet")
+                && (document.querySelector('[data-fe-id="summary:/settings/scenes"]')?.textContent ?? "").includes("3 items")
+                && !document.querySelector('[data-fe-id="value:/settings/scenes/1/scene"]')"#,
         ),
         Step::Page(
             "the viewport shows ImportedScene.fmap",
@@ -545,12 +572,46 @@ fn scenario() -> Vec<Step> {
             "Maps/ImportedScene.fmap",
         ),
         Step::Click(
+            "choose Helmet.fscene in Content",
+            "file:Imported/Helmet.fscene",
+        ),
+        Step::Model("choosing Helmet.fscene opened it in the model", |m, _| {
+            is_open(m, "Imported/Helmet.fscene")
+                .then_some(())
+                .ok_or_else(|| "Helmet.fscene is not open".to_owned())
+        }),
+        Step::Page(
+            "Details shows Helmet.fscene's properties, and it has no tab",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "file"
+                && !!document.querySelector('[data-fe-id="details"] [data-fe-id="inspector"]')
+                && document.querySelector('[data-fe-id="details:open"]')?.textContent === "Open in a tab"
+                && ![...document.querySelectorAll('.dock-tab-title')].some((t) => t.textContent === "Helmet.fscene")"#,
+        ),
+        Step::Click(
             "click the map in the Outliner",
             "outliner:ImportedScene.fmap:map",
         ),
         Step::Model("choosing the map cleared the selection", |m, _| {
             expect_selected(m, &[])
         }),
+        Step::Model(
+            "Helmet.fscene, open for Details alone and unchanged, closed again",
+            |m, _| {
+                (!is_open(m, "Imported/Helmet.fscene"))
+                    .then_some(())
+                    .ok_or_else(|| "Helmet.fscene is still open".to_owned())
+            },
+        ),
+        Step::Page(
+            "Details shows the map's settings, not its placements",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "all"
+                && !!document.querySelector('[data-fe-id="summary:/settings/scenes"]')
+                && !document.querySelector('[data-fe-id="value:/settings/scenes/1/scene"]')"#,
+        ),
+        Step::Click(
+            "choose the helmet's placement in the Outliner",
+            "outliner:ImportedScene.fmap:/settings/scenes/1",
+        ),
         Step::Click("open the scene picker", PLACED),
         Step::Page(
             "the picker lists the scenes and nothing else",
@@ -582,18 +643,21 @@ fn scenario() -> Vec<Step> {
             "value:/settings/scenes/1/scene:open",
         ),
         Step::Model("Helmet.fscene is open", |m, _| {
-            m.documents()
-                .into_iter()
-                .any(|d| {
-                    m.file(d)
-                        .is_ok_and(|f| f.ends_with("Imported/Helmet.fscene"))
-                })
+            is_open(m, "Imported/Helmet.fscene")
                 .then_some(())
                 .ok_or_else(|| "Helmet.fscene is not open".to_owned())
         }),
-        Step::Click(
+        Step::Page(
+            "opened on purpose, Helmet.fscene has a tab",
+            r#"[...document.querySelectorAll('.dock-tab-title')].some((t) => t.textContent === "Helmet.fscene")"#,
+        ),
+        Step::DoubleClick(
             "open LocalShadows.fmap, a map with spot lights",
             "file:Maps/LocalShadows.fmap",
+        ),
+        Step::Click(
+            "choose the first spot in the Outliner",
+            "outliner:LocalShadows.fmap:/settings/lighting/lights/0",
         ),
         Step::Page(
             "the spot's direction reads as azimuth 0 and elevation -59.35",
@@ -631,12 +695,12 @@ fn scenario() -> Vec<Step> {
             expect_spot(m, [0.0, -1.0, 0.0], true)
         }),
         Step::Click(
-            "select the first spot from its header",
-            "select:/settings/lighting/lights/0",
+            "choose the first spot in the Outliner again (typing selected its direction)",
+            "outliner:LocalShadows.fmap:/settings/lighting/lights/0",
         ),
         Step::ClickWith(
-            "Ctrl+click the second spot to add it",
-            "select:/settings/lighting/lights/1",
+            "Ctrl+click the second spot in the Outliner to add it",
+            "outliner:LocalShadows.fmap:/settings/lighting/lights/1",
             MK_CONTROL,
         ),
         Step::Model("both spots are selected", |m, _| {
@@ -671,8 +735,8 @@ fn scenario() -> Vec<Step> {
             expect_lights(m, "lumens", &[Some(3000.0), Some(3000.0), Some(250.0)])
         }),
         Step::ClickWith(
-            "Shift+click the point light: the run from the second spot",
-            "select:/settings/lighting/lights/2",
+            "Shift+click the point light in the Outliner: the run from the second spot",
+            "outliner:LocalShadows.fmap:/settings/lighting/lights/2",
             MK_SHIFT,
         ),
         Step::Model(
@@ -711,9 +775,11 @@ fn scenario() -> Vec<Step> {
             "outliner:LocalShadows.fmap:map",
         ),
         Step::Page(
-            "Details shows the whole map again",
+            "Details shows the map's settings again, its lights only counted",
             r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "all"
-                && !!document.querySelector('[data-fe-id="value:/settings/clear_color/0"]')"#,
+                && !!document.querySelector('[data-fe-id="value:/settings/clear_color/0"]')
+                && (document.querySelector('[data-fe-id="summary:/settings/lighting/lights"]')?.textContent ?? "").includes("3 items")
+                && !document.querySelector('[data-fe-id="value:/settings/lighting/lights/0/lumens"]')"#,
         ),
         Step::Disk(
             "another tool rewrites ImportedScene.fmap, open with no unsaved changes",
@@ -972,6 +1038,13 @@ fn boot(m: &EditorModel) -> Result<DocId, String> {
         .ok_or_else(|| "Boot.fmap is not open".to_owned())
 }
 
+/// Whether a document of the file whose path ends with `suffix` is open.
+fn is_open(m: &EditorModel, suffix: &str) -> bool {
+    m.documents()
+        .into_iter()
+        .any(|d| m.file(d).is_ok_and(|f| f.ends_with(suffix)))
+}
+
 /// The tint (an `f32` in the cooker, so compared as one) and whether the map is dirty.
 fn expect_tint(m: &EditorModel, value: f32, dirty: bool) -> Result<(), String> {
     let doc = boot(m)?;
@@ -1212,6 +1285,7 @@ impl Auto {
             },
             Step::Click(_, target) => self.click(host, target, 0, 0),
             Step::ClickWith(_, target, keys) => self.click(host, target, 0, keys),
+            Step::DoubleClick(_, target) => self.double_click(host, target),
             Step::Type(_, target, text) => self.type_text(host, target, text),
             Step::Model(_, check) => match check(&host.model, &self.content) {
                 Ok(()) => Tick::Done,
@@ -1454,6 +1528,31 @@ impl Auto {
                     ))
                 }
             }
+        }
+    }
+
+    /// Clicks the element, then presses again (`WM_LBUTTONDBLCLK`, which WebView2 counts as a
+    /// double-click) and releases.
+    fn double_click(&mut self, host: &Host, target: &str) -> Tick {
+        match self.phase {
+            0..4 => match self.click(host, target, 0, 0) {
+                Tick::Done => {
+                    self.phase = 4;
+                    Tick::Retry("clicked once".into())
+                }
+                t => t,
+            },
+            4 => {
+                post_mouse(host, WM_LBUTTONDBLCLK, MK_LBUTTON, self.at);
+                self.phase += 1;
+                Tick::Retry("pressed again".into())
+            }
+            5 => {
+                post_mouse(host, WM_LBUTTONUP, 0, self.at);
+                self.phase += 1;
+                Tick::Retry("released again".into())
+            }
+            _ => Tick::Done,
         }
     }
 

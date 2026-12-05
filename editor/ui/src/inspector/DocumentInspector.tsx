@@ -88,6 +88,8 @@ interface Context {
   schema: Schema;
   doc: number;
   selected: ReadonlySet<string>;
+  /** Lists shown as a count and an add button, without their entries (Focus "all"). */
+  summarized: ReadonlySet<string>;
   select: (path: string, mode: SelectMode) => void;
   deselect: () => void;
   /** Sets the value at `path` (adding a missing field). */
@@ -125,6 +127,7 @@ export function DocumentInspector({ document, selection, attempt, scope = { kind
     schema,
     doc,
     selected,
+    summarized: new Set(scope.kind === "all" ? (scope.summarized ?? []) : []),
     select: (path, mode) => {
       const items = nextSelection(order, path, mode).map((p) => ({ doc, path: p }));
       void attempt(() => client.execute("selection.set", { items }));
@@ -315,7 +318,7 @@ function isObject(value: unknown): value is { [key: string]: JsonValue } {
 function ScopedFields({ root, value, scope, order }: { root: StructDef; value: JsonValue; scope: Exclude<Scope, { kind: "all" }>; order: readonly string[] }) {
   const ctx = useCtx();
   if (scope.kind === "selection" && order.length !== 1) return null;
-  const path = scope.kind === "selection" ? (order[0] ?? "") : scope.path;
+  const path = scope.kind === "selection" ? entryOf(ctx.schema, root, order[0] ?? "") : scope.path;
   const type = typeAt(ctx.schema, root, path);
   const def = type?.kind === "named" ? lookup(ctx.schema, type) : undefined;
   const at = valueAt(value as Json, path) as JsonValue | undefined;
@@ -333,6 +336,19 @@ function ScopedFields({ root, value, scope, order }: { root: StructDef; value: J
     );
   }
   return <StructFields def={def} value={at} path={path} depth={0} category={scope.kind === "category" ? scope.category : undefined} />;
+}
+
+/** The innermost list entry holding `path` that is a struct (a placement, a light), or `path`:
+ *  a field clicked in an entry's Details selects the field, and the entry stays in view. */
+function entryOf(schema: Schema, root: StructDef, path: string): string {
+  const parts = path.split("/");
+  for (let n = parts.length; n > 1; n--) {
+    if (!/^\d+$/.test(parts[n - 1] ?? "")) continue;
+    const prefix = parts.slice(0, n).join("/");
+    const type = typeAt(schema, root, prefix);
+    if (type?.kind === "named" && lookup(schema, type)?.kind === "struct") return prefix;
+  }
+  return path;
 }
 
 /** A struct's fields, in sections by category; with `category`, only that category's fields,
@@ -504,6 +520,21 @@ function ValueView(props: ValueProps) {
         ? section(undefined, null, <StructFields def={control.def} value={value} path={path} depth={depth + 1} />)
         : <Mismatch {...props} />;
     case "list":
+      if (Array.isArray(value) && ctx.summarized.has(path)) {
+        return (
+          <PropertyRow
+            label={label}
+            doc={doc}
+            depth={depth}
+            id={`row:${path}`}
+            action={<AddToList of={control.of} path={path} absent={props.absent} />}
+          >
+            <span className="inspector-unset" data-fe-id={`summary:${path}`}>
+              {count(value.length)}, chosen in the Outliner
+            </span>
+          </PropertyRow>
+        );
+      }
       return Array.isArray(value) ? section(count(value.length), <AddToList of={control.of} path={path} absent={props.absent} />, <ListEntries of={control.of} value={value} path={path} depth={depth + 1} />) : <Mismatch {...props} />;
     case "tuple":
       return Array.isArray(value)

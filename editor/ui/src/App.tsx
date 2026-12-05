@@ -1,7 +1,7 @@
 // The editor's window: toolbar, the dock (viewport, outliner, details, content, output log, a
-// panel per document that is not a map), status bar. The core holds every piece of document
-// state; this keeps only view state (which document is showing, which map is the level, what
-// Details shows, the log of notices, the dock's layout).
+// panel per document opened that is not a map), status bar. The core holds every piece of
+// document state; this keeps only view state (which document is showing, which map is the
+// level, what Details shows, the file chosen in Content, the log of notices, the dock's layout).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FileEntry } from "../../schema/ipc";
@@ -75,17 +75,56 @@ export function App() {
   // that opens (from Content, a recovery, another UI's request) becomes the level.
   const [level, setLevel] = useState<number | null>(null);
   const [focus, setFocus] = useState<DetailsFocus | null>(null);
-  const seen = useRef(new Set<number>());
+  // The file chosen in Content, which Details shows, and the files open for Details alone.
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [tabless, setTabless] = useState<ReadonlySet<string>>(new Set());
+  const seen = useRef(new Map<number, string>());
   useEffect(() => {
     const opened = documents.filter((d) => !seen.current.has(d.doc));
-    seen.current = new Set(documents.map((d) => d.doc));
+    const open = new Set(documents.map((d) => d.doc));
+    const closed = [...seen.current].filter(([doc]) => !open.has(doc)).map(([, file]) => file);
+    seen.current = new Map(documents.map((d) => [d.doc, d.file]));
     const newest = opened.filter((d) => isMap(d.file)).at(-1);
     if (newest !== undefined) setLevel(newest.doc);
+    // A file closed is not tabless any more: opened again, it is opened on purpose or chosen.
+    if (closed.length > 0) setTabless((old) => without(old, closed));
   }, [documents]);
   const map = state?.documents.has(level ?? -1) ? level : (documents.filter((d) => isMap(d.file)).at(-1)?.doc ?? null);
+  // The latest state for callbacks that outlive a render (`choose` awaits the core).
+  const latest = useRef({ state, chosen, tabless });
+  latest.current = { state, chosen, tabless };
+  const choose = useCallback(
+    async (file: string | null) => {
+      const before = latest.current.chosen;
+      if (file === before) return;
+      setChosen(file);
+      // The file chosen before, open for Details alone, closes again unless it has changes.
+      const left = before === null ? undefined : [...(latest.current.state?.documents.values() ?? [])].find((d) => d.file === before);
+      if (left !== undefined && !left.dirty && latest.current.tabless.has(left.file)) void attempt(() => client.close(left.doc));
+      if (file === null || isMap(file)) return;
+      const already = [...(latest.current.state?.documents.values() ?? [])].find((d) => d.file === file);
+      if (already !== undefined) {
+        setActive(already.doc);
+        return;
+      }
+      setTabless((old) => new Set(old).add(file));
+      const doc = await attempt(() => client.open(file));
+      if (doc === undefined) setTabless((old) => without(old, [file]));
+      else if (latest.current.chosen === file) setActive(doc);
+    },
+    [attempt, client],
+  );
+  // Choosing in the Outliner or a viewport shows the level in Details again.
+  const focusLevel = useCallback(
+    (next: DetailsFocus | null) => {
+      void choose(null);
+      setFocus(next);
+    },
+    [choose],
+  );
   // A click in a viewport changed a map's selection: Details shows the selection, as after a
   // click in the Outliner.
-  useEffect(() => client.onPicked((doc) => setFocus({ doc, key: "selection", show: "selection" })), [client]);
+  useEffect(() => client.onPicked((doc) => focusLevel({ doc, key: "selection", show: "selection" })), [client, focusLevel]);
   // The viewports' places go to the core once it has said welcome.
   useEffect(() => {
     if (!connected) return;
@@ -95,6 +134,9 @@ export function App() {
 
   const open = useCallback(
     async (file: string) => {
+      // Opened on purpose: an asset gets its tab, a map becomes the level that Details shows.
+      setTabless((old) => without(old, [file]));
+      if (isMap(file) && latest.current.chosen === file) setChosen(null);
       const doc = await attempt(() => client.open(file));
       if (doc !== undefined) {
         setActive(doc);
@@ -208,10 +250,13 @@ export function App() {
       map,
       showMap: setLevel,
       focus,
-      setFocus,
+      setFocus: focusLevel,
       renderer: state?.renderer ?? { state: "idle" },
+      chosen,
+      choose: (file) => void choose(file),
+      tabless,
     }),
-    [documents, state?.selection, shown?.doc, attempt, open, files, refreshFiles, close, log, clearLog, state?.disk, reload, keepChanges, map, focus, state?.renderer],
+    [documents, state?.selection, shown?.doc, attempt, open, files, refreshFiles, close, log, clearLog, state?.disk, reload, keepChanges, map, focus, focusLevel, state?.renderer, chosen, choose, tabless],
   );
 
   if (failed !== null) {
@@ -255,6 +300,14 @@ export function App() {
       </div>
     </WorkbenchContext>
   );
+}
+
+/** `set` without `items`. */
+function without(set: ReadonlySet<string>, items: readonly string[]): ReadonlySet<string> {
+  if (!items.some((i) => set.has(i))) return set;
+  const next = new Set(set);
+  for (const i of items) next.delete(i);
+  return next;
 }
 
 /** HH:MM:SS, whatever the locale. */

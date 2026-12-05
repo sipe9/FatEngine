@@ -1,5 +1,6 @@
 // The project's content files the editor can open, under their folders (the list is sorted
-// by name, so each folder's files are together).
+// by name, so each folder's files are together). A click chooses a file (Details shows it); a
+// double-click opens it: an asset in a tab of its own, a map as the level.
 
 import { useState } from "react";
 import type { DocumentState, FileEntry } from "../../schema/ipc";
@@ -9,11 +10,14 @@ interface Props {
   documents: DocumentState[];
   /** `null` until listed. */
   files: FileEntry[] | null;
+  /** The file chosen, by path. */
+  chosen: string | null;
+  onChoose: (file: string) => void;
   onOpen: (file: string) => void;
   onRefresh: () => void;
 }
 
-export function FileList({ documents, files, onOpen, onRefresh }: Props) {
+export function FileList({ documents, files, chosen, onChoose, onOpen, onRefresh }: Props) {
   const [filter, setFilter] = useState("");
 
   const byFile = new Map(documents.map((d) => [d.file, d]));
@@ -48,10 +52,13 @@ export function FileList({ documents, files, onOpen, onRefresh }: Props) {
             <li key={f.path}>
               <button
                 type="button"
-                className={doc === undefined ? "file" : "file open"}
+                className={["file", doc === undefined ? "" : "open", f.path === chosen ? "chosen" : ""].join(" ")}
+                aria-pressed={f.path === chosen}
                 data-fe-id={`file:${f.name}`}
-                title={f.path}
-                onClick={() => onOpen(f.path)}
+                title={`${f.path}
+Double-click to open`}
+                onClick={() => onChoose(f.path)}
+                onDoubleClick={() => onOpen(f.path)}
               >
                 <span className="file-name">{f.name.slice(folder === "" ? 0 : folder.length + 1)}</span>
                 {doc?.dirty && <span className="dirty-mark" title="Unsaved changes" />}

@@ -139,7 +139,7 @@ function MapTree({
               <button
                 type="button"
                 className="dock-tab-close outliner-close"
-                aria-label={`Close ${node.label}`}
+                aria-label={`Close ${node.note ?? node.label}`}
                 title={document.dirty ? "Close, discarding unsaved changes" : "Close"}
                 data-fe-id={`outliner:${tag}:close`}
                 onClick={(e) => {

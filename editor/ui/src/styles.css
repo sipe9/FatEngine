@@ -183,6 +183,10 @@ code {
   background: var(--hover);
 }
 
+.file.chosen {
+  background: var(--accent-soft);
+}
+
 .file-name {
   font-family: var(--mono);
   overflow: hidden;

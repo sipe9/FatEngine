@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Json } from "../inspector/controls.ts";
-import { outlineOf, visibleRows } from "./outline.ts";
+import { MAP_FOCUS, outlineOf, visibleRows } from "./outline.ts";
 
 const HELMET = "084da671-a653-4c51-83c4-0bc9ee3befb7";
 const STAGE = "c9927df0-d737-4b3e-8682-217e9368e021";
@@ -26,11 +26,14 @@ const names = new Map([
 
 test("a map's tree: environment, placed scenes by name, lights numbered by kind", () => {
   const tree = outlineOf(map, "LocalShadows.fmap", (g) => names.get(g));
-  assert.equal(tree.label, "LocalShadows");
-  assert.deepEqual(tree.focus, { kind: "all" });
+  assert.equal(tree.label, "Map");
+  assert.equal(tree.note, "LocalShadows");
+  // The map's own row shows its settings, not its placements and lights.
+  assert.deepEqual(tree.focus, MAP_FOCUS);
+  assert.deepEqual(MAP_FOCUS, { kind: "all", summarized: ["/settings/scenes", "/settings/lighting/lights"] });
   const rows = visibleRows(tree, new Set()).map(({ node, depth }) => [depth, node.label, node.path ?? null, node.note ?? null]);
   assert.deepEqual(rows, [
-    [0, "LocalShadows", null, null],
+    [0, "Map", null, "LocalShadows"],
     [1, "Environment", null, null],
     [2, "Sun", null, null],
     [2, "Sky", null, null],
@@ -52,14 +55,14 @@ test("a map's tree: environment, placed scenes by name, lights numbered by kind"
   assert.deepEqual(field?.focus, { kind: "entry", path: "/settings/lighting/light_field" });
 });
 
-test("a bare map: the file name, GI off, no empty folders; collapsed rows hide their children", () => {
+test("a bare map: the file name beside Map, GI off, no empty folders; collapsed rows hide their children", () => {
   const bare: Json = { settings: { clear_color: [0, 0, 0], instance_field: { count: 9 } } };
   const tree = outlineOf(bare, "Boot.fmap", () => undefined);
-  assert.equal(tree.label, "Boot.fmap");
+  assert.equal(tree.note, "Boot.fmap");
   assert.deepEqual(
     visibleRows(tree, new Set()).map(({ node }) => [node.label, node.note ?? null]),
     [
-      ["Boot.fmap", null],
+      ["Map", "Boot.fmap"],
       ["Environment", null],
       ["Sun", null],
       ["Sky", null],
@@ -70,7 +73,7 @@ test("a bare map: the file name, GI off, no empty folders; collapsed rows hide t
   );
   assert.deepEqual(
     visibleRows(tree, new Set(["environment"])).map(({ node }) => node.label),
-    ["Boot.fmap", "Environment"],
+    ["Map", "Environment"],
   );
   // Not a map at all: still a root to select.
   assert.equal(outlineOf(null, "X.fmap", () => undefined).children?.length, 1);

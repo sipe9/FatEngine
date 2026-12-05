@@ -29,6 +29,7 @@ export interface Workbench {
   shown: number | null;
   setShown: (doc: number) => void;
   attempt: <T>(work: () => Promise<T>) => Promise<T | undefined>;
+  /** Opens a file on purpose: an asset in a tab of its own, a map as the level. */
   open: (file: string) => void;
   /** The content files with their asset headers (`null` until listed): the Content panel's
    *  list and every asset picker's choices. */
@@ -50,11 +51,20 @@ export interface Workbench {
   map: number | null;
   /** Makes an open map the level. */
   showMap: (doc: number) => void;
-  /** What Details shows; `null` or another map's: the whole level. */
+  /** What Details shows of the level; `null` or another map's: the level's own settings. */
   focus: DetailsFocus | null;
+  /** Chooses what Details shows of the level, leaving the Content file chosen. */
   setFocus: (focus: DetailsFocus | null) => void;
   /** The viewports' renderer. */
   renderer: RendererState;
+  /** The file chosen in Content (one click), which Details shows instead of the level until
+   *  the Outliner or a viewport chooses something; `null`: the level. */
+  chosen: string | null;
+  /** Chooses a file in Content: an asset opens for Details alone (no tab); a map only opens
+   *  on purpose (`open`). `null` goes back to the level. */
+  choose: (file: string | null) => void;
+  /** Files open for Details alone: their documents have no tab. */
+  tabless: ReadonlySet<string>;
 }
 
 export const WorkbenchContext = createContext<Workbench | null>(null);

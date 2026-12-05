@@ -24,9 +24,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetCursorPos, ShowCursor, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SYSKEYDOWN, WM_SYSKEYUP,
+    SetCursorPos, ShowCursor, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 /// What a drag does to the camera (camera.rs).
@@ -181,6 +181,13 @@ pub(crate) fn route_mouse(
     lparam: LPARAM,
     automated: bool,
 ) -> Routed {
+    // A double-click's second press (the window asks for them, for the page) is a press here.
+    let msg = match msg {
+        WM_LBUTTONDBLCLK => WM_LBUTTONDOWN,
+        WM_RBUTTONDBLCLK => WM_RBUTTONDOWN,
+        WM_MBUTTONDBLCLK => WM_MBUTTONDOWN,
+        m => m,
+    };
     ROUTER.with(|r| {
         let mut r = r.borrow_mut();
         let (mut x, mut y) = point_of(lparam);

@@ -75,3 +75,23 @@
 .outliner-row.level > .outliner-close {
   visibility: visible;
 }
+
+/* Details' header for a file chosen in Content: its name and the button that opens it. */
+.details-file {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2);
+  border-bottom: 1px solid var(--line);
+}
+
+.details-file-name {
+  flex: 1 1 0;
+  min-width: 0;
+  font-family: var(--mono);
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

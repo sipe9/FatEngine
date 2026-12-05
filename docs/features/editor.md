@@ -334,11 +334,11 @@ A left click in a viewport selects the placement under the cursor. The selection
 - **The outline** (`selection-outline`, after the scene resolve, alpha blended over the frame):
   - `Scene::set_selected(key, bool)` sets a new instance flag, `INSTANCE_SELECTED`. It survives `Scene::set` and goes when the instance is removed.
   - Each frame the viewport gives its world the placements the document has selected, however they were selected (a click, the Outliner, Details, undo). A new world after an edit gets them again.
-  - The pass reads the visibility buffer and the instance flags. Pixels within 2 pixels of a selected instance's draw in the editor's accent (`#ffc400`); the instance's own pixels take a 12% tint. It runs only while something is selected.
+  - The pass reads the visibility buffer and the instance flags. Pixels within 2 pixels of a selected instance's draw in the editor's accent (`#ffc400`). The instance itself is not tinted (changed after a hand test: the outline alone reads better). It runs only while something is selected.
 - **F** frames the selection (the bounding sphere of its instances) from the current direction, or the whole map when nothing is selected.
 - **Checked:**
   - Unit tests: the click rules, `Scene`'s selection flag and slot keys, framing a sphere.
-  - A GPU test (`tools/gpu_tests/tests/select.rs`, WARP): a pick at a quad finds its key and a pick on the background finds nothing; once the quad is selected the frame has an outline and a tint, and neither once it is not; the forward path answers a pick with nothing at once.
+  - A GPU test (`tools/gpu_tests/tests/select.rs`, WARP): a pick at a quad finds its key and a pick on the background finds nothing; once the quad is selected the frame has an outline and no tint, and no outline once it is not; the forward path answers a pick with nothing at once.
   - `fe-editor --auto` (133 steps, on a GPU and on WARP): presses F, clicks the helmet where the camera projects it (the helmet's placement alone is selected, its Outliner row is highlighted and Details shows it), Ctrl+clicks the suit (both selected) and the helmet (the suit alone), presses F (the camera moves close to the suit, looking the same way), and saves the frame with the suit outlined.
 - **Known limits:**
   - Picking and the outline need the visibility buffer path (the editor's default). In the forward path a click finds nothing.
@@ -356,22 +356,52 @@ The placement under the cursor is outlined more faintly than the selection, so y
   - when it leaves the window. The host now asks Windows for `WM_MOUSELEAVE` (`TrackMouseEvent`); the page hears it too, which clears its own hover states.
 - **Picks** carry a tag, and a frame answers up to four (`MAX_PICKS`, each its own dispatch writing its own slot), so a hover pick and a click never stand in for each other. The viewport asks for a hover pick when the cursor has moved and the last one has been answered. One is waiting at most.
 - **Rendering:** a viewport renders while any pick waits. After the hovered placement changes it renders for 250 ms, not the 3 s a scene change takes: only the outline changed. A view built again after an edit forgets the picks asked of the old one.
-- **The look:** `INSTANCE_HOVERED`, a third instance flag, kept by `Scene::set` like the selected one. The outline pass draws a hovered instance's outline and tint at half the selection's alpha. A selected instance keeps the selection's look when hovered.
+- **The look:** `INSTANCE_HOVERED`, a third instance flag, kept by `Scene::set` like the selected one. The outline pass draws a hovered instance's outline at half the selection's alpha, and a 12% tint of the accent on the instance itself (the only tint: a selection is outlined only). A selected instance keeps the selection's look when hovered.
 - **Checked:**
   - Unit test: the hovered flag's count and its survival across sets and removal.
-  - GPU test: three picks in one frame come back in order with their tags. A hovered quad gets the faint outline and not the selection's; selected as well, the selection's look wins.
+  - GPU test: three picks in one frame come back in order with their tags. A hovered quad gets the faint outline and the tint, not the selection's outline; selected as well, the selection's look wins (no tint).
   - `fe-editor --auto` (138 steps, on a GPU and on WARP): moves the mouse over the helmet (its placement is hovered, nothing selected), then leaves the window (nothing hovered).
 - **Known limits:** a hover pick takes two frames to answer, so the outline lags a fast-moving cursor slightly.
+
+## Implemented (fifteenth slice): Details for the level's root and for Content
+Fixes from hand tests of the level layout.
+- **The selection look:** a selection gets only its outline; the light tint marks the hovered placement alone (see the fourteenth slice).
+- **The map's row** in the Outliner reads "Map", the map's name dim beside it.
+- **Details for the map's row** (`MAP_FOCUS`, also what shows when nothing is chosen) has the map's own settings: its placements and lights are not listed there.
+  - The inspector's `all` scope takes `summarized` lists: each shows as a row with a count ("3 items, chosen in the Outliner") and an add button. Their entries have rows in the Outliner.
+  - A field clicked inside an entry's Details selects the field, as before. Details keeps showing the entry that holds it, not "nothing to show".
+- **Content: choosing is not opening.**
+  - **A click chooses a file**, and Details shows it until the Outliner or a viewport chooses something.
+    - An asset opens in the core without a tab, and Details shows its properties. It closes again when the choice moves on, unless it has changes.
+    - A map does not open: Details shows its name and "Open as the level", so a stray click no longer swaps the level.
+  - **A double-click opens a file**, as does the button in Details: an asset in a tab of its own, a map as the level.
+  - **Double-clicks:** the host's window class now asks Windows for them (`CS_DBLCLKS`). The second press goes to the page as WebView2's double-click and counts as a press for the viewports.
+- **Checked:**
+  - Node tests for the root row and `MAP_FOCUS`.
+  - The GPU test: a selected quad has no tint; a hovered one does.
+  - `fe-editor --auto` (150 steps, on a GPU), which now:
+    - chooses LocalShadows.fmap (not opened; Details offers to open it);
+    - double-clicks Boot.fmap and later maps to open them;
+    - checks the map's Details counts placements and lights and lists none of their fields;
+    - chooses Helmet.fscene (open in the model, shown in Details, no tab), clicks the map (Details shows the level; the scene closed again), and opens the scene from a placement's field (now with a tab);
+    - picks scenes and edits lights through the Outliner.
+  - Viewport steps (hover, a look drag) each timed out once on a busy machine and passed on the next run.
 
 ## Next steps
 In order; each is a slice with its own `fe ci --quick` and commit.
 
-1. **Lights in the viewport:** markers for point and spot lights (and the spot's cone when selected), selected by a click like placements.
-2. **The menu bar:** File (open a map, save), Edit, View (single, two or four viewports), Window (reopen panels).
-3. **Gizmos:** move, rotate and scale the selection in the viewport, as one undo step per drag.
-4. **More views:** quad view with orthographic views, views of one map sharing its world (a renderer change), preview panels with worlds of their own (a mesh, a material), and a render thread.
-5. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set.
-6. **The content browser:** asset thumbnails rendered by the runtime renderer, and a grid or list view of a folder.
+1. **The content browser:**
+   - a folder tree beside the folder's items, shown as a grid or a list, with a size slider;
+   - filtering by kind and searching;
+   - new folders and new assets of each kind (their schema defaults);
+   - rename, duplicate and delete, and moving files and folders by drag and drop. References are GUIDs, so moves keep them.
+   - a context menu for all of these;
+   - later: thumbnails rendered by the runtime renderer, and import.
+2. **Lights in the viewport:** markers for point and spot lights (and the spot's cone when selected), selected by a click like placements.
+3. **The menu bar:** File (open a map, save), Edit, View (single, two or four viewports), Window (reopen panels).
+4. **Gizmos:** move, rotate and scale the selection in the viewport, as one undo step per drag.
+5. **More views:** quad view with orthographic views, views of one map sharing its world (a renderer change), preview panels with worlds of their own (a mesh, a material), and a render thread.
+6. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set.
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

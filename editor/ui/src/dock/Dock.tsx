@@ -1,6 +1,7 @@
 // The editor's workspace: one dockview instance holding the fixed panels (Viewport, Outliner,
 // Details, Content, Output Log) and a panel per open document that is not a map (maps are
-// what the Viewport, Outliner and Details work on). Panels can be dragged, tabbed, split and
+// what the Viewport, Outliner and Details work on) and was opened on purpose (an asset chosen
+// in Content opens for Details alone). Panels can be dragged, tabbed, split and
 // floated; the layout is saved in the WebView2 profile and restored on the next run (Reset
 // layout rebuilds the default). Which documents have panels follows the core (see layout.ts).
 
@@ -33,7 +34,14 @@ function ContentPanel() {
   const wb = useWorkbench();
   return (
     <div className="dock-panel">
-      <FileList documents={wb.documents} files={wb.files} onOpen={wb.open} onRefresh={wb.refreshFiles} />
+      <FileList
+        documents={wb.documents}
+        files={wb.files}
+        chosen={wb.chosen}
+        onChoose={wb.choose}
+        onOpen={wb.open}
+        onRefresh={wb.refreshFiles}
+      />
     </div>
   );
 }
@@ -212,23 +220,31 @@ export function Dock() {
   // Activating a document's panel shows that document (for the toolbar's Save); the level's
   // panels show the level.
   const { setShown, map } = wb;
+  const chosenDoc = wb.documents.find((d) => d.file === wb.chosen)?.doc ?? null;
   useEffect(() => {
     if (api === null) return;
     const sub = api.onDidActivePanelChange(({ panel }) => {
-      const doc = panel === undefined ? null : LEVEL_PANELS.includes(panel.id) ? map : docOfPanel(panel.id);
+      const doc =
+        panel === undefined
+          ? null
+          : panel.id === "details" && chosenDoc !== null
+            ? chosenDoc
+            : LEVEL_PANELS.includes(panel.id)
+              ? map
+              : docOfPanel(panel.id);
       if (doc !== null) setShown(doc);
     });
     return () => sub.dispose();
-  }, [api, setShown, map]);
+  }, [api, setShown, map, chosenDoc]);
 
   // The panels follow the core's open documents; titles follow their files.
-  const docs = wb.documents.map((d) => `${d.doc}=${d.file}`).join("|");
+  const docs = `${wb.documents.map((d) => `${d.doc}=${d.file}`).join("|")}#${[...wb.tabless].join("|")}`;
   useEffect(() => {
     if (api === null) return;
     const sync = () => {
       const r = reconcile(
         api.panels.map((p) => p.id),
-        wb.documents.filter((d) => !isMap(d.file)).map((d) => d.doc),
+        wb.documents.filter((d) => !isMap(d.file) && !wb.tabless.has(d.file)).map((d) => d.doc),
       );
       for (const id of r.remove) api.getPanel(id)?.api.close();
       for (const id of r.addFixed) addFixed(api, id);
@@ -250,7 +266,8 @@ export function Dock() {
     return () => {
       current = null;
     };
-    // `docs` stands for wb.documents' ids and files: the panels change only when those do.
+    // `docs` stands for wb.documents' ids and files and the tabless files: the panels change
+    // only when those do.
   }, [api, docs]);
 
   // Bring the shown document's panel forward (after opening a file, say); for a map, the

@@ -19,8 +19,9 @@ export type OutlineKind =
 
 /** What Details shows for a row. */
 export type Focus =
-  /** The whole document. */
-  | { kind: "all" }
+  /** The whole document; the lists in `summarized` (pointers) as a count and an add button,
+   *  their entries chosen in the Outliner or a viewport. */
+  | { kind: "all"; summarized?: readonly string[] }
   /** One category of the struct at `path` (the lighting's Sun fields). */
   | { kind: "category"; path: string; category: string }
   /** The value at `path` (a placement, a light). */
@@ -44,6 +45,10 @@ export interface OutlineNode {
 
 export const LIGHTING = "/settings/lighting";
 
+/** What Details shows for a map's own row: the map's settings without its placements and
+ *  lights, which have rows of their own. */
+export const MAP_FOCUS: Focus = { kind: "all", summarized: ["/settings/scenes", `${LIGHTING}/lights`] };
+
 function object(v: Json | undefined): { [key: string]: Json } | undefined {
   return v !== null && typeof v === "object" && !Array.isArray(v) ? v : undefined;
 }
@@ -52,8 +57,8 @@ function list(v: Json | undefined): Json[] {
   return Array.isArray(v) ? v : [];
 }
 
-/** The tree of map document `root` (its `name` labels the top), naming placed scenes with
- *  `sceneName` (undefined: not known yet, or no such asset). */
+/** The tree of map document `root` (the top is "Map", its `name` or `fallbackName` beside it),
+ *  naming placed scenes with `sceneName` (undefined: not known yet, or no such asset). */
 export function outlineOf(root: Json, fallbackName: string, sceneName: (guid: string) => string | undefined): OutlineNode {
   const doc = object(root) ?? {};
   const settings = object(doc.settings) ?? {};
@@ -102,9 +107,10 @@ export function outlineOf(root: Json, fallbackName: string, sceneName: (guid: st
     children.length === 0 ? [] : [{ key, label, kind: "folder", note: String(children.length), children }];
   return {
     key: "map",
-    label: name,
+    label: "Map",
     kind: "map",
-    focus: { kind: "all" },
+    note: name,
+    focus: MAP_FOCUS,
     children: [
       { key: "environment", label: "Environment", kind: "folder", children: environment },
       ...folder("scenes", "Scenes", scenes),
