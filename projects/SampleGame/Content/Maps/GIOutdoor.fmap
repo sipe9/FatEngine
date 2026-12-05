@@ -1,0 +1,43 @@
+{
+  "format": "fe.map",
+  "schema_version": 2,
+  "guid": "078545ae-28d0-41cf-a5db-d149113f6dda",
+  "name": "GIOutdoor",
+  "notes": "M7.9 GI exit demo: a courtyard with a hall on its north side and a portico (SourceArt/GIOutdoor/make_outdoor.py) under the atmosphere's sun and sky, through a summer day from 6:00 to 20:00 (SampleGame, a 48 s loop). Sky occlusion under the portico, bounce light from the courtyard and the terracotta wall, stability as the sun moves, against the reference path tracer.",
+  "settings": {
+    "clear_color": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scenes": [
+      {
+        "scene": "7c4e08d9-ad5c-4b05-b92f-266a93f1f993",
+        "translation": [
+          0.13,
+          0.07,
+          0.11
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": 1.0
+      }
+    ],
+    "lighting": {
+      "ev100": 14.0,
+      "atmosphere": {},
+      "time_of_day": {
+        "latitude": 45.0,
+        "day": 172.0,
+        "hour": 13.0
+      },
+      "auto_exposure": {},
+      "gi": {
+        "spacing": 0.5
+      }
+    }
+  }
+}

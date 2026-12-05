@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "1b96135b-c6cc-47dc-9359-b4e92f91d1a6",
+  "name": "Walls",
+  "vertex_count": 72,
+  "index_count": 108,
+  "bounds": {
+    "min": [
+      -10.3,
+      -0.005,
+      -14.3
+    ],
+    "max": [
+      10.3,
+      5.005,
+      -8.0
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 864
+    }
+  ],
+  "index_offset": 1728,
+  "submeshes": [
+    {
+      "slot": "Plaster",
+      "material": "3cbeb3a4-1eef-4b77-a6b1-1f3a8ee37142",
+      "first_index": 0,
+      "index_count": 108
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Walls.fmesh.bulk",
+      "hash": "8397be863657c44b7698c012a8f0421f06fa5cf69034bf5fb249a2fc3a869e0b"
+    }
+  ]
+}

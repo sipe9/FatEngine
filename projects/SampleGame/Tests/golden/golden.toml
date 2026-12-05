@@ -141,3 +141,16 @@ outputs = [
     { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
     { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
 ]
+
+# M7.9 exit demo: the courtyard and the hall's portico at 6:00 under the atmosphere (the sun
+# low in the east) through probe GI, GTAO and RT reflections at the Medium tier, at tick 16 (the
+# probes partly converged). Other times of day, and GI following the moving sun, are checked
+# against the reference by `fe gi-reference run`.
+[[test]]
+name = "gioutdoor"
+map = "Maps/GIOutdoor"
+frames = 16
+outputs = [
+    { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
+    { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
+]

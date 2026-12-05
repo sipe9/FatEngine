@@ -58,3 +58,48 @@ reference_frames = 16384
 mean_ratio = 0.05
 median_block = 0.1
 p90_block = 0.25
+
+# GIOutdoor, held at three times of day (`hold_at`): 9:00 (tick 617), 13:00 (1440) and 17:30
+# (2366). The sun moves every tick, so the reference accumulates from the hold itself (16,384
+# samples after it); GI runs 600 frames past it.
+[[demo]]
+name = "gioutdoor-morning"
+map = "Maps/GIOutdoor"
+hold_at = 617
+frames = 1217
+reference_frames = 17001
+mean_ratio = 0.05
+median_block = 0.08
+p90_block = 0.25
+
+[[demo]]
+name = "gioutdoor-noon"
+map = "Maps/GIOutdoor"
+hold_at = 1440
+frames = 2040
+reference_frames = 17824
+mean_ratio = 0.05
+median_block = 0.08
+p90_block = 0.25
+
+[[demo]]
+name = "gioutdoor-evening"
+map = "Maps/GIOutdoor"
+hold_at = 2366
+frames = 2966
+reference_frames = 18750
+mean_ratio = 0.05
+median_block = 0.08
+p90_block = 0.25
+
+# Following the sun: GI not held at 13:00, the sun having moved every tick since 6:00, against
+# the noon reference. How far the probes' history lags the light.
+[[demo]]
+name = "gioutdoor-follow"
+map = "Maps/GIOutdoor"
+frames = 1440
+reference_hold_at = 1440
+reference_frames = 17824
+mean_ratio = 0.05
+median_block = 0.08
+p90_block = 0.25

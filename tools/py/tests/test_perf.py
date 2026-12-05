@@ -207,6 +207,8 @@ def test_gi_demos_run_per_tier_and_report_the_tier_targets() -> None:
     interior = perf.RunSettings().game_args(perf.Path("r.json"), "Maps/GIInterior#off")
     assert interior[interior.index("--frames") + 1] == "1440"
     assert interior[interior.index("--gi") + 1] == "off"
+    outdoor = perf.RunSettings().game_args(perf.Path("r.json"), "Maps/GIOutdoor#medium")
+    assert outdoor[outdoor.index("--frames") + 1] == "2880"
 
     def report(passes: dict[str, float], frame: float) -> dict[str, Any]:
         r = _report(1.0, 0.1)

@@ -1,0 +1,124 @@
+{
+  "format": "fe.import",
+  "schema_version": 1,
+  "source": "../../SourceArt/GIOutdoor/outdoor.gltf",
+  "importer": "fe.gltf",
+  "importer_version": 1,
+  "settings": {
+    "scale": 1.0,
+    "up": "+y",
+    "forward": "-z",
+    "normals": "import",
+    "discover_textures": false
+  },
+  "inputs": {
+    "outdoor.bin": "2ba09883cd7093de6371dd01e45f62e4befd2eb1b0ab2e01886acd1bc717373a",
+    "outdoor.gltf": "bdc6e9755b54d431960912cc4264fd96f69a34b05b20c3860f36eca10aa3ed7a"
+  },
+  "assets": {
+    "material/Block": {
+      "guid": "00042092-c5b2-4385-91f5-7d56639a651b",
+      "files": [
+        "Imported/GIOutdoor/Materials/Block.fmat"
+      ]
+    },
+    "material/Column": {
+      "guid": "25abde6e-66f3-4c67-a70c-b9504306a1ab",
+      "files": [
+        "Imported/GIOutdoor/Materials/Column.fmat"
+      ]
+    },
+    "material/Ground": {
+      "guid": "795313b6-0559-427f-9007-2e702bfa7fa5",
+      "files": [
+        "Imported/GIOutdoor/Materials/Ground.fmat"
+      ]
+    },
+    "material/Plaster": {
+      "guid": "3cbeb3a4-1eef-4b77-a6b1-1f3a8ee37142",
+      "files": [
+        "Imported/GIOutdoor/Materials/Plaster.fmat"
+      ]
+    },
+    "material/Roof": {
+      "guid": "9bbeb0d2-6328-4395-b759-af42bfc29b49",
+      "files": [
+        "Imported/GIOutdoor/Materials/Roof.fmat"
+      ]
+    },
+    "material/Sphere": {
+      "guid": "cca850dd-2297-44e6-a3c4-435ac9d0a53a",
+      "files": [
+        "Imported/GIOutdoor/Materials/Sphere.fmat"
+      ]
+    },
+    "material/Terracotta": {
+      "guid": "2ffb1c81-5e36-4637-9dbe-abea337e7259",
+      "files": [
+        "Imported/GIOutdoor/Materials/Terracotta.fmat"
+      ]
+    },
+    "mesh/Block": {
+      "guid": "eb84a240-1cfb-4a87-ae6f-ca33c58181ba",
+      "files": [
+        "Imported/GIOutdoor/Meshes/Block.fmesh",
+        "Imported/GIOutdoor/Meshes/Block.fmesh.bulk"
+      ]
+    },
+    "mesh/Columns": {
+      "guid": "e5cb81ab-2e95-45f6-8e05-0cadf4033860",
+      "files": [
+        "Imported/GIOutdoor/Meshes/Columns.fmesh",
+        "Imported/GIOutdoor/Meshes/Columns.fmesh.bulk"
+      ]
+    },
+    "mesh/Ground": {
+      "guid": "d39b8ea6-a727-43ce-942a-8d054dfab61f",
+      "files": [
+        "Imported/GIOutdoor/Meshes/Ground.fmesh",
+        "Imported/GIOutdoor/Meshes/Ground.fmesh.bulk"
+      ]
+    },
+    "mesh/Plinth": {
+      "guid": "c2994396-03fb-4ab6-ad79-53e4ca3cc13a",
+      "files": [
+        "Imported/GIOutdoor/Meshes/Plinth.fmesh",
+        "Imported/GIOutdoor/Meshes/Plinth.fmesh.bulk"
+      ]
+    },
+    "mesh/Roof": {
+      "guid": "b7fe932a-f426-45f5-bf9b-d3db7a6bd838",
+      "files": [
+        "Imported/GIOutdoor/Meshes/Roof.fmesh",
+        "Imported/GIOutdoor/Meshes/Roof.fmesh.bulk"
+      ]
+    },
+    "mesh/Sphere": {
+      "guid": "7a008edf-c62b-473b-bbbc-acd65db05549",
+      "files": [
+        "Imported/GIOutdoor/Meshes/Sphere.fmesh",
+        "Imported/GIOutdoor/Meshes/Sphere.fmesh.bulk"
+      ]
+    },
+    "mesh/Terracotta": {
+      "guid": "c745f896-bb64-4de8-851d-974cca9e8baa",
+      "files": [
+        "Imported/GIOutdoor/Meshes/Terracotta.fmesh",
+        "Imported/GIOutdoor/Meshes/Terracotta.fmesh.bulk"
+      ]
+    },
+    "mesh/Walls": {
+      "guid": "1b96135b-c6cc-47dc-9359-b4e92f91d1a6",
+      "files": [
+        "Imported/GIOutdoor/Meshes/Walls.fmesh",
+        "Imported/GIOutdoor/Meshes/Walls.fmesh.bulk"
+      ]
+    },
+    "scene": {
+      "guid": "7c4e08d9-ad5c-4b05-b92f-266a93f1f993",
+      "files": [
+        "Imported/GIOutdoor.fscene"
+      ]
+    }
+  }
+}

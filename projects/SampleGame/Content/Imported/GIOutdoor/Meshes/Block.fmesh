@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "eb84a240-1cfb-4a87-ae6f-ca33c58181ba",
+  "name": "Block",
+  "vertex_count": 24,
+  "index_count": 36,
+  "bounds": {
+    "min": [
+      -3.5,
+      -0.005,
+      -0.5
+    ],
+    "max": [
+      -2.5,
+      2.0,
+      0.5
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 288
+    }
+  ],
+  "index_offset": 576,
+  "submeshes": [
+    {
+      "slot": "Block",
+      "material": "00042092-c5b2-4385-91f5-7d56639a651b",
+      "first_index": 0,
+      "index_count": 36
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Block.fmesh.bulk",
+      "hash": "a0ff351dfe7fda66c362f77534e2ddcba4d8ce565bc3ea3d2e8f189bfd8563f2"
+    }
+  ]
+}

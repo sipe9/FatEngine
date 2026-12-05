@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "c745f896-bb64-4de8-851d-974cca9e8baa",
+  "name": "Terracotta",
+  "vertex_count": 24,
+  "index_count": 36,
+  "bounds": {
+    "min": [
+      8.0,
+      -0.005,
+      -4.5
+    ],
+    "max": [
+      8.4,
+      3.0,
+      7.0
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 288
+    }
+  ],
+  "index_offset": 576,
+  "submeshes": [
+    {
+      "slot": "Terracotta",
+      "material": "2ffb1c81-5e36-4637-9dbe-abea337e7259",
+      "first_index": 0,
+      "index_count": 36
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Terracotta.fmesh.bulk",
+      "hash": "847a4499b4a1c6a06699e37407d42dcb9ec7125e0b957e37cb5abd401c56d1af"
+    }
+  ]
+}

@@ -358,6 +358,65 @@ pub fn interior_camera() -> Camera {
     }
 }
 
+/// The map whose camera and time of day are [`outdoor_shot`] (M7.9, a global illumination exit
+/// demo).
+pub const GI_OUTDOOR_MAP: &str = "GIOutdoor";
+
+/// Ticks of one `GIOutdoor` day (48 s at 60 Hz): 6:00 to 20:00, then back to 6:00 (the sun's
+/// jump starts the probes over).
+pub const OUTDOOR_CYCLE: u64 = 2880;
+
+/// Where `GIOutdoor.fmap` places the courtyard (its scene's translation): off the probe lattice,
+/// as [`INTERIOR_ORIGIN`].
+pub const OUTDOOR_ORIGIN: Vec3 = Vec3::new(0.13, 0.07, 0.11);
+
+/// One moment of `GIOutdoor`'s day: the camera (still), the time of day and a label for perf
+/// reports (`morning` before 10:00, `noon` to 14:00, `afternoon` to 17:30, `evening`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutdoorShot {
+    pub camera: Camera,
+    pub time: TimeOfDay,
+    pub label: &'static str,
+}
+
+/// `GIOutdoor`'s day at `tick`: a summer day at 45° north, the sun moving evenly from 6:00 to
+/// 20:00 over [`OUTDOOR_CYCLE`], seen from the courtyard's south-east, looking north-north-west
+/// at the portico, the hall behind it, the terracotta wall (east), the sphere and the block. The
+/// sun stays out of view until after 18:00 (at 17:30 it is at about 282° from north, 21° up): its
+/// disc would outweigh the rest of the image in the reference comparison. The
+/// courtyard is centred on [`OUTDOOR_ORIGIN`], the hall on its north (−Z) side
+/// (`make_outdoor.py`).
+pub fn outdoor_shot(tick: u64) -> OutdoorShot {
+    let t = (tick % OUTDOOR_CYCLE) as f32 / OUTDOOR_CYCLE as f32;
+    let hour = 6.0 + 14.0 * t;
+    let label = if hour < 10.0 {
+        "morning"
+    } else if hour < 14.0 {
+        "noon"
+    } else if hour < 17.5 {
+        "afternoon"
+    } else {
+        "evening"
+    };
+    OutdoorShot {
+        camera: Camera {
+            position: OUTDOOR_ORIGIN + Vec3::new(6.5, 1.7, 7.0),
+            target: OUTDOOR_ORIGIN + Vec3::new(1.0, 2.2, -9.5),
+            up: Vec3::Y,
+            fov_y: 70f32.to_radians(),
+            near: 0.05,
+            far: 300.0,
+        },
+        time: TimeOfDay {
+            latitude: 45.0,
+            day_of_year: 172.0,
+            hour,
+            north: 0.0,
+        },
+        label,
+    }
+}
+
 /// Summary of recent input, for the Boot map's on-screen echo.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct InputEcho {
@@ -515,6 +574,11 @@ impl Game for SampleGame {
                 vt_camera(ctx.tick.0)
             } else if self.map_name == LIGHTING_LAB_MAP {
                 let shot = lab_shot(ctx.tick.0);
+                ctx.scene.sun.direction = shot.time.sun_direction();
+                ctx.scene.frame_label = Some(shot.label);
+                shot.camera
+            } else if self.map_name == GI_OUTDOOR_MAP {
+                let shot = outdoor_shot(ctx.tick.0);
                 ctx.scene.sun.direction = shot.time.sun_direction();
                 ctx.scene.frame_label = Some(shot.label);
                 shot.camera
@@ -903,5 +967,23 @@ mod tests {
             ("closed", 0.0, false)
         );
         assert_eq!(at(INTERIOR_CYCLE + 30), at(30));
+    }
+
+    #[test]
+    fn the_outdoor_day_runs_from_six_to_eight_with_its_labels() {
+        let at = |tick| outdoor_shot(tick);
+        assert_eq!((at(0).time.hour, at(0).label), (6.0, "morning"));
+        assert_eq!(at(OUTDOOR_CYCLE / 2).time.hour, 13.0);
+        assert_eq!(at(OUTDOOR_CYCLE / 2).label, "noon");
+        assert_eq!(at(OUTDOOR_CYCLE * 3 / 4).label, "afternoon");
+        assert_eq!(at(OUTDOOR_CYCLE - 1).label, "evening");
+        assert_eq!(at(OUTDOOR_CYCLE + 30), at(30));
+        // The sun is up all day and moves a little each tick (no restart of the probes).
+        for tick in (0..OUTDOOR_CYCLE).step_by(60) {
+            let d = at(tick).time.sun_direction();
+            assert!(d.y > 0.0, "tick {tick}: {d}");
+            let next = at(tick + 1).time.sun_direction();
+            assert!(d.dot(next) > 0.9999, "tick {tick}");
+        }
     }
 }

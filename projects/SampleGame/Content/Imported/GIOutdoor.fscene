@@ -1,0 +1,168 @@
+{
+  "format": "fe.scene",
+  "schema_version": 1,
+  "guid": "7c4e08d9-ad5c-4b05-b92f-266a93f1f993",
+  "name": "GIOutdoor",
+  "nodes": [
+    {
+      "name": "Ground",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "d39b8ea6-a727-43ce-942a-8d054dfab61f"
+    },
+    {
+      "name": "Walls",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "1b96135b-c6cc-47dc-9359-b4e92f91d1a6"
+    },
+    {
+      "name": "Roof",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "b7fe932a-f426-45f5-bf9b-d3db7a6bd838"
+    },
+    {
+      "name": "Columns",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "e5cb81ab-2e95-45f6-8e05-0cadf4033860"
+    },
+    {
+      "name": "Terracotta",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "c745f896-bb64-4de8-851d-974cca9e8baa"
+    },
+    {
+      "name": "Plinth",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "c2994396-03fb-4ab6-ad79-53e4ca3cc13a"
+    },
+    {
+      "name": "Sphere",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "7a008edf-c62b-473b-bbbc-acd65db05549"
+    },
+    {
+      "name": "Block",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "mesh": "eb84a240-1cfb-4a87-ae6f-ca33c58181ba"
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "b7fe932a-f426-45f5-bf9b-d3db7a6bd838",
+  "name": "Roof",
+  "vertex_count": 24,
+  "index_count": 36,
+  "bounds": {
+    "min": [
+      -10.29,
+      5.0,
+      -14.295
+    ],
+    "max": [
+      10.29,
+      5.3,
+      -5.0
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 288
+    }
+  ],
+  "index_offset": 576,
+  "submeshes": [
+    {
+      "slot": "Roof",
+      "material": "9bbeb0d2-6328-4395-b759-af42bfc29b49",
+      "first_index": 0,
+      "index_count": 36
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Roof.fmesh.bulk",
+      "hash": "15705ed1c1adebfc104327e06430ef5ce36df149d319b65e568b723608303499"
+    }
+  ]
+}

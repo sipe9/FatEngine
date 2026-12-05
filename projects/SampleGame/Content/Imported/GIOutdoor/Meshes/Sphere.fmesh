@@ -1,0 +1,45 @@
+{
+  "format": "fe.mesh",
+  "schema_version": 1,
+  "guid": "7a008edf-c62b-473b-bbbc-acd65db05549",
+  "name": "Sphere",
+  "vertex_count": 1225,
+  "index_count": 6912,
+  "bounds": {
+    "min": [
+      1.2,
+      0.58,
+      0.2
+    ],
+    "max": [
+      2.8,
+      2.18,
+      1.8
+    ]
+  },
+  "streams": [
+    {
+      "attribute": "position",
+      "offset": 0
+    },
+    {
+      "attribute": "normal",
+      "offset": 14704
+    }
+  ],
+  "index_offset": 29408,
+  "submeshes": [
+    {
+      "slot": "Sphere",
+      "material": "cca850dd-2297-44e6-a3c4-435ac9d0a53a",
+      "first_index": 0,
+      "index_count": 6912
+    }
+  ],
+  "bulk": [
+    {
+      "file": "Sphere.fmesh.bulk",
+      "hash": "dda03ab54551ee9194d0d6ffd4c43737e24750df6354dd1fb1e8223cd52a776d"
+    }
+  ]
+}

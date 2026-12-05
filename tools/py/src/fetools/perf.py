@@ -77,9 +77,10 @@ LAB_STATIC_VSM_MS = 0.5
 LAB_ROTATION_VSM_MS = 2.5
 LAB_DUSK_LIGHTS_MS = 1.5
 # GI targets (global-illumination.md, v1 quality tiers): GI passes plus the probes' shading share.
-GI_MAPS = ("Maps/GICornell", "Maps/GIInterior")
-# Frames of a GI demo's runs when not the run's: GIInterior's whole cycle (door, lamp).
-GI_FRAMES = {"Maps/GIInterior": 1440}
+GI_MAPS = ("Maps/GICornell", "Maps/GIInterior", "Maps/GIOutdoor")
+# Frames of a GI demo's runs when not the run's: GIInterior's whole cycle (door, lamp) and
+# GIOutdoor's whole day.
+GI_FRAMES = {"Maps/GIInterior": 1440, "Maps/GIOutdoor": 2880}
 GI_VARIANTS = {
     "low": ("--gi-quality", "low"),
     "medium": ("--gi-quality", "medium"),
