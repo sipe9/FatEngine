@@ -111,7 +111,7 @@ impl Presenter {
                 font,
             )
             .map_err(|e| RunError::Gpu(e.to_string()))?;
-            presenter.set_spin_wait(args.gpu_wait_spin);
+            presenter.set_spin_wait(args.wait_spin);
             // HDR output (M6.8): `--hdr`, falling back to SDR if the display cannot show it.
             if let Some(mode) = args.hdr.as_deref() {
                 let defaults = fe_render::exposure::DisplayOutput::default();

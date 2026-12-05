@@ -855,6 +855,13 @@ pub fn run_in_mode<G: Game>(
     let step = FixedStep::new(config.tick_rate_hz)
         .ok_or(RunError::Config(ConfigError::InvalidTickRate))?;
 
+    if args.performance_cores {
+        match fe_platform::cpu::use_performance_cores() {
+            Ok(Some(cores)) => tracing::info!(?cores, "threads kept on the performance cores"),
+            Ok(None) => tracing::info!("--cpu-cores performance: every core is alike"),
+            Err(e) => tracing::warn!("--cpu-cores performance: {e}"),
+        }
+    }
     let content = Arc::new(Content::open(mode, &roots).map_err(RunError::Content)?);
     tracing::info!(content = content.describe(), "content opened");
     // Engine jobs (asset loads now; more systems later): every core but the main thread's.
@@ -1491,7 +1498,15 @@ fn main_loop<G: Game>(
                 next_tick_at = now; // stalled: drop the backlog instead of fast-forwarding
             }
             if next_tick_at > now {
-                std::thread::sleep(next_tick_at - now);
+                if args.wait_spin {
+                    // `--wait spin` (fe perf): a thread that sleeps most of each frame does
+                    // its own work more slowly, and it would show in the CPU frame time.
+                    while Instant::now() < next_tick_at {
+                        std::hint::spin_loop();
+                    }
+                } else {
+                    std::thread::sleep(next_tick_at - now);
+                }
             }
         } else if stepping {
             next_tick_at = Instant::now();

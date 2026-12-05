@@ -35,10 +35,14 @@ Options:
                         headless). off runs one tick per frame as fast as the machine
                         allows: fe perf uses it, since a GPU that idles between paced
                         frames changes its clocks with the load and its timings with them.
-  --gpu-wait <block|spin>
-                        How the CPU waits for a free frame slot (default block). spin polls
-                        the fence: fe perf uses it, since a thread that blocks for most of
-                        a GPU-bound frame does its own work more slowly.
+  --wait <block|spin>   How the main thread waits for the next tick (paced) and for a free
+                        frame slot (default block). spin polls, so the thread never yields
+                        its core: fe perf uses it, since a thread that idles for most of a
+                        frame does its own work more slowly (a lower clock, another core).
+  --cpu-cores <all|performance>
+                        Where the process's threads may run (default all). performance
+                        keeps them on the fastest cores of a hybrid CPU: the OS otherwise
+                        puts a run on a performance or an efficiency core as it sees fit.
   --gpu-debug <LEVEL>   off (default), layer (D3D12 validation) or gbv (+ GPU-based
                         validation); dev/automation builds only. Default from FE_GPU_DEBUG.
   --scene-path <PATH>   How the 3D scene is drawn: visibility (default: clusters into a
@@ -236,8 +240,10 @@ pub struct LaunchArgs {
     pub vsync: Option<bool>,
     /// `--pace`; `None` = paced with a window or an agent, unpaced headless.
     pub pace: Option<bool>,
-    /// `--gpu-wait spin`: poll the frame slot's fence instead of blocking.
-    pub gpu_wait_spin: bool,
+    /// `--wait spin`: poll for the next tick and a free frame slot instead of blocking.
+    pub wait_spin: bool,
+    /// `--cpu-cores performance`: only the fastest cores.
+    pub performance_cores: bool,
     pub screenshot_on_exit: Option<PathBuf>,
     /// `--capture-frames`: a PNG per presented frame in this folder.
     pub capture_frames: Option<PathBuf>,
@@ -309,7 +315,8 @@ impl Default for LaunchArgs {
             render_scale: None,
             vsync: None,
             pace: None,
-            gpu_wait_spin: false,
+            wait_spin: false,
+            performance_cores: false,
             screenshot_on_exit: None,
             capture_frames: None,
             gpu_capture_on_exit: None,
@@ -429,14 +436,27 @@ where
                     }
                 });
             }
-            "--gpu-wait" => {
-                let value = value_for("--gpu-wait")?;
-                parsed.gpu_wait_spin = match value.as_str() {
+            "--wait" => {
+                let value = value_for("--wait")?;
+                parsed.wait_spin = match value.as_str() {
                     "block" => false,
                     "spin" => true,
                     _ => {
                         return Err(ArgError::InvalidValue {
-                            flag: "--gpu-wait".to_owned(),
+                            flag: "--wait".to_owned(),
+                            value,
+                        });
+                    }
+                };
+            }
+            "--cpu-cores" => {
+                let value = value_for("--cpu-cores")?;
+                parsed.performance_cores = match value.as_str() {
+                    "all" => false,
+                    "performance" => true,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--cpu-cores".to_owned(),
                             value,
                         });
                     }
@@ -931,8 +951,10 @@ mod tests {
             "off",
             "--pace",
             "off",
-            "--gpu-wait",
+            "--wait",
             "spin",
+            "--cpu-cores",
+            "performance",
             "-h",
         ])
         .expect("valid");
@@ -946,7 +968,8 @@ mod tests {
         assert_eq!(args.gpu_debug, Some(DebugLevel::GpuValidation));
         assert_eq!(args.vsync, Some(false));
         assert_eq!(args.pace, Some(false));
-        assert!(args.gpu_wait_spin);
+        assert!(args.wait_spin);
+        assert!(args.performance_cores);
         assert!(args.help);
     }
 

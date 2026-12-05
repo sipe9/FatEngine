@@ -82,7 +82,10 @@ def test_game_args_fix_every_setting() -> None:
         assert flag in args
     assert args[args.index("--vsync") + 1] == "off"
     assert args[args.index("--pace") + 1] == "off"
-    assert args[args.index("--gpu-wait") + 1] == "spin"
+    assert args[args.index("--wait") + 1] == "spin"
+    gate = perf.RunSettings().game_args(Path("r.json"), "Maps/Instances100k")
+    assert gate[gate.index("--pace") + 1] == "on"
+    assert gate[gate.index("--cpu-cores") + 1] == "performance"
     streaming = perf.RunSettings().game_args(Path("r.json"), perf.VGEO_MAP)
     assert streaming[streaming.index("--pace") + 1] == "on"
     assert "--map" not in args

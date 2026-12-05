@@ -11,6 +11,7 @@
 //! - Win64 backend (`win32`): Win32 window, per-monitor-v2 DPI, Raw Input keyboard/mouse.
 
 pub mod canvas;
+pub mod cpu;
 pub mod crash;
 pub mod draw;
 pub mod event;

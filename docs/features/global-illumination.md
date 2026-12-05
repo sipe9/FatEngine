@@ -277,10 +277,10 @@ _In progress: the three demos are built and every tier meets its target in `fe p
     - **The gather sees the interpolated vertex normal:** indirect light no longer follows normal maps.
     - **Measured** on `GIInterior` at 1440p: `vis-shade`'s share of GI fell from 1.6 to 0.43 ms, and `gi-gather` costs 0.30 ms. At full resolution the pass cost 0.98 ms (0.22 ms of it fetching the triangle), and the tier costs fell only 0.2 to 0.3 ms. Unrolling the probe loop or dropping the specular sample barely moved it, so the half resolution does the work. Without the normal weight the upsampling stair-stepped one face's light onto the next along convex edges. With the normal in octahedral 16-bit and a `pow`, Low was 1.53 ms. Ten bits an axis and three multiplies brought it to 1.48 ms.
 - **Measured** (RTX 5060 Ti, 2560 × 1440, `fe perf` unpaced: the median of three interleaved runs; it reports `GICornell.gi_low_ms` and `gi_medium_ms`). Targets: Low 1.5 ms, Medium 3 ms.
-  - **`GICornell`** (a third of the screen is the black outside): Low 0.85 ms, Medium 1.62 ms.
-  - **`GIInterior`** (the room fills the screen; its whole cycle, 1,440 frames): Low 1.28 ms, Medium 2.43 ms.
-  - **`GIOutdoor`** (its whole day, 2,880 frames): Low 0.98 ms, Medium 2.23 ms.
-  - Two more full runs agreed within 0.13 ms (`GIInterior` Low 1.31 ms in both). Paced, before the gather pass, `GIInterior` measured 2.33 and 3.46 ms and `GICornell` 1.47 and 2.45 ms; paced numbers ran high and unsteady (above), so they compare only roughly.
+  - **`GICornell`** (a third of the screen is the black outside): Low 0.84 ms, Medium 1.60 ms.
+  - **`GIInterior`** (the room fills the screen; its whole cycle, 1,440 frames): Low 1.27 ms, Medium 2.31 ms.
+  - **`GIOutdoor`** (its whole day, 2,880 frames): Low 0.97 ms, Medium 2.22 ms.
+  - These are the M7 exit result (`perf/results/20261205-0920-…`); earlier full runs agreed within 0.13 ms. One run in which other programs shared the GPU put `GIInterior` at Low at 1.75 ms: check that the machine is idle before measuring. Paced, before the gather pass, `GIInterior` measured 2.33 and 3.46 ms and `GICornell` 1.47 and 2.45 ms; paced numbers ran high and unsteady (above), so they compare only roughly.
 - **Goldens:** `gicornell`, `giinterior` (the window moment) and `gioutdoor` (6:00) at tick 16 on WARP (the probe rays take seconds a frame there), with editor-standalone and packaged parity. WARP does not render them deterministically (about 1 run in 3 diverges; the RTX 5060 Ti does), so they can fail on their own: an open item in [STATUS.md](../STATUS.md).
 
 ## Key technical challenges

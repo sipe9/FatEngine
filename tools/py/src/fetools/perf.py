@@ -34,9 +34,11 @@ copy with fixed settings and `--perf-report`, and writes the median of the runs 
 
 Runs are interleaved (every map once, then again), so slow drift of the machine's state affects
 all maps alike. They are unpaced (`--pace off`, one tick per frame as fast as the machine
-allows) with the CPU polling for a free frame slot (`--gpu-wait spin`): paced to the tick, the
+allows) with the main thread polling instead of blocking (`--wait spin`): paced to the tick, the
 GPU and the CPU idled most of each frame and set their clocks from the load, so timings followed
-it. The streaming demos stay paced (`MapRun.paced`): their catch-up is counted in frames. Results
+it. The streaming demos stay paced (`MapRun.paced`): their catch-up is counted in frames. So do
+the gate maps, on the performance cores ([`GATE_EXTRA`]): the gate compares CPU work, which
+grew with GPU load when the 100k map was GPU-bound. Results
 record the pacing (`settings.paced`) and are only compared with alike ones. The **gate**
 (TESTING.md): median CPU frame time at 100k instances <= 1.10x the median at 1k, and <= 2.0 ms.
 `fe perf compare A B` flags regressions >5% and fails above 10%, only between results of the
@@ -67,6 +69,11 @@ GATE_MAPS = ("Maps/Instances1k", "Maps/Instances10k", "Maps/Instances100k")
 # Recorded and compared, not gated.
 DATA_MAPS = ("Maps/ImportedScene", "Maps/VGeoField", "Maps/VTGallery", "Maps/LightingLab")
 STRETCH_MAP = "Maps/Instances1M"
+# The gate maps run paced, so neither the 1k nor the 100k map is GPU-bound (unpaced, the 100k
+# one was, and the driver's work on the CPU took longer while the GPU was busy: x1.25), and on
+# the performance cores (on a hybrid CPU a run otherwise landed on a performance or an
+# efficiency core, two modes about 1.4x apart). `--wait spin` keeps the core from idling.
+GATE_EXTRA = ("--cpu-cores", "performance")
 GATE_RATIO = 1.10
 GATE_ABSOLUTE_MS = 2.0
 # Virtual geometry targets (virtual-geometry.md, v1, RTX 3070-class GPU at 1440p).
@@ -159,6 +166,8 @@ class RunSettings:
     maps: tuple[str | None, ...] = (None, *GATE_MAPS, *DATA_MAPS)
 
     def map_run(self, map_name: str | None) -> MapRun:
+        if map_name in (*GATE_MAPS, STRETCH_MAP):
+            return MapRun(self.width, self.height, extra=GATE_EXTRA, paced=True)
         default = MapRun(self.width, self.height)
         return MAP_RUNS.get(map_name, default) if map_name else default
 
@@ -183,10 +192,10 @@ class RunSettings:
             # load, so pass timings would follow how busy each frame happens to keep it.
             "--pace",
             "on" if run.paced else "off",
-            # The CPU polls for a free frame slot: a thread that blocks for most of a GPU-bound
-            # frame runs its own work more slowly (lower clock, or an efficiency core), which
-            # made CPU time per frame follow GPU load (the flat-CPU gate's 100k map).
-            "--gpu-wait",
+            # The main thread polls for the next tick and a free frame slot: a thread that
+            # idles for most of a frame runs its own work more slowly (a lower clock, or an
+            # efficiency core), and it showed in the CPU frame time.
+            "--wait",
             "spin",
             "--gpu",
             "auto",
@@ -453,7 +462,8 @@ def build_result(
         "settings": {
             "runs": settings.runs,
             "paced": False,
-            "gpu_wait": "spin",
+            "wait": "spin",
+            "gate_runs": {"paced": True, "extra": list(GATE_EXTRA)},
             "frames": settings.frames,
             "requested_size": [settings.width, settings.height],
             "actual_size": [
