@@ -88,6 +88,28 @@ pub enum Request {
     KeepChanges {
         doc: DocId,
     },
+    /// Where the UI shows viewports (`done`): the whole list each time, so a viewport left out
+    /// is gone. The host renders each one under the UI, in the hole the UI leaves for it.
+    Viewports {
+        /// Device pixels per CSS pixel.
+        dpr: f64,
+        viewports: Vec<ViewportRect>,
+    },
+}
+
+/// One viewport the UI shows: its place in CSS pixels from the page's top left, and what it
+/// shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+pub struct ViewportRect {
+    /// Chosen by the UI; the same id keeps the same viewport (its camera, its GPU state).
+    pub id: String,
+    /// The open map document it shows; `null` shows nothing.
+    pub doc: Option<DocId>,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 /// A message from the core.
@@ -116,6 +138,10 @@ pub enum ServerMessage {
     /// list).
     Disk {
         changes: Vec<DiskConflict>,
+    },
+    /// The viewports' renderer changed state.
+    Renderer {
+        renderer: RendererState,
     },
     /// Something to tell the user that no request asked for (a document reloaded because its
     /// file changed, autosave failing).
@@ -201,6 +227,24 @@ pub struct Snapshot {
     pub recovery: Vec<RecoveryEntry>,
     /// Open documents whose files changed on disk, waiting for a decision.
     pub disk: Vec<DiskConflict>,
+    /// The viewports' renderer.
+    pub renderer: RendererState,
+}
+
+/// The renderer behind the viewports.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RendererState {
+    /// Not started: no viewport has shown a map yet.
+    #[default]
+    Idle,
+    /// Opening the GPU and compiling shaders.
+    Starting,
+    /// Rendering, on this GPU.
+    Ready { adapter: String },
+    /// It could not start (no GPU, missing engine content), or it was turned off
+    /// (`--gpu none`).
+    Unavailable { reason: String },
 }
 
 /// A document with autosaved changes to recover.

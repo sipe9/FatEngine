@@ -51,6 +51,7 @@ use windows::core::{HSTRING, Interface, PCWSTR, w};
 use crate::args::{Args, Ui};
 use crate::auto::Auto;
 use crate::recovery::{self, AUTOSAVE_INTERVAL, Report, Start};
+use crate::viewport::Viewports;
 use crate::watch::ContentWatch;
 use crate::{BoxError, EXIT_NO_WEBVIEW2};
 
@@ -81,7 +82,10 @@ pub(crate) struct Host {
     pub(crate) hwnd: HWND,
     dcomp: IDCompositionDesktopDevice,
     _target: IDCompositionTarget,
-    _root: IDCompositionVisual2,
+    root: IDCompositionVisual2,
+    /// The web UI's visual; the viewports' go under it.
+    web_visual: IDCompositionVisual2,
+    pub(crate) viewports: Viewports,
     controller: ICoreWebView2Controller,
     pub(crate) webview: ICoreWebView2,
     /// Messages the UI posted, in order, waiting for [`Host::serve`].
@@ -139,6 +143,18 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
+    let gpu = match args.gpu.clone().or_else(|| std::env::var("FE_GPU").ok()) {
+        None => Some(fe_game::GpuArg::Use(fe_rhi::AdapterSelect::Auto)),
+        Some(text) => match fe_game::GpuArg::parse(&text) {
+            Some(fe_game::GpuArg::Off) => None,
+            Some(gpu) => Some(gpu),
+            None => {
+                return Err(
+                    format!("--gpu: auto, warp, none or an adapter index, not {text}").into(),
+                );
+            }
+        },
+    };
     let title = format!("{name}: FatEngine Editor");
     AUTOMATED.with(|a| a.set(args.auto.is_some()));
     let mut host = Host::create(
@@ -147,6 +163,7 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
         &data_dir,
         model,
         Session::with_content(&content),
+        Viewports::new(&project, gpu),
     )?;
     host.webview2_version = version;
     let mut autosave = match start {
@@ -182,7 +199,15 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
         .map(|report| Auto::new(report.clone(), content.clone()));
 
     'outer: loop {
-        let timeout = if auto.is_some() { 10 } else { 100 };
+        // A rendering viewport paces the loop by presenting (a frame slot per display refresh),
+        // or after a slow frame by waiting as long for input.
+        let timeout = if let Some(wait) = host.viewports.wait() {
+            u32::try_from(wait.as_millis()).unwrap_or(u32::MAX)
+        } else if auto.is_some() {
+            10
+        } else {
+            100
+        };
         let handles = watch.as_ref().map(ContentWatch::handles);
         // SAFETY: waits on this thread's message queue and the watch's own handles.
         unsafe {
@@ -208,6 +233,7 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
             host.fit()?;
         }
         host.serve();
+        host.frame_viewports()?;
         let now = Instant::now();
         if let Some(w) = watch.as_mut() {
             w.track(&host.model);
@@ -363,6 +389,7 @@ impl Host {
         data_dir: &Path,
         model: EditorModel,
         session: Session,
+        viewports: Viewports,
     ) -> Result<Host, BoxError> {
         // Window: no redirection bitmap, so only DirectComposition content shows.
         // SAFETY: standard window class registration and creation on this thread.
@@ -508,7 +535,9 @@ impl Host {
             hwnd,
             dcomp,
             _target: target,
-            _root: root,
+            root,
+            web_visual,
+            viewports,
             controller,
             webview,
             inbox,
@@ -524,6 +553,31 @@ impl Host {
         unsafe {
             self.controller.SetBounds(client_rect(self.hwnd))?;
             self.dcomp.Commit()?;
+        }
+        Ok(())
+    }
+
+    /// Places the viewports where the UI last said, renders them, and tells the UI what the
+    /// renderer is doing.
+    fn frame_viewports(&mut self) -> Result<(), BoxError> {
+        let mut commit = false;
+        if let Some(layout) = self.session.take_viewports() {
+            self.viewports
+                .layout(layout, &self.dcomp, &self.root, &self.web_visual)?;
+            commit = true;
+        }
+        let outcome = self.viewports.frame(&self.model);
+        if let Some(state) = outcome.renderer {
+            let out = self.session.set_renderer(state);
+            self.post_all(&out);
+        }
+        for problem in outcome.problems {
+            let out = self.session.notify(problem, true);
+            self.post_all(&out);
+        }
+        if commit || outcome.commit {
+            // SAFETY: valid device on the UI thread.
+            unsafe { self.dcomp.Commit()? };
         }
         Ok(())
     }

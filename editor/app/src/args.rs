@@ -4,13 +4,15 @@ use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "\
 usage: fe-editor [--project DIR] [--ui-url URL | --ui-dir DIR] [--width PX] [--height PX]
-                 [--auto REPORT]
+                 [--gpu auto|warp|none|N] [--auto REPORT]
 
   --project DIR   the project to edit (default: the repository's projects/SampleGame)
   --ui-url URL    load the UI from a dev server (`npm run dev` in editor/ui: hot reload)
   --ui-dir DIR    load the UI's build from DIR (default: the repository's editor/ui/dist)
   --width PX, --height PX
                   the window's size (default 1600 x 1000)
+  --gpu GPU       what the viewports render on: auto (default, or FE_GPU), warp, an adapter
+                  index, or none (no viewports)
   --auto REPORT   drive the UI through the smoke scenario on a copy of the project's
                   content, write a JSON report and exit (0: passed)";
 
@@ -29,6 +31,8 @@ pub struct Args {
     pub ui: Ui,
     pub width: i32,
     pub height: i32,
+    /// `--gpu`, as given (the host parses it); `None`: `FE_GPU`, else auto.
+    pub gpu: Option<String>,
     pub auto: Option<PathBuf>,
 }
 
@@ -40,6 +44,7 @@ impl Args {
             ui: Ui::Dir(repo.join("editor/ui/dist")),
             width: 1600,
             height: 1000,
+            gpu: None,
             auto: None,
         };
         let mut it = args.into_iter();
@@ -51,6 +56,7 @@ impl Args {
                 "--ui-dir" => out.ui = Ui::Dir(PathBuf::from(value()?)),
                 "--width" => out.width = pixels(&a, &value()?)?,
                 "--height" => out.height = pixels(&a, &value()?)?,
+                "--gpu" => out.gpu = Some(value()?),
                 "--auto" => out.auto = Some(PathBuf::from(value()?)),
                 "-h" | "--help" => {
                     println!("{USAGE}");
@@ -95,12 +101,15 @@ mod tests {
             "800",
             "--auto",
             "r.json",
+            "--gpu",
+            "warp",
         ])
         .unwrap();
         assert_eq!(a.project, PathBuf::from("P"));
         assert_eq!(a.ui, Ui::Url("http://localhost:5173".into()));
         assert_eq!(a.width, 800);
         assert_eq!(a.auto, Some(PathBuf::from("r.json")));
+        assert_eq!(a.gpu.as_deref(), Some("warp"));
         assert!(parse(&["--width", "12"]).is_err());
         assert!(parse(&["--project"]).is_err());
         assert!(parse(&["--fly"]).is_err());

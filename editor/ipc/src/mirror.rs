@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 
 use fe_editor_model::{CommandInfo, DocId, Event, Item};
 
-use crate::protocol::{DiskConflict, DocumentState, RecoveryEntry, Reply, ServerMessage, Snapshot};
+use crate::protocol::{
+    DiskConflict, DocumentState, RecoveryEntry, RendererState, Reply, ServerMessage, Snapshot,
+};
 
 /// The state a UI sees.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -18,6 +20,7 @@ pub struct Mirror {
     pub commands: Vec<CommandInfo>,
     pub recovery: Vec<RecoveryEntry>,
     pub disk: Vec<DiskConflict>,
+    pub renderer: RendererState,
 }
 
 fn doc_mut<'a>(
@@ -39,6 +42,7 @@ impl Mirror {
             commands: snapshot.commands,
             recovery: snapshot.recovery,
             disk: snapshot.disk,
+            renderer: snapshot.renderer,
         }
     }
 
@@ -52,6 +56,7 @@ impl Mirror {
             commands: self.commands.clone(),
             recovery: self.recovery.clone(),
             disk: self.disk.clone(),
+            renderer: self.renderer.clone(),
         }
     }
 
@@ -73,6 +78,10 @@ impl Mirror {
             }
             ServerMessage::Disk { changes } => {
                 self.disk = changes.clone();
+                Ok(())
+            }
+            ServerMessage::Renderer { renderer } => {
+                self.renderer = renderer.clone();
                 Ok(())
             }
             ServerMessage::Reply { .. }

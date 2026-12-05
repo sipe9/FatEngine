@@ -6,6 +6,7 @@
 /** The fixed panels: always present, not closable. */
 export const FIXED_PANELS = [
   { id: "content", title: "Content" },
+  { id: "viewport", title: "Viewport" },
   { id: "log", title: "Output Log" },
 ] as const;
 
@@ -48,10 +49,10 @@ export function reconcile(panelIds: readonly string[], docs: readonly number[]):
 }
 
 /** Where the saved layout lives (the WebView2 profile keeps it across runs). */
-export const LAYOUT_KEY = "fe:dock-layout:v1";
+export const LAYOUT_KEY = "fe:dock-layout:v2";
 
 /** Sizes of the default layout, in CSS pixels. */
-export const DEFAULT_SIZES = { content: 260, log: 140 } as const;
+export const DEFAULT_SIZES = { content: 260, log: 140, documents: 440 } as const;
 
 /** Reads the saved layout; null when there is none or it does not parse. */
 export function loadLayout(storage: Pick<Storage, "getItem">): unknown {

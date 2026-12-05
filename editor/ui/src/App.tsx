@@ -9,6 +9,7 @@ import { type Notice, useClient, useEditorState } from "./editor.ts";
 import { RecoveryBanner } from "./FileNotices.tsx";
 import { baseName, errorText, shortenPaths } from "./text.ts";
 import { Toolbar } from "./Toolbar.tsx";
+import { setViewportClient } from "./viewports.ts";
 import { type LogEntry, type Workbench, WorkbenchContext } from "./workbench.ts";
 
 /** Notices the log keeps. */
@@ -68,6 +69,18 @@ export function App() {
   // The tab showing: the active document while it is open, else the last one opened.
   const documents = useMemo(() => (state === null ? [] : [...state.documents.values()]), [state]);
   const shown = state?.documents.get(active ?? -1) ?? documents.at(-1) ?? null;
+  // The map the viewport shows: the map shown last while it stays open, else the last open map.
+  const [lastMap, setLastMap] = useState<number | null>(null);
+  useEffect(() => {
+    if (shown !== null && isMap(shown.file)) setLastMap(shown.doc);
+  }, [shown]);
+  const map = state?.documents.has(lastMap ?? -1) ? lastMap : (documents.filter((d) => isMap(d.file)).at(-1)?.doc ?? null);
+  // The viewports' places go to the core once it has said welcome.
+  useEffect(() => {
+    if (!connected) return;
+    setViewportClient(client);
+    return () => setViewportClient(null);
+  }, [client, connected]);
 
   const open = useCallback(
     async (file: string) => {
@@ -179,8 +192,10 @@ export function App() {
       disk: state?.disk ?? [],
       reload: (doc) => void reload(doc),
       keepChanges,
+      map,
+      renderer: state?.renderer ?? { state: "idle" },
     }),
-    [documents, state?.selection, shown?.doc, attempt, open, files, refreshFiles, close, log, clearLog, state?.disk, reload, keepChanges],
+    [documents, state?.selection, shown?.doc, attempt, open, files, refreshFiles, close, log, clearLog, state?.disk, reload, keepChanges, map, state?.renderer],
   );
 
   if (failed !== null) {
@@ -224,6 +239,11 @@ export function App() {
       </div>
     </WorkbenchContext>
   );
+}
+
+/** A map document (the viewport shows maps). */
+function isMap(file: string): boolean {
+  return file.toLowerCase().endsWith(".fmap");
 }
 
 /** HH:MM:SS, whatever the locale. */

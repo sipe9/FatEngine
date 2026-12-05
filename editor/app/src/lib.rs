@@ -1,7 +1,8 @@
 //! The FatEngine editor (`fe-editor`, docs/features/editor.md).
 //!
 //! One Win32 window holds a DirectComposition tree with the web UI's visual (a WebView2
-//! composition controller, D-018) at the top; engine viewports will be visuals under it. The
+//! composition controller, D-018) at the top; the viewports are visuals under it (`viewport`:
+//! the runtime renderer, showing the open maps). The
 //! UI (`editor/ui`, React) is served from its Vite build (`editor/ui/dist`) on a virtual host,
 //! or from the Vite dev server (`--ui-url`, hot reload).
 //!
@@ -29,6 +30,8 @@ mod recovery;
 mod auto;
 #[cfg(windows)]
 mod host;
+#[cfg(windows)]
+mod viewport;
 #[cfg(windows)]
 mod watch;
 

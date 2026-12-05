@@ -22,6 +22,8 @@ use crate::host::{Host, Pending, WM_AUTO_MOUSE};
 /// How long one step may wait for what it expects.
 const STEP_TIMEOUT: Duration = Duration::from_secs(20);
 /// Between polls of the page or the model.
+/// How long a viewport step waits: starting the renderer compiles shaders on a cold cache.
+const VIEWPORT_TIMEOUT: Duration = Duration::from_secs(240);
 const POLL: Duration = Duration::from_millis(50);
 
 const BOOT: &str = "Maps/Boot.fmap";
@@ -96,6 +98,10 @@ enum Step {
     Release(&'static str),
     /// Changes files in the content folder, as another tool would.
     Disk(&'static str, Check),
+    /// Waits until the main viewport has rendered the map whose path ends with this, and
+    /// saves its frame next to the report. Passes at once when the viewports are turned off
+    /// (`--gpu none`).
+    Viewport(&'static str, &'static str),
 }
 
 impl Step {
@@ -112,7 +118,8 @@ impl Step {
             | Step::Drag(w, _, _)
             | Step::Key(w, _, _)
             | Step::Release(w)
-            | Step::Disk(w, _) => w,
+            | Step::Disk(w, _)
+            | Step::Viewport(w, _) => w,
         }
     }
 }
@@ -314,6 +321,21 @@ fn scenario() -> Vec<Step> {
         Step::Page(
             "the helmet placement shows its scene by name",
             r#"(document.querySelector('[data-fe-id="value:/settings/scenes/1/scene"]')?.textContent ?? "").includes("Helmet")"#,
+        ),
+        Step::Page(
+            "the viewport shows ImportedScene.fmap",
+            r#"document.querySelector('[data-fe-id="viewport:main"]')?.dataset.feMap === "ImportedScene.fmap""#,
+        ),
+        Step::Viewport(
+            "the viewport rendered ImportedScene.fmap (a picture, not one colour)",
+            "Maps/ImportedScene.fmap",
+        ),
+        Step::Page(
+            "the viewport is a hole in the page once it has a picture",
+            r#"(() => {
+                const v = document.querySelector('[data-fe-id="viewport:main"]');
+                return v?.dataset.feRenderer !== "ready" || v.classList.contains("live");
+            })()"#,
         ),
         Step::Click("open the scene picker", PLACED),
         Step::Page(
@@ -794,7 +816,11 @@ impl Auto {
         match tick {
             Tick::Busy => {}
             Tick::Retry(why) => {
-                if self.step_started.elapsed() > STEP_TIMEOUT {
+                let timeout = match self.steps[self.index] {
+                    Step::Viewport(..) => VIEWPORT_TIMEOUT,
+                    _ => STEP_TIMEOUT,
+                };
+                if self.step_started.elapsed() > timeout {
                     self.fail(what, ms, format!("timed out: {why}"));
                 } else {
                     self.waiting_on = Some(why);
@@ -963,6 +989,7 @@ impl Auto {
                 post_mouse(host, WM_LBUTTONUP, 0, self.at);
                 Tick::Done
             }
+            Step::Viewport(_, map) => self.viewport(host, map),
             Step::Screenshot(_) => {
                 match self.call(|| host.devtools("Page.captureScreenshot", &json!({"format": "png"})))
                 {
@@ -1103,6 +1130,51 @@ impl Auto {
                 self.phase += 1;
                 Tick::Busy
             }
+        }
+    }
+
+    fn viewport(&mut self, host: &mut Host, map: &str) -> Tick {
+        let renderer = host.viewports.renderer();
+        if !host.viewports.enabled() {
+            return Tick::Done;
+        }
+        if renderer == "unavailable" {
+            return Tick::Fail("the renderer did not start (see the log)".into());
+        }
+        let (file, image) = match host.viewports.capture("main", &host.model) {
+            Err(e) => return Tick::Fail(e),
+            Ok(None) => return Tick::Retry(format!("nothing rendered yet (renderer {renderer})")),
+            Ok(Some(shot)) => shot,
+        };
+        if !file.ends_with(map) {
+            return Tick::Retry(format!("it shows {}", file.display()));
+        }
+        let colours: std::collections::HashSet<&[u8]> = image
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| &c[..])
+            .take(1 << 20)
+            .collect();
+        if colours.len() < 16 {
+            return Tick::Retry(format!(
+                "a {}x{} frame of {} colours",
+                image.width,
+                image.height,
+                colours.len()
+            ));
+        }
+        let name = format!(
+            "{}-viewport.png",
+            self.report
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+        );
+        match image.save_png(&self.report.with_file_name(name)) {
+            Ok(()) => Tick::Done,
+            Err(e) => Tick::Fail(e.to_string()),
         }
     }
 

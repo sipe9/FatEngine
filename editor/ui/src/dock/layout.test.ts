@@ -10,8 +10,8 @@ test("document panels are named by document id", () => {
 });
 
 test("the dock follows the core's open documents", () => {
-  assert.deepEqual(reconcile(["content", "log"], [1, 2]), { add: [1, 2], remove: [], addFixed: [] });
-  assert.deepEqual(reconcile(["content", "log", "doc:1", "doc:2"], [2]), { add: [], remove: ["doc:1"], addFixed: [] });
+  assert.deepEqual(reconcile(["content", "viewport", "log"], [1, 2]), { add: [1, 2], remove: [], addFixed: [] });
+  assert.deepEqual(reconcile(["content", "viewport", "log", "doc:1", "doc:2"], [2]), { add: [], remove: ["doc:1"], addFixed: [] });
 });
 
 test("a restored layout loses documents the core no longer has and regains missing fixed panels", () => {
@@ -19,7 +19,7 @@ test("a restored layout loses documents the core no longer has and regains missi
   assert.deepEqual(reconcile(["doc:4", "log", "stale-panel"], [1]), {
     add: [1],
     remove: ["doc:4", "stale-panel"],
-    addFixed: ["content"],
+    addFixed: ["content", "viewport"],
   });
 });
 

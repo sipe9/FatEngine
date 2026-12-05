@@ -30,6 +30,8 @@ mod present;
 pub mod replay;
 mod run_mode;
 mod shaders;
+#[cfg(all(windows, feature = "editor"))]
+pub mod view;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -912,23 +914,8 @@ pub fn run_in_mode<G: Game>(
     )?;
     drop(overlay);
     let mut scene = Scene::new();
-    scene.background = map.settings.clear_color;
-    apply_lighting(&mut scene, &map.settings.lighting);
+    map_scene(&mut scene, &map);
     apply_sky_args(&mut scene, &map.settings.lighting, args);
-    if let Some(field) = map.settings.instance_field {
-        let started = std::time::Instant::now();
-        InstanceField {
-            count: field.count,
-            seed: field.seed,
-            spacing: field.spacing,
-        }
-        .populate(&mut scene);
-        tracing::info!(
-            instances = scene.len(),
-            ms = started.elapsed().as_secs_f64() * 1000.0,
-            "scene populated"
-        );
-    }
     let mut placed_bounds = None;
     // How long placing the map's scenes took (perf reports).
     let mut scenes_load_ms = None;
@@ -958,14 +945,6 @@ pub fn run_in_mode<G: Game>(
         asset_reload = hot_reload::AssetReload::new(&content, placement);
     }
     let mut presenter = presenter;
-    // Probe GI (M7.3): `--gi`, else on with `--gi-debug` or when the map has GI settings (M7.9);
-    // reflections, GTAO and volumetric fog follow it unless their own flags say otherwise, at the
-    // quality tier's settings (`--gi-quality`, M7.9).
-    let map_gi = map.settings.lighting.gi;
-    let quality = args.gi_quality.unwrap_or_default();
-    let gi_on = args
-        .gi
-        .unwrap_or(args.gi_debug.is_some() || map_gi.is_some());
     presenter.enable_scene(
         shaders.get(fe_render::scene_gpu::SCENE_LIBRARY),
         scene.is_active(),
@@ -1003,54 +982,12 @@ pub fn run_in_mode<G: Game>(
     #[cfg(windows)]
     presenter.configure_scene(
         shaders.get(fe_render::scene_gpu::VISIBILITY_LIBRARY),
-        present::SceneOptions {
-            path: args.scene_path.as_deref(),
-            debug_view: vt_debug_view.as_deref().or(args.vgeo_debug.as_deref()),
-            occlusion: args.occlusion,
-            software_raster: args.software_raster,
-            lod_threshold: args.lod_threshold,
-            page_pool_mib: args.page_pool_mib,
-            shadow_pool_mib: args.shadow_pool_mib,
-            vt_cache_mib: args.vt_cache_mib,
-            shadows_library: shaders.get(fe_render::scene_gpu::SHADOWS_LIBRARY),
-            shadows: args.shadows,
-            shadow_cache: args.shadow_cache,
-            soft_shadows: args.soft_shadows,
-            contact_shadows: args.contact_shadows,
-            tonemap: args.tonemap.as_deref(),
-            taa: args.taa,
-            render_scale: args.render_scale,
-            ray_tracing: args.ray_tracing,
-            // RT reflections (M7.7): on with probe GI at Medium unless `--reflections` says
-            // otherwise.
-            reflections: args
-                .reflections
-                .unwrap_or(gi_on && quality.reflections())
-                .then(fe_render::reflections::ReflectionSettings::default),
-            // Volumetric fog (M7.8): on with probe GI unless `--volumetric-fog` says otherwise
-            // (it needs the map's height fog, or `--fog on`).
-            volumetric_fog: args
-                .volumetric_fog
-                .unwrap_or(gi_on)
-                .then(fe_render::fog::VolumetricFogSettings::default),
-            // GTAO (M7.6): on with probe GI unless `--ao` says otherwise.
-            ao: args.ao.unwrap_or(gi_on).then(|| quality.gtao()),
-            gi: gi_on.then(|| {
-                let defaults = quality.gi();
-                fe_render::gi::GiSettings {
-                    spacing: args
-                        .gi_spacing
-                        .or(map_gi.map(|g| g.spacing))
-                        .unwrap_or(defaults.spacing),
-                    cascades: args
-                        .gi_cascades
-                        .or(map_gi.map(|g| g.cascades))
-                        .unwrap_or(defaults.cascades),
-                    rays: args.gi_rays.unwrap_or(defaults.rays),
-                    ..defaults
-                }
-            }),
-        },
+        scene_options(
+            args,
+            &map,
+            &shaders,
+            vt_debug_view.as_deref().or(args.vgeo_debug.as_deref()),
+        ),
     )?;
     let mut services = Services {
         presenter,
@@ -1524,6 +1461,93 @@ fn executable_dir() -> Result<PathBuf, RunError> {
 
 /// A map's lighting on the scene (M6.3): sun, sky and exposure where set, its lights and its
 /// light field.
+/// The parts of `map`'s scene that need no assets: background, lighting and the procedural
+/// instance field (placed scenes are [`placement::Placement::place`]'s).
+fn map_scene(scene: &mut Scene, map: &MapAsset) {
+    scene.background = map.settings.clear_color;
+    apply_lighting(scene, &map.settings.lighting);
+    if let Some(field) = map.settings.instance_field {
+        let started = std::time::Instant::now();
+        InstanceField {
+            count: field.count,
+            seed: field.seed,
+            spacing: field.spacing,
+        }
+        .populate(scene);
+        tracing::info!(
+            instances = scene.len(),
+            ms = started.elapsed().as_secs_f64() * 1000.0,
+            "scene populated"
+        );
+    }
+}
+
+/// The 3D scene's settings for `map` under `args`: the game's and the editor's views share them.
+/// Probe GI (M7.3) is `--gi`, else on with `--gi-debug` or when the map has GI settings (M7.9);
+/// reflections, GTAO and volumetric fog follow it unless their own flags say otherwise, at the
+/// quality tier's settings (`--gi-quality`, M7.9).
+#[cfg(windows)]
+fn scene_options<'a>(
+    args: &'a LaunchArgs,
+    map: &MapAsset,
+    shaders: &'a shaders::Shaders,
+    debug_view: Option<&'a str>,
+) -> present::SceneOptions<'a> {
+    let map_gi = map.settings.lighting.gi;
+    let quality = args.gi_quality.unwrap_or_default();
+    let gi_on = args
+        .gi
+        .unwrap_or(args.gi_debug.is_some() || map_gi.is_some());
+    present::SceneOptions {
+        path: args.scene_path.as_deref(),
+        debug_view,
+        occlusion: args.occlusion,
+        software_raster: args.software_raster,
+        lod_threshold: args.lod_threshold,
+        page_pool_mib: args.page_pool_mib,
+        shadow_pool_mib: args.shadow_pool_mib,
+        vt_cache_mib: args.vt_cache_mib,
+        shadows_library: shaders.get(fe_render::scene_gpu::SHADOWS_LIBRARY),
+        shadows: args.shadows,
+        shadow_cache: args.shadow_cache,
+        soft_shadows: args.soft_shadows,
+        contact_shadows: args.contact_shadows,
+        tonemap: args.tonemap.as_deref(),
+        taa: args.taa,
+        render_scale: args.render_scale,
+        ray_tracing: args.ray_tracing,
+        // RT reflections (M7.7): on with probe GI at Medium unless `--reflections` says
+        // otherwise.
+        reflections: args
+            .reflections
+            .unwrap_or(gi_on && quality.reflections())
+            .then(fe_render::reflections::ReflectionSettings::default),
+        // Volumetric fog (M7.8): on with probe GI unless `--volumetric-fog` says otherwise (it
+        // needs the map's height fog, or `--fog on`).
+        volumetric_fog: args
+            .volumetric_fog
+            .unwrap_or(gi_on)
+            .then(fe_render::fog::VolumetricFogSettings::default),
+        // GTAO (M7.6): on with probe GI unless `--ao` says otherwise.
+        ao: args.ao.unwrap_or(gi_on).then(|| quality.gtao()),
+        gi: gi_on.then(|| {
+            let defaults = quality.gi();
+            fe_render::gi::GiSettings {
+                spacing: args
+                    .gi_spacing
+                    .or(map_gi.map(|g| g.spacing))
+                    .unwrap_or(defaults.spacing),
+                cascades: args
+                    .gi_cascades
+                    .or(map_gi.map(|g| g.cascades))
+                    .unwrap_or(defaults.cascades),
+                rays: args.gi_rays.unwrap_or(defaults.rays),
+                ..defaults
+            }
+        }),
+    }
+}
+
 fn apply_lighting(scene: &mut Scene, lighting: &fe_asset::map::MapLighting) {
     use fe_render::lighting::{LightField, LightShape, LocalLight, exposure_from_ev100};
     if let Some(d) = lighting.sun_direction {

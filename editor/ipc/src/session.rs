@@ -17,6 +17,8 @@
 //!   undoable edit, with a notice. One with unsaved changes, one whose new content does not
 //!   load, and one whose file was deleted wait for the UI's decision: `reload`, `close` or
 //!   `keep_changes`.
+//! - **Viewports:** where the UI shows them (`viewports`), for the host to render
+//!   ([`Session::take_viewports`]).
 
 use std::path::{Path, PathBuf};
 
@@ -25,8 +27,16 @@ use fe_editor_model::{DiskChange, DocId, EditError, EditorModel, Recoverable};
 
 use crate::protocol::{
     ClientMessage, DiskConflict, DocumentState, ErrorCode, FileEntry, IpcError, PROTOCOL_VERSION,
-    RecoveryEntry, Reply, Request, ServerMessage, Snapshot,
+    RecoveryEntry, RendererState, Reply, Request, ServerMessage, Snapshot, ViewportRect,
 };
+
+/// Where the UI shows its viewports (`viewports`): device pixels per CSS pixel, and each
+/// viewport in CSS pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewportLayout {
+    pub dpr: f64,
+    pub viewports: Vec<ViewportRect>,
+}
 
 /// One UI's session.
 #[derive(Debug, Default)]
@@ -41,6 +51,9 @@ pub struct Session {
     disk: Vec<DiskConflict>,
     /// Notices from before `hello`, sent after the welcome.
     queued: Vec<ServerMessage>,
+    /// The UI's latest viewport layout, until the host takes it.
+    viewports: Option<ViewportLayout>,
+    renderer: RendererState,
 }
 
 impl Session {
@@ -147,6 +160,7 @@ impl Session {
         Snapshot {
             recovery: self.recovery_entries(),
             disk: self.disk.clone(),
+            renderer: self.renderer.clone(),
             ..snapshot(model)
         }
     }
@@ -227,6 +241,22 @@ impl Session {
         Ok(())
     }
 
+    /// The renderer's new state; returns the `renderer` message for a UI already connected.
+    pub fn set_renderer(&mut self, renderer: RendererState) -> Vec<ServerMessage> {
+        if self.renderer == renderer {
+            return Vec::new();
+        }
+        self.renderer = renderer;
+        self.if_greeted(ServerMessage::Renderer {
+            renderer: self.renderer.clone(),
+        })
+    }
+
+    /// The viewport layout the UI sent since the last call, if it sent one.
+    pub fn take_viewports(&mut self) -> Option<ViewportLayout> {
+        self.viewports.take()
+    }
+
     /// The UI has said hello with a matching protocol.
     pub fn greeted(&self) -> bool {
         self.greeted
@@ -289,6 +319,10 @@ impl Session {
                 .discard_recovery()
                 .map(|()| Reply::Done)
                 .map_err(|e| ipc_error(&e)),
+            Request::Viewports { dpr, viewports } => {
+                self.viewports = Some(ViewportLayout { dpr, viewports });
+                Ok(Reply::Done)
+            }
             Request::KeepChanges { doc } => model
                 .file(doc)
                 .map(|_| {
@@ -349,7 +383,8 @@ fn run(model: &mut EditorModel, request: Request) -> Result<Reply, EditError> {
         | Request::Snapshot
         | Request::Recover { .. }
         | Request::DiscardRecovery
-        | Request::KeepChanges { .. } => unreachable!("handled by the session"),
+        | Request::KeepChanges { .. }
+        | Request::Viewports { .. } => unreachable!("handled by the session"),
         Request::Execute {
             command,
             arguments,
@@ -493,6 +528,7 @@ pub fn snapshot(model: &EditorModel) -> Snapshot {
         commands: model.commands().cloned().collect(),
         recovery: Vec::new(),
         disk: Vec::new(),
+        renderer: RendererState::default(),
     }
 }
 

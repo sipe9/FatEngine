@@ -14,8 +14,9 @@ body,
   margin: 0;
 }
 
+/* The page is transparent: the viewports render under it (D-018), so every area paints its
+   own background and only a viewport's hole leaves the page see-through. */
 body {
-  background: var(--bg);
   color: var(--text);
   font: var(--size) / 1.4 var(--font);
   overflow: hidden;
@@ -39,7 +40,9 @@ input {
 }
 
 .no-host {
+  height: 100%;
   padding: var(--s4);
+  background: var(--bg);
   color: var(--text-dim);
 }
 
@@ -47,14 +50,16 @@ code {
   font-family: var(--mono);
 }
 
-/* Layout: panels separated by 1 px of --line. */
+/* Layout: panels separated by 1 px of --line (borders: the shell itself is transparent). */
 
 .shell {
   display: grid;
   grid-template-rows: 36px minmax(0, 1fr) 24px;
-  gap: 1px;
   height: 100%;
-  background: var(--line);
+}
+
+.shell > * + * {
+  border-top: 1px solid var(--line);
 }
 
 .shell.with-banner {
@@ -86,7 +91,6 @@ code {
 .workspace {
   min-width: 0;
   min-height: 0;
-  background: var(--bg);
 }
 
 /* Toolbar */

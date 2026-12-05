@@ -179,6 +179,20 @@ export interface RecoveryEntry {
 }
 
 /**
+ * The renderer behind the viewports.
+ *
+ * - `idle`: Not started: no viewport has shown a map yet.
+ * - `starting`: Opening the GPU and compiling shaders.
+ * - `ready`: Rendering, on this GPU.
+ * - `unavailable`: It could not start (no GPU, missing engine content), or it was turned off (`--gpu none`).
+ */
+export type RendererState =
+  | { state: "idle" }
+  | { state: "starting" }
+  | { state: "ready"; adapter: string }
+  | { state: "unavailable"; reason: string };
+
+/**
  * A request's result.
  *
  * - `welcome`: To `hello`.
@@ -218,6 +232,7 @@ export type Reply =
  * - `recover`: Recovers these files' autosaved changes from a session that did not close cleanly (`docs`: the documents, each opened with the changes as one undoable edit).
  * - `discard_recovery`: Throws away what is left to recover (`done`).
  * - `keep_changes`: Keeps the editor's version of a document whose file changed on disk (`done`): the notice goes, and saving writes over the file.
+ * - `viewports`: Where the UI shows viewports (`done`): the whole list each time, so a viewport left out is gone. The host renders each one under the UI, in the hole the UI leaves for it.
  */
 export type Request =
   | { type: "hello"; protocol: number }
@@ -234,7 +249,8 @@ export type Request =
   | { type: "files" }
   | { type: "recover"; files: string[] }
   | { type: "discard_recovery" }
-  | { type: "keep_changes"; doc: number };
+  | { type: "keep_changes"; doc: number }
+  | { type: "viewports"; dpr: number; viewports: ViewportRect[] };
 
 /**
  * A message from the core.
@@ -244,6 +260,7 @@ export type Request =
  * - `error`: A request failed and changed nothing (`id` is `null` when the message had none).
  * - `recovery`: What is left to recover now (the whole list).
  * - `disk`: The open documents whose files changed on disk and wait for a decision now (the whole list).
+ * - `renderer`: The viewports' renderer changed state.
  * - `notice`: Something to tell the user that no request asked for (a document reloaded because its file changed, autosave failing).
  * - `files_changed`: Files were added, removed or renamed under the content folder: list them again.
  */
@@ -253,6 +270,7 @@ export type ServerMessage =
   | { type: "error"; id?: number | null; error: IpcError }
   | { type: "recovery"; recoverable: RecoveryEntry[] }
   | { type: "disk"; changes: DiskConflict[] }
+  | { type: "renderer"; renderer: RendererState }
   | { type: "notice"; text: string; error: boolean }
   | { type: "files_changed" };
 
@@ -272,6 +290,23 @@ export interface Snapshot {
   recovery: RecoveryEntry[];
   /** Open documents whose files changed on disk, waiting for a decision. */
   disk: DiskConflict[];
+  /** The viewports' renderer. */
+  renderer: RendererState;
+}
+
+/**
+ * One viewport the UI shows: its place in CSS pixels from the page's top left, and what it
+ * shows.
+ */
+export interface ViewportRect {
+  /** Chosen by the UI; the same id keeps the same viewport (its camera, its GPU state). */
+  id: string;
+  /** The open map document it shows; `null` shows nothing. */
+  doc?: number | null;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 /** The protocol version `hello` sends (`PROTOCOL_VERSION`). */

@@ -1,7 +1,7 @@
-// The editor's workspace: one dockview instance holding the fixed panels (Content, Output Log)
-// and a panel per open document. Panels can be dragged, tabbed, split and floated; the layout
-// is saved in the WebView2 profile and restored on the next run (Reset layout rebuilds the
-// default). Which documents have panels follows the core (see layout.ts).
+// The editor's workspace: one dockview instance holding the fixed panels (Content, Viewport,
+// Output Log) and a panel per open document. Panels can be dragged, tabbed, split and floated;
+// the layout is saved in the WebView2 profile and restored on the next run (Reset layout
+// rebuilds the default). Which documents have panels follows the core (see layout.ts).
 
 import "dockview-react/dist/styles/dockview.css";
 import "./dock.css";
@@ -14,6 +14,7 @@ import { DocumentInspector } from "../inspector/DocumentInspector.tsx";
 import { baseName } from "../text.ts";
 import { useWorkbench } from "../workbench.ts";
 import { LogPanel } from "./LogPanel.tsx";
+import { ViewportPanel } from "./ViewportPanel.tsx";
 import { DEFAULT_SIZES, docOfPanel, docPanelId, FIXED_PANELS, type FixedPanelId, LAYOUT_KEY, loadLayout, reconcile } from "./layout.ts";
 
 const theme = { ...themeDark, name: "fe", className: "dockview-theme-dark dockview-theme-fe" };
@@ -62,7 +63,7 @@ function OutputLogPanel() {
   );
 }
 
-const COMPONENTS = { content: ContentPanel, document: DocumentPanel, log: OutputLogPanel };
+const COMPONENTS = { content: ContentPanel, document: DocumentPanel, log: OutputLogPanel, viewport: ViewportPanel };
 
 /** A tab: the title, the unsaved mark, and for documents a close button that asks the core
  *  (the panel goes when the core has closed the document). Fixed panels have no close. */
@@ -103,7 +104,17 @@ function DockTab({ api }: IDockviewPanelHeaderProps) {
 function addFixed(api: DockviewApi, id: FixedPanelId) {
   const def = FIXED_PANELS.find((p) => p.id === id);
   if (def === undefined) return;
-  if (id === "content") {
+  if (id === "viewport") {
+    // Right of the content list; mounted while hidden, so a tab switch keeps its camera.
+    const content = api.getPanel("content");
+    api.addPanel({
+      id,
+      component: id,
+      title: def.title,
+      renderer: "always",
+      ...(content === undefined ? {} : { position: { referencePanel: content, direction: "right" as const } }),
+    });
+  } else if (id === "content") {
     const log = api.getPanel("log");
     api.addPanel({
       id,
@@ -113,25 +124,36 @@ function addFixed(api: DockviewApi, id: FixedPanelId) {
       ...(log === undefined ? {} : { position: { referencePanel: log, direction: "left" as const } }),
     });
   } else {
+    // Under the viewport (right of the content list without one).
+    const viewport = api.getPanel("viewport");
     const content = api.getPanel("content");
+    const position = viewport
+      ? { referencePanel: viewport, direction: "below" as const }
+      : content
+        ? { referencePanel: content, direction: "right" as const }
+        : undefined;
     api.addPanel({
       id,
       component: id,
       title: def.title,
-      ...(content === undefined ? {} : { position: { referencePanel: content, direction: "right" as const } }),
+      ...(position === undefined ? {} : { position }),
     });
   }
 }
 
-/** A new document panel joins the other documents; the first goes above the log. */
+/** A new document panel joins the other documents; the first goes right of the viewport (above
+ *  the log without one). */
 function addDocument(api: DockviewApi, doc: number, file: string) {
   const sibling = api.panels.find((p) => docOfPanel(p.id) !== null);
+  const viewport = api.getPanel("viewport");
   const log = api.getPanel("log");
   const position = sibling
     ? { referencePanel: sibling, direction: "within" as const }
-    : log
-      ? { referencePanel: log, direction: "above" as const }
-      : undefined;
+    : viewport
+      ? { referencePanel: viewport, direction: "right" as const }
+      : log
+        ? { referencePanel: log, direction: "above" as const }
+        : undefined;
   api.addPanel({
     id: docPanelId(doc),
     component: "document",
@@ -139,14 +161,19 @@ function addDocument(api: DockviewApi, doc: number, file: string) {
     params: { doc },
     ...(position === undefined ? {} : { position }),
   });
-  if (!sibling) log?.group.api.setSize({ height: DEFAULT_SIZES.log });
+  if (!sibling) {
+    if (viewport) api.getPanel(docPanelId(doc))?.group.api.setSize({ width: DEFAULT_SIZES.documents });
+    log?.group.api.setSize({ height: DEFAULT_SIZES.log });
+  }
 }
 
 function buildDefault(api: DockviewApi) {
   api.clear();
   addFixed(api, "content");
+  addFixed(api, "viewport");
   addFixed(api, "log");
   api.getPanel("content")?.group.api.setSize({ width: DEFAULT_SIZES.content });
+  api.getPanel("log")?.group.api.setSize({ height: DEFAULT_SIZES.log });
 }
 
 export function Dock() {

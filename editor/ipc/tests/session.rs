@@ -8,8 +8,8 @@ use std::process::Command;
 use std::sync::Arc;
 
 use fe_editor_ipc::{
-    DiskConflict, ErrorCode, Mirror, PROTOCOL_VERSION, RecoveryEntry, Reply, ServerMessage,
-    Session, Snapshot,
+    DiskConflict, ErrorCode, Mirror, PROTOCOL_VERSION, RecoveryEntry, RendererState, Reply,
+    ServerMessage, Session, Snapshot,
 };
 use fe_editor_model::{DiskChange, EditorModel, JsonKind, Node, Path};
 use serde_json::{Value, json};
@@ -93,6 +93,71 @@ fn hello_comes_first_and_checks_the_protocol() {
     // Unknown fields are refused (serde lets them through on unit variants such as `undo`).
     let out = bad(r#"{"id": 4, "request": {"type": "close", "doc": 1, "extra": 1}}"#);
     assert!(out[0].contains("bad_message"), "{out:?}");
+}
+
+#[test]
+fn viewports_reach_the_host_and_the_renderer_state_reaches_the_ui() {
+    let mut m = model();
+    let mut s = Session::new();
+    // Before hello, the renderer's state is kept for the snapshot, not sent.
+    assert!(s.set_renderer(RendererState::Starting).is_empty());
+    let snapshot = hello(&mut s, &mut m);
+    assert_eq!(snapshot.renderer, RendererState::Starting);
+    let mut mirror = Mirror::from_snapshot(snapshot);
+
+    assert!(s.take_viewports().is_none());
+    let place = |x: f64| {
+        json!({"type": "viewports", "dpr": 1.5, "viewports": [
+            {"id": "main", "doc": null, "x": x, "y": 20.0, "width": 300.0, "height": 200.0},
+        ]})
+    };
+    let out = send(&mut s, &mut m, 2, place(10.0));
+    assert!(
+        matches!(
+            out.as_slice(),
+            [ServerMessage::Reply {
+                reply: Reply::Done,
+                ..
+            }]
+        ),
+        "{out:?}"
+    );
+    // The host takes the latest layout once.
+    send(&mut s, &mut m, 3, place(40.0));
+    let layout = s.take_viewports().expect("a layout");
+    assert_eq!((layout.dpr, layout.viewports.len()), (1.5, 1));
+    assert_eq!(
+        (layout.viewports[0].id.as_str(), layout.viewports[0].x),
+        ("main", 40.0)
+    );
+    assert!(s.take_viewports().is_none());
+    // A layout with unknown fields is refused.
+    let out = send(
+        &mut s,
+        &mut m,
+        4,
+        json!({"type": "viewports", "dpr": 1.0, "viewports": [
+            {"id": "main", "doc": null, "x": 0, "y": 0, "width": 1, "height": 1, "z": 0},
+        ]}),
+    );
+    assert!(
+        matches!(out.as_slice(), [ServerMessage::Error { .. }]),
+        "{out:?}"
+    );
+
+    // A change of state goes out once and reaches the mirror; the same state again does not.
+    let ready = RendererState::Ready {
+        adapter: "Test GPU".to_owned(),
+    };
+    let out = s.set_renderer(ready.clone());
+    assert_eq!(out.len(), 1);
+    mirror.receive(&out[0]).expect("the mirror takes it");
+    assert_eq!(mirror.snapshot().renderer, ready);
+    assert!(s.set_renderer(ready.clone()).is_empty());
+    // A reloaded UI gets it in its snapshot.
+    let mut again = Session::new();
+    again.set_renderer(ready.clone());
+    assert_eq!(hello(&mut again, &mut m).renderer, ready);
 }
 
 #[test]
