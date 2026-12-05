@@ -74,7 +74,7 @@ pub const SELECT_LIBRARY: &str = "Engine/Shaders/Select";
 /// The selection outline's colour (sRGB, the editor's accent) and width in pixels.
 const OUTLINE_COLOR: [f32; 4] = [1.0, 0.769, 0.0, 1.0];
 const OUTLINE_WIDTH: f32 = 2.0;
-/// How much of the outline's colour tints selected surfaces.
+/// How much of the outline's colour tints hovered surfaces (selected ones get only the outline).
 const OUTLINE_FILL: f32 = 0.12;
 /// The outline's alpha scale around hovered instances.
 const OUTLINE_HOVER: f32 = 0.5;

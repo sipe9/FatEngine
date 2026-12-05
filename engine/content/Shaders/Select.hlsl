@@ -69,16 +69,16 @@ float4 outline_vs(uint vertex : SV_VertexID) : SV_Position
 }
 
 // Over the resolved frame, alpha blended: the colour on pixels next to a selected instance's
-// (within `width`), a light tint on the instance's own; the same at `hover` of the alpha for a
-// hovered instance (a selected one keeps its look). An instance's own pixels are not outlined
-// by its neighbours of a weaker mark.
+// (within `width`); the same at `hover` of the alpha next to a hovered instance's, and a light
+// tint (`fill`) on the hovered instance's own (a selected one keeps its look, untinted). An
+// instance's own pixels are not outlined by its neighbours of a weaker mark.
 float4 outline_ps(float4 position : SV_Position) : SV_Target
 {
     int2 p = int2(position.xy);
     uint center = mark_at(p);
     if (center == 2)
     {
-        return float4(params.color.rgb, params.color.a * params.fill);
+        discard;
     }
     int w = max(1, int(params.width + 0.5));
     int h = max(1, w / 2);
@@ -103,7 +103,7 @@ float4 outline_ps(float4 position : SV_Position) : SV_Target
     }
     if (center == 1)
     {
-        return float4(params.color.rgb, params.color.a * params.hover * params.fill);
+        return float4(params.color.rgb, params.color.a * params.fill);
     }
     discard;
     return 0;

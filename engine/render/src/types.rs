@@ -508,7 +508,7 @@ pub struct SelectParams {
     pub target_size: [u32; 2],
     /// The outline's width in target pixels.
     pub width: f32,
-    /// How much of the colour tints the selected surfaces themselves.
+    /// How much of the colour tints hovered surfaces (selected ones get only the outline).
     pub fill: f32,
     /// The outline's colour (sRGB-encoded, straight alpha).
     pub color: [f32; 4],

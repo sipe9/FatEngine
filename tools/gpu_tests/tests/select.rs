@@ -2,9 +2,9 @@
 //! - A pick finds the instance under a pixel (by key) a couple of frames later, and nothing on
 //!   the background; the forward path answers nothing at once.
 //! - Several picks in one frame come back with their tags, in the order asked.
-//! - An instance marked selected gets an outline in the selection colour around it, and a
-//!   light tint on itself; unselected, the frame has neither. A hovered one gets a fainter
-//!   outline.
+//! - An instance marked selected gets an outline in the selection colour around it and nothing
+//!   on itself; unselected, the frame has no outline. A hovered one gets a fainter outline and a
+//!   light tint on itself.
 //!
 //! WARP, validation on.
 
@@ -148,7 +148,7 @@ fn pick(p: &mut GpuPresenter, scene: &mut Scene, pixel: (u32, u32)) -> Option<u6
 }
 
 /// Pixels in the selection colour (the editor's accent, sRGB 255, 196, 0) and pixels tinted
-/// towards it (white with a little of it).
+/// towards it (white with a little of it, the hover's tint).
 fn outline_pixels(p: &mut GpuPresenter) -> (usize, usize) {
     outlines(p).0
 }
@@ -209,7 +209,7 @@ fn picks_find_instances_and_selected_ones_are_outlined() {
         outline >= 20,
         "an outline around the quad: {outline} pixels"
     );
-    assert!(tinted >= 100, "the quad tinted: {tinted} pixels");
+    assert_eq!(tinted, 0, "a selected quad is not tinted");
     // Still picked while selected.
     assert_eq!(
         pick(&mut p, &mut scene, (SIZE.0 / 2, SIZE.1 / 2)),
@@ -220,22 +220,23 @@ fn picks_find_instances_and_selected_ones_are_outlined() {
     run(&mut p, &mut scene, 2);
     assert_eq!(outlines(&mut p), ((0, 0), 0), "unselected again");
 
-    // Hovered: the fainter outline, not the selection's.
+    // Hovered: the fainter outline, not the selection's, and the tint.
     assert!(scene.set_hovered(KEY, true));
     run(&mut p, &mut scene, 2);
-    let ((outline, _), hovered) = outlines(&mut p);
+    let ((outline, tinted), hovered) = outlines(&mut p);
     assert_eq!(outline, 0, "no selection outline while only hovered");
     assert!(
         hovered >= 20,
         "a hover outline around the quad: {hovered} pixels"
     );
+    assert!(tinted >= 100, "the hovered quad tinted: {tinted} pixels");
     // Selected too: the selection's look wins.
     scene.set_selected(KEY, true);
     run(&mut p, &mut scene, 2);
-    let ((outline, _), hovered) = outlines(&mut p);
+    let ((outline, tinted), hovered) = outlines(&mut p);
     assert!(
-        outline >= 20 && hovered < 5,
-        "{outline} selected, {hovered} hovered pixels"
+        outline >= 20 && hovered < 5 && tinted == 0,
+        "{outline} selected, {hovered} hovered, {tinted} tinted pixels"
     );
     scene.set_selected(KEY, false);
     scene.set_hovered(KEY, false);
