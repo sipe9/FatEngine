@@ -1,0 +1,270 @@
+# GI v2: screen probes and a sparse world radiance cache (design)
+
+_Proposed 2026-12-05, not started. It replaces the v1 probe clipmap (M7.3–M7.5) and revises
+D-009. The summary is in [global-illumination.md](../features/global-illumination.md#v2-brought-forward-from-m11-proposed-2026-12-05-screen-probes-and-a-sparse-world-radiance-cache);
+this is the design in detail: what replaces what, data layouts, passes, budgets, checks and the
+steps._
+
+## Why the clipmap goes
+
+Measured on 2026-12-05 in the editor and with a probe tool rendering the GI demos through
+`fe_game::view`:
+
+- **It ends at a fixed distance from the camera.** `GIOutdoor` (0.5 m spacing, 4 cascades of
+  16 × 8 × 16 probes) covers about 60 m across and 28 m tall around the camera. Past that,
+  shading uses unoccluded sky light: interiors and shadows go flat and bright. The fade is one
+  cell of the coarsest cascade (4 m) and moves with the camera, so it shows as a moving band.
+  From the editor's framing camera (about 75 m up, 170 m out) nothing is covered.
+- **Most probes do nothing.** A uniform lattice puts most of its probes in open air or inside
+  solid ground. The budget goes to empty space, so range is short for the probe count, and
+  more cascades only push the edge out with ever coarser cells.
+- **Coarse cells leak.** Walls thinner than a cell need relocation, inactive states and content
+  rules (0.25 m walls, overlapping boxes).
+- **Its stability rests on tuned change detection.** The neighbourhood test fired on noise
+  (blotches in still views, 0.34 mean change per frame in the `GIOutdoor` hall) until the fix
+  of 2026-12-05 (per-probe ray rotations, a measured noise floor, a stricter neighbourhood
+  test), which made switched lights settle in 48 frames instead of 16.
+
+## Stability first, and game ready
+
+Image stability and quality come before everything else. Many GI solutions flicker visibly:
+blotches that come and go, shimmer on walls while the camera moves, noise blooming where
+something is revealed, fireflies. v1 showed most of these. Each cause has a design rule here,
+and every step is checked against them with measurements, not by eye alone:
+
+| Cause of flicker | Rule in v2 |
+|---|---|
+| Too few rays a frame, hidden by heavy temporal accumulation that breaks on motion | Screen probes are filtered in world space (temporal by reprojected position, spatial across neighbours) before TAA; the image must be stable without TAA's help. The world cache under them is converged over many frames. |
+| History dropped by a change detector that fires on noise (v1's blotches) | No per-sample change detector. History is weighted by measured variance (moments), and only a mean that moves past its noise over several frames, in spatially filtered values, shortens it. A false alarm costs one texel a frame, never a block for frames. |
+| Correlated rays across probes (v1: one rotation for every probe) | Each probe and cache entry draws its own low-discrepancy sequence (a Fibonacci set turned by a per-probe rotation advanced along an R2 sequence over frames), so errors are independent between probes and fall fast over frames, not white noise. |
+| Probes re-placed each frame, so interpolation weights shimmer | Placement is stable: the same pixel of a tile while the view holds still, and the probe's pick follows the surface (by its world position) when the camera moves, so probes stay on the same surface points and only the ray noise changes. |
+| Level-of-detail edges that move with the camera | Cache reads blend the two levels around a point's distance deterministically (two lookups weighted by the fraction of `log2(d / d0)`); no hard edge and no dither noise. A point's light changes smoothly as the camera approaches. |
+| Disocclusion: revealed areas start from black or raw samples | A probe without history starts from the world cache's converged light at its position, so a revealed wall looks right at once and refines. |
+| Fast camera motion: a quick turn brings a whole screen of surfaces with no history; a fast strafe or flight leaves most probes with little | The world cache does not depend on the view: its levels follow distance only, so turning changes nothing in it. A budget of rays leaves the camera in every direction each frame (not only into the view) and keeps the cache warm around it, behind the camera too, so what a quick turn reveals is already converged. Screen probes reproject by world position, so strafing and flying keep their history wherever the surface stays in view. |
+| Fireflies: rare bright paths (sun patches through openings, glossy hits) | Importance sampling from last frame's radiance puts rays where the light is; a ray's radiance is clamped to a multiple of its probe's filtered mean (with the clamped energy kept in a separate term that is added back when it persists). |
+| Uneven cost causing frame-time spikes | Fixed budgets everywhere (below), so a camera cut or teleport costs the same as any frame. |
+
+**Game ready:** fast and predictable, not only good-looking.
+- **Fixed budgets:** probe count follows the resolution, not the scene; cache updates, inserts
+  and sweeps have per-frame limits; nothing scales with the number of lights or instances
+  beyond what hit shading already pays (M7.2).
+- **No per-level setup and no content rules** (v1 needed 0.25 m walls and overlapping boxes).
+- **Scalable:** the tiers change tile size, rays and budgets, not the algorithm; half-resolution
+  probes at Low.
+- **Async-compute friendly:** the cache's updates and resolve depend only on last frame's data
+  and can overlap the visibility pass (a later optimization, not needed for the targets).
+
+## No light leaks
+
+Light leaking through walls is the other failure that marks most GI solutions, and v1 shows it:
+in `GIOutdoor` at sunset, against the reference path tracer, the hall's back wall gets blotchy
+light under the roof that the reference does not have (light from outside reaching the inside
+through probe cells several metres wide). Leaks get the same treatment as flicker: a rule per
+cause and a measurement.
+
+| Cause of leaks | Rule in v2 |
+|---|---|
+| Interpolating between probes on both sides of a wall (v1's grids) | Screen probes sit on the surface being lit and take light only from rays that leave that surface. A pixel blends only probes on its own plane (plane distance and normal), and a short march through the depth buffer between the pixel and each probe rejects a probe with something in between. |
+| Rays that stop in open air and read a cache there | Rays trace to their hit (hardware traversal is cheap; hit shading is the cost either way); the cache is read only at hit surfaces, where it stands for the light leaving that surface. Misses take the sky. |
+| A cache cell spanning both sides of a wall | The normal's direction in the key separates opposite faces (a roof's top from its underside). Coplanar surfaces on either side of a wall (the hall's floor and the courtyard's ground) are separated by splitting: an entry whose samples disagree past their noise (light and dark halves) marks itself split, and lookups and writes there go one level finer, down to 1/16 of the level's cell, so a leak is at most a few centimetres wide near the camera. |
+| Rays starting inside or behind geometry | Probes sit on visible surfaces, so their rays start in front of them (offset along the normal by the ray-cone footprint); a hit on a back face returns no light and counts as occluded, so single-sided and thin walls work without content rules. |
+
+## Requirements
+
+Measurable, so each step can be checked:
+
+| | Requirement | Check |
+|---|---|---|
+| R1 | GI on every visible surface at any distance; no edge, band or fallback to unoccluded sky on geometry | GPU test: a sky-occluded surface (under a roof) 500 m from the camera is darker than an open one; probe tool: no frame-to-frame band along a strafe |
+| R2 | A still view is still | frame-to-frame change below 0.05 (0..255 scale) in the `GIOutdoor` hall and `GIInterior` room; `gi_clipmap`'s stable-view test's successor |
+| R3 | Stable under motion, fast motion included | the temporal instability metric (below) along fixed camera paths in the three demos at most 1.25x the same paths with GI off. Paths: a walk (1.5 m/s), a fast strafe (8 m/s), a flight (20 m/s through the `GIOutdoor` portico and hall), a slow turn (30°/s), a quick turn (360°/s) and flicks (90° in 0.1 s, then still) |
+| R4 | Follows light changes | the Cornell box within 10 % of the reference 16 frames after a light goes off (v1 before the fix: 1.08 at 16) |
+| R5 | No leaks, with walls of any thickness; sky occlusion; multiple bounces | a GPU test: a sealed box with 0.05 m single walls in full sun, its inside below 0.5 % of the outside's light (the reference: none), and a room whose floor continues outside under its wall, the floor's inside within 10 % of the reference; the white furnace; `gi-reference` with new limits in shade (blocks under a quarter of the brightest: median 5 %, 90th percentile 12 %), so the `GIOutdoor` hall at sunset matches the path tracer |
+| R6 | Cost | Low 1.5 ms, Medium 3 ms, High 5 ms at 1440p (RTX 3070 class; measured on the RTX 5060 Ti as in M7.9) |
+| R7 | Memory | 96 MB of GI buffers at 1440p Medium |
+| R8 | No spikes | on a camera cut and a teleport, the GPU frame within 10 % of the median |
+| R9 | Disocclusion | a revealed surface within 10 % of its converged light on the first frame it is seen (from the cache), against the same view held for 600 frames |
+
+**The temporal instability metric:** each frame is compared with the previous one reprojected
+through the motion vectors TAA already uses, over pixels that were visible in both (depth and
+normal agree), as the mean absolute luminance difference relative to the mean luminance. Motion
+itself cancels out, so what is left is the image changing by itself: GI noise, shimmer,
+popping. The renderer computes it in a debug pass, and `fe gi-stability` runs the fixed camera
+paths and reports it per demo. It runs in CI on WARP over short paths and on the GPU in
+`fe perf`.
+
+## Overview
+
+```
+visibility buffer ──► probe placement ──► probe rays ──► hit shading ─┐
+                       (16×16 tiles,        (64/probe,     (direct +    │
+                        adaptive 8×8)        importance     world cache │
+                                             sampled)       at the hit) │
+                                                 │                      ▼
+                                                 └──► world cache ◄─ writes hit light
+                                                      (sparse hash grid, self-updates)
+                                                           ▲
+probe radiance ──► temporal ──► spatial ──► irradiance ──► per-pixel gather ──► vis-shade
+                   filter       filter       per probe     (4 probes, plane/normal
+                                                            weights; cache where none)
+```
+
+The screen probes give the visible surfaces their light at screen density. The world cache
+gives rays their light past where they stop, the further bounces at hits, and the light for
+anything that is not a visible opaque surface (reflections' hits, fog, translucency). Neither
+has a range limit.
+
+## The world radiance cache
+
+**A sparse spatial hash grid** of irradiance, allocated where rays and pixels ask:
+
+- **Key:** a cell of world space at a level of detail, plus the normal's dominant axis and sign
+  (6 directions), so the two sides of a wall are separate entries. 64 bits: 3 × 19-bit cell
+  coordinates (signed, in the level's cell size), 4-bit level, 3-bit direction.
+- **Levels of detail by distance from the camera:** a point at distance `d` sits between levels
+  `l = floor(x)` and `l + 1`, `x = log2(max(d, d0) / d0)`, cell size `s0 · 2^l`. Reads take both
+  levels and blend them by `frac(x)`, so a point's light changes smoothly as the camera moves
+  and there is no edge anywhere. Writes go to the level nearer the point's `x` (rounded with a
+  per-ray dither, which only spreads samples between two entries that are both read). With
+  `s0` = 0.25 m and `d0` = 4 m a cell is about 1/16 of its distance (3.6° as seen from the
+  camera): 0.25 m at 4 m, 32 m at 500 m.
+- **Table:** open addressing with linear probing over 2^20 slots (keys in one buffer, payloads in
+  another). Insert by `InterlockedCompareExchange` on the key (64-bit atomics are in the D-003
+  baseline; WARP's support needs a check, see the open questions), at most 8 probes, then the
+  lookup fails and the caller uses the coarser level. An entry unused for 120 frames is
+  freed by a sweep pass (a tombstone key, reused by inserts).
+- **Payload, 48 bytes:** irradiance RGB (3 × f32), sample count, the frame last used and last
+  updated, a representative position (3 × f16) and normal (octahedral 2 × 16 bits) for its own
+  update rays, and a luminance second moment for its noise.
+- **Writes:** rays add their hit's outgoing light into the entry at the hit through an
+  accumulation buffer in fixed point (`InterlockedAdd` on 32-bit unsigned per channel, scaled
+  per level), and a resolve pass folds the frame's sum into the irradiance with a hysteresis
+  set by the sample count and the measured noise (more samples, longer memory; a mean that
+  moves past its noise drops it).
+- **Its own updates:** a compaction pass lists live entries; a budget of them (32 K a frame at
+  Medium, oldest update first) trace 8 rays each from their position over the normal's
+  hemisphere, shaded with the cache at their hits (a bounce a frame). Entries nothing writes to
+  still converge, and light that changes where no probe looks still arrives.
+- **Warm around the camera:** a budget of rays (16 K a frame at Medium) leaves the camera
+  position in every direction, a low-discrepancy sequence over the sphere, and inserts and
+  writes the entries at their hits. Surfaces behind the camera and beside the view are in the
+  cache before a turn shows them, at the levels their distance gives.
+- **Lookups** return irradiance and a confidence (from the sample count). A miss, or too few
+  samples, falls back to the next coarser level, and past the coarsest to the sky occluded by
+  a single short ray (an open question whether that ray is worth it).
+- **Leaks:** small cells near the camera, the direction in the key, lookups offset half a cell
+  along the normal, and splitting where an entry's samples disagree (see No light leaks).
+
+## Screen probes
+
+- **Placement** (`gi-place`, a thread per 16 × 16 tile): a probe on one of the tile's visible
+  opaque pixels whose depth is within the tile's median range, picked by a hash of the
+  surface's world position (quantized to the tile's footprint), so the pick stays on the same
+  surface point while the camera moves and stays the same pixel while it holds still. Tiles whose depth spans more than a plane fit, or whose normals spread
+  past 30°, add probes at 8 × 8 into an appended list (budget: 25 % more than the tile count).
+  A probe stores its world position, normal, view depth and the pixel it sits on.
+- **Rays** (`gi-probe-trace`): 64 a probe at Medium, directions over the hemisphere by the probe's
+  8 × 8 octahedral texels, importance-sampled from last frame's reprojected radiance times the
+  cosine (texels with more light get more rays; the PDF goes with each ray). The sample
+  sequence is the probe's own low-discrepancy one (see the stability table), and each ray's
+  radiance is clamped against the probe's filtered mean to keep fireflies out. Inline ray
+  queries against the TLAS, as v1's probe rays, each to its hit (no distance limit; misses take
+  the sky). Hits are shaded
+  with `RtHit.hlsli`'s hit shading (direct light with shadow rays, emission) with the world
+  cache at the hit in place of the probe clipmap, and the hit's light is written to the cache.
+- **Temporal filter:** each probe reprojects its world position into last frame's probe layout
+  and blends the four nearest old probes that agree on plane distance and normal, with a
+  hysteresis from the texel's measured variance (luminance moments), not a change detector:
+  a light switching moves the mean past its noise and the history drops for that texel. A
+  probe with no history (disocclusion, camera cut) starts from the world cache's light at its
+  position instead of black.
+- **Spatial filter:** each probe's texels take its 3 × 3 neighbours' rays weighted by plane
+  distance, normal and the angle between the ray's hit as seen from each probe (rays from a
+  neighbour are re-aimed at their hit points), so 64 rays act like several hundred.
+- **Irradiance:** each probe's radiance to irradiance along its octahedron (cosine convolution
+  into a 6 × 6 irradiance tile), for the gather.
+- **Gather** (`gi-gather`, replacing v1's, full resolution): each pixel blends the four nearest
+  probes' irradiance along its normal, weighted by the distance from the pixel to each probe's
+  plane and by normal agreement, each probe checked by a short depth-buffer march from the
+  pixel (rejected when something lies between). Pixels no probe fits take the world cache. GTAO keeps the
+  small-scale occlusion as now. The output is v1's gather texture, so `vis-shade` does not
+  change.
+
+## What moves over
+
+| Reader of probe GI today | v2 |
+|---|---|
+| `gi-gather` (Visibility.hlsl `gi_light`) for `vis-shade` | screen-probe gather, world cache where no probe fits |
+| Ray hit shading (`ambient_light` in `RtHit.hlsli`): probe rays, RT reflections, the reference's preview | world cache at the hit |
+| The forward path's `ambient_light` (translucency, debug paths) | world cache by position and normal |
+| The fog's ambient grid (`fog_ambient_update`) | world cache by position, the six directions averaged |
+| The GI debug view | screen probes, the cache's cells (by level), and probe and entry counts |
+| `MapView::hold_gi` (the editor's still frames) | holds both the probes' and the cache's updates |
+| `settings.lighting.gi` (`spacing`, `cascades`) | `s0` and the quality tier; `cascades` is ignored with a warning, then removed with the next map version |
+
+The probe clipmap, its change detection and their tests go in step 4.
+
+## Budgets (1440p, Medium)
+
+| Pass | Work | Estimate |
+|---|---|---|
+| Placement | 14,400 tiles + up to 3,600 extra | 0.05 ms |
+| Probe rays | 18,000 × 64 = 1.15 M rays, hit shading | 0.8 to 1.2 ms (M7.2: about 0.5 to 1 ns a hit for hit shading; tracing on top) |
+| Cache updates | 32 K entries × 8 rays = 256 K rays, plus 16 K rays around the camera | 0.2 ms |
+| Cache resolve, sweep, compaction | 2^20 slots, touched entries | 0.1 ms |
+| Temporal + spatial filters, irradiance | 18,000 probes × 64 texels | 0.3 ms |
+| Gather | full resolution | 0.3 ms |
+| | **Total** | about 2 to 2.2 ms, against 3 ms |
+
+Low: 32 × 32 tiles, 32 rays, 8 K cache updates (about 0.7 ms). High: 64 rays plus adaptive
+probes at the full budget and reflections up to roughness 0.5. Epic adds ReSTIR GI.
+
+Memory: the cache 2^20 × (8 + 48) bytes plus the accumulation buffer (12 MB) is about 70 MB;
+the screen probes' radiance, history and irradiance about 15 MB.
+
+## Steps
+
+Each step lands with its tests, `fe ci --quick` and a commit; v1 keeps working until step 4.
+
+1. **World radiance cache.** The hash table, levels by distance, inserts and sweeps, writes and
+   the resolve, the entries' own update rays, the debug view. Shading's gather and hit shading
+   read the cache directly (one lookup per pixel at half resolution, filtered by TAA). Done
+   when R1 holds (GI at 500 m, no band) and the furnace and Cornell tests pass against the
+   cache alone. This removes the edge before anything else.
+2. **Screen probes, basic.** Placement on tiles, uniform rays with the cache at their ends, the
+   temporal filter, irradiance and the gather, and the temporal instability metric with
+   `fe gi-stability` (so every later step is measured). Done when R2, R5 and R9 hold in the
+   three demos.
+3. **Screen probes, quality.** Adaptive placement, importance sampling, the spatial filter. Done
+   when R3 and R4 hold and the `gi-reference` demos pass at their limits.
+4. **Everything on the new caches.** Reflections, fog, translucency and the debug view move
+   over; the probe clipmap, its change detection and their tests are removed; the map setting
+   changes. Goldens re-recorded.
+5. **Tiers and cost.** Low, Medium and High against R6, R7 and R8 in `fe perf`, with R3 at every
+   tier (a cheaper tier may be blurrier, not less stable); the exit demos' numbers in the GI
+   doc; the editor checked from its framing camera and in flight.
+6. **ReSTIR GI** for Epic: per-pixel reservoirs of indirect samples, temporal and spatial reuse.
+
+## Checks
+
+- **Kept:** the white furnace (multiple bounces converge to π·Le / (1 − ρ)), the Cornell box
+  against the reference after a light goes off, the ceiling light through the probes, the
+  thin-walled room keeping the sky out, the stable view, the `gi-reference` demos.
+- **New:** coverage at distance (R1), motion stability along fixed camera paths (R3, the probe
+  tool `gi_noise` made into a `fe` command), hash table behaviour (inserts under contention,
+  probe limits, sweeps), the level rule (continuous across bands on average).
+
+## Open questions
+
+- **64-bit atomics on WARP:** CI runs the GPU tests on WARP. If its 64-bit atomics on buffers
+  are missing, keys pack into 32 bits with a separate check word (two-phase insert).
+- **The sky past the coarsest level:** with the table large enough no lookup should fall off,
+  but a full table under a huge view could. Either a short occlusion ray or the unoccluded sky
+  scaled by a screen-space AO term.
+- **Specular from the screen probes:** octahedral radiance at 8 × 8 is blurry; rough
+  reflections past the RT threshold may want SG lobes or the RT reflections' threshold raised.
+- **Moving objects:** cache entries near a moving object keep stale light until they update.
+  The update budget favours entries touched this frame; a moved instance's bounds could also
+  mark the entries they cover for update (as the shadow cache does).
+- **A surface cache** (cards) instead of hit shading stays a later question (M7.2's answer: hit
+  shading is cheap enough).

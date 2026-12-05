@@ -33,13 +33,39 @@ GI is built in two stages. Each stage ships something usable, and v2 reuses ever
 - **Reflections:** RT reflections for roughness below a threshold (e.g. < 0.4), traced at half resolution, hit-shaded like the probes (with probe GI for the indirect term), and denoised spatio-temporally. Rough surfaces fall back to probe irradiance / a prefiltered sky.
 - **Sky:** sky visibility is part of the probe rays (misses sample the sky), so sky occlusion works dynamically.
 
-### v2 (M11): Screen-space final gather + ReSTIR
-- **Screen probes:** adaptive placement (e.g. one probe per 16×16 pixel tile, plus extra probes where depth or normals change). They trace rays importance-sampled from the previous frame's radiance and the BRDF.
-- Rays trace the TLAS for short distances, then **fall back to the v1 probe clipmap** as a world-space radiance cache for long distances. This avoids noise from long rays and keeps the cost bounded.
-- **ReSTIR GI** temporal and spatial resampling of sample paths to cut variance.
-- Denoising: temporal accumulation with reprojection and history rejection, followed by a spatial filter guided by depth, normals and roughness.
-- Reflections and diffuse GI share traces and radiance caches.
-- Translucency and volumetric fog keep sampling the probe clipmap.
+### v2 (brought forward from M11, proposed 2026-12-05): screen probes and a sparse world radiance cache
+_Replaces the probe clipmap. Proposed, not started; D-009 is revised to match. The detailed design (data layouts, passes, budgets, requirements and checks) is [research/gi-v2-design.md](../research/gi-v2-design.md)._
+
+**Stability first, and game ready:** the image must not flicker, also under fast camera motion (fast strafes, quick turns, flicks), and the cost must be fixed and predictable. Every cause of flicker seen in v1 and in other GI solutions has a rule in the design (no per-sample change detector, independent low-discrepancy rays per probe, stable probe placement, smooth level blends, a cache kept warm all around the camera), and a temporal instability metric (each frame against the previous one reprojected through the motion vectors) measures it along fixed camera paths at every step.
+
+**No light leaks:** v1 leaks (in `GIOutdoor` at sunset the hall's back wall gets blotchy light under the roof that the path tracer does not show). In v2 screen probes sit on the lit surface and take light only from their own rays, pixels blend only probes on their plane that the depth buffer shows unobstructed, rays are read from the cache only at hit surfaces, and cache cells whose samples disagree split. Checked by a sealed thin-walled box in full sun, a floor continuing under a wall, and tighter in-shade limits against the reference.
+
+**Why v1 is replaced, not extended:** its probes are dense, uniform grids that scroll with the camera. Most probes sit in air or inside solid ground and add nothing, and coverage ends at a fixed distance from the camera (about 60 m across and 28 m tall with `GIOutdoor`'s settings), past which shading falls back to unoccluded sky light. That fallback edge moves with the camera and shows as a band. Cells several metres wide leak light through thin walls, and the stability rests on finely tuned change detection (the 2026-12-05 fix rounds). More cascades would push the edge out but keep every one of these problems.
+
+**The design:** GI where the surfaces are, at a density that follows the screen, with no edge.
+1. **Screen probes** (near and far field, everything on screen):
+   - **Placement:** one probe per 16 × 16 pixel tile, on a visible surface pixel of the tile (from the visibility buffer's depth and normal, the pixel picked with a jitter each frame). Tiles whose depth or normals vary get extra probes at 8 × 8 (an appended list, within a budget). Anything visible gets probes at any distance.
+   - **Tracing:** 64 rays a probe (8 × 8 octahedral radiance) by inline ray queries, importance-sampled from the probe's reprojected radiance last frame times the cosine lobe. Rays trace to their hit (misses take the sky). Hits are shaded as now (`RtHit.hlsli`: direct light with shadow rays, emission), with the world cache's light at the hit for the further bounces.
+   - **Filtering:** temporal, by reprojecting each probe's world position into last frame's probes (rejected on depth, normal and disocclusion), with a hysteresis driven by measured variance. Then spatial, over neighbouring probes weighted by plane distance, normal and angle error, so each probe's 64 rays act like many more.
+   - **Gather:** per pixel, the four nearest probes' irradiance (from the filtered radiance), weighted by plane distance and normal; where no probe fits, the world cache. GTAO keeps the small-scale occlusion.
+2. **World radiance cache** (multiple bounces, the far end of rays, volumes):
+   - **A sparse spatial hash grid:** an entry is a cell of world space plus a normal octant, allocated when a ray or a pixel first asks for it, in a fixed table (for example 2^20 entries), evicted when unused for a number of frames.
+   - **Cells grow with distance from the camera** (size doubling per distance band, with the band boundary jittered per lookup so it never shows as an edge). There is no outer limit: the cache covers whatever rays reach.
+   - **Updates:** screen-probe rays write their hits' light into the entries at the hit, and a budget of entries traces a few rays of its own each frame, so entries no probe looks at still converge. Lights switching show at once in rays and reach the cache within a few updates.
+   - **Leaks:** cells near the camera are small, the normal's direction keeps the two sides of a wall apart, lookups are biased along the normal, and a cell whose samples disagree (coplanar floors on either side of a wall) splits into finer cells.
+3. **Reflections** read the world cache at their hits (in place of the probe clipmap). Rough surfaces past the reflection threshold use the screen probes' radiance along the reflection.
+4. **Volumetric fog and translucency** read the world cache by position (the octants averaged).
+5. **ReSTIR GI** (Epic): per-pixel reservoirs of indirect samples with temporal and spatial reuse, on top of the screen probes.
+
+**Steps** (each with its tests, `fe ci --quick` and a commit; the clipmap stays until step 4 replaces it):
+1. **World radiance cache:** the hash table, allocation, distance bands, update rays, a debug view; shading reads it directly. GI then reaches every distance (coarsely), which fixes the edge first.
+2. **Screen probes:** placement, tracing with the cache at the end of rays, temporal filtering, the per-pixel gather.
+3. **Quality of the screen probes:** adaptive placement, importance sampling, spatial filtering.
+4. **Everything else on the new caches:** reflections, fog and translucency; the probe clipmap and its change detection are removed.
+5. **Tiers, cost and the exit demos:** Low, Medium and High against their targets, the three demos against the reference, and new checks for coverage at any distance (GI present on a surface 500 m away) and for stability with a moving camera (frame-to-frame change along a fixed camera path).
+6. **ReSTIR GI** for Epic.
+
+**Checks carried over:** the white furnace (multiple bounces converge to their prediction), the Cornell box against the reference after a light switches, sky occlusion, no leaks through 0.25 m walls, and a still view stable from frame to frame.
 
 ## Implemented (M7.1: ray tracing the scene)
 - **The scene's acceleration structures** (`fe_render::rt_scene::RtScene`, owned by the scene renderer; `SceneRenderer::set_ray_tracing`, `--ray-tracing on`):
@@ -297,7 +323,7 @@ _Done: the three demos meet their targets in `fe perf`; M7 is complete (`milesto
 |---|---|---|---|
 | Low | Probe clipmap (reduced updates), GTAO | Probe / sky fallback | ≤ 1.5 ms |
 | Medium | Probe clipmap, GTAO | RT half-res, roughness < 0.3 | ≤ 3.0 ms |
-| High | v2 screen probes + clipmap | RT half-res, roughness < 0.5 | ≤ 5.0 ms |
+| High | v2 screen probes + world radiance cache | RT half-res, roughness < 0.5 | ≤ 5.0 ms |
 | Epic | v2 + ReSTIR GI, more rays | RT full-res | ≤ 8.0 ms |
 
 v1 has Low and Medium (M7.9, `--gi-quality`): their settings and measured costs are in [M7.9](#implemented-m79-the-exit-demos). A tier's cost counts the probes' share of material shading as well as the GI passes.
