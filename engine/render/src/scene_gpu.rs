@@ -1758,8 +1758,11 @@ pub struct SceneFrameData {
     output: (u32, u32),
     /// Ray tracing this frame (M7.1): the scene's acceleration structures are updated.
     ray_tracing: bool,
-    /// Probe GI this frame (M7.3): the probes are traced and updated, and shading reads them.
+    /// Probe GI this frame (M7.3): shading reads the probes.
     gi: bool,
+    /// The probes are traced and updated this frame (not while held, see
+    /// [`SceneRenderer::hold_gi`]).
+    gi_update: bool,
     /// The probes' light gathered for shading this frame (M7.9; visibility path with GI).
     gi_gather: bool,
     /// GTAO this frame (M7.6; visibility path).
@@ -1915,6 +1918,8 @@ pub struct SceneRenderer {
     gi_state: crate::gi::GiState,
     gi_sampler: Descriptor,
     gi_updates: u32,
+    /// The probes keep their light rather than update (see [`SceneRenderer::hold_gi`]).
+    gi_held: bool,
     /// The upload ring viewed as cascade records (M7.5).
     gi_cascades_srv: Descriptor,
     /// The probes' light gathered for shading (M7.9; visibility path with probe GI).
@@ -2311,6 +2316,7 @@ impl SceneRenderer {
             gi_state: crate::gi::GiState::default(),
             gi_sampler: device.create_sampler(Filter::Linear, AddressMode::Clamp)?,
             gi_updates: 0,
+            gi_held: false,
             gi_cascades_srv,
             gi_gather: None,
             distant_light: None,
@@ -2648,6 +2654,15 @@ impl SceneRenderer {
             self.gi_settings = settings;
             self.gi_state = crate::gi::GiState::default();
         }
+    }
+
+    /// Holds the probes' light as it is (`true`) rather than update it every frame: a still
+    /// view with nothing changing shows the same light each frame instead of the updates'
+    /// noise (the editor's viewports, redrawn for an outline). The probes still update while
+    /// they have had no update yet, when the camera takes their grid elsewhere and when the
+    /// distant light jumps; the caller lets go when anything else changes.
+    pub fn hold_gi(&mut self, hold: bool) {
+        self.gi_held = hold;
     }
 
     /// Ground-truth ambient occlusion (M7.6, [`crate::gtao`]; the visibility path): its
@@ -3361,6 +3376,7 @@ impl SceneRenderer {
         // read them (M7.4: a bounce more each frame).
         let gi_settings = self.gi_active();
         let gi_on = gi_settings.is_some();
+        let mut gi_update = gi_on;
         let mut gi_constants = GiConstants::default();
         if let Some(settings) = gi_settings {
             let volume = match self.gi.take() {
@@ -3372,6 +3388,7 @@ impl SceneRenderer {
             };
             let volume = self.gi.insert(volume);
             // The cascades around the camera (the grids scroll: the probes keep their slots).
+            let origins = self.gi_state.origins.clone();
             let records: Vec<GpuGiCascade> = self
                 .gi_state
                 .place(scene.camera.position, &settings)
@@ -3396,6 +3413,10 @@ impl SceneRenderer {
             );
             let first_cascade =
                 self.ring_elements(device, bytes_of(&records), GpuGiCascade::SIZE)?;
+            gi_update = !(self.gi_held
+                && self.gi_state.updates > 0
+                && !light_jumped
+                && origins == self.gi_state.origins);
             let rotation = crate::gi::ray_rotation(self.gi_updates);
             let row = |i: usize| {
                 let r = rotation.row(i);
@@ -3447,8 +3468,10 @@ impl SceneRenderer {
                     probes_srv,
                 ],
             };
-            self.gi_state.updates = self.gi_state.updates.saturating_add(1);
-            self.gi_updates = self.gi_updates.wrapping_add(1);
+            if gi_update {
+                self.gi_state.updates = self.gi_state.updates.saturating_add(1);
+                self.gi_updates = self.gi_updates.wrapping_add(1);
+            }
         } else {
             self.gi = None;
         }
@@ -3926,6 +3949,7 @@ impl SceneRenderer {
             output,
             ray_tracing,
             gi: gi_on,
+            gi_update,
             gi_gather: self.gi_gather.is_some(),
             gtao: gtao_settings.is_some(),
             reflections: reflection_settings.is_some(),
@@ -4696,70 +4720,72 @@ impl SceneRenderer {
                 let probes = volume.settings.total_probes();
                 let rays_per_probe = volume.settings.rays;
                 // Which probes update this frame (M7.5): every unscheduled probe's groups return
-                // at once in the passes after.
-                graph
-                    .add_pass("gi-schedule")
-                    .buffer(probe_states, BufferUse::Storage(GI_PROBE))
-                    .execute(move |ctx| {
-                        ctx.cmd.set_compute_pipeline(&pipelines.gi_schedule);
-                        ctx.cmd.set_frame_constants(frame.frame_constants);
-                        constants(ctx.cmd, &base)?;
-                        ctx.cmd.dispatch(probes.div_ceil(64), 1, 1);
-                        Ok(())
-                    });
-                let mut trace = graph
-                    .add_pass("gi-trace")
-                    .texture(rays, TextureUse::Storage)
-                    .buffer(probe_states, BufferUse::ShaderRead(GI_PROBE))
-                    .buffer(instances, BufferUse::ShaderRead(INSTANCE))
-                    .buffer(meshes, BufferUse::ShaderRead(MESH))
-                    .buffer(vertices, BufferUse::ShaderRead(VERTEX))
-                    .buffer(indices, BufferUse::ShaderRead(INDEX))
-                    .buffer(draws, BufferUse::ShaderRead(DRAW))
-                    .buffer(materials, BufferUse::ShaderRead(MATERIAL))
-                    .virtual_textures(vt);
-                if let Some(tlas) = tlas {
-                    trace = trace.buffer(tlas, BufferUse::AccelerationStructure);
-                }
-                if let Some(atmosphere) = atmosphere {
-                    trace = trace.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
-                }
-                trace.execute(move |ctx| {
-                    ctx.cmd.set_compute_pipeline(&pipelines.gi_trace);
-                    ctx.cmd.set_frame_constants(frame.frame_constants);
-                    constants(
-                        ctx.cmd,
-                        &SceneParams {
-                            instances: ctx.res.buffer_srv(instances, INSTANCE),
-                            meshes: ctx.res.buffer_srv(meshes, MESH),
-                            vertices: ctx.res.buffer_srv(vertices, VERTEX),
-                            draws: ctx.res.buffer_srv(draws, DRAW),
-                            materials: ctx.res.buffer_srv(materials, MATERIAL),
-                            ..base
-                        },
-                    )?;
-                    ctx.cmd.dispatch(rays_per_probe.div_ceil(64), probes, 1);
-                    Ok(())
-                });
-                for (name, atlas, pipeline) in [
-                    ("gi-irradiance", irradiance, &pipelines.gi_irradiance),
-                    ("gi-visibility", visibility, &pipelines.gi_visibility),
-                ] {
-                    let mut pass = graph
-                        .add_pass(name)
+                // at once in the passes after. Held, none do: shading reads the probes as they are.
+                if frame.gi_update {
+                    graph
+                        .add_pass("gi-schedule")
+                        .buffer(probe_states, BufferUse::Storage(GI_PROBE))
+                        .execute(move |ctx| {
+                            ctx.cmd.set_compute_pipeline(&pipelines.gi_schedule);
+                            ctx.cmd.set_frame_constants(frame.frame_constants);
+                            constants(ctx.cmd, &base)?;
+                            ctx.cmd.dispatch(probes.div_ceil(64), 1, 1);
+                            Ok(())
+                        });
+                    let mut trace = graph
+                        .add_pass("gi-trace")
                         .texture(rays, TextureUse::Storage)
-                        .texture(atlas, TextureUse::Storage)
-                        .buffer(probe_states, BufferUse::Storage(GI_PROBE));
-                    if name == "gi-irradiance" {
-                        pass = pass.texture(history, TextureUse::Storage);
+                        .buffer(probe_states, BufferUse::ShaderRead(GI_PROBE))
+                        .buffer(instances, BufferUse::ShaderRead(INSTANCE))
+                        .buffer(meshes, BufferUse::ShaderRead(MESH))
+                        .buffer(vertices, BufferUse::ShaderRead(VERTEX))
+                        .buffer(indices, BufferUse::ShaderRead(INDEX))
+                        .buffer(draws, BufferUse::ShaderRead(DRAW))
+                        .buffer(materials, BufferUse::ShaderRead(MATERIAL))
+                        .virtual_textures(vt);
+                    if let Some(tlas) = tlas {
+                        trace = trace.buffer(tlas, BufferUse::AccelerationStructure);
                     }
-                    pass.execute(move |ctx| {
-                        ctx.cmd.set_compute_pipeline(pipeline);
+                    if let Some(atmosphere) = atmosphere {
+                        trace = trace.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
+                    }
+                    trace.execute(move |ctx| {
+                        ctx.cmd.set_compute_pipeline(&pipelines.gi_trace);
                         ctx.cmd.set_frame_constants(frame.frame_constants);
-                        constants(ctx.cmd, &base)?;
-                        ctx.cmd.dispatch(probes, 1, 1);
+                        constants(
+                            ctx.cmd,
+                            &SceneParams {
+                                instances: ctx.res.buffer_srv(instances, INSTANCE),
+                                meshes: ctx.res.buffer_srv(meshes, MESH),
+                                vertices: ctx.res.buffer_srv(vertices, VERTEX),
+                                draws: ctx.res.buffer_srv(draws, DRAW),
+                                materials: ctx.res.buffer_srv(materials, MATERIAL),
+                                ..base
+                            },
+                        )?;
+                        ctx.cmd.dispatch(rays_per_probe.div_ceil(64), probes, 1);
                         Ok(())
                     });
+                    for (name, atlas, pipeline) in [
+                        ("gi-irradiance", irradiance, &pipelines.gi_irradiance),
+                        ("gi-visibility", visibility, &pipelines.gi_visibility),
+                    ] {
+                        let mut pass = graph
+                            .add_pass(name)
+                            .texture(rays, TextureUse::Storage)
+                            .texture(atlas, TextureUse::Storage)
+                            .buffer(probe_states, BufferUse::Storage(GI_PROBE));
+                        if name == "gi-irradiance" {
+                            pass = pass.texture(history, TextureUse::Storage);
+                        }
+                        pass.execute(move |ctx| {
+                            ctx.cmd.set_compute_pipeline(pipeline);
+                            ctx.cmd.set_frame_constants(frame.frame_constants);
+                            constants(ctx.cmd, &base)?;
+                            ctx.cmd.dispatch(probes, 1, 1);
+                            Ok(())
+                        });
+                    }
                 }
                 Some(GiResources {
                     irradiance,

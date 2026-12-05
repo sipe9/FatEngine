@@ -23,6 +23,9 @@
 //! - **A viewport renders after a change, until it settles:** a new or edited map, a new size,
 //!   being shown again, a camera move. It renders for a few seconds (temporal effects and GI converge), then
 //!   stops until the next change; a still scene costs nothing.
+//! - **Frames that only redraw outlines hold the GI's light:** hovering, picking and selecting
+//!   render a still view, and the probes' updates would show as noise on the walls; probe GI
+//!   updates only in the few seconds after a change of the scene, the camera or the view.
 //! - **Rendering shares the UI thread, at most half of it:** a frame that takes longer than a
 //!   display refresh (a slow GPU, WARP) puts the next one off by as long, so input and IPC
 //!   always get a turn. A render thread of their own is still to come.
@@ -126,6 +129,9 @@ struct Viewport {
     problem: Option<String>,
     /// Renders until then (after a change); `None`: settled.
     settle_until: Option<Instant>,
+    /// Probe GI updates until then (after a change of the scene, the camera or the view);
+    /// later frames, redrawn for outlines, hold its light.
+    gi_until: Option<Instant>,
     /// A click waiting for its pick's answer, and what it does to the selection.
     pick: Option<Pick>,
     /// Where the last hover pick was asked (viewport pixels; `None`: not hovered), and
@@ -152,7 +158,9 @@ impl Viewport {
 
     /// Something it shows changed: render until it settles again.
     fn changed(&mut self) {
-        self.settle_until = Some(Instant::now() + SETTLE);
+        let until = Instant::now() + SETTLE;
+        self.settle_until = Some(until);
+        self.gi_until = Some(until);
     }
 
     fn visible(&self) -> bool {
@@ -381,6 +389,7 @@ impl Viewports {
                         shown: None,
                         problem: None,
                         settle_until: None,
+                        gi_until: None,
                         pick: None,
                         hover_at: None,
                         hover_pending: false,
@@ -525,7 +534,8 @@ impl Viewports {
                 {
                     shown.view.request_pick((px as u32, py as u32), CLICK);
                     v.pick = Some(pick);
-                    v.changed();
+                    // Renders for the answer and the new outlines; the scene is as it was.
+                    v.settle_until = Some(Instant::now() + SETTLE);
                 }
                 continue;
             }
@@ -671,6 +681,7 @@ impl Viewports {
                     }
                 }
                 let camera = v.camera.get_or_insert_with(|| framing(shown)).camera();
+                shown.view.hold_gi(v.gi_until.is_none_or(|t| started >= t));
                 shown
                     .view
                     .render(&mut shown.world, camera, (w, h))

@@ -616,3 +616,69 @@ fn the_cornell_box_ceiling_light_lights_it_through_the_probes() {
     assert!(p90 < 0.4, "90th percentile block error {p90}");
     assert_clean(&device);
 }
+
+#[test]
+fn held_probes_keep_their_light_until_the_camera_takes_the_grid_elsewhere() {
+    // The furnace while it still gains a bounce a frame: held, the probes' light stays as it
+    // is frame after frame; let go, it moves on; held again, a camera a cell away still
+    // updates them (their grid scrolled).
+    let device = Arc::new(device());
+    let mut scene = Scene::new();
+    scene.background = [0.0; 3];
+    scene.exposure = 1.0;
+    scene.sun.illuminance = 0.0;
+    scene.sky = [0.0; 3];
+    scene.camera = Camera {
+        position: Vec3::new(0.1, 0.1, 0.1),
+        target: Vec3::new(0.1, 0.1, -3.0),
+        fov_y: 80f32.to_radians(),
+        ..Camera::default()
+    };
+    let material = scene.add_material(MaterialData {
+        base_color: [0.5, 0.5, 0.5, 1.0],
+        metallic: 0.0,
+        roughness: 1.0,
+        specular: 0.0,
+        emissive: [0.5; 3],
+        ..MaterialData::default_material()
+    });
+    let mesh = scene.add_mesh(inward_box(3.5, material));
+    put(&mut scene, 1, mesh, Affine3A::IDENTITY);
+    let settings = GiSettings {
+        probes: [12, 12, 12],
+        spacing: 1.0,
+        cascades: 1,
+        rays: 64,
+        hysteresis: 0.97,
+        update_period: 1,
+    };
+    let mut p = rt_presenter(&device, (48, 48), DebugView::Off);
+    p.set_gi(Some(settings));
+    run(&mut p, &mut scene, 3);
+    p.hold_gi(true);
+    let held = capture_images(&mut p, &mut scene, &["gi_irradiance", "scene_color"]);
+    let updates = p.gi_updates();
+    run(&mut p, &mut scene, 2);
+    let still = capture_images(&mut p, &mut scene, &["gi_irradiance", "scene_color"]);
+    assert_eq!(p.gi_updates(), updates, "held probes are not updated");
+    assert!(held[0].1 == still[0].1, "held probes keep their light");
+    assert!(held[1].1 == still[1].1, "the picture stays as it was");
+    p.hold_gi(false);
+    let moved_on = capture_images(&mut p, &mut scene, &["gi_irradiance"]);
+    assert_eq!(p.gi_updates(), updates + 1);
+    assert!(
+        moved_on[0].1 != still[0].1,
+        "let go, the probes gain a bounce"
+    );
+    p.hold_gi(true);
+    scene.camera.position.x += 1.0;
+    scene.camera.target.x += 1.0;
+    run(&mut p, &mut scene, 1);
+    assert_eq!(
+        p.gi_updates(),
+        updates + 2,
+        "a scrolled grid updates even when held"
+    );
+    drop(p);
+    assert_clean(&device);
+}

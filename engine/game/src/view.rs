@@ -413,6 +413,15 @@ impl MapView {
         }
     }
 
+    /// Holds probe GI's light as it is (`true`) rather than update it each frame, for frames
+    /// that redraw a still view (an outline changed): they show the same light, not the
+    /// updates' noise. Let go for frames after a change (the camera, the world, the size).
+    pub fn hold_gi(&mut self, hold: bool) {
+        if let Presenter::Gpu(p) = &mut self.presenter {
+            p.hold_gi(hold);
+        }
+    }
+
     /// The GPU's time for a frame, the median of recent frames, in milliseconds (`None`
     /// before the first frames are timed).
     pub fn gpu_ms(&self) -> Option<f64> {

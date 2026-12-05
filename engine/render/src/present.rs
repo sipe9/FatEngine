@@ -602,6 +602,13 @@ impl GpuPresenter {
         }
     }
 
+    /// Holds probe GI's light as it is (see [`crate::scene_gpu::SceneRenderer::hold_gi`]).
+    pub fn hold_gi(&mut self, hold: bool) {
+        if let Some(scene) = &mut self.scene {
+            scene.hold_gi(hold);
+        }
+    }
+
     /// RT reflections' settings, or `None` for off (see
     /// [`crate::scene_gpu::SceneRenderer::set_reflections`]).
     pub fn set_reflections(&mut self, settings: Option<crate::reflections::ReflectionSettings>) {
