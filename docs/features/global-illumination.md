@@ -248,7 +248,7 @@ GI is built in two stages. Each stage ships something usable, and v2 reuses ever
 - **Verified** (`volumetric_fog.rs`): a white floor in the sun lights fog through the probes; the frame after the sun goes out (no sky) is dark: mean 0, against 0.44 without the restart (6.7 while lit).
 
 ## Implemented (M7.9: the exit demos)
-_In progress: the three demos are built and every tier meets its target in `fe perf`; the full `fe ci` and the tag remain._
+_Done: the three demos meet their targets in `fe perf`; M7 is complete (`milestone-m7`)._
 - **GI settings per map** (`settings.lighting.gi` in `.fmap`, cooked map version 9): `spacing` (0.05 to 8 m, default 1) and `cascades` (1 to 6, default 4). A map with them turns probe GI on in the game (and with it GTAO, RT reflections and volumetric fog) unless `--gi off`; `--gi-spacing` and `--gi-cascades` override the map's.
 - **Emission strength:** the glTF importer reads `KHR_materials_emissive_strength`, so an emitter brighter than 1 nit per channel imports as authored.
 - **Emission units:** an emitter seen directly is display-referred (added after exposure, so a 1-nit panel shows as 1 on screen at any exposure), in raster and in the reference alike. The light it casts, through the probes and the reference's bounces, is its value in nits. The two agree with each other; physically based emitters seen directly are an open item.
