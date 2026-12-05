@@ -76,6 +76,10 @@ const OUTLINE_COLOR: [f32; 4] = [1.0, 0.769, 0.0, 1.0];
 const OUTLINE_WIDTH: f32 = 2.0;
 /// How much of the outline's colour tints selected surfaces.
 const OUTLINE_FILL: f32 = 0.12;
+/// The outline's alpha scale around hovered instances.
+const OUTLINE_HOVER: f32 = 0.5;
+/// Picks answered per frame (more wait for the next).
+pub const MAX_PICKS: usize = 4;
 /// Physical pages of the sun's shadow atlas by default (64 MiB of depth).
 pub const DEFAULT_SHADOW_POOL: u32 = 1024;
 
@@ -350,6 +354,8 @@ impl SelectPipelines {
 /// What a pick ([`SceneRenderer::request_pick`]) found.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Picked {
+    /// The request's tag.
+    pub tag: u32,
     /// The instance under the pixel (its key), if any.
     pub key: Option<u64>,
     /// Its reversed depth (1 at the near plane, towards 0 far away; 0: nothing).
@@ -1762,8 +1768,9 @@ pub struct SceneFrameData {
     reflections: bool,
     /// Volumetric fog this frame (M7.8; visibility path): froxels across, down, slices.
     fog: Option<(u32, u32, u32)>,
-    /// Instances marked selected: the outline draws (visibility path, select pipelines).
-    selected: bool,
+    /// Instances marked selected or hovered: the outline draws (visibility path, select
+    /// pipelines).
+    outline: bool,
 }
 
 /// Draws a [`Scene`] through the render graph.
@@ -1875,13 +1882,13 @@ pub struct SceneRenderer {
     /// adapted exposure (none before the first measurement); this frame's exposure.
     exposure_readback: Vec<(Buffer, bool)>,
     adapted_exposure: Option<f32>,
-    /// Tools' selection (`Engine/Shaders/Select`), once enabled: its pipelines; the pixel
-    /// asked for (output pixels) and not drawn yet; per frame slot, the pick's readback and
-    /// whether a frame wrote it; the last pick read and not yet taken.
+    /// Tools' selection (`Engine/Shaders/Select`), once enabled: its pipelines; the pixels
+    /// asked for (output pixels) with their tags, not drawn yet; per frame slot, the picks'
+    /// readback and the tags a frame wrote there; the picks read and not yet taken.
     select: Option<SelectPipelines>,
-    pick_request: Option<(u32, u32)>,
-    pick_readback: Vec<(Buffer, bool)>,
-    picked: Option<Picked>,
+    pick_requests: Vec<((u32, u32), u32)>,
+    pick_readback: Vec<(Buffer, Vec<u32>)>,
+    picked: Vec<Picked>,
     exposure: f32,
     /// Temporal antialiasing (M6.8): on/off, the render scale it upscales from, its state; the
     /// instances' previous transforms.
@@ -2285,9 +2292,9 @@ impl SceneRenderer {
                 .collect::<Result<Vec<_>>>()?,
             adapted_exposure: None,
             select: None,
-            pick_request: None,
+            pick_requests: Vec::new(),
             pick_readback: Vec::new(),
-            picked: None,
+            picked: Vec::new(),
             exposure: crate::lighting::default_exposure(),
             taa_enabled: false,
             render_scale: 1.0,
@@ -2418,7 +2425,8 @@ impl SceneRenderer {
     }
 
     /// Adds tools' selection (`Engine/Shaders/Select`): [`SceneRenderer::request_pick`] and the
-    /// outline of instances marked selected ([`Scene::set_selected`]), in the visibility path.
+    /// outline of instances marked selected or hovered ([`Scene::set_selected`],
+    /// [`Scene::set_hovered`]), in the visibility path.
     /// Rebuilds it from a reloaded library; `Ok(false)` if unchanged.
     pub fn enable_selection(&mut self, device: &Device, library: &ShaderLibrary) -> Result<bool> {
         if self
@@ -2433,8 +2441,12 @@ impl SceneRenderer {
             self.pick_readback = (0..self.exposure_readback.len())
                 .map(|_| {
                     Ok((
-                        device.create_buffer(16, MemoryKind::Readback, "fe.scene.pick")?,
-                        false,
+                        device.create_buffer(
+                            MAX_PICKS as u64 * 8,
+                            MemoryKind::Readback,
+                            "fe.scene.pick",
+                        )?,
+                        Vec::new(),
                     ))
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -2443,28 +2455,29 @@ impl SceneRenderer {
     }
 
     /// Asks what is at `pixel` (output pixels, from the top left) in the next frame drawn; the
-    /// answer comes from [`SceneRenderer::take_pick`] once that frame's slot comes around
-    /// again. Without selection enabled, or outside the visibility path, nothing is found.
-    /// A newer request replaces one not drawn yet.
-    pub fn request_pick(&mut self, pixel: (u32, u32)) {
+    /// answer, with `tag`, comes from [`SceneRenderer::take_picks`] once that frame's slot comes
+    /// around again. A frame answers up to [`MAX_PICKS`]; the rest wait. Without selection
+    /// enabled, or outside the visibility path, nothing is found (answered at once).
+    pub fn request_pick(&mut self, pixel: (u32, u32), tag: u32) {
         if self.select.is_some() && self.path == ScenePath::Visibility {
-            self.pick_request = Some(pixel);
+            self.pick_requests.push((pixel, tag));
         } else {
-            self.picked = Some(Picked {
+            self.picked.push(Picked {
+                tag,
                 key: None,
                 depth: 0.0,
             });
         }
     }
 
-    /// The answer to the last [`SceneRenderer::request_pick`], once it is there.
-    pub fn take_pick(&mut self) -> Option<Picked> {
-        self.picked.take()
+    /// The answers that came in since the last call, in the order asked.
+    pub fn take_picks(&mut self) -> Vec<Picked> {
+        std::mem::take(&mut self.picked)
     }
 
     /// Whether a pick was asked for and not answered yet.
     pub fn pick_pending(&self) -> bool {
-        self.pick_request.is_some() || self.pick_readback.iter().any(|r| r.1)
+        !self.pick_requests.is_empty() || self.pick_readback.iter().any(|r| !r.1.is_empty())
     }
 
     /// The pick frame slot `slot` read back, now that its frame finished.
@@ -2475,18 +2488,22 @@ impl SceneRenderer {
         else {
             return;
         };
-        if !std::mem::take(&mut readback.1) {
+        let tags = std::mem::take(&mut readback.1);
+        if tags.is_empty() {
             return;
         }
         let bytes = readback.0.readback();
         let word = |i: usize| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().expect("4"));
-        let (instance, depth) = (word(0), word(1));
-        self.picked = Some(Picked {
-            key: (instance != u32::MAX)
-                .then(|| scene.key_at(instance))
-                .flatten(),
-            depth: f32::from_bits(depth),
-        });
+        for (i, tag) in tags.into_iter().enumerate() {
+            let (instance, depth) = (word(i * 2), word(i * 2 + 1));
+            self.picked.push(Picked {
+                tag,
+                key: (instance != u32::MAX)
+                    .then(|| scene.key_at(instance))
+                    .flatten(),
+                depth: f32::from_bits(depth),
+            });
+        }
     }
 
     /// Sun shadows (on by default, once [`SceneRenderer::enable_shadows`] added them).
@@ -3913,7 +3930,7 @@ impl SceneRenderer {
             gtao: gtao_settings.is_some(),
             reflections: reflection_settings.is_some(),
             fog: fog_frame,
-            selected: scene.selected_count() > 0,
+            outline: scene.selected_count() + scene.hovered_count() > 0,
         })
     }
 
@@ -5371,27 +5388,34 @@ impl SceneRenderer {
                 width: OUTLINE_WIDTH,
                 fill: OUTLINE_FILL,
                 color: OUTLINE_COLOR,
+                hover: OUTLINE_HOVER,
                 ..SelectParams::default()
             };
             let set = |cmd: &mut fe_rhi_d3d12::CommandList, p: &SelectParams| {
                 cmd.set_constants(p).map_err(|e| invalid(e.0))
             };
-            if let Some(pixel) = self.pick_request.take() {
+            if !self.pick_requests.is_empty() {
+                let count = self.pick_requests.len().min(MAX_PICKS);
+                let requests: Vec<((u32, u32), u32)> = self.pick_requests.drain(..count).collect();
                 let pick_slot = slot % self.exposure_readback.len();
-                self.pick_readback[pick_slot].1 = true;
+                self.pick_readback[pick_slot].1 = requests.iter().map(|r| r.1).collect();
                 let readback = graph.import_buffer(
                     "pick readback",
                     &self.pick_readback[pick_slot].0,
                     BufferAccess::CopyDest,
                     BufferAccess::CopyDest,
                 );
-                let result = graph.create_buffer("pick", 16);
-                // The output pixel's centre in the visibility buffer.
+                let bytes = count as u64 * 8;
+                let result = graph.create_buffer("pick", bytes);
+                // Each output pixel's centre in the visibility buffer.
                 let at = |p: u32, from: u32, to: u32| {
                     ((u64::from(p) * 2 + 1) * u64::from(to) / (u64::from(from.max(1)) * 2))
                         .min(u64::from(to.max(1) - 1)) as u32
                 };
-                let pick_pixel = [at(pixel.0, output.0, size.0), at(pixel.1, output.1, size.1)];
+                let pixels: Vec<[u32; 2]> = requests
+                    .iter()
+                    .map(|&(p, _)| [at(p.0, output.0, size.0), at(p.1, output.1, size.1)])
+                    .collect();
                 graph
                     .add_pass("pick")
                     .texture(outputs.vis, TextureUse::Sampled)
@@ -5399,17 +5423,21 @@ impl SceneRenderer {
                     .buffer(result, BufferUse::Storage(U32))
                     .execute(move |ctx| {
                         ctx.cmd.set_compute_pipeline(&select.pick);
-                        set(
-                            ctx.cmd,
-                            &SelectParams {
-                                vis: ctx.res.srv(outputs.vis),
-                                clusters: ctx.res.buffer_srv(outputs.clusters, CLUSTER),
-                                pick: ctx.res.buffer_uav(result, U32),
-                                pick_pixel,
-                                ..params
-                            },
-                        )?;
-                        ctx.cmd.dispatch(1, 1, 1);
+                        // Each pick writes its own two words: no barrier between them.
+                        for (i, &pick_pixel) in pixels.iter().enumerate() {
+                            set(
+                                ctx.cmd,
+                                &SelectParams {
+                                    vis: ctx.res.srv(outputs.vis),
+                                    clusters: ctx.res.buffer_srv(outputs.clusters, CLUSTER),
+                                    pick: ctx.res.buffer_uav(result, U32),
+                                    pick_pixel,
+                                    pick_index: i as u32,
+                                    ..params
+                                },
+                            )?;
+                            ctx.cmd.dispatch(1, 1, 1);
+                        }
                         Ok(())
                     });
                 graph
@@ -5422,12 +5450,12 @@ impl SceneRenderer {
                             0,
                             ctx.res.buffer(result),
                             0,
-                            8,
+                            bytes,
                         );
                         Ok(())
                     });
             }
-            if frame.selected {
+            if frame.outline {
                 graph
                     .add_pass("selection-outline")
                     .texture(outputs.vis, TextureUse::Sampled)

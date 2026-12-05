@@ -507,17 +507,19 @@ impl GpuPresenter {
         }
     }
 
-    /// Asks what is at `pixel` in the next frame (see
+    /// Asks what is at `pixel` in the next frame, answered with `tag` (see
     /// [`crate::scene_gpu::SceneRenderer::request_pick`]).
-    pub fn request_pick(&mut self, pixel: (u32, u32)) {
+    pub fn request_pick(&mut self, pixel: (u32, u32), tag: u32) {
         if let Some(scene) = &mut self.scene {
-            scene.request_pick(pixel);
+            scene.request_pick(pixel, tag);
         }
     }
 
-    /// The answer to the last pick, once it is there.
-    pub fn take_pick(&mut self) -> Option<crate::scene_gpu::Picked> {
-        self.scene.as_mut().and_then(|s| s.take_pick())
+    /// The picks answered since the last call.
+    pub fn take_picks(&mut self) -> Vec<crate::scene_gpu::Picked> {
+        self.scene
+            .as_mut()
+            .map_or_else(Vec::new, |s| s.take_picks())
     }
 
     /// Whether a pick waits for its answer (frames must keep coming).

@@ -86,7 +86,7 @@
 0. ✅ **UI host spike (D-018), M2.9:** WebView2 composition prototyped and measured, CEF assessed; recommendation (a) with host-routed viewport input ([spikes/d018-ui-host.md](../spikes/d018-ui-host.md))
 1. App shell: UI host, docking layout, panels, settings, theming, command palette. Docking done ([third slice](#implemented-third-slice-docking)). ✅ First slice ([below](#implemented-first-slice-the-app-shell)): `fe-editor` hosts the React UI in WebView2 composition mode and carries the IPC; a file list, document tabs, an inspector that edits values, undo, redo and save; an automated run that drives the real UI in `fe ci`. Second slice ([below](#implemented-second-slice-the-ui-kit-and-the-schema-driven-inspector)): the shared UI kit and the tokens. Docking, settings, theming and the command palette are next
 2. Editor model: documents, commands, transactions, undo/redo (heavily tested) + IPC + TS codegen. ✅ The model (`fe_editor_model`): documents, transactions, undo, selection, autosave and recovery, and reload of files changed on disk. The IPC layer (`fe_editor_ipc`): the messages, a session serving them from the model, their generated TypeScript, and the UI's client and state mirror (`editor/ui/src/ipc`). The app shell (1) carries it over WebView2 messages
-3. Viewport with the runtime renderer + compositing + camera + selection + gizmos. 🟨 The renderer under the UI ([tenth slice](#implemented-tenth-slice-the-viewport)), camera controls ([twelfth](#implemented-twelfth-slice-camera-controls)) and selection of placements ([thirteenth](#implemented-thirteenth-slice-selection)); lights in the viewport and gizmos are next
+3. Viewport with the runtime renderer + compositing + camera + selection + gizmos. 🟨 The renderer under the UI ([tenth slice](#implemented-tenth-slice-the-viewport)), camera controls ([twelfth](#implemented-twelfth-slice-camera-controls)), selection of placements ([thirteenth](#implemented-thirteenth-slice-selection)) and hover ([fourteenth](#implemented-fourteenth-slice-hover)); lights in the viewport and gizmos are next
 4. Asset browser + import/reimport + thumbnails
 5. Inspector (reflection-driven). 🟨 Laid out from the reflected schemas with the kit's controls ([second slice](#implemented-second-slice-the-ui-kit-and-the-schema-driven-inspector)), with asset pickers, rotation and direction fields, and multi-object editing (slices four to eight); multi-object editing across documents waits for the viewport's selection
 6. World editing + outliner + partition minimap + partial loading
@@ -345,6 +345,23 @@ A left click in a viewport selects the placement under the cursor. The selection
   - The outline follows what is seen: the parts of a selected placement hidden behind something else are not outlined.
   - A placed scene is selected as a whole; its nodes are not selectable on their own.
   - Lights are not drawn in the viewport, so they cannot be clicked yet.
+
+  Tried by hand afterwards: works as it should.
+
+## Implemented (fourteenth slice): hover
+The placement under the cursor is outlined more faintly than the selection, so you can see what a click would select.
+- **Where the cursor is** (`viewport_input.rs`): a move with no button down still goes to the page (its hover states), and the router also notes the viewport under it and the position. The hover ends:
+  - on a press;
+  - when the cursor leaves the viewport or goes over a popup (also checked when the layout changes under a still cursor);
+  - when it leaves the window. The host now asks Windows for `WM_MOUSELEAVE` (`TrackMouseEvent`); the page hears it too, which clears its own hover states.
+- **Picks** carry a tag, and a frame answers up to four (`MAX_PICKS`, each its own dispatch writing its own slot), so a hover pick and a click never stand in for each other. The viewport asks for a hover pick when the cursor has moved and the last one has been answered. One is waiting at most.
+- **Rendering:** a viewport renders while any pick waits. After the hovered placement changes it renders for 250 ms, not the 3 s a scene change takes: only the outline changed. A view built again after an edit forgets the picks asked of the old one.
+- **The look:** `INSTANCE_HOVERED`, a third instance flag, kept by `Scene::set` like the selected one. The outline pass draws a hovered instance's outline and tint at half the selection's alpha. A selected instance keeps the selection's look when hovered.
+- **Checked:**
+  - Unit test: the hovered flag's count and its survival across sets and removal.
+  - GPU test: three picks in one frame come back in order with their tags. A hovered quad gets the faint outline and not the selection's; selected as well, the selection's look wins.
+  - `fe-editor --auto` (138 steps, on a GPU and on WARP): moves the mouse over the helmet (its placement is hovered, nothing selected), then leaves the window (nothing hovered).
+- **Known limits:** a hover pick takes two frames to answer, so the outline lags a fast-moving cursor slightly.
 
 ## Next steps
 In order; each is a slice with its own `fe ci --quick` and commit.

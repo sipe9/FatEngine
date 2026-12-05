@@ -16,7 +16,9 @@ use crate::mesh::{
     BuiltinMesh, MaterialData, MaterialId, MeshData, MeshId, PageSourceRef, TextureData, TextureId,
     builtin_meshes,
 };
-use crate::types::{GpuInstance, INSTANCE_ALIVE, INSTANCE_SELECTED, InstanceUpdate};
+use crate::types::{
+    GpuInstance, INSTANCE_ALIVE, INSTANCE_HOVERED, INSTANCE_SELECTED, InstanceUpdate,
+};
 
 /// One instance.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -35,8 +37,9 @@ pub struct Scene {
     keys: HashMap<u64, u32>,
     /// The key of each slot (meaningless for free slots).
     slot_keys: Vec<u64>,
-    /// Instances with [`INSTANCE_SELECTED`].
+    /// Instances with [`INSTANCE_SELECTED`], and with [`INSTANCE_HOVERED`].
     selected: u32,
+    hovered: u32,
     free: Vec<u32>,
     /// Dirty slots in the order they changed (deduplicated by `dirty_mark`).
     dirty: Vec<u32>,
@@ -107,6 +110,7 @@ impl Scene {
             keys: HashMap::new(),
             slot_keys: Vec::new(),
             selected: 0,
+            hovered: 0,
             free: Vec::new(),
             dirty: Vec::new(),
             dirty_next: 0,
@@ -305,17 +309,31 @@ impl Scene {
     /// Marks instance `key` selected or not (tools outline selected instances); `false` if
     /// there is no such instance. Setting the instance again keeps the mark.
     pub fn set_selected(&mut self, key: u64, selected: bool) -> bool {
+        self.set_mark(key, INSTANCE_SELECTED, selected)
+    }
+
+    /// Marks instance `key` hovered or not (under a tool's cursor); as
+    /// [`Scene::set_selected`].
+    pub fn set_hovered(&mut self, key: u64, hovered: bool) -> bool {
+        self.set_mark(key, INSTANCE_HOVERED, hovered)
+    }
+
+    fn set_mark(&mut self, key: u64, flag: u32, on: bool) -> bool {
         let Some(&slot) = self.keys.get(&key) else {
             return false;
         };
         let flags = &mut self.slots[slot as usize].flags;
-        let was = *flags & INSTANCE_SELECTED != 0;
-        if was != selected {
-            *flags ^= INSTANCE_SELECTED;
-            if selected {
-                self.selected += 1;
+        if (*flags & flag != 0) != on {
+            *flags ^= flag;
+            let count = if flag == INSTANCE_SELECTED {
+                &mut self.selected
             } else {
-                self.selected -= 1;
+                &mut self.hovered
+            };
+            if on {
+                *count += 1;
+            } else {
+                *count -= 1;
             }
             self.mark(slot);
         }
@@ -332,6 +350,11 @@ impl Scene {
     /// Instances marked selected.
     pub fn selected_count(&self) -> u32 {
         self.selected
+    }
+
+    /// Instances marked hovered.
+    pub fn hovered_count(&self) -> u32 {
+        self.hovered
     }
 
     fn mark(&mut self, slot: u32) {
@@ -359,7 +382,7 @@ impl Scene {
             .unwrap_or_default()
             .transformed(&desc.transform);
         let selected = self.keys.get(&key).map_or(0, |&slot| {
-            self.slots[slot as usize].flags & INSTANCE_SELECTED
+            self.slots[slot as usize].flags & (INSTANCE_SELECTED | INSTANCE_HOVERED)
         });
         let gpu = GpuInstance {
             transform: rows(&desc.transform),
@@ -406,6 +429,9 @@ impl Scene {
         self.mesh_instances[old.mesh as usize] -= 1;
         if old.flags & INSTANCE_SELECTED != 0 {
             self.selected -= 1;
+        }
+        if old.flags & INSTANCE_HOVERED != 0 {
+            self.hovered -= 1;
         }
         self.slots[slot as usize] = GpuInstance::default();
         self.free.push(slot);
@@ -593,6 +619,18 @@ mod tests {
         scene.set(11, &desc(3.0));
         assert!(!scene.is_selected(11), "a reused slot starts unselected");
         assert_eq!(scene.key_at(slot), Some(11));
+        // Hovering is a mark of its own, counted apart and kept by sets too.
+        scene.set_selected(11, true);
+        scene.set_hovered(11, true);
+        scene.set(11, &desc(4.0));
+        assert_eq!((scene.selected_count(), scene.hovered_count()), (1, 1));
+        let flags = drain(&mut scene).last().unwrap().flags;
+        assert_eq!(flags, INSTANCE_ALIVE | INSTANCE_SELECTED | INSTANCE_HOVERED);
+        scene.set_hovered(11, false);
+        assert_eq!((scene.selected_count(), scene.hovered_count()), (1, 0));
+        scene.set_hovered(11, true);
+        scene.remove(11);
+        assert_eq!((scene.selected_count(), scene.hovered_count()), (0, 0));
     }
 
     #[test]

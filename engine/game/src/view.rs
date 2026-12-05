@@ -11,7 +11,8 @@
 //!
 //! A world knows which instances each of the map's placements made, so a view's pick (the
 //! instance under a pixel, [`MapView::request_pick`]) finds the placement, and selecting
-//! placements ([`MapWorld::set_selection`]) outlines their instances.
+//! placements ([`MapWorld::set_selection`]) or hovering one ([`MapWorld::set_hover`]) outlines
+//! their instances.
 //!
 //! The renderer's GPU scene takes each change from one CPU scene, so for now every view has
 //! a world of its own; views sharing one world is a renderer change still to come.
@@ -109,6 +110,8 @@ pub struct MapWorld {
     placed: Vec<Vec<u64>>,
     /// The placements selected (indices into `settings.scenes`).
     selected: Vec<usize>,
+    /// The placement under the cursor.
+    hovered: Option<usize>,
 }
 
 impl MapWorld {
@@ -139,6 +142,7 @@ impl MapWorld {
             bounds,
             placed: keys,
             selected: Vec::new(),
+            hovered: None,
         })
     }
 
@@ -174,6 +178,28 @@ impl MapWorld {
     /// The selected placements (sorted).
     pub fn selection(&self) -> &[usize] {
         &self.selected
+    }
+
+    /// Marks placement `hovered` (index into `settings.scenes`) as under the cursor, outlined
+    /// more faintly than selected ones; `None` (or an index out of range) marks none. `false`
+    /// if that was already so.
+    pub fn set_hover(&mut self, hovered: Option<usize>) -> bool {
+        let hovered = hovered.filter(|&i| i < self.placed.len());
+        if hovered == self.hovered {
+            return false;
+        }
+        for (index, on) in [(self.hovered, false), (hovered, true)] {
+            for &key in index.map_or(&[][..], |i| &self.placed[i]) {
+                self.scene.set_hovered(key, on);
+            }
+        }
+        self.hovered = hovered;
+        true
+    }
+
+    /// The placement under the cursor.
+    pub fn hovered(&self) -> Option<usize> {
+        self.hovered
     }
 
     /// What the selected placements hold, for framing a camera on them.
@@ -298,21 +324,26 @@ impl MapView {
     }
 
     /// Asks which placement is at `pixel` (from the top left) of the next frame rendered; the
-    /// answer comes from [`MapView::take_pick`] a couple of frames later.
-    pub fn request_pick(&mut self, pixel: (u32, u32)) {
+    /// answer, with `tag`, comes from [`MapView::take_picks`] a couple of frames later.
+    pub fn request_pick(&mut self, pixel: (u32, u32), tag: u32) {
         if let Presenter::Gpu(p) = &mut self.presenter {
-            p.request_pick(pixel);
+            p.request_pick(pixel, tag);
         }
     }
 
-    /// The answer to the last [`MapView::request_pick`] once it is there: `Some(None)` when
-    /// nothing placed was there (the background, the instance field).
-    pub fn take_pick(&mut self, world: &MapWorld) -> Option<Option<usize>> {
+    /// The picks answered since the last call, as (tag, placement): `None` when nothing
+    /// placed was there (the background, the instance field).
+    pub fn take_picks(&mut self, world: &MapWorld) -> Vec<(u32, Option<usize>)> {
         match &mut self.presenter {
             Presenter::Gpu(p) => p
-                .take_pick()
-                .map(|picked| picked.key.and_then(|key| world.placement_of(key))),
-            Presenter::Software => Some(None),
+                .take_picks()
+                .into_iter()
+                .map(|picked| {
+                    let placement = picked.key.and_then(|key| world.placement_of(key));
+                    (picked.tag, placement)
+                })
+                .collect(),
+            Presenter::Software => Vec::new(),
         }
     }
 

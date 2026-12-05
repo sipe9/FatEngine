@@ -131,6 +131,12 @@ enum Step {
     /// Waits until the selection is exactly these paths (as a viewport click left it). Passes
     /// at once when the viewports are turned off.
     ViewportSelected(&'static str, &'static [&'static str]),
+    /// Moves the mouse (no button down) to where the main viewport shows this world point.
+    /// Passes at once when the viewports are turned off.
+    ViewportHoverAt(&'static str, [f32; 3]),
+    /// Waits until the main viewport hovers this placement (`None`: none). Passes at once
+    /// when the viewports are turned off.
+    ViewportHovered(&'static str, Option<usize>),
 }
 
 impl Step {
@@ -155,7 +161,9 @@ impl Step {
             | Step::Wait(w, _)
             | Step::Camera(w, _)
             | Step::ViewportClickAt(w, ..)
-            | Step::ViewportSelected(w, _) => w,
+            | Step::ViewportSelected(w, _)
+            | Step::ViewportHoverAt(w, _)
+            | Step::ViewportHovered(w, _) => w,
         }
     }
 }
@@ -470,6 +478,23 @@ fn scenario() -> Vec<Step> {
         Step::Camera("F framed the map", |now, _, framing| {
             same_camera(now, framing)
         }),
+        Step::ViewportHoverAt("move the mouse over the helmet", HELMET_AT),
+        Step::ViewportHovered("the helmet's placement is hovered", Some(1)),
+        Step::Model("hovering selected no placement", |m, _| {
+            let placements: Vec<String> = m
+                .selection()
+                .iter()
+                .map(|i| i.path.to_string())
+                .filter(|p| p.starts_with("/settings/scenes"))
+                .collect();
+            if placements.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("selected {placements:?}"))
+            }
+        }),
+        Step::ViewportMouse("the mouse leaves the window", WM_MOUSELEAVE, 0, 0, 0),
+        Step::ViewportHovered("nothing is hovered", None),
         Step::ViewportClickAt("click the helmet in the viewport", HELMET_AT, 0),
         Step::ViewportSelected("the click selected the helmet's placement", &[SCENE[1]]),
         Step::Page(
@@ -888,6 +913,9 @@ fn expect_spot(m: &EditorModel, want: [f64; 3], dirty: bool) -> Result<(), Strin
 /// The placement the picker steps edit, and the scenes they choose between.
 const PLACED: &str = "value:/settings/scenes/1/scene";
 
+/// WM_MOUSELEAVE, which the windows crate files under another feature.
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
 /// Mouse message key flags (`MK_*`), as `WM_AUTO_MOUSE` forwards them.
 const MK_LBUTTON: usize = 0x0001;
 const MK_RBUTTON: usize = 0x0002;
@@ -963,6 +991,30 @@ fn expect_tint(m: &EditorModel, value: f32, dirty: bool) -> Result<(), String> {
 }
 
 /// Posts a mouse message for the window procedure to forward (see `WM_AUTO_MOUSE`).
+/// Where the main viewport shows world point `point`, in client pixels (`Err(Tick::Done)`
+/// when the viewports are turned off).
+fn projected(host: &Host, point: [f32; 3]) -> Result<(i32, i32), Tick> {
+    if !host.viewports.enabled() {
+        return Err(Tick::Done);
+    }
+    let (Some(camera), Some((x, y, w, h))) = (
+        host.viewports.camera(VIEWPORT),
+        host.viewports.rect(VIEWPORT),
+    ) else {
+        return Err(Tick::Retry("the viewport has no camera yet".into()));
+    };
+    let ndc = camera
+        .view_projection(w as f32 / h.max(1) as f32)
+        .project_point3(Vec3::from(point));
+    if ndc.x.abs() > 0.95 || ndc.y.abs() > 0.95 {
+        return Err(Tick::Fail(format!("{point:?} is outside the view ({ndc})")));
+    }
+    Ok((
+        x + ((ndc.x * 0.5 + 0.5) * w as f32) as i32,
+        y + ((0.5 - ndc.y * 0.5) * h as f32) as i32,
+    ))
+}
+
 fn post_mouse(host: &Host, msg: u32, keys: usize, at: (i32, i32)) {
     let lparam = LPARAM((((at.1 & 0xFFFF) << 16) | (at.0 & 0xFFFF)) as isize);
     let wparam = WPARAM(((msg as usize) << 16) | keys);
@@ -1274,28 +1326,29 @@ impl Auto {
                     Tick::Retry("waiting".into())
                 }
             }
-            Step::ViewportClickAt(_, point, keys) => {
+            Step::ViewportClickAt(_, point, keys) => match projected(host, point) {
+                Err(tick) => tick,
+                Ok(at) => {
+                    post_mouse(host, WM_LBUTTONDOWN, MK_LBUTTON | keys, at);
+                    post_mouse(host, WM_LBUTTONUP, keys, at);
+                    Tick::Done
+                }
+            },
+            Step::ViewportHoverAt(_, point) => match projected(host, point) {
+                Err(tick) => tick,
+                Ok(at) => {
+                    post_mouse(host, WM_MOUSEMOVE, 0, at);
+                    Tick::Done
+                }
+            },
+            Step::ViewportHovered(_, want) => {
                 if !host.viewports.enabled() {
                     return Tick::Done;
                 }
-                let (Some(camera), Some((x, y, w, h))) =
-                    (host.viewports.camera(VIEWPORT), host.viewports.rect(VIEWPORT))
-                else {
-                    return Tick::Retry("the viewport has no camera yet".into());
-                };
-                let ndc = camera
-                    .view_projection(w as f32 / h.max(1) as f32)
-                    .project_point3(Vec3::from(point));
-                if ndc.x.abs() > 0.95 || ndc.y.abs() > 0.95 {
-                    return Tick::Fail(format!("{point:?} is outside the view ({ndc})"));
+                match host.viewports.hovered(VIEWPORT) {
+                    got if got == want => Tick::Done,
+                    got => Tick::Retry(format!("hovering {got:?}")),
                 }
-                let at = (
-                    x + ((ndc.x * 0.5 + 0.5) * w as f32) as i32,
-                    y + ((0.5 - ndc.y * 0.5) * h as f32) as i32,
-                );
-                post_mouse(host, WM_LBUTTONDOWN, MK_LBUTTON | keys, at);
-                post_mouse(host, WM_LBUTTONUP, keys, at);
-                Tick::Done
             }
             Step::ViewportSelected(_, want) => {
                 if !host.viewports.enabled() {

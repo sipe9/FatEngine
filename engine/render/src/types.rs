@@ -83,6 +83,8 @@ pub struct OverlayParams {
 pub const INSTANCE_ALIVE: u32 = 1;
 /// Instance flag: selected in a tool (the editor's viewports outline it, `Engine/Shaders/Select`).
 pub const INSTANCE_SELECTED: u32 = 2;
+/// Instance flag: under the cursor in a tool (outlined more faintly than selected ones).
+pub const INSTANCE_HOVERED: u32 = 4;
 
 /// One instance of the GPU scene (`Engine/Shaders/Scene`), 96 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
@@ -95,7 +97,7 @@ pub struct GpuInstance {
     /// World-space bounding sphere `[x, y, z, radius]`.
     pub bounds: [f32; 4],
     pub mesh: u32,
-    /// [`INSTANCE_ALIVE`], [`INSTANCE_SELECTED`].
+    /// [`INSTANCE_ALIVE`], [`INSTANCE_SELECTED`], [`INSTANCE_HOVERED`].
     pub flags: u32,
     pub reserved: [u32; 2],
 }
@@ -488,7 +490,7 @@ pub struct SceneParams {
 }
 
 /// Root constants of `Engine/Shaders/Select`: what a tool's click hits, and the outline of
-/// selected instances (visibility path).
+/// selected and hovered instances (visibility path).
 #[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
 #[repr(C)]
 pub struct SelectParams {
@@ -496,8 +498,8 @@ pub struct SelectParams {
     pub vis: u32,
     pub clusters: u32,
     pub instances: u32,
-    /// The pick's output, `RWStructuredBuffer<uint>`: the instance slot hit (`u32::MAX`:
-    /// nothing), then the reversed depth's bits.
+    /// The picks' output, `RWStructuredBuffer<uint>`: per pick, the instance slot hit
+    /// (`u32::MAX`: nothing), then the reversed depth's bits; this pick's is `pick_index`.
     pub pick: u32,
     /// The pixel picked, in visibility buffer pixels.
     pub pick_pixel: [u32; 2],
@@ -510,6 +512,10 @@ pub struct SelectParams {
     pub fill: f32,
     /// The outline's colour (sRGB-encoded, straight alpha).
     pub color: [f32; 4],
+    pub pick_index: u32,
+    /// The colour's alpha scale for hovered instances.
+    pub hover: f32,
+    pub reserved: [u32; 2],
 }
 
 /// An instance's transform before this frame's scatter upload moved it (M6.8, motion

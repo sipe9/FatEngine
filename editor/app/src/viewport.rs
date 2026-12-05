@@ -16,6 +16,9 @@
 //!   in the next frame, answered a couple of frames later) and changes the document's selection
 //!   as a click in the Outliner would (pick.rs); the host applies it. Every frame each world
 //!   outlines the placements the document has selected, however they were selected.
+//! - **Hover:** the placement under the cursor (no button down) is outlined more faintly. A
+//!   move asks for a pick of its own (one at a time); a viewport renders while a pick waits,
+//!   and briefly after the hovered placement changes.
 //! - **A viewport renders after a change, until it settles:** a new or edited map, a new size,
 //!   being shown again, a camera move. It renders for a few seconds (temporal effects and GI converge), then
 //!   stops until the next change; a still scene costs nothing.
@@ -76,6 +79,10 @@ struct Viewport {
     settle_until: Option<Instant>,
     /// A click waiting for its pick's answer, and what it does to the selection.
     pick: Option<Pick>,
+    /// Where the last hover pick was asked (viewport pixels; `None`: not hovered), and
+    /// whether its answer is still to come.
+    hover_at: Option<(u32, u32)>,
+    hover_pending: bool,
 }
 
 impl Viewport {
@@ -114,6 +121,13 @@ fn framing(shown: &Shown) -> ViewCamera {
 /// How long a viewport renders after a change: long enough for temporal effects and GI to
 /// converge at display rate.
 const SETTLE: Duration = Duration::from_secs(3);
+
+/// How long a viewport renders after only its outlines changed (the scene is as it was).
+const REDRAW: Duration = Duration::from_millis(250);
+
+/// Pick tags: a click's, the cursor's.
+const CLICK: u32 = 0;
+const HOVER: u32 = 1;
 
 /// A frame slower than this (about a 120 Hz refresh) puts the next one off by as long.
 const SLOW_FRAME: Duration = Duration::from_millis(8);
@@ -192,7 +206,10 @@ impl Viewports {
         let rendering = matches!(self.engine, Engine::Ready(_))
             && (flying
                 || self.views.values().any(|v| {
-                    v.shown.is_some() && v.visible() && v.settle_until.is_some_and(|t| now < t)
+                    v.shown.as_ref().is_some_and(|s| {
+                        v.visible()
+                            && (v.settle_until.is_some_and(|t| now < t) || s.view.pick_pending())
+                    })
                 }));
         rendering.then(|| {
             self.next_frame.map_or(Duration::ZERO, |t| {
@@ -254,6 +271,8 @@ impl Viewports {
                         problem: None,
                         settle_until: None,
                         pick: None,
+                        hover_at: None,
+                        hover_pending: false,
                     })
                 }
             };
@@ -309,6 +328,11 @@ impl Viewports {
         self.views.get(id).map(|v| v.rect)
     }
 
+    /// The placement under the cursor in viewport `id`.
+    pub(crate) fn hovered(&self, id: &str) -> Option<usize> {
+        self.views.get(id)?.shown.as_ref()?.world.hovered()
+    }
+
     /// Viewport `id`'s camera now (`None` before it shows a map).
     pub(crate) fn camera(&self, id: &str) -> Option<Camera> {
         self.views.get(id)?.camera.map(|c| c.camera())
@@ -353,7 +377,7 @@ impl Viewports {
                     && (0..w as i32).contains(&px)
                     && (0..h as i32).contains(&py)
                 {
-                    shown.view.request_pick((px as u32, py as u32));
+                    shown.view.request_pick((px as u32, py as u32), CLICK);
                     v.pick = Some(pick);
                     v.changed();
                 }
@@ -415,8 +439,20 @@ impl Viewports {
         if self.next_frame.is_some_and(|t| started < t) {
             return out;
         }
-        for v in self.views.values_mut() {
-            let (_, _, w, h) = v.rect;
+        let hover = viewport_input::hover();
+        for (id, v) in self.views.iter_mut() {
+            let (left, top, w, h) = v.rect;
+            // Renders a little longer, for a change of outlines only.
+            let redraw = |settle: &mut Option<Instant>| {
+                let until = started + REDRAW;
+                *settle = Some(settle.map_or(until, |t| t.max(until)));
+            };
+            let hovering = hover
+                .as_ref()
+                .filter(|(over, ..)| over == id)
+                .map(|&(_, x, y)| (x - left, y - top))
+                .filter(|&(x, y)| (0..w as i32).contains(&x) && (0..h as i32).contains(&y))
+                .map(|(x, y)| (x as u32, y as u32));
             let result = follow(engine, model, v, &mut out).and_then(|()| {
                 let Some(shown) = v.shown.as_mut() else {
                     return Ok(());
@@ -428,10 +464,15 @@ impl Viewports {
                 {
                     v.settle_until = Some(started + SETTLE);
                 }
-                if let Some(pick) = v.pick
-                    && let Some(hit) = shown.view.take_pick(&shown.world)
-                {
-                    v.pick = None;
+                for (tag, hit) in shown.view.take_picks(&shown.world) {
+                    if tag == HOVER {
+                        v.hover_pending = false;
+                        if v.hover_at.is_some() && shown.world.set_hover(hit) {
+                            redraw(&mut v.settle_until);
+                        }
+                        continue;
+                    }
+                    let Some(pick) = v.pick.take() else { continue };
                     let current = selected_pointers(model, shown.doc);
                     let hit = hit.map(|i| format!("{SCENES}/{i}"));
                     let next = crate::pick::next_selection(&current, hit.as_deref(), pick);
@@ -441,11 +482,28 @@ impl Viewports {
                         out.select = Some((shown.doc, next));
                     }
                 }
+                // The cursor's placement: picked again once it moved and the last answer came.
+                match hovering {
+                    None => {
+                        v.hover_at = None;
+                        if shown.world.set_hover(None) {
+                            redraw(&mut v.settle_until);
+                        }
+                    }
+                    Some(at) if v.hover_at != Some(at) && !v.hover_pending => {
+                        shown.view.request_pick(at, HOVER);
+                        v.hover_at = Some(at);
+                        v.hover_pending = true;
+                    }
+                    Some(_) => {}
+                }
                 if w == 0 || h == 0 {
                     return Ok(());
                 }
                 match v.settle_until {
                     Some(t) if started < t => {}
+                    // A pick waits for frames to answer it.
+                    _ if shown.view.pick_pending() => {}
                     _ => {
                         v.settle_until = None;
                         return Ok(());
@@ -619,6 +677,10 @@ fn follow(
     if v.shown.as_ref().is_none_or(|s| s.doc != doc) {
         v.camera = None;
     }
+    // Picks asked of the old view are not answered by the new one.
+    v.pick = None;
+    v.hover_at = None;
+    v.hover_pending = false;
     v.changed();
     v.shown = Some(Shown {
         doc,

@@ -287,7 +287,7 @@ struct SceneParams
     uint rt_output; // offset 124
 };
 
-// 64 bytes
+// 80 bytes
 struct SelectParams
 {
     uint vis; // offset 0
@@ -300,6 +300,9 @@ struct SelectParams
     float width; // offset 40
     float fill; // offset 44
     float4 color; // offset 48
+    uint pick_index; // offset 64
+    float hover; // offset 68
+    uint2 reserved; // offset 72
 };
 
 // 1456 bytes

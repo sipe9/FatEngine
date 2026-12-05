@@ -20,7 +20,8 @@ use std::collections::HashSet;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     SetCursorPos, ShowCursor, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
@@ -103,7 +104,14 @@ struct Router {
     /// Keys held while a viewport has the focus (virtual-key codes).
     keys: HashSet<u16>,
     events: Vec<Event>,
+    /// The viewport under the cursor and where (client pixels), while no button is down.
+    hover: Option<(String, i32, i32)>,
+    /// Windows was asked for the next `WM_MOUSELEAVE`.
+    leave_tracked: bool,
 }
+
+/// WM_MOUSELEAVE, which the windows crate files under another feature.
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 thread_local! {
     static ROUTER: RefCell<Router> = RefCell::new(Router::default());
@@ -134,6 +142,10 @@ pub(crate) fn set_layout(
         let mut r = r.borrow_mut();
         r.viewports = viewports;
         r.occluders = occluders;
+        // A popup that opened under a still cursor ends the hover, a moved viewport changes it.
+        if let Some((_, x, y)) = r.hover.take() {
+            r.hover = r.viewport_at(x, y).map(|id| (id, x, y));
+        }
     });
 }
 
@@ -198,6 +210,7 @@ pub(crate) fn route_mouse(
                 }
             }
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+                r.hover = None;
                 if r.gesture.is_some() {
                     return Routed::Viewport;
                 }
@@ -261,6 +274,25 @@ pub(crate) fn route_mouse(
                 Routed::Viewport
             }
             WM_MOUSEMOVE => {
+                if r.gesture.is_none() {
+                    // A move with no viewport gesture: the page's (its hover states), but the
+                    // viewport under it hovers what is there.
+                    r.hover = if r.page_gesture || buttons != 0 {
+                        None
+                    } else {
+                        r.viewport_at(x, y).map(|id| (id, x, y))
+                    };
+                    if !r.leave_tracked && !automated {
+                        let mut track = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        // SAFETY: a valid structure for our own window.
+                        r.leave_tracked = unsafe { TrackMouseEvent(&mut track) }.is_ok();
+                    }
+                }
                 let Some(g) = r.gesture.as_mut() else {
                     return Routed::Page;
                 };
@@ -323,6 +355,16 @@ pub(crate) fn route_mouse(
                     Routed::Page
                 }
             }
+            WM_MOUSELEAVE => {
+                // The cursor left the window (the page hears it too, for its hover states).
+                r.hover = None;
+                r.leave_tracked = false;
+                if r.gesture.is_some() {
+                    Routed::Viewport
+                } else {
+                    Routed::Page
+                }
+            }
             _ => {
                 if r.gesture.is_some() {
                     Routed::Viewport
@@ -332,6 +374,12 @@ pub(crate) fn route_mouse(
             }
         }
     })
+}
+
+/// The viewport under the cursor and the cursor's place in it (client pixels), while no
+/// button is down and nothing covers it.
+pub(crate) fn hover() -> Option<(String, i32, i32)> {
+    ROUTER.with(|r| r.borrow().hover.clone())
 }
 
 fn end_gesture(r: &mut Router) {
