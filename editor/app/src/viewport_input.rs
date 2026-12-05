@@ -21,7 +21,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_CONTROL, VK_MENU, VK_SHIFT,
+    VK_CONTROL, VK_DELETE, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     SetCursorPos, ShowCursor, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
@@ -427,6 +427,8 @@ pub(crate) enum KeyRouted {
     /// A Ctrl shortcut (the key's lower-case letter, and whether Shift is down) for the page's
     /// shortcut handler.
     Shortcut(char, bool),
+    /// Delete (the selection) for the page's shortcut handler.
+    Delete,
 }
 
 /// Routes a key message while the window has the keyboard.
@@ -445,6 +447,7 @@ pub(crate) fn route_key(msg: u32, wparam: WPARAM) -> KeyRouted {
                     key_down(VK_SHIFT.0),
                 )
             }
+            WM_KEYDOWN if vk == VK_DELETE.0 && !ctrl => KeyRouted::Delete,
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 if vk == u16::from(b'F') && !r.keys.contains(&vk) {
                     r.events.push(Event::Frame { viewport });

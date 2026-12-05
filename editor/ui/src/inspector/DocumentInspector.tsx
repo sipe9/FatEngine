@@ -351,6 +351,14 @@ function entryOf(schema: Schema, root: StructDef, path: string): string {
   return path;
 }
 
+/** Types the Outliner edits (names, folders, hidden and locked), left out of Details. */
+const OUTLINER_OWNED = new Set(["EditorEntitySource", "MapEditorSource"]);
+
+function outlinerOwned(f: FieldDef): boolean {
+  const t = f.type.kind === "option" ? f.type.of : f.type;
+  return t.kind === "named" && OUTLINER_OWNED.has(t.name);
+}
+
 /** A struct's fields, in sections by category; with `category`, only that category's fields,
  *  without its section. */
 function StructFields({ def, value, path, depth, category }: { def: StructDef; value: { [key: string]: JsonValue }; path: string; depth: number; category?: string }) {
@@ -358,7 +366,8 @@ function StructFields({ def, value, path, depth, category }: { def: StructDef; v
   const needle = useContext(Search);
   const known = new Set(def.fields.map((f) => f.name));
   const extra = category !== undefined ? [] : Object.keys(value).filter((k) => !known.has(k) && k.toLowerCase().includes(needle));
-  const groups = category === undefined ? groupFields(def) : groupFields(def).filter((g) => g.category === category).map((g): { category?: string; fields: FieldDef[] } => ({ fields: g.fields }));
+  const grouped = groupFields(def).map((g) => ({ ...g, fields: g.fields.filter((f) => !outlinerOwned(f)) }));
+  const groups = category === undefined ? grouped : grouped.filter((g) => g.category === category).map((g): { category?: string; fields: FieldDef[] } => ({ fields: g.fields }));
   return (
     <>
       {groups.map((group) => {

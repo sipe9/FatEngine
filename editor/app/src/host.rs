@@ -346,7 +346,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             match viewport_input::route_key(msg, wparam) {
                 KeyRouted::Viewport => LRESULT(0),
                 KeyRouted::Shortcut(key, shift) => {
-                    page_shortcut(key, shift);
+                    page_key(&key.to_string(), true, shift);
+                    LRESULT(0)
+                }
+                KeyRouted::Delete => {
+                    page_key("Delete", false, false);
                     LRESULT(0)
                 }
                 // SAFETY: default handling.
@@ -390,11 +394,11 @@ fn route_mouse(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, automated: 
     }
 }
 
-/// Hands a Ctrl shortcut pressed in a viewport to the page's shortcut handler (it listens for
-/// `keydown` on the window).
-fn page_shortcut(key: char, shift: bool) {
+/// Hands a shortcut pressed in a viewport (a Ctrl letter, Delete) to the page's shortcut
+/// handler (it listens for `keydown` on the window).
+fn page_key(key: &str, ctrl: bool, shift: bool) {
     let script = format!(
-        "window.dispatchEvent(new KeyboardEvent('keydown', {{key: '{key}', ctrlKey: true, shiftKey: {shift}}}))"
+        "window.dispatchEvent(new KeyboardEvent('keydown', {{key: '{key}', ctrlKey: {ctrl}, shiftKey: {shift}}}))"
     );
     COMPOSITION.with(|c| {
         let webview = c

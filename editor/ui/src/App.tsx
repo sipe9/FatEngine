@@ -11,6 +11,7 @@ import { type Notice, useClient, useEditorState } from "./editor.ts";
 import { RecoveryBanner } from "./FileNotices.tsx";
 import { ask, confirmDanger, DialogHost, type MenuEntry } from "./kit/index.ts";
 import type { MenuBarMenu } from "./MenuBar.tsx";
+import { deleteSelected, duplicateSelected, selectedEntities } from "./outliner/commands.ts";
 import { baseName, errorText, shortenPaths } from "./text.ts";
 import { Toolbar } from "./Toolbar.tsx";
 import { setViewportClient } from "./viewports.ts";
@@ -174,13 +175,39 @@ export function App() {
     }
   }, [attempt, client, report]);
 
-  // Shortcuts. In a text field, Ctrl+Z and Ctrl+Y belong to the field.
+  // Delete and duplicate the level's selected placements and lights (the Edit menu, Delete and
+  // Ctrl+D, also from a viewport, whose host passes the keys on).
+  const levelRef = useRef(map);
+  levelRef.current = map;
+  const deleteSelection = useCallback(async () => {
+    const level = levelRef.current;
+    const selection = latest.current.state?.selection ?? [];
+    if (level === null || selectedEntities(selection, level).length === 0) return;
+    await deleteSelected(client, attempt, level, selection);
+  }, [attempt, client]);
+  const duplicateSelection = useCallback(async () => {
+    const level = levelRef.current;
+    const st = latest.current.state;
+    const d = level === null ? undefined : st?.documents.get(level);
+    if (level === null || d === undefined || st == null) return;
+    await duplicateSelected(client, attempt, level, d.root as never, st.selection);
+  }, [attempt, client]);
+
+  // Shortcuts. In a text field, Ctrl+Z and Ctrl+Y (and Delete) belong to the field.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const inField = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+      if (e.key === "Delete" && !inField && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        void deleteSelection();
+        return;
+      }
       if (!e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
-      const inField = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
-      if (key === "s") {
+      if (key === "d" && !inField && !e.shiftKey) {
+        e.preventDefault();
+        void duplicateSelection();
+      } else if (key === "s") {
         e.preventDefault();
         void (e.shiftKey ? saveAll() : save());
       } else if (!inField && key === "z" && !e.shiftKey) {
@@ -193,7 +220,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [save, saveAll, undo, redo]);
+  }, [save, saveAll, undo, redo, deleteSelection, duplicateSelection]);
 
   const close = useCallback(
     async (doc: number) => {
@@ -341,6 +368,8 @@ export function App() {
     exit: () => void attempt(() => client.closeWindow()),
     undo: () => void undo(),
     redo: () => void redo(),
+    duplicate: () => void duplicateSelection(),
+    remove: () => void deleteSelection(),
     select: (items) => {
       void attempt(() => client.execute("selection.set", { items }));
       if (map !== null) focusLevel({ doc: map, key: "selection", show: "selection" });
@@ -397,13 +426,15 @@ interface MenuActions {
   exit: () => void;
   undo: () => void;
   redo: () => void;
+  duplicate: () => void;
+  remove: () => void;
   select: (items: { doc: number; path: string }[]) => void;
   deselect: () => void;
 }
 
 /** The menu bar's menus, from the state and the app's commands. */
 function menuBar(a: MenuActions): MenuBarMenu[] {
-  const item = (id: string, label: string, onSelect: () => void, more: { shortcut?: string; disabled?: boolean } = {}): MenuEntry => ({
+  const item = (id: string, label: string, onSelect: () => void, more: { shortcut?: string; disabled?: boolean; danger?: boolean } = {}): MenuEntry => ({
     kind: "item",
     id,
     label,
@@ -413,6 +444,7 @@ function menuBar(a: MenuActions): MenuBarMenu[] {
   const maps = a.files.filter((f) => isMap(f.path));
   const levelDoc = a.level === null ? undefined : a.state.documents.get(a.level);
   const everything = levelDoc === undefined ? [] : levelEntities(levelDoc.doc, levelDoc.root);
+  const chosen = a.level === null ? 0 : selectedEntities(a.state.selection, a.level).length;
   return [
     {
       id: "file",
@@ -440,6 +472,9 @@ function menuBar(a: MenuActions): MenuBarMenu[] {
       entries: [
         item("undo", a.state.undo === null ? "Undo" : `Undo ${a.state.undo}`, a.undo, { shortcut: "Ctrl+Z", disabled: a.state.undo === null }),
         item("redo", a.state.redo === null ? "Redo" : `Redo ${a.state.redo}`, a.redo, { shortcut: "Ctrl+Y", disabled: a.state.redo === null }),
+        { kind: "separator" },
+        item("duplicate", "Duplicate", a.duplicate, { shortcut: "Ctrl+D", disabled: chosen === 0 }),
+        item("delete", "Delete", a.remove, { shortcut: "Delete", disabled: chosen === 0, danger: true }),
       ],
     },
     {
@@ -481,6 +516,8 @@ const SHORTCUTS: [string, string][] = [
   ["Ctrl+Z", "Undo"],
   ["Ctrl+Y, Ctrl+Shift+Z", "Redo"],
   ["Click", "Select (in a viewport or the Outliner)"],
+  ["Delete, Ctrl+D", "Delete or duplicate the selected placements and lights"],
+  ["F2, double-click", "Rename in the Outliner"],
   ["Ctrl+click, Shift+click", "Add to the selection, select a run"],
   ["F", "Frame the selection, or the whole map"],
   ["Right drag, WASD QE", "Look and fly"],

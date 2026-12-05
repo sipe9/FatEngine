@@ -418,27 +418,53 @@ Fixes from hand tests of the level layout.
     - undoes from the Edit menu, which names the step and shows Ctrl+Z.
   - Screen captures of the dialog and an open menu.
 
+## Implemented (seventeenth slice): the Outliner, polished
+- **The map's editor section** (`map_source.rs`):
+  - Each placement and light may have `editor: { name, folder, hidden, locked }`, and the map `editor: { folders }`.
+  - All of it is optional and left out when empty, so maps without it are unchanged. The cooker reads it and ignores it: the game has every placement and light, hidden or not.
+  - Details leaves these fields out; the Outliner edits them.
+- **The tree** (`outline.ts`):
+  - A System folder holds the environment (Sun, Sky, Exposure, GI, the instance and light fields).
+  - The map's own folders follow, nested by path ("Props/Lamps"), then the placements and lights at the top, in document order.
+  - An entity's label is its editor name, or else the scene's name or "Spot light 2".
+  - A folder's eye and lock show whether everything inside is hidden or locked, nothing is, or some is (mixed).
+- **The panel:**
+  - A toolbar: Add (a placed scene from a submenu of the project's scenes, a point or spot light, a folder), a search box (Escape clears it) and Filter (placed scenes, lights, System; kept between sessions).
+  - Columns: the eye (hidden entities are not drawn in the viewports) and the lock (locked ones are not hovered or picked there). On a folder they apply to everything inside.
+  - Rows are dragged onto a folder, or onto the map's row for the top level. Pointer events, not HTML drag and drop, which composition hosting does not deliver without the host.
+  - Rename in place: double-click, F2 or the context menu. An empty name goes back to the default one.
+  - Context menus:
+    - an entity: rename, duplicate, delete, move to a folder (or a new one), hide, lock;
+    - a folder: add here, rename, hide, lock, delete (what was inside moves to the parent);
+    - the map: add, make it the level, close.
+  - Right-click on an unselected entity selects it first. An action on a selected row applies to the whole selection.
+- **Edits** (`edits.ts`): plain functions from the document's JSON to `doc.apply` ops, so each action is one undo step. Adding creates the lighting or the list when the map has none.
+- **Delete and duplicate:** in the Edit menu, and on Delete and Ctrl+D outside text fields. The host passes Delete (and Ctrl letters, as before) from a focused viewport to the page.
+- **The viewport** keeps a map from document index to world index: hidden placements are left out of the world, and picks and the selection are translated both ways.
+- **Checked:**
+  - Node tests for the tree, the filter and search, and the edits (60 in all).
+  - `fe-editor --auto` (222 steps, on a GPU) now:
+    - locks the helmet (not hovered, a click changes nothing) and unlocks it;
+    - adds a folder from Add and names it, drags the suit and the stage into it, and hides it (the helmet is still hovered, where the suit stood nothing is);
+    - filters out placed scenes, and searches;
+    - renames the helmet by a double-click, duplicates it from the Edit menu, deletes the copy with Delete, and deletes the helmet with Delete in the viewport;
+    - undoes all of it, back to the file as opened.
+  - Screen captures of the Add menu, the Filter menu, a hidden folder and a row's context menu.
+
 ## Next steps
 In order; each is a slice with its own `fe ci --quick` and commit.
 
-1. **The Outliner, polished:**
-   - a toolbar: Add (placements, lights, folders), search, a filter by kind;
-   - show and lock columns: hidden entities are not drawn in the viewport, locked ones are not picked;
-   - folders: a System folder holds the environment; your own folders sit beside it, and entities are dragged into them;
-   - a row context menu: rename, duplicate, delete, new folder.
-
-   Names, folders, hidden and locked go in an optional editor section of each placement and light, with the map's folder list, which the cooker reads and ignores.
-2. **The content browser:**
+1. **The content browser:**
    - a folder tree beside the folder's items, shown as a grid or a list, with a size slider;
    - filtering by kind and searching;
    - new folders and new assets of each kind (their schema defaults);
    - rename, duplicate and delete, and moving files and folders by drag and drop. References are GUIDs, so moves keep them.
    - a context menu for all of these;
    - later: thumbnails rendered by the runtime renderer, and import.
-3. **Lights in the viewport:** markers for point and spot lights (and the spot's cone when selected), selected by a click like placements.
-4. **Gizmos:** move, rotate and scale the selection in the viewport, as one undo step per drag.
-5. **More views** (and the menu bar's View menu): quad view with orthographic views, views of one map sharing its world (a renderer change), preview panels with worlds of their own (a mesh, a material), and a render thread.
-6. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set.
+2. **Lights in the viewport:** markers for point and spot lights (and the spot's cone when selected), selected by a click like placements.
+3. **Gizmos:** move, rotate and scale the selection in the viewport, as one undo step per drag.
+4. **More views** (and the menu bar's View menu): quad view with orthographic views, views of one map sharing its world (a renderer change), preview panels with worlds of their own (a mesh, a material), and a render thread.
+5. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set.
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

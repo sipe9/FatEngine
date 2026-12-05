@@ -257,6 +257,53 @@
       ],
       "kind": "struct"
     },
+    "EditorEntitySource": {
+      "closed": true,
+      "doc": "The editor's state for a placement or a light, set in the Outliner. The cooker reads it\nand ignores it: the game has every placement and light, hidden or not.",
+      "fields": [
+        {
+          "doc": "Shown in the Outliner instead of the scene's name or the light's kind.",
+          "name": "name",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "string"
+            }
+          }
+        },
+        {
+          "doc": "The Outliner folder holding it (\"Props/Chairs\"); none: the map's top level.",
+          "name": "folder",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "string"
+            }
+          }
+        },
+        {
+          "default": false,
+          "doc": "Not drawn in the editor's viewports.",
+          "name": "hidden",
+          "optional": true,
+          "type": {
+            "kind": "bool"
+          }
+        },
+        {
+          "default": false,
+          "doc": "Not picked in the editor's viewports.",
+          "name": "locked",
+          "optional": true,
+          "type": {
+            "kind": "bool"
+          }
+        }
+      ],
+      "kind": "struct"
+    },
     "EntrySource": {
       "closed": true,
       "doc": "One entry point of a shader asset.",
@@ -840,6 +887,18 @@
             "bits": 32,
             "kind": "float"
           }
+        },
+        {
+          "doc": "The editor's state (name, folder, hidden, locked); the cooker ignores it.",
+          "name": "editor",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "named",
+              "name": "EditorEntitySource"
+            }
+          }
         }
       ],
       "kind": "struct"
@@ -1071,6 +1130,25 @@
       ],
       "kind": "struct"
     },
+    "MapEditorSource": {
+      "closed": true,
+      "doc": "The editor's state for a map: the Outliner's folders, kept even when empty. The cooker\nreads it and ignores it.",
+      "fields": [
+        {
+          "default": [],
+          "doc": "Folder paths, `/` between levels (\"Props/Chairs\").",
+          "name": "folders",
+          "optional": true,
+          "type": {
+            "kind": "list",
+            "of": {
+              "kind": "string"
+            }
+          }
+        }
+      ],
+      "kind": "struct"
+    },
     "MapSettingsSource": {
       "closed": true,
       "doc": "Intermediate map settings.",
@@ -1190,6 +1268,18 @@
           "type": {
             "kind": "named",
             "name": "MapSettingsSource"
+          }
+        },
+        {
+          "doc": "The editor's own state for the map (the Outliner's folders); the cooker ignores it.",
+          "name": "editor",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "named",
+              "name": "MapEditorSource"
+            }
           }
         }
       ],
@@ -1639,6 +1729,18 @@
           "type": {
             "bits": 32,
             "kind": "float"
+          }
+        },
+        {
+          "doc": "The editor's state (name, folder, hidden, locked); the cooker ignores it.",
+          "name": "editor",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "named",
+              "name": "EditorEntitySource"
+            }
           }
         }
       ],

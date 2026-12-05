@@ -35,6 +35,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use fe_cook::MapSource;
+use fe_cook::map_source::EditorEntitySource;
 use fe_editor_ipc::{RendererState, ViewportLayout};
 use fe_editor_model::{DocId, EditorModel, Item, Path as JsonPath};
 use fe_game::GpuArg;
@@ -64,6 +65,53 @@ struct Shown {
     text: String,
     world: MapWorld,
     view: MapView,
+    /// Which placements the world has and which are locked ([`Placements`]).
+    placements: Placements,
+}
+
+/// The document's placements as the world has them: hidden ones are left out, so the world's
+/// placement `i` is the document's `kept[i]`. Locked ones are not picked.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Placements {
+    kept: Vec<usize>,
+    /// By document index.
+    locked: Vec<bool>,
+}
+
+impl Placements {
+    /// Takes what the editor hides out of `source` (placements and lights marked hidden in
+    /// their editor section).
+    fn take_hidden(source: &mut MapSource) -> Placements {
+        let state = |e: &Option<EditorEntitySource>| e.clone().unwrap_or_default();
+        let locked = source
+            .settings
+            .scenes
+            .iter()
+            .map(|p| state(&p.editor).locked)
+            .collect();
+        let kept = (0..source.settings.scenes.len())
+            .filter(|&i| !state(&source.settings.scenes[i].editor).hidden)
+            .collect();
+        source.settings.scenes.retain(|p| !state(&p.editor).hidden);
+        if let Some(lighting) = source.settings.lighting.as_mut() {
+            lighting.lights.retain(|l| !state(&l.editor).hidden);
+        }
+        Placements { kept, locked }
+    }
+
+    /// The document's index of the world's placement `i`.
+    fn doc_index(&self, i: usize) -> Option<usize> {
+        self.kept.get(i).copied()
+    }
+
+    /// The world's index of the document's placement `i` (`None`: hidden).
+    fn world_index(&self, i: usize) -> Option<usize> {
+        self.kept.iter().position(|&k| k == i)
+    }
+
+    fn locked(&self, doc_index: usize) -> bool {
+        self.locked.get(doc_index).copied().unwrap_or(false)
+    }
 }
 
 struct Viewport {
@@ -330,7 +378,8 @@ impl Viewports {
 
     /// The placement under the cursor in viewport `id`.
     pub(crate) fn hovered(&self, id: &str) -> Option<usize> {
-        self.views.get(id)?.shown.as_ref()?.world.hovered()
+        let shown = self.views.get(id)?.shown.as_ref()?;
+        shown.placements.doc_index(shown.world.hovered()?)
     }
 
     /// Viewport `id`'s camera now (`None` before it shows a map).
@@ -458,14 +507,23 @@ impl Viewports {
                     return Ok(());
                 };
                 // The document's selection, outlined (a new world starts with none).
-                if shown
-                    .world
-                    .set_selection(&selected_placements(model, shown.doc))
-                {
+                let selected: Vec<usize> = selected_placements(model, shown.doc)
+                    .into_iter()
+                    .filter_map(|i| shown.placements.world_index(i))
+                    .collect();
+                if shown.world.set_selection(&selected) {
                     v.settle_until = Some(started + SETTLE);
                 }
                 for (tag, hit) in shown.view.take_picks(&shown.world) {
+                    // In document indices; a locked placement is seen through.
+                    let hit = hit.and_then(|i| shown.placements.doc_index(i));
+                    let locked = hit.is_some_and(|i| shown.placements.locked(i));
                     if tag == HOVER {
+                        let hit = if locked {
+                            None
+                        } else {
+                            hit.and_then(|i| shown.placements.world_index(i))
+                        };
                         v.hover_pending = false;
                         if v.hover_at.is_some() && shown.world.set_hover(hit) {
                             redraw(&mut v.settle_until);
@@ -473,6 +531,10 @@ impl Viewports {
                         continue;
                     }
                     let Some(pick) = v.pick.take() else { continue };
+                    if locked {
+                        // A click on a locked placement changes nothing.
+                        continue;
+                    }
                     let current = selected_pointers(model, shown.doc);
                     let hit = hit.map(|i| format!("{SCENES}/{i}"));
                     let next = crate::pick::next_selection(&current, hit.as_deref(), pick);
@@ -650,15 +712,17 @@ fn follow(
         v.shown = None;
         return Err(format!("{} is not a map", file.display()));
     }
-    let map = MapSource::parse(&text, file)
-        .and_then(|source| source.to_asset(file))
-        .map_err(|e| e.to_string())?;
+    let mut source = MapSource::parse(&text, file).map_err(|e| e.to_string())?;
+    let placements = Placements::take_hidden(&mut source);
+    let map = source.to_asset(file).map_err(|e| e.to_string())?;
     if let Some(shown) = v.shown.as_mut()
         && shown.doc == doc
+        && shown.placements.kept == placements.kept
         && shown.world.can_update(&map)
     {
         shown.world.update(map);
         shown.text = text;
+        shown.placements = placements;
         v.changed();
         return Ok(());
     }
@@ -687,6 +751,7 @@ fn follow(
         text,
         world,
         view,
+        placements,
     });
     Ok(())
 }

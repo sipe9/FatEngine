@@ -139,6 +139,14 @@ enum Step {
     /// Waits until the main viewport hovers this placement (`None`: none). Passes at once
     /// when the viewports are turned off.
     ViewportHovered(&'static str, Option<usize>),
+    /// Waits until the model passes the check, a check on what viewport input did. Passes at
+    /// once when the viewports are turned off.
+    ViewportModel(&'static str, Check),
+    /// Presses on the first element, moves onto the second in four steps a poll apart with
+    /// the button held, and releases there.
+    DragTo(&'static str, &'static str, &'static str),
+    /// Clicks the element only when the viewports are on (undoing what viewport input did).
+    ViewportClick(&'static str, &'static str),
 }
 
 impl Step {
@@ -166,7 +174,10 @@ impl Step {
             | Step::ViewportClickAt(w, ..)
             | Step::ViewportSelected(w, _)
             | Step::ViewportHoverAt(w, _)
-            | Step::ViewportHovered(w, _) => w,
+            | Step::ViewportHovered(w, _)
+            | Step::ViewportModel(w, _)
+            | Step::DragTo(w, ..)
+            | Step::ViewportClick(w, _) => w,
         }
     }
 }
@@ -573,6 +584,209 @@ fn scenario() -> Vec<Step> {
             MK_CONTROL,
         ),
         Step::ViewportSelected("the suit alone is selected", &[SCENE[2]]),
+        // The Outliner's columns, folders, rename, filter and search; Delete and Duplicate.
+        // Every edit is undone at the end, and the suit selected again for F.
+        Step::Click(
+            "lock the helmet in the Outliner",
+            "outliner:ImportedScene.fmap:/settings/scenes/1:lock",
+        ),
+        Step::Model("the helmet's placement is locked", |m, _| {
+            expect_json(
+                m,
+                "Maps/ImportedScene.fmap",
+                "/settings/scenes/1/editor",
+                Some(r#"{"locked":true}"#),
+            )
+        }),
+        Step::ViewportHoverAt("move the mouse over the locked helmet", HELMET_AT),
+        Step::ViewportHovered("a locked placement is not hovered", None),
+        Step::ViewportClickAt("click the locked helmet", HELMET_AT, 0),
+        Step::ViewportSelected("the click changed nothing", &[SCENE[2]]),
+        Step::Click(
+            "unlock the helmet",
+            "outliner:ImportedScene.fmap:/settings/scenes/1:lock",
+        ),
+        Step::Model("the helmet's editor section is gone again", |m, _| {
+            expect_json(
+                m,
+                "Maps/ImportedScene.fmap",
+                "/settings/scenes/1/editor",
+                None,
+            )
+        }),
+        Step::Click("open the Outliner's Add menu", "outliner:add"),
+        Step::Page(
+            "it offers the scenes, the lights and a folder",
+            r#"!!document.querySelector('[data-fe-id="outliner:add:menu:scene"]')
+                && !!document.querySelector('[data-fe-id="outliner:add:menu:spot-light"]')
+                && !!document.querySelector('[data-fe-id="outliner:add:menu:folder"]')"#,
+        ),
+        Step::Click("add a folder", "outliner:add:menu:folder"),
+        Step::Type(
+            "name the new folder Set",
+            "outliner:ImportedScene.fmap:folder:New Folder:rename",
+            "Set",
+        ),
+        Step::Model("the map lists the folder Set", |m, _| {
+            expect_json(
+                m,
+                "Maps/ImportedScene.fmap",
+                "/editor",
+                Some(r#"{"folders":["Set"]}"#),
+            )
+        }),
+        Step::DragTo(
+            "drag the suit (selected) onto the folder",
+            "outliner:ImportedScene.fmap:/settings/scenes/2",
+            "outliner:ImportedScene.fmap:folder:Set",
+        ),
+        Step::Model("the suit is in Set", |m, _| {
+            expect_json(
+                m,
+                "Maps/ImportedScene.fmap",
+                "/settings/scenes/2/editor",
+                Some(r#"{"folder":"Set"}"#),
+            )
+        }),
+        Step::DragTo(
+            "drag the stage onto the folder",
+            "outliner:ImportedScene.fmap:/settings/scenes/0",
+            "outliner:ImportedScene.fmap:folder:Set",
+        ),
+        Step::Model("the stage is in Set too", |m, _| {
+            expect_json(
+                m,
+                "Maps/ImportedScene.fmap",
+                "/settings/scenes/0/editor",
+                Some(r#"{"folder":"Set"}"#),
+            )
+        }),
+        Step::Click(
+            "hide the folder Set",
+            "outliner:ImportedScene.fmap:folder:Set:visibility",
+        ),
+        Step::Model("the stage and the suit are hidden", |m, _| {
+            for scene in [SCENE[0], SCENE[2]] {
+                expect_json(
+                    m,
+                    "Maps/ImportedScene.fmap",
+                    &format!("{scene}/editor"),
+                    Some(r#"{"folder":"Set","hidden":true}"#),
+                )?;
+            }
+            Ok(())
+        }),
+        Step::ViewportHoverAt("move the mouse over the helmet", HELMET_AT),
+        Step::ViewportHovered("the helmet is still drawn", Some(1)),
+        Step::ViewportHoverAt("move the mouse to where the suit stood", SUIT_AT),
+        Step::ViewportHovered("hidden, the suit and the stage are not drawn", None),
+        Step::Click("open the Outliner's Filter", "outliner:filter"),
+        Step::Click("leave placed scenes out", "outliner:filter:menu:scenes"),
+        Step::Page(
+            "the Outliner shows no placements, the System folder still",
+            r#"!document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:/settings/scenes/1"]')
+                && !!document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:system"]')
+                && (document.querySelector('[data-fe-id="outliner:filter"]')?.textContent ?? "").includes("Filter (2)")"#,
+        ),
+        Step::Click("put placed scenes back", "outliner:filter:menu:scenes"),
+        Step::Click("close the Filter menu", "outliner:filter"),
+        Step::Type("search the Outliner for helm", "outliner:search", "helm"),
+        Step::Page(
+            "the search keeps the helmet and drops the suit and the System folder",
+            r#"!!document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:/settings/scenes/1"]')
+                && !document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:/settings/scenes/2"]')
+                && !document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:system"]')"#,
+        ),
+        Step::Key("press Escape in the search box", "Escape", 27),
+        Step::Page(
+            "the search is cleared",
+            r#"document.querySelector('[data-fe-id="outliner:search"]')?.value === ""
+                && !!document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:/settings/scenes/2"]')"#,
+        ),
+        Step::DoubleClick(
+            "double-click the helmet in the Outliner",
+            "outliner:ImportedScene.fmap:/settings/scenes/1",
+        ),
+        Step::Type(
+            "rename it Hero",
+            "outliner:ImportedScene.fmap:/settings/scenes/1:rename",
+            "Hero",
+        ),
+        Step::Model("the helmet's placement is named Hero", |m, _| {
+            expect_json(
+                m,
+                "Maps/ImportedScene.fmap",
+                "/settings/scenes/1/editor",
+                Some(r#"{"name":"Hero"}"#),
+            )?;
+            expect_selected(m, &[SCENE[1]])
+        }),
+        Step::Page(
+            "the Outliner shows the name",
+            r#"(document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:/settings/scenes/1"]')?.textContent ?? "").includes("Hero")"#,
+        ),
+        Step::Click("open the Edit menu", "menubar:edit"),
+        Step::Click("duplicate from the Edit menu", "menu:edit:duplicate"),
+        Step::Model("a copy named Hero follows, selected", |m, _| {
+            expect_json(
+                m,
+                "Maps/ImportedScene.fmap",
+                "/settings/scenes/3/editor",
+                Some(r#"{"name":"Hero"}"#),
+            )?;
+            expect_selected(m, &["/settings/scenes/3"])
+        }),
+        Step::Key("press Delete", "Delete", 46),
+        Step::Model(
+            "Delete removed the copy and cleared the selection",
+            |m, _| {
+                expect_json(m, "Maps/ImportedScene.fmap", "/settings/scenes/3", None)?;
+                expect_selected(m, &[])
+            },
+        ),
+        Step::ViewportClickAt("click the helmet in the viewport", HELMET_AT, 0),
+        Step::ViewportSelected("the helmet is selected", &[SCENE[1]]),
+        Step::WindowKey("press Delete in the viewport", WM_KEYDOWN, 0x2E),
+        Step::WindowKey("release Delete", WM_KEYUP, 0x2E),
+        Step::ViewportModel(
+            "the viewport passed Delete on: the helmet's placement is gone",
+            |m, _| {
+                expect_json(
+                    m,
+                    "Maps/ImportedScene.fmap",
+                    "/settings/scenes/1/scene",
+                    Some(&format!("\"{SUIT}\"")),
+                )?;
+                expect_json(m, "Maps/ImportedScene.fmap", "/settings/scenes/2", None)
+            },
+        ),
+        Step::ViewportClick("undo the viewport's Delete", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Model(
+            "nine undos took back the Outliner's edits but the first",
+            |m, _| {
+                expect_json(
+                    m,
+                    "Maps/ImportedScene.fmap",
+                    "/settings/scenes/1/editor",
+                    Some(r#"{"locked":true}"#),
+                )
+            },
+        ),
+        Step::Click("undo the lock", "toolbar:undo"),
+        Step::Model("ImportedScene.fmap is as it was", |m, _| {
+            expect_imported_clean(m)
+        }),
+        Step::ViewportClickAt("click the suit", SUIT_AT, 0),
+        Step::ViewportSelected("the suit alone is selected again", &[SCENE[2]]),
         Step::WindowKey("press F", WM_KEYDOWN, b'F' as u16),
         Step::WindowKey("release F", WM_KEYUP, b'F' as u16),
         Step::Camera(
@@ -932,6 +1146,39 @@ fn open_doc(m: &EditorModel, name: &str) -> Result<DocId, String> {
         .ok_or_else(|| format!("{name} is not open"))
 }
 
+/// The value at `path` of the open file ending with `name`, as compact JSON, is `want`
+/// (`None`: there is nothing there).
+fn expect_json(m: &EditorModel, name: &str, path: &str, want: Option<&str>) -> Result<(), String> {
+    let doc = open_doc(m, name)?;
+    let got = m
+        .get(doc, path)
+        .map_err(|e| e.to_string())?
+        .map(|n| n.to_compact_text());
+    if got.as_deref() == want {
+        Ok(())
+    } else {
+        Err(format!("{path} is {got:?}, expected {want:?}"))
+    }
+}
+
+/// ImportedScene.fmap is back as it was opened: no unsaved changes, no editor sections.
+fn expect_imported_clean(m: &EditorModel) -> Result<(), String> {
+    let doc = open_doc(m, "Maps/ImportedScene.fmap")?;
+    if m.is_dirty(doc).map_err(|e| e.to_string())? {
+        return Err("ImportedScene.fmap has unsaved changes".to_owned());
+    }
+    expect_json(m, "Maps/ImportedScene.fmap", "/editor", None)?;
+    for scene in SCENE {
+        expect_json(
+            m,
+            "Maps/ImportedScene.fmap",
+            &format!("{scene}/editor"),
+            None,
+        )?;
+    }
+    expect_json(m, "Maps/ImportedScene.fmap", "/settings/scenes/3", None)
+}
+
 fn text_at(m: &EditorModel, doc: DocId, path: &str) -> Option<String> {
     m.get(doc, path)
         .ok()
@@ -1161,6 +1408,9 @@ pub(crate) struct Auto {
     phase: u32,
     /// Where the click in progress is, in window pixels.
     at: (i32, i32),
+    /// A `DragTo`'s start and end, in window pixels.
+    start: (i32, i32),
+    goal: (i32, i32),
     /// Window pixels per CSS pixel, from the last element located.
     dpr: f64,
     /// Releases the page had seen before the click in progress released.
@@ -1198,6 +1448,8 @@ impl Auto {
             index: 0,
             phase: 0,
             at: (0, 0),
+            start: (0, 0),
+            goal: (0, 0),
             dpr: 1.0,
             ups: Value::Null,
             pending: None,
@@ -1328,6 +1580,23 @@ impl Auto {
                 Ok(()) => Tick::Done,
                 Err(why) => Tick::Retry(why),
             },
+            Step::ViewportModel(_, check) => {
+                if !host.viewports.enabled() {
+                    return Tick::Done;
+                }
+                match check(&host.model, &self.content) {
+                    Ok(()) => Tick::Done,
+                    Err(why) => Tick::Retry(why),
+                }
+            }
+            Step::DragTo(_, from, to) => self.drag_to(host, from, to),
+            Step::ViewportClick(_, target) => {
+                if host.viewports.enabled() {
+                    self.click(host, target, 0, 0)
+                } else {
+                    Tick::Done
+                }
+            }
             Step::Reload(_) => match self.phase {
                 // Mark the page, reload, and wait for a page without the mark.
                 0 => match self.call(|| host.script("window.feAutoMark = 1; true")) {
@@ -1590,6 +1859,46 @@ impl Auto {
                 Tick::Retry("released again".into())
             }
             _ => Tick::Done,
+        }
+    }
+
+    /// Presses on `from` (as `click` does), moves onto `to` in four steps a poll apart with the
+    /// button held, and releases there.
+    fn drag_to(&mut self, host: &Host, from: &str, to: &str) -> Tick {
+        const MOVES: u32 = 4;
+        match self.phase {
+            0 | 1 => self.click(host, from, 0, 0),
+            2 => {
+                let found = match self.call(|| host.script(&locate(to, false))) {
+                    None => return Tick::Busy,
+                    Some(Err(e)) => return Tick::Fail(e),
+                    Some(Ok(Value::Null)) => return Tick::Retry(format!("no element {to}")),
+                    Some(Ok(at)) => at,
+                };
+                let dpr = found["dpr"].as_f64().unwrap_or(1.0);
+                self.goal = (
+                    (found["x"].as_f64().unwrap_or(0.0) * dpr).round() as i32,
+                    (found["y"].as_f64().unwrap_or(0.0) * dpr).round() as i32,
+                );
+                self.start = self.at;
+                self.phase += 1;
+                Tick::Retry("found the target".into())
+            }
+            n if n < 3 + MOVES => {
+                let step = (n - 2) as i32;
+                let moves = MOVES as i32;
+                self.at = (
+                    self.start.0 + (self.goal.0 - self.start.0) * step / moves,
+                    self.start.1 + (self.goal.1 - self.start.1) * step / moves,
+                );
+                post_mouse(host, WM_MOUSEMOVE, MK_LBUTTON, self.at);
+                self.phase += 1;
+                Tick::Retry("dragging".into())
+            }
+            _ => {
+                post_mouse(host, WM_LBUTTONUP, 0, self.at);
+                Tick::Done
+            }
         }
     }
 
