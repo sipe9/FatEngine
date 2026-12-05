@@ -27,19 +27,23 @@ const POLL: Duration = Duration::from_millis(50);
 const BOOT: &str = "Maps/Boot.fmap";
 const TINT: &str = "/settings/clear_color/0";
 
-/// Records, for the report of a failure, the mouse events a page gets and its errors (uncaught
-/// errors, rejected promises and `console.error`, which is where React reports a render that
-/// threw). Runs on every page: the first through a step, later ones (after a reload) as the
-/// browser creates them.
+/// Counts the releases a page gets (a click waits on the count), and records, for the report
+/// of a failure, the mouse events it gets and its errors (uncaught errors, rejected promises
+/// and `console.error`, which is where React reports a render that threw). Runs on every
+/// page: the first through a step, later ones (after a reload) as the browser creates them.
 const RECORDER: &str = r#"(() => {
     if (window.feMouse) return;
     window.feMouse = [];
     window.feErrors = [];
+    // Releases seen, so that a click can wait for its release before the next step scrolls.
+    // (pointerup: a field that prevents its pointerdown gets no mouse events).
+    window.feUps = 0;
+    document.addEventListener("pointerup", () => window.feUps++, true);
     const keep = (text) => { if (window.feErrors.length < 20) window.feErrors.push(String(text).slice(0, 2000)); };
-    // Each event: its kind, where (or for focus and scroll, the time in ms), its target, what
-    // is under the point now (another element than the target means a capture), and the
-    // inspector's scroll position. Focus moves and inspector scrolls are what can move the page
-    // under a click.
+    // Each event: its kind, where (or for focus and scroll, the time in ms and, for a scroll,
+    // the inspector's scroll height), its target, what is under the point now (another
+    // element than the target means a capture), and the inspector's scroll position. Focus
+    // moves and inspector scrolls are what can move the page under a click.
     const id = (el) => el?.closest?.("[data-fe-id]")?.dataset.feId ?? null;
     const t0 = performance.now();
     const log = (entry) => {
@@ -55,7 +59,7 @@ const RECORDER: &str = r#"(() => {
         log(["focusin", Math.round(performance.now() - t0), 0, id(e.target), null, null]), true);
     document.addEventListener("scroll", (e) => {
         if (e.target?.classList?.contains("inspector")) {
-            log(["scroll", Math.round(performance.now() - t0), 0, id(document.activeElement), null, e.target.scrollTop]);
+            log(["scroll", Math.round(performance.now() - t0), e.target.scrollHeight, id(document.activeElement), null, e.target.scrollTop]);
         }
     }, true);
     window.addEventListener("error", (e) => keep(e.error?.stack ?? e.message));
@@ -697,7 +701,8 @@ fn post_mouse(host: &Host, msg: u32, keys: usize, at: (i32, i32)) {
 }
 
 /// A script that finds an element by `data-fe-id` (scrolled into view first, with `scroll`):
-/// its centre in CSS pixels and the device pixel ratio, or null.
+/// its centre in CSS pixels, the device pixel ratio and the releases the page has seen (null
+/// before the recorder runs), or null.
 fn locate(target: &str, scroll: bool) -> String {
     let selector = serde_json::to_string(&format!("[data-fe-id={}]", json!(target)))
         .expect("a string serializes");
@@ -710,7 +715,8 @@ fn locate(target: &str, scroll: bool) -> String {
         "(() => {{ const e = document.querySelector({selector}); if (!e) return null; \
          {scroll} const r = e.getBoundingClientRect(); \
          if (r.width === 0 || r.height === 0) return null; \
-         return {{x: r.x + r.width / 2, y: r.y + r.height / 2, dpr: devicePixelRatio}}; }})()"
+         return {{x: r.x + r.width / 2, y: r.y + r.height / 2, dpr: devicePixelRatio, \
+         ups: window.feUps ?? null}}; }})()"
     )
 }
 
@@ -725,6 +731,8 @@ pub(crate) struct Auto {
     at: (i32, i32),
     /// Window pixels per CSS pixel, from the last element located.
     dpr: f64,
+    /// Releases the page had seen before the click in progress released.
+    ups: Value,
     pending: Option<Pending>,
     step_started: Instant,
     next_try: Instant,
@@ -757,6 +765,7 @@ impl Auto {
             phase: 0,
             at: (0, 0),
             dpr: 1.0,
+            ups: Value::Null,
             pending: None,
             step_started: Instant::now(),
             next_try: Instant::now(),
@@ -971,10 +980,25 @@ impl Auto {
     /// Finds the element and clicks its centre: a move, a press and a release, a poll apart,
     /// through the window procedure. Uses phases 0 to 3 (`self.phase` relative to `base`).
     /// Moves to the element, presses once its position has held for a poll (a late render
-    /// can still move it), and releases, failing if the press moved it.
+    /// can still move it), and releases, failing if the press moved it. It is done once the
+    /// page has seen the release: the next step's first look scrolls, and scripts and input
+    /// reach the page by separate paths, so that scroll could otherwise move the element out
+    /// from under the release.
     fn click(&mut self, host: &Host, target: &str, base: u32, keys: usize) -> Tick {
         let post = |msg: u32, keys: usize, at: (i32, i32)| post_mouse(host, msg, keys, at);
         let phase = self.phase - base;
+        if phase >= 3 {
+            // The element may be gone (the click removed it): only the count matters.
+            return match self.call(|| host.script("window.feUps ?? null")) {
+                None => Tick::Busy,
+                Some(Err(e)) => Tick::Fail(e),
+                // A page without the recorder is a new one: the release reached the old.
+                Some(Ok(ups)) if ups.is_null() || ups != self.ups => Tick::Done,
+                Some(Ok(_)) => {
+                    Tick::Retry(format!("the release on {target} has not reached the page"))
+                }
+            };
+        }
         // Only the first look scrolls: later ones must see the element move, not move it.
         let found = match self.call(|| host.script(&locate(target, phase == 0))) {
             None => return Tick::Busy,
@@ -1008,7 +1032,9 @@ impl Auto {
             _ => {
                 post(WM_LBUTTONUP, keys, self.at);
                 if at == self.at {
-                    Tick::Done
+                    self.ups = found["ups"].clone();
+                    self.phase += 1;
+                    Tick::Retry("released".into())
                 } else {
                     Tick::Fail(format!(
                         "{target} moved under the press, from {:?} to {at:?} (device pixels)",
@@ -1044,15 +1070,15 @@ impl Auto {
             })
         };
         let result = match self.phase {
-            0..=2 => match self.click(host, target, 0, 0) {
+            0..=3 => match self.click(host, target, 0, 0) {
                 Tick::Done => {
-                    self.phase = 3;
+                    self.phase = 4;
                     return Tick::Retry("clicked".into());
                 }
                 other => return other,
             },
             // The click focused the field: select its text to type over it.
-            3 => {
+            4 => {
                 let selector = serde_json::to_string(target).expect("a string serializes");
                 let js = format!(
                     "(() => {{ const e = document.activeElement; \
@@ -1065,14 +1091,14 @@ impl Auto {
                     other => other,
                 }
             }
-            4 => self.call(|| host.devtools("Input.insertText", &json!({"text": text}))),
-            5 => self.call(|| host.devtools("Input.dispatchKeyEvent", &key("keyDown"))),
+            5 => self.call(|| host.devtools("Input.insertText", &json!({"text": text}))),
+            6 => self.call(|| host.devtools("Input.dispatchKeyEvent", &key("keyDown"))),
             _ => self.call(|| host.devtools("Input.dispatchKeyEvent", &key("keyUp"))),
         };
         match result {
             None => Tick::Busy,
             Some(Err(e)) => Tick::Fail(e),
-            Some(Ok(_)) if self.phase >= 6 => Tick::Done,
+            Some(Ok(_)) if self.phase >= 7 => Tick::Done,
             Some(Ok(_)) => {
                 self.phase += 1;
                 Tick::Busy
