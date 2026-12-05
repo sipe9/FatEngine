@@ -906,24 +906,14 @@ float3 sky_light(ShadingSurface s, float lobe_roughness, float3 dfg, float4 ao)
 
 #include <Engine/Shaders/Probes.hlsli>
 
-// The light from around a surface: the sky's (unoccluded), or with probe GI (M7.3) the probes'
-// irradiance where the grid covers the point, which sees the sky only where it is open. The
-// diffuse lobe takes the irradiance along the normal; until reflections (M7.7) the specular lobe
-// takes the irradiance along the reflection as its incoming light (blurred, but occluded).
-// Without `history` (ray hits before the probes have any history) the grid's points get no light.
-// `ao` scales the diffuse lobe (rgb) and the specular one (w).
-float3 ambient_light(ShadingSurface s, float lobe_roughness, float3 dfg, float3 world, float3 geometric, bool history, float4 ao)
+// The light from around a surface with the probes' light `g` (M7.3): their irradiance where the
+// grid covers the point, which sees the sky only where it is open, and the sky's (unoccluded)
+// past it. The diffuse lobe takes the irradiance along the normal; the specular lobe takes the
+// irradiance along the reflection as its incoming light (blurred, but occluded). `ao` scales the
+// diffuse lobe (rgb) and the specular one (w).
+float3 ambient_gi_light(ShadingSurface s, float lobe_roughness, float3 dfg, GiLight g, float4 ao)
 {
     float3 sky = sky_light(s, lobe_roughness, dfg, ao);
-    if (!gi_on())
-    {
-        return sky;
-    }
-    if (!history)
-    {
-        return sky * (1.0 - gi_coverage(world, geometric, s.v));
-    }
-    GiLight g = gi_light(world, geometric, s.n, s.v, reflect(-s.v, s.n));
     if (g.coverage <= 0.0)
     {
         return sky;
@@ -932,6 +922,22 @@ float3 ambient_light(ShadingSurface s, float lobe_roughness, float3 dfg, float3 
     float3 diffuse_weight = s.diffuse * (1.0 - s.f0 - (s.f90 - s.f0) * dfg.z) * ao.rgb;
     float3 light = (g.diffuse * diffuse_weight + g.specular * specular_weight) * INV_PI;
     return lerp(sky, light, g.coverage);
+}
+
+// The light from around a surface at `world` (geometric normal `geometric`): the sky's, or with
+// probe GI the probes' light looked up here. Without `history` (ray hits before the probes have
+// any history) the grid's points get no light.
+float3 ambient_light(ShadingSurface s, float lobe_roughness, float3 dfg, float3 world, float3 geometric, bool history, float4 ao)
+{
+    if (!gi_on())
+    {
+        return sky_light(s, lobe_roughness, dfg, ao);
+    }
+    if (!history)
+    {
+        return sky_light(s, lobe_roughness, dfg, ao) * (1.0 - gi_coverage(world, geometric, s.v));
+    }
+    return ambient_gi_light(s, lobe_roughness, dfg, gi_light(world, geometric, s.n, s.v, reflect(-s.v, s.n)), ao);
 }
 
 // Ground-truth ambient occlusion (M7.6, `vis_gtao`): on when the visibility path computed it
@@ -1015,10 +1021,24 @@ float specular_occlusion(float n_dot_v, float ao, float roughness)
     return saturate(pow(abs(n_dot_v + ao), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
 }
 
+// The probes' light at the shaded point: with `GATHERED` (the visibility path) what the gather
+// pass (M7.9, `vis_gi_gather`) left around pixel position `pixel`, else looked up here.
+template<bool GATHERED>
+GiLight shade_gi_light(float2 pixel, float3 world, float3 geometric, ShadingSurface s)
+{
+    if (GATHERED)
+    {
+        return gi_gathered(pixel, world, geometric);
+    }
+    return gi_light(world, geometric, s.n, s.v, reflect(-s.v, s.n));
+}
+
 // Material shading: `normal_variance` is the screen-space variance of the interpolated world
 // normal (|dN/dx|² + |dN/dy|²) for specular antialiasing, `pixel` the pixel position (the
-// froxel), `sun_shadow` the sun's shadow map (or none). Returns pre-exposed luminance.
-template<bool GRAD>
+// froxel), `sun_shadow` the sun's shadow map (or none). With `GATHERED` (the visibility path)
+// the probes' light comes from the gather pass, so shading never samples the probes itself.
+// Returns pre-exposed luminance.
+template<bool GRAD, bool GATHERED>
 float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tangent, SurfaceUv uv, float normal_variance, float2 pixel, SunShadow sun_shadow)
 {
     SurfaceMaterial sm = surface_material<GRAD>(m, base, normal, tangent, uv);
@@ -1026,36 +1046,36 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
     float lobe_roughness;
     float3 dfg;
     ShadingSurface s = shading_surface(sm, normalize(frame.camera.xyz - world), normal_variance, lobe_roughness, dfg);
+    GiLight gi = (GiLight)0;
+    if (gi_on())
+    {
+        gi = shade_gi_light<GATHERED>(pixel, world, geometric, s);
+    }
     // The GI debug view (M7.3): the probes' irradiance on a white diffuse surface.
     if ((frame.gi.w & GI_DEBUG) != 0)
     {
-        float3 white = 0.0;
-        if (gi_on())
-        {
-            GiLight g = gi_light(world, geometric, s.n, s.v, s.n);
-            white = lerp(0.0, g.diffuse * INV_PI, g.coverage);
-        }
-        return white * frame.sun_direction.w;
+        return lerp(0.0, gi.diffuse * INV_PI, gi.coverage) * frame.sun_direction.w;
     }
     // RT reflections (M7.7) take this share of the ambient specular lobe.
     float share = reflect_share(lobe_roughness);
-    float3 lit;
+    float4 occlusion;
     float specular_ao;
     if (gtao_on())
     {
         // Ambient occlusion (M7.6): the screen's (GTAO) with the material's, the diffuse lobe
         // through the multiple-bounce fit, the specular one through specular occlusion.
         float ao = min(sm.occlusion, gtao_sample(pixel, world));
-        float4 occlusion = float4(gtao_multi_bounce(ao, s.diffuse), specular_occlusion(s.n_dot_v, ao, lobe_roughness));
+        occlusion = float4(gtao_multi_bounce(ao, s.diffuse), specular_occlusion(s.n_dot_v, ao, lobe_roughness));
         specular_ao = occlusion.w;
         occlusion.w *= 1.0 - share;
-        lit = ambient_light(s, lobe_roughness, dfg, world, geometric, true, occlusion);
     }
     else
     {
+        // The material's occlusion on both lobes.
         specular_ao = sm.occlusion;
-        lit = ambient_light(s, lobe_roughness, dfg, world, geometric, true, float4(1.0, 1.0, 1.0, 1.0 - share)) * sm.occlusion;
+        occlusion = float4(sm.occlusion.xxx, sm.occlusion * (1.0 - share));
     }
+    float3 lit = gi_on() ? ambient_gi_light(s, lobe_roughness, dfg, gi, occlusion) : sky_light(s, lobe_roughness, dfg, occlusion);
     if (share > 0.0)
     {
         // What the reflections need (`vis_shade` hands it over): the split-sum weight of the

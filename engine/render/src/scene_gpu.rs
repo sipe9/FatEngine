@@ -472,6 +472,8 @@ struct VisPipelines {
     raster: GraphicsPipeline,
     software: ComputePipeline,
     shade: ComputePipeline,
+    /// The probes' light at each pixel before shading (M7.9).
+    gi_gather: ComputePipeline,
     /// GTAO (M7.6): the half-resolution horizons and their blur.
     gtao_depth: ComputePipeline,
     gtao: ComputePipeline,
@@ -519,6 +521,7 @@ impl VisPipelines {
             raster,
             software: compute("vis_sw")?,
             shade: compute("vis_shade")?,
+            gi_gather: compute("vis_gi_gather")?,
             gtao_depth: compute("vis_gtao_depth")?,
             gtao: compute("vis_gtao")?,
             gtao_blur: compute("vis_gtao_blur")?,
@@ -878,6 +881,69 @@ impl GtaoTextures {
             raw,
             blurred,
             depth,
+            layouts: [TextureLayout::Undefined; 3],
+        })
+    }
+}
+
+/// The probes' light gathered for shading (M7.9, `vis_gi_gather`): the diffuse lobe's irradiance
+/// with the clipmap's coverage, the specular lobe's with the view depth it was gathered at, and
+/// the normal it was gathered at, at half the render size; their views and layouts.
+#[derive(Debug)]
+struct GiGatherTextures {
+    size: (u32, u32),
+    diffuse: Texture,
+    specular: Texture,
+    normal: Texture,
+    diffuse_srv: Descriptor,
+    specular_srv: Descriptor,
+    normal_srv: Descriptor,
+    diffuse_uav: Descriptor,
+    specular_uav: Descriptor,
+    normal_uav: Descriptor,
+    /// Diffuse, specular, normal.
+    layouts: [TextureLayout; 3],
+}
+
+impl GiGatherTextures {
+    fn new(device: &Device, size: (u32, u32)) -> Result<GiGatherTextures> {
+        let usage = TextureUsage {
+            storage: true,
+            sampled: true,
+            ..TextureUsage::default()
+        };
+        let diffuse = device.create_texture(
+            size.0,
+            size.1,
+            Format::Rgba16Float,
+            usage,
+            "fe.scene.gi_gather_diffuse",
+        )?;
+        let specular = device.create_texture(
+            size.0,
+            size.1,
+            Format::Rgba16Float,
+            usage,
+            "fe.scene.gi_gather_specular",
+        )?;
+        let normal = device.create_texture(
+            size.0,
+            size.1,
+            Format::R32Uint,
+            usage,
+            "fe.scene.gi_gather_normal",
+        )?;
+        Ok(GiGatherTextures {
+            size,
+            diffuse_srv: device.create_texture_srv(&diffuse)?,
+            specular_srv: device.create_texture_srv(&specular)?,
+            normal_srv: device.create_texture_srv(&normal)?,
+            diffuse_uav: device.create_texture_uav(&diffuse)?,
+            specular_uav: device.create_texture_uav(&specular)?,
+            normal_uav: device.create_texture_uav(&normal)?,
+            diffuse,
+            specular,
+            normal,
             layouts: [TextureLayout::Undefined; 3],
         })
     }
@@ -1640,6 +1706,8 @@ pub struct SceneFrameData {
     ray_tracing: bool,
     /// Probe GI this frame (M7.3): the probes are traced and updated, and shading reads them.
     gi: bool,
+    /// The probes' light gathered for shading this frame (M7.9; visibility path with GI).
+    gi_gather: bool,
     /// GTAO this frame (M7.6; visibility path).
     gtao: bool,
     /// RT reflections this frame (M7.7; visibility path, ray tracing).
@@ -1785,6 +1853,8 @@ pub struct SceneRenderer {
     gi_updates: u32,
     /// The upload ring viewed as cascade records (M7.5).
     gi_cascades_srv: Descriptor,
+    /// The probes' light gathered for shading (M7.9; visibility path with probe GI).
+    gi_gather: Option<GiGatherTextures>,
     /// The last frame's distant light (the probes and the fog start over when it jumps).
     distant_light: Option<crate::lighting::DistantLight>,
     /// GTAO (M7.6): its settings (none: off) and its textures.
@@ -2174,6 +2244,7 @@ impl SceneRenderer {
             gi_sampler: device.create_sampler(Filter::Linear, AddressMode::Clamp)?,
             gi_updates: 0,
             gi_cascades_srv,
+            gi_gather: None,
             distant_light: None,
             gtao_settings: None,
             gtao: None,
@@ -3230,6 +3301,27 @@ impl SceneRenderer {
         } else {
             self.gi = None;
         }
+        // The probes' light for shading (M7.9): on the visibility path, gathered at half the
+        // render size before shading reads it.
+        let (gi_gather, gi_gather_normal) = if gi_on && self.path == ScenePath::Visibility {
+            let half = crate::gtao::half_size(size);
+            if self.gi_gather.as_ref().is_none_or(|t| t.size != half) {
+                self.gi_gather = Some(GiGatherTextures::new(device, half)?);
+            }
+            let t = self.gi_gather.as_ref().expect("made above");
+            (
+                [
+                    t.diffuse_srv.index(),
+                    t.specular_srv.index(),
+                    t.diffuse_uav.index(),
+                    t.specular_uav.index(),
+                ],
+                [t.normal_srv.index(), t.normal_uav.index(), 0, 0],
+            )
+        } else {
+            self.gi_gather = None;
+            ([0; 4], [0; 4])
+        };
         // GTAO (M7.6): on the visibility path, at half the render size; its noise advances each
         // frame with TAA.
         let gtao_settings = self
@@ -3586,6 +3678,8 @@ impl SceneRenderer {
             gi_rotation2: gi_constants.rotation[2],
             gi_history: gi_constants.history,
             gi_cascades: gi_constants.cascades,
+            gi_gather,
+            gi_gather_normal,
             ao,
             ao_params,
             ao_depth,
@@ -3681,6 +3775,7 @@ impl SceneRenderer {
             output,
             ray_tracing,
             gi: gi_on,
+            gi_gather: self.gi_gather.is_some(),
             gtao: gtao_settings.is_some(),
             reflections: reflection_settings.is_some(),
             fog: fog_frame,
@@ -4333,6 +4428,36 @@ impl SceneRenderer {
             }
             _ => None,
         };
+        // The probes' light for shading (M7.9): gathered before shading reads it.
+        let gi_gather = match self.gi_gather.as_mut() {
+            Some(t) if frame.gi_gather => {
+                let [diffuse_from, specular_from, normal_from] =
+                    std::mem::replace(&mut t.layouts, [TextureLayout::ShaderResource; 3]);
+                let diffuse = graph.import_texture(
+                    "gi gather diffuse",
+                    &t.diffuse,
+                    None,
+                    diffuse_from,
+                    TextureLayout::ShaderResource,
+                );
+                let specular = graph.import_texture(
+                    "gi gather specular",
+                    &t.specular,
+                    None,
+                    specular_from,
+                    TextureLayout::ShaderResource,
+                );
+                let normal = graph.import_texture(
+                    "gi gather normal",
+                    &t.normal,
+                    None,
+                    normal_from,
+                    TextureLayout::ShaderResource,
+                );
+                Some((diffuse, specular, normal))
+            }
+            _ => None,
+        };
         // GTAO (M7.6): its raw and blurred textures, written before shading reads them.
         let gtao = match self.gtao.as_mut() {
             Some(t) if frame.gtao => {
@@ -4660,6 +4785,7 @@ impl SceneRenderer {
                     atmosphere,
                     motion: motion.zip(velocity),
                     gi,
+                    gi_gather,
                     gtao,
                     reflections: reflections.map(|r| (r.surface, r.weight)),
                     fog,
@@ -5277,8 +5403,10 @@ struct VisInputs {
     motion: Option<(ResourceId, ResourceId)>,
     /// Probe GI (M7.3): the irradiance and visibility atlases shading reads.
     gi: Option<GiResources>,
-    /// GTAO (M7.6): its raw and blurred textures.
-    /// GTAO's depth, raw and blurred textures.
+    /// The probes' light for shading (M7.9): the diffuse, specular and normal textures the
+    /// gather pass writes and shading reads.
+    gi_gather: Option<(ResourceId, ResourceId, ResourceId)>,
+    /// GTAO (M7.6): its depth, raw and blurred textures.
     gtao: Option<(ResourceId, ResourceId, ResourceId)>,
     /// RT reflections (M7.7): the surfaces and weights shading writes.
     reflections: Option<(ResourceId, ResourceId)>,
@@ -5627,6 +5755,48 @@ fn add_visibility_passes<'a>(
                 Ok(())
             });
     }
+    // The probes' light at half resolution (M7.9): shading upsamples it, so the lookup runs at a
+    // quarter of the pixels and not at shading's occupancy.
+    if let (Some(g), Some((diffuse, specular, normal))) = (r.gi, r.gi_gather) {
+        let half = crate::gtao::half_size(size);
+        let half_tiles = (half.0.div_ceil(8), half.1.div_ceil(8));
+        graph
+            .add_pass("gi-gather")
+            .texture(l.vis, TextureUse::Sampled)
+            .texture(diffuse, TextureUse::Storage)
+            .texture(specular, TextureUse::Storage)
+            .texture(normal, TextureUse::Storage)
+            .texture(g.irradiance, TextureUse::Sampled)
+            .texture(g.visibility, TextureUse::Sampled)
+            .buffer(g.probes, BufferUse::ShaderRead(GI_PROBE))
+            .buffer(l.clusters, BufferUse::ShaderRead(CLUSTER))
+            .buffer(r.chunks, BufferUse::ShaderRead(CHUNK))
+            .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+            .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
+            .buffer(r.indices, BufferUse::ShaderRead(U32))
+            .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
+            .buffer(r.pages, BufferUse::ShaderRead(RAW))
+            .execute(move |ctx| {
+                ctx.cmd.set_compute_pipeline(&vis.gi_gather);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                set_vis_constants(
+                    ctx.cmd,
+                    &VisParams {
+                        vis: ctx.res.srv(l.vis),
+                        clusters: ctx.res.buffer_srv(l.clusters, CLUSTER),
+                        chunks: ctx.res.buffer_srv(r.chunks, CHUNK),
+                        instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                        vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
+                        indices: ctx.res.buffer_srv(r.indices, U32),
+                        vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
+                        pages: ctx.res.buffer_srv(r.pages, RAW),
+                        ..VisParams::default()
+                    },
+                )?;
+                ctx.cmd.dispatch(half_tiles.0, half_tiles.1, 1);
+                Ok(())
+            });
+    }
     let mut shade = graph
         .add_pass("vis-shade")
         .texture(l.vis, TextureUse::Sampled)
@@ -5658,11 +5828,11 @@ fn add_visibility_passes<'a>(
             .buffer(motion, BufferUse::ShaderRead(MOTION))
             .texture(velocity, TextureUse::Storage);
     }
-    if let Some(g) = r.gi {
+    if let Some((diffuse, specular, normal)) = r.gi_gather {
         shade = shade
-            .texture(g.irradiance, TextureUse::Sampled)
-            .texture(g.visibility, TextureUse::Sampled)
-            .buffer(g.probes, BufferUse::ShaderRead(GI_PROBE));
+            .texture(diffuse, TextureUse::Sampled)
+            .texture(specular, TextureUse::Sampled)
+            .texture(normal, TextureUse::Sampled);
     }
     if let Some((_, _, blurred)) = r.gtao {
         shade = shade.texture(blurred, TextureUse::Sampled);

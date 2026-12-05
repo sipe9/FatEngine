@@ -68,6 +68,11 @@
       "stage": "compute"
     },
     {
+      "name": "vis_gi_gather",
+      "function": "vis_gi_gather",
+      "stage": "compute"
+    },
+    {
       "name": "vis_gtao_depth",
       "function": "vis_gtao_depth",
       "stage": "compute"

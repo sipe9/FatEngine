@@ -345,3 +345,88 @@ GiLight gi_light(float3 p, float3 geometric, float3 n, float3 v, float3 r)
     }
     return o;
 }
+
+// How sharply the gathered light's upsampling turns away from a texel whose surface lies at
+// another depth (relative depth difference; the gather's texels are half resolution), and from
+// one whose normal turns away from the pixel's (the eighth power of their cosine: across a
+// right-angled crease, where depth is continuous, a texel counts for nothing).
+static const float GI_GATHER_DEPTH_SHARPNESS = 20.0;
+
+// A unit normal in 32 bits (the gather's normal texture): 10 bits an axis, [-1, 1] as 0 to 1022.
+// Unpacking is a few integer operations (shading reads four).
+uint gi_pack_normal(float3 n)
+{
+    uint3 q = uint3(round(saturate(n * 0.5 + 0.5) * 1022.0));
+    return q.x | (q.y << 10) | (q.z << 20);
+}
+
+float3 gi_unpack_normal(uint packed)
+{
+    return float3(uint3(packed, packed >> 10, packed >> 20) & 1023) * (2.0 / 1022.0) - 1.0;
+}
+
+// The probes' light the gather pass (M7.9, `vis_gi_gather`) left around full-resolution pixel
+// position `pixel` showing `world` with geometric normal `geometric` (the visibility path). The
+// gather runs at half resolution, texel i for the 2 x 2 pixels from 2i (at the nearest of them;
+// view depth in the specular texture's w, 0 where all four are background; its normal in the
+// normal texture): the four texels around the pixel bilinearly, each weighted down as its depth
+// departs from this pixel's and as its normal turns away, or where none fits the best of them.
+// The textures hold the diffuse lobe's irradiance with the coverage and the specular lobe's,
+// scaled by `GI_STORE_SCALE` like the atlas.
+GiLight gi_gathered(float2 pixel, float3 world, float3 geometric)
+{
+    Texture2D<float4> diffuse = ResourceDescriptorHeap[frame.gi_gather.x];
+    Texture2D<float4> specular = ResourceDescriptorHeap[frame.gi_gather.y];
+    Texture2D<uint> normals = ResourceDescriptorHeap[frame.gi_gather_normal.x];
+    float depth = view_depth(world);
+    float2 f = (pixel - 0.5) * 0.5;
+    int2 i0 = int2(floor(f));
+    float2 t = f - float2(i0);
+    int2 last = int2((uint2(frame.viewport.xy) + 1) / 2) - 1;
+    float4 sum_d = 0.0;
+    float3 sum_s = 0.0;
+    float weight = 0.0;
+    float4 best_d = 0.0;
+    float3 best_s = 0.0;
+    float best = 1e30;
+    [unroll]
+    for (uint k = 0; k < 4; k++)
+    {
+        int2 o = int2(k & 1, k >> 1);
+        int3 at = int3(clamp(i0 + o, 0, last), 0);
+        float4 d = diffuse.Load(at);
+        float4 sp = specular.Load(at);
+        float gap = sp.w > 0.0 ? abs(sp.w - depth) / depth : 1e30;
+        float facing = saturate(dot(gi_unpack_normal(normals.Load(at)), geometric));
+        float facing2 = facing * facing;
+        float facing4 = facing2 * facing2;
+        float w = (o.x ? t.x : 1.0 - t.x) * (o.y ? t.y : 1.0 - t.y)
+            * saturate(1.0 - gap * GI_GATHER_DEPTH_SHARPNESS) * (facing4 * facing4);
+        sum_d += d * w;
+        sum_s += sp.rgb * w;
+        weight += w;
+        // The best fit where none fits: nearest in depth, then in direction.
+        float misfit = gap * GI_GATHER_DEPTH_SHARPNESS + (1.0 - facing);
+        if (misfit < best)
+        {
+            best = misfit;
+            best_d = d;
+            best_s = sp.rgb;
+        }
+    }
+    if (weight > 1e-3)
+    {
+        sum_d /= weight;
+        sum_s /= weight;
+    }
+    else
+    {
+        sum_d = best_d;
+        sum_s = best_s;
+    }
+    GiLight o;
+    o.diffuse = sum_d.rgb * (1.0 / GI_STORE_SCALE);
+    o.specular = sum_s * (1.0 / GI_STORE_SCALE);
+    o.coverage = sum_d.a;
+    return o;
+}

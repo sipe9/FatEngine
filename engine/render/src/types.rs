@@ -658,6 +658,15 @@ pub struct SceneFrame {
     /// upload ring), the first record's element, the cascade count, the SRV of the probe states
     /// ([`GpuProbe`], one per probe of every cascade).
     pub gi_cascades: [u32; 4],
+    /// The probes' light gathered for shading (M7.9, `vis_gi_gather`; visibility path with probe
+    /// GI; half the render size, texel i for the 2 x 2 pixels from 2i): SRVs of the diffuse
+    /// lobe's irradiance with the clipmap's coverage and of the specular lobe's with the view
+    /// depth it was gathered at (`Rgba16Float`, scaled like the atlas; depth 0: background), then
+    /// their UAVs.
+    pub gi_gather: [u32; 4],
+    /// The normals the gather was made at (`R32Uint`: 10 bits an axis, [-1, 1] as 0 to 1022),
+    /// which shading's upsampling weighs: SRV, UAV; unused.
+    pub gi_gather_normal: [u32; 4],
     /// Ground-truth ambient occlusion (M7.6, [`crate::gtao`]; visibility path): the SRV of the
     /// blurred half-resolution result shading reads, the UAVs of the raw result and of the
     /// blurred one, flags ([`GTAO_ON`]) with the frame number its noise advances by from bit 8

@@ -244,6 +244,7 @@ pub fn visibility_library() -> ShaderLibrary {
             ("vis_ms", Stage::Mesh, ShaderStage::Mesh),
             ("vis_ps", Stage::Pixel, ShaderStage::Pixel),
             ("vis_shade", Stage::Compute, ShaderStage::Compute),
+            ("vis_gi_gather", Stage::Compute, ShaderStage::Compute),
             ("vis_gtao_depth", Stage::Compute, ShaderStage::Compute),
             ("vis_gtao", Stage::Compute, ShaderStage::Compute),
             ("vis_gtao_blur", Stage::Compute, ShaderStage::Compute),

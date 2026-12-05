@@ -287,7 +287,7 @@ struct SceneParams
     uint rt_output; // offset 124
 };
 
-// 1424 bytes
+// 1456 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -359,18 +359,20 @@ struct SceneFrame
     float4 gi_rotation2; // offset 1184
     uint4 gi_history; // offset 1200
     uint4 gi_cascades; // offset 1216
-    uint4 ao; // offset 1232
-    float4 ao_params; // offset 1248
-    uint4 ao_depth; // offset 1264
-    uint4 reflect; // offset 1280
-    uint4 reflect_history; // offset 1296
-    float4 reflect_params; // offset 1312
-    uint4 reflect_output; // offset 1328
-    uint4 fog_volume; // offset 1344
-    uint4 fog_grid; // offset 1360
-    float4 fog_params; // offset 1376
-    float4 fog_jitter; // offset 1392
-    uint4 fog_lookup; // offset 1408
+    uint4 gi_gather; // offset 1232
+    uint4 gi_gather_normal; // offset 1248
+    uint4 ao; // offset 1264
+    float4 ao_params; // offset 1280
+    uint4 ao_depth; // offset 1296
+    uint4 reflect; // offset 1312
+    uint4 reflect_history; // offset 1328
+    float4 reflect_params; // offset 1344
+    uint4 reflect_output; // offset 1360
+    uint4 fog_volume; // offset 1376
+    uint4 fog_grid; // offset 1392
+    float4 fog_params; // offset 1408
+    float4 fog_jitter; // offset 1424
+    uint4 fog_lookup; // offset 1440
 };
 
 // 64 bytes

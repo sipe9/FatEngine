@@ -991,6 +991,74 @@ float3 level_color(uint level)
 }
 
 // Velocity (M6.8): this pixel's screen movement since last frame (`screen_velocity`).
+// The visible triangle behind a visibility-buffer payload: its cluster and instance, its corners
+// in world space and in the instance's, their normals, tangents and texture coordinates (in the
+// instance's space), its material and (VGeo) level.
+struct VisTriangle
+{
+    VisCluster cluster;
+    GpuInstance inst;
+    float3 p[3];
+    float3 local[3];
+    float3 n[3];
+    float4 t[3];
+    float2 uv[3];
+    uint material;
+    uint level;
+};
+
+VisTriangle vis_triangle(uint payload)
+{
+    VisTriangle o;
+    uint tri = payload & 127;
+    StructuredBuffer<VisCluster> clusters = ResourceDescriptorHeap[params.clusters];
+    StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
+    VisCluster v = clusters[payload >> 7];
+    o.cluster = v;
+    o.inst = instances[v.instance];
+    o.level = 0;
+    if ((v.chunk & VGEO_CLUSTER) != 0)
+    {
+        ByteAddressBuffer pages = ResourceDescriptorHeap[params.pages];
+        GpuVCluster c = load_vcluster(v.chunk & ~VGEO_CLUSTER);
+        uint3 corners = vgeo_triangle(pages, c, tri);
+        [unroll]
+        for (uint k = 0; k < 3; k++)
+        {
+            DecodedVertex d = vgeo_vertex(pages, c, corners[k]);
+            o.local[k] = d.position;
+            o.n[k] = d.normal;
+            o.t[k] = d.tangent;
+            o.uv[k] = d.uv;
+        }
+        o.material = c.material;
+        o.level = c.level;
+    }
+    else
+    {
+        StructuredBuffer<GpuChunk> chunks = ResourceDescriptorHeap[params.chunks];
+        StructuredBuffer<SceneVertex> vertices = ResourceDescriptorHeap[params.vertices];
+        StructuredBuffer<uint> indices = ResourceDescriptorHeap[params.indices];
+        GpuChunk chunk = chunks[v.chunk];
+        [unroll]
+        for (uint k = 0; k < 3; k++)
+        {
+            SceneVertex sv = vertices[indices[chunk.first_index + tri * 3 + k] + chunk.base_vertex];
+            o.local[k] = sv.position;
+            o.n[k] = sv.normal;
+            o.t[k] = sv.tangent;
+            o.uv[k] = sv.uv;
+        }
+        o.material = chunk.material;
+    }
+    [unroll]
+    for (uint k = 0; k < 3; k++)
+    {
+        o.p[k] = mul(o.inst.transform, float4(o.local[k], 1.0));
+    }
+    return o;
+}
+
 void write_velocity(uint2 pixel, float4 now, float4 before)
 {
     RWTexture2D<float4> velocity = ResourceDescriptorHeap[frame.motion.y];
@@ -1030,57 +1098,16 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     uint payload = value.x;
     uint cluster = payload >> 7;
     uint tri = payload & 127;
-    StructuredBuffer<VisCluster> clusters = ResourceDescriptorHeap[params.clusters];
-    StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
-    VisCluster v = clusters[cluster];
-    GpuInstance inst = instances[v.instance];
-
-    float3 p[3];
-    float3 n[3];
-    float4 t[3];
-    float2 uvs[3];
-    uint material;
-    uint level = 0;
-    if ((v.chunk & VGEO_CLUSTER) != 0)
-    {
-        ByteAddressBuffer pages = ResourceDescriptorHeap[params.pages];
-        GpuVCluster c = load_vcluster(v.chunk & ~VGEO_CLUSTER);
-        uint3 corners = vgeo_triangle(pages, c, tri);
-        [unroll]
-        for (uint k = 0; k < 3; k++)
-        {
-            DecodedVertex d = vgeo_vertex(pages, c, corners[k]);
-            p[k] = d.position;
-            n[k] = d.normal;
-            t[k] = d.tangent;
-            uvs[k] = d.uv;
-        }
-        material = c.material;
-        level = c.level;
-    }
-    else
-    {
-        StructuredBuffer<GpuChunk> chunks = ResourceDescriptorHeap[params.chunks];
-        StructuredBuffer<SceneVertex> vertices = ResourceDescriptorHeap[params.vertices];
-        StructuredBuffer<uint> indices = ResourceDescriptorHeap[params.indices];
-        GpuChunk chunk = chunks[v.chunk];
-        [unroll]
-        for (uint k = 0; k < 3; k++)
-        {
-            SceneVertex sv = vertices[indices[chunk.first_index + tri * 3 + k] + chunk.base_vertex];
-            p[k] = sv.position;
-            n[k] = sv.normal;
-            t[k] = sv.tangent;
-            uvs[k] = sv.uv;
-        }
-        material = chunk.material;
-    }
-    float3 local[3] = { p[0], p[1], p[2] };
-    [unroll]
-    for (uint k = 0; k < 3; k++)
-    {
-        p[k] = mul(inst.transform, float4(p[k], 1.0));
-    }
+    VisTriangle visible = vis_triangle(payload);
+    VisCluster v = visible.cluster;
+    GpuInstance inst = visible.inst;
+    float3 p[3] = visible.p;
+    float3 n[3] = visible.n;
+    float4 t[3] = visible.t;
+    float2 uvs[3] = visible.uv;
+    float3 local[3] = visible.local;
+    uint material = visible.material;
+    uint level = visible.level;
     float3 origin = frame.camera.xyz;
     float2 centre = float2(id.xy) + 0.5;
     float2 b = barycentrics(origin, pixel_ray(centre), p[0], p[1], p[2]);
@@ -1194,7 +1221,7 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     GpuMaterial m = materials[material];
     float4 base = material_base<true>(m, inst.color.rgb, uv);
     SunShadow sun_shadow = { params.shadow_atlas, params.shadow_pages, params.vis };
-    scene_color[id.xy] = float4(shade<true>(m, base, world, normal, tangent, uv, variance, centre, sun_shadow), 1.0);
+    scene_color[id.xy] = float4(shade<true, true>(m, base, world, normal, tangent, uv, variance, centre, sun_shadow), 1.0);
     if (any(shade_reflection_weight > 0.0))
     {
         // RT reflections (M7.7): the surface (normal, roughness, distance) and the weight of its
@@ -1204,6 +1231,60 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
         surfaces[id.xy] = float4(gi_oct_encode(shade_reflection_normal), shade_reflection_roughness, length(world - frame.camera.xyz));
         weights[id.xy] = float4(shade_reflection_weight, 0.0);
     }
+}
+
+// Half resolution, one thread per texel (M7.9): the probes' light at the visible surface for the
+// 2 x 2 pixels from 2i, which `vis_shade` reads (`gi_gathered`). The diffuse lobe's irradiance
+// along the normal with the clipmap's coverage, and the specular lobe's along the reflection,
+// scaled by `GI_STORE_SCALE`, at the nearest of the four pixels (thin objects in front keep their
+// own light), with its view depth (0: all four are background) and its normal, which shading's
+// upsampling weighs. Inside `vis_shade` the lookup ran at every pixel at that shader's low
+// occupancy. The normal is the interpolated vertex normal: indirect light does not follow normal
+// maps.
+[numthreads(8, 8, 1)]
+void vis_gi_gather(uint3 id : SV_DispatchThreadID)
+{
+    uint2 half_size = (uint2(frame.viewport.xy) + 1) / 2;
+    if (any(id.xy >= half_size))
+    {
+        return;
+    }
+    Texture2D<uint2> vis = ResourceDescriptorHeap[params.vis];
+    RWTexture2D<float4> diffuse = ResourceDescriptorHeap[frame.gi_gather.z];
+    RWTexture2D<float4> specular = ResourceDescriptorHeap[frame.gi_gather.w];
+    RWTexture2D<uint> normals = ResourceDescriptorHeap[frame.gi_gather_normal.y];
+    // The nearest of the four (reversed depth: the largest).
+    int2 last = int2(frame.viewport.xy) - 1;
+    uint2 value = 0;
+    int2 px = 0;
+    [unroll]
+    for (uint k = 0; k < 4; k++)
+    {
+        int2 q = min(int2(id.xy * 2) + int2(k & 1, k >> 1), last);
+        uint2 here = vis.Load(int3(q, 0));
+        if (asfloat(here.y) > asfloat(value.y))
+        {
+            value = here;
+            px = q;
+        }
+    }
+    if (value.y == 0)
+    {
+        diffuse[id.xy] = 0.0;
+        specular[id.xy] = 0.0;
+        normals[id.xy] = 0;
+        return;
+    }
+    VisTriangle t = vis_triangle(value.x);
+    float2 b = barycentrics(frame.camera.xyz, pixel_ray(float2(px) + 0.5), t.p[0], t.p[1], t.p[2]);
+    float3 w = float3(1.0 - b.x - b.y, b.x, b.y);
+    float3 world = t.p[0] * w.x + t.p[1] * w.y + t.p[2] * w.z;
+    float3 normal = normalize(mul((float3x3)t.inst.transform, t.n[0] * w.x + t.n[1] * w.y + t.n[2] * w.z));
+    float3 v = normalize(frame.camera.xyz - world);
+    GiLight g = gi_light(world, normal, normal, v, reflect(-v, normal));
+    diffuse[id.xy] = float4(g.diffuse * GI_STORE_SCALE, g.coverage);
+    specular[id.xy] = float4(g.specular * GI_STORE_SCALE, max(view_depth(world), 1e-6));
+    normals[id.xy] = gi_pack_normal(normal);
 }
 
 // ---------------------------------------------------------------------------------------------
