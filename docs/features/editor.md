@@ -451,20 +451,45 @@ Fixes from hand tests of the level layout.
     - undoes all of it, back to the file as opened.
   - Screen captures of the Add menu, the Filter menu, a hidden folder and a row's context menu.
 
+## Implemented (eighteenth slice): the content browser
+- **The panel** (`content/ContentBrowser.tsx`, its model in `content/content.ts`):
+  - A toolbar: Add (a new folder; a new map, material or scene), a search box, Filter (a checklist of kinds), the grid and list views, a size slider for the tiles, and Refresh.
+  - The folder tree on the left, the open folder's path as crumbs, then its folders and files: tiles (the kind's icon over a bar of its colour) or rows. A search looks in every folder and notes where each match is.
+  - Open files are in bold, unsaved ones have the dirty mark, and files an import made have a small corner mark.
+  - A click chooses a file for Details (Ctrl adds, Shift runs). A double-click opens a file or enters a folder.
+  - Keys while the panel has the focus: Delete, F2, Ctrl+D, Ctrl+A, Enter and Backspace (up a folder). They do not reach the level's Delete and Ctrl+D. After a rename ended by Enter or Escape the panel takes the keyboard back.
+  - Files and folders are dragged onto a folder in the tree, a folder item or a crumb, with a label by the pointer. Pointer events, as in the Outliner.
+  - Context menus: on a file, open, rename, duplicate, delete and copy path; on a folder, open, new folder, create, rename and delete; on the empty space, new folder and create.
+  - The folder, view, size and filter are kept between sessions (`localStorage`, `fe:content`).
+- **The file operations** (`fe_editor_ipc::content`, requests `create_folder`, `new_asset`, `rename`, `move`, `duplicate`, `references`, `delete`):
+  - Names are relative to the content folder with `/`, and checked: no `..`, no root, nothing outside.
+  - A new asset gets a fresh GUID and a `name` equal to its file stem, written through the model, so it is checked as when saved.
+  - Rename keeps the extension and refuses a name that is taken (a change of case alone is allowed). Rename and move carry bulk sidecars named after the file (`<file>.<rest>`) with it, and update `name` where it was the file stem (maps, fonts and shaders require that).
+  - Open documents follow their files (`EditorModel::relocate`, event `moved`): a clean document re-reads the file at its new path without an undo step. A document with unsaved changes is refused, and so is a file open as another document.
+  - Duplicate makes `<stem> 2.ext` (the next free number) with a new GUID, and copies its sidecars.
+  - References are GUIDs, so moves keep them. Before a delete the UI asks which files mention the GUID (a text scan of every file the editor can open) and lists them in the dialog.
+  - Delete closes open documents and moves the files and their sidecars to the recycle bin (`SHFileOperationW` with undo allowed). The automated run deletes for good.
+  - Files an import made (listed in a `.fimport`'s `assets`) cannot be renamed, moved or deleted: reimporting would bring them back. The listing names the `.fimport`, and the menu shows it on the disabled items. They can be duplicated.
+- **Checked:**
+  - Node tests for kinds, a folder's items, search and the filter, fresh names, renames, moves and paths that follow moves (65 UI tests in all).
+  - A session test: a new folder and asset, rename with a sidecar and the open document following, move, duplicate, references, delete, and refusals (an import's file, a taken name, a name outside the content folder, unsaved changes, a folder moved into itself).
+  - `fe-editor --auto` (265 steps, on a GPU) now:
+    - adds a folder and renames it, creates a material and renames it, and checks the file and Details;
+    - drags the material into the folder and enters it;
+    - duplicates it from the context menu, renames the copy with F2, and deletes it with Delete through the dialog;
+    - writes a material that uses the first one, then checks that deleting the first lists that user in the dialog, and cancels;
+    - shows tiles, then searches for an import's material and checks that rename and delete are disabled and name the `.fimport`.
+  - The automated run's copy of the content now includes the `.fimport` files. Its viewport selection checks wait for a click's pick to answer, so a late answer no longer moves Details back to the level (this failed about one run in three).
+  - Screen captures of the list, the tiles and a tile's context menu.
+
 ## Next steps
 In order; each is a slice with its own `fe ci --quick` and commit.
 
-1. **The content browser:**
-   - a folder tree beside the folder's items, shown as a grid or a list, with a size slider;
-   - filtering by kind and searching;
-   - new folders and new assets of each kind (their schema defaults);
-   - rename, duplicate and delete, and moving files and folders by drag and drop. References are GUIDs, so moves keep them.
-   - a context menu for all of these;
-   - later: thumbnails rendered by the runtime renderer, and import.
-2. **Lights in the viewport:** markers for point and spot lights (and the spot's cone when selected), selected by a click like placements.
-3. **Gizmos:** move, rotate and scale the selection in the viewport, as one undo step per drag.
-4. **More views** (and the menu bar's View menu): quad view with orthographic views, views of one map sharing its world (a renderer change), preview panels with worlds of their own (a mesh, a material), and a render thread.
-5. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set.
+1. **Lights in the viewport:** markers for point and spot lights (and the spot's cone when selected), selected by a click like placements.
+2. **Gizmos:** move, rotate and scale the selection in the viewport, as one undo step per drag.
+3. **More views** (and the menu bar's View menu): quad view with orthographic views, views of one map sharing its world (a renderer change), preview panels with worlds of their own (a mesh, a material), and a render thread.
+4. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set.
+5. **The content browser, later:** thumbnails rendered by the runtime renderer, import from the browser, and drag and drop from the system's file manager.
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

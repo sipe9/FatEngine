@@ -912,3 +912,41 @@ fn autosave_keeps_dirty_documents_for_recovery() {
     assert!(recoverable(&saves).unwrap().is_empty());
     assert_eq!(std::fs::read_dir(&saves).unwrap().count(), 0);
 }
+
+#[test]
+fn a_clean_document_follows_its_file_when_relocated() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = EditorModel::new();
+    m.register_kind(Arc::new(JsonKind::new("fthing", "fe.thing")));
+    let old = dir.path().join("A.fthing");
+    std::fs::write(&old, thing(GUID_A).to_canonical_text()).unwrap();
+    let a = m.open(&old).unwrap();
+    m.transact("Set Value", |tx| tx.set(a, "/size", 2u32))
+        .unwrap();
+    m.save(a).unwrap();
+    m.drain_events();
+
+    // The content browser renamed it and changed what follows the file name.
+    let new = dir.path().join("Sub").join("B.fthing");
+    std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+    let mut moved = m.root(a).unwrap().clone();
+    moved.as_object_mut().unwrap().set("size", 3u32.into());
+    std::fs::write(&new, moved.to_canonical_text()).unwrap();
+    std::fs::remove_file(&old).unwrap();
+    m.relocate(a, &new).unwrap();
+
+    assert_eq!(m.file(a).unwrap(), std::path::absolute(&new).unwrap());
+    assert_eq!(size(&m, a), 3);
+    assert!(!m.is_dirty(a).unwrap());
+    assert_eq!(m.disk_change(a).unwrap(), None);
+    let events = m.drain_events();
+    assert!(matches!(&events[0], Event::Moved { doc, .. } if *doc == a));
+    assert!(matches!(&events[1], Event::Changed { doc, .. } if *doc == a));
+    // The history stays: undo takes back the size edit, not the move.
+    assert_eq!(m.undo().unwrap().as_deref(), Some("Set Value"));
+    assert_eq!(m.file(a).unwrap(), std::path::absolute(&new).unwrap());
+
+    // Unsaved changes: refused.
+    let (mut m, b, _) = model();
+    assert!(m.relocate(b, &new).is_err());
+}

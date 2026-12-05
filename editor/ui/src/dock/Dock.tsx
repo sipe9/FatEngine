@@ -11,7 +11,7 @@ import "./dock.css";
 import { type DockviewApi, DockviewReact, type DockviewReadyEvent, type IDockviewPanelHeaderProps, type IDockviewPanelProps, themeDark } from "dockview-react";
 import { useEffect, useState } from "react";
 import { DiskNotice } from "../FileNotices.tsx";
-import { FileList } from "../FileList.tsx";
+import { ContentBrowser } from "../content/ContentBrowser.tsx";
 import { DocumentInspector } from "../inspector/DocumentInspector.tsx";
 import { baseName } from "../text.ts";
 import { useWorkbench } from "../workbench.ts";
@@ -36,17 +36,9 @@ export function showDockPanel(id: string) {
 }
 
 function ContentPanel() {
-  const wb = useWorkbench();
   return (
     <div className="dock-panel">
-      <FileList
-        documents={wb.documents}
-        files={wb.files}
-        chosen={wb.chosen}
-        onChoose={wb.choose}
-        onOpen={wb.open}
-        onRefresh={wb.refreshFiles}
-      />
+      <ContentBrowser />
     </div>
   );
 }

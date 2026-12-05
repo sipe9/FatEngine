@@ -1,7 +1,7 @@
 // The kit's glyphs: drawn on a 16 px grid with 1.5 px strokes in the text colour, so they sit
 // with Atkinson Hyperlegible at 12 px.
 
-export type Glyph = "add" | "open" | "refresh" | "remove" | "reset";
+export type Glyph = "add" | "open" | "refresh" | "remove" | "reset" | "grid" | "list";
 
 const PATHS: Record<Glyph, string> = {
   add: "M8 3.5v9M3.5 8h9",
@@ -9,6 +9,8 @@ const PATHS: Record<Glyph, string> = {
   refresh: "M12.5 8a4.5 4.5 0 1 1-1.4-3.3M13 2.5v3h-3",
   remove: "M4 4l8 8M12 4l-8 8",
   reset: "M3.5 8a4.5 4.5 0 1 0 1.4-3.3M3 2.5v3h3",
+  grid: "M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z",
+  list: "M3 4h10M3 8h10M3 12h10",
 };
 
 export function Icon({ glyph, size = 13 }: { glyph: Glyph; size?: number }) {

@@ -169,6 +169,11 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
         Viewports::new(&project, gpu),
     )?;
     host.webview2_version = version;
+    // Deleted content goes to the recycle bin; an automated run works on a copy of the
+    // project, so it deletes for good rather than filling the bin.
+    if args.auto.is_none() {
+        host.session.set_trash(crate::trash::to_recycle_bin);
+    }
     let mut autosave = match start {
         Start::Owned {
             autosave,

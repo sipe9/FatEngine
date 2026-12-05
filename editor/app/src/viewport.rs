@@ -382,6 +382,11 @@ impl Viewports {
         shown.placements.doc_index(shown.world.hovered()?)
     }
 
+    /// Whether a click in viewport `id` still waits for its pick's answer (or to be taken).
+    pub(crate) fn clicking(&self, id: &str) -> bool {
+        viewport_input::click_queued(id) || self.views.get(id).is_some_and(|v| v.pick.is_some())
+    }
+
     /// Viewport `id`'s camera now (`None` before it shows a map).
     pub(crate) fn camera(&self, id: &str) -> Option<Camera> {
         self.views.get(id)?.camera.map(|c| c.camera())

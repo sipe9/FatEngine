@@ -34,8 +34,13 @@ export interface Workbench {
   /** The content files with their asset headers (`null` until listed): the Content panel's
    *  list and every asset picker's choices. */
   files: FileEntry[] | null;
-  /** Lists the files again. */
-  refreshFiles: () => void;
+  /** Every folder under the content folder, by name (empty ones too). */
+  folders: readonly string[];
+  /** Lists the files again; resolves with the new list. */
+  refreshFiles: () => Promise<FileEntry[]>;
+  /** Files the content browser moved, renamed (`[old path, new path]`) or deleted (`[old
+   *  path, null]`): what was chosen in Content or open for Details alone follows. */
+  filesMoved: (moves: readonly [string, string | null][]) => void;
   /** Asks first when the document has unsaved changes. */
   close: (doc: number) => void;
   log: readonly LogEntry[];

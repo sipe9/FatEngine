@@ -10,6 +10,7 @@ publish.workspace = true
 fe_asset.workspace = true
 fe_editor_model.workspace = true
 fe_reflect.workspace = true
+getrandom.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

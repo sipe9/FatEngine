@@ -30,6 +30,7 @@ export function App() {
 
   const [log, setLog] = useState<LogEntry[]>([]);
   const [files, setFiles] = useState<FileEntry[] | null>(null);
+  const [folders, setFolders] = useState<readonly string[]>([]);
 
   const report = useCallback((text: string, error = false) => {
     setNotice({ text, error });
@@ -62,6 +63,8 @@ export function App() {
   const refreshFiles = useCallback(async () => {
     const listing = await attempt(() => client.files());
     setFiles(listing?.files ?? []);
+    setFolders(listing?.folders ?? []);
+    return listing?.files ?? [];
   }, [attempt, client]);
   // Files added, removed or renamed outside the editor.
   useEffect(() => client.onFilesChanged(() => void refreshFiles()), [client, refreshFiles]);
@@ -320,6 +323,14 @@ export function App() {
     [client, attempt],
   );
 
+  // The content browser moved or deleted files: the choice and the tabless files follow.
+  const filesMoved = useCallback((moves: readonly [string, string | null][]) => {
+    const to = new Map(moves);
+    const follow = (file: string) => (to.has(file) ? (to.get(file) ?? null) : file);
+    setChosen((old) => (old === null ? null : follow(old)));
+    setTabless((old) => new Set([...old].map(follow).filter((f): f is string => f !== null)));
+  }, []);
+
   const workbench = useMemo<Workbench>(
     () => ({
       documents,
@@ -329,7 +340,9 @@ export function App() {
       attempt,
       open: (file) => void open(file),
       files,
-      refreshFiles: () => void refreshFiles(),
+      folders,
+      refreshFiles,
+      filesMoved,
       close: (doc) => void close(doc),
       log,
       clearLog,
@@ -345,7 +358,7 @@ export function App() {
       choose: (file) => void choose(file),
       tabless,
     }),
-    [documents, state?.selection, shown?.doc, attempt, open, files, refreshFiles, close, log, clearLog, state?.disk, reload, keepChanges, map, focus, focusLevel, state?.renderer, chosen, choose, tabless],
+    [documents, state?.selection, shown?.doc, attempt, open, files, folders, refreshFiles, filesMoved, close, log, clearLog, state?.disk, reload, keepChanges, map, focus, focusLevel, state?.renderer, chosen, choose, tabless],
   );
 
   if (failed !== null) {

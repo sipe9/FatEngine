@@ -1,0 +1,383 @@
+/* The content browser: a toolbar, the folder tree beside the open folder's items. */
+
+.content {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  outline: none;
+}
+
+.content-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s1);
+  padding: var(--s1);
+  border-bottom: 1px solid var(--line);
+}
+
+.content-search {
+  flex: 1 1 0;
+  min-width: 80px;
+  max-width: 360px;
+  padding: 0 var(--s2);
+}
+
+.content-views {
+  display: flex;
+  flex: none;
+}
+
+.content-view {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: var(--control);
+  padding: 0;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--text-dim);
+}
+
+.content-view:first-child {
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+
+.content-view:last-child {
+  border-left: 0;
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.content-view:hover {
+  color: var(--text);
+}
+
+.content-view.on {
+  background: var(--pressed);
+  color: var(--accent);
+}
+
+.content-size {
+  flex: none;
+  width: 84px;
+  accent-color: var(--accent);
+}
+
+.content-body {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+/* The folder tree */
+
+.content-tree {
+  flex: none;
+  width: 190px;
+  padding: var(--s1) 0;
+  overflow: auto;
+  border-right: 1px solid var(--line);
+}
+
+.content-tree-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  height: 22px;
+  padding-right: var(--s2);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.content-tree-row:hover {
+  background: var(--hover);
+}
+
+.content-tree-row.current {
+  background: var(--accent-soft);
+}
+
+.content-tree-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.content-twist {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-dim);
+}
+
+.content-folder-icon {
+  flex: none;
+  width: 40%;
+  height: 40%;
+  color: #b39250;
+}
+
+.content-folder-icon.small {
+  width: 14px;
+  height: 14px;
+}
+
+/* Where a dragged item would move to. */
+.content-tree-row.drop,
+.content-item.drop,
+.content-crumb.drop {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* The open folder */
+
+.content-main {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.content-path {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 0 var(--s2);
+  overflow: hidden;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+
+.content-crumb {
+  padding: 2px var(--s1);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-dim);
+}
+
+.content-crumb:last-child {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.content-crumb:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.content-sep {
+  color: var(--text-off);
+}
+
+.content-items {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--s2);
+  align-content: start;
+}
+
+.content-items.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(calc(var(--tile) + 8px), 1fr));
+  gap: var(--s2) var(--s1);
+}
+
+.content-items.list {
+  display: flex;
+  flex-direction: column;
+  padding: var(--s1) 0;
+}
+
+.content-empty {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: var(--s2);
+  color: var(--text-dim);
+}
+
+.content-item {
+  position: relative;
+  border-radius: var(--radius);
+  cursor: default;
+}
+
+.content-item:hover {
+  background: var(--hover);
+}
+
+.content-item.picked,
+.content-item.chosen {
+  background: var(--accent-soft);
+}
+
+/* Tiles: a square with the kind's icon over a bar of its colour, the name below. */
+.grid .content-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--s1);
+}
+
+.grid .content-thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--tile);
+  height: var(--tile);
+  background: var(--field);
+  border-bottom: 3px solid var(--kind);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.grid .content-kind-icon {
+  width: 42%;
+  height: 42%;
+  color: var(--kind);
+}
+
+.grid .content-text {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  padding-top: var(--s1);
+  text-align: center;
+}
+
+.grid .content-name {
+  display: -webkit-box;
+  max-width: 100%;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+
+.grid .content-note {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-off);
+  font-size: var(--size-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* List rows: icon, name, kind. */
+.list .content-item {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  height: 24px;
+  padding: 0 var(--s2);
+}
+
+.list .content-thumb {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+
+.list .content-kind-icon,
+.list .content-folder-icon {
+  width: 15px;
+  height: 15px;
+  color: var(--kind);
+}
+
+.list .content-text {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.list .content-name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list .content-note {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  color: var(--text-off);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.content-name .dirty-mark {
+  display: inline-block;
+  margin-left: var(--s1);
+  vertical-align: middle;
+}
+
+/* Open files: their names in bold. */
+.content-item.open .content-name {
+  font-weight: 700;
+}
+
+/* Made by an import: a small corner mark (the importer owns the file). */
+.content-badge {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--text-off);
+  border-radius: 50%;
+}
+
+.list .content-badge {
+  top: -1px;
+  right: -3px;
+}
+
+.content-rename {
+  width: 100%;
+  height: 20px;
+  padding: 0 var(--s1);
+}
+
+.content-status {
+  flex: none;
+  padding: 2px var(--s2);
+  color: var(--text-off);
+  font-size: var(--size-small);
+  border-top: 1px solid var(--line);
+}
+
+/* What a drag carries, by the pointer. */
+.content-ghost {
+  position: fixed;
+  z-index: 1000;
+  padding: 2px var(--s2);
+  background: var(--float);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.fe-dialog-body .warn {
+  color: var(--error);
+}

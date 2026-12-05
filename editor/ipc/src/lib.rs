@@ -25,6 +25,7 @@
 //! assert_eq!(out, [r#"{"type":"reply","id":2,"reply":{"kind":"label","label":null}}"#]);
 //! ```
 
+pub mod content;
 mod mirror;
 pub mod protocol;
 mod session;

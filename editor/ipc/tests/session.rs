@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use fe_editor_ipc::{
     DiskConflict, ErrorCode, Mirror, PROTOCOL_VERSION, RecoveryEntry, RendererState, Reply,
-    ServerMessage, Session, Snapshot,
+    ServerMessage, Session, Snapshot, content,
 };
 use fe_editor_model::{DiskChange, EditorModel, JsonKind, Node, Path};
 use serde_json::{Value, json};
@@ -177,7 +177,7 @@ fn files_lists_what_open_can_open_by_the_path_documents_will_have() {
     hello(&mut s, &mut m);
     let out = send(&mut s, &mut m, 2, json!({"type": "files"}));
     assert!(
-        matches!(&out[..], [ServerMessage::Reply { reply: Reply::Files { root: None, files }, .. }] if files.is_empty()),
+        matches!(&out[..], [ServerMessage::Reply { reply: Reply::Files { root: None, files, .. }, .. }] if files.is_empty()),
         "{out:?}"
     );
 
@@ -187,7 +187,12 @@ fn files_lists_what_open_can_open_by_the_path_documents_will_have() {
     let out = send(&mut s, &mut m, 3, json!({"type": "files"}));
     let [
         ServerMessage::Reply {
-            reply: Reply::Files { root, files },
+            reply:
+                Reply::Files {
+                    root,
+                    files,
+                    folders,
+                },
             ..
         },
     ] = out.as_slice()
@@ -197,6 +202,8 @@ fn files_lists_what_open_can_open_by_the_path_documents_will_have() {
     assert_eq!(root.as_deref(), Some(content.as_path()));
     let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["A.fthing", "Maps/Sub/B.fthing"]);
+    // Every folder, empty or not.
+    assert_eq!(folders, &["Maps", "Maps/Sub"]);
     // Each with its header: what an asset picker offers and a reference holds.
     assert_eq!(files[1].format.as_deref(), Some("fe.thing"));
     assert_eq!(
@@ -917,4 +924,267 @@ fn the_typescript_mirror_follows_the_same_session() {
         stdout.contains(&format!("{} checkpoints", w.checkpoints.len())),
         "{stdout}"
     );
+}
+
+/// A content file the tests write: `fe.thing` with a `name`, and sidecars when `bulk` names
+/// any.
+fn named_thing(guid: &str, name: &str, bulk: &[&str]) -> String {
+    let bulk: Vec<Value> = bulk
+        .iter()
+        .map(|f| json!({"file": f, "hash": "00"}))
+        .collect();
+    json!({"format": "fe.thing", "schema_version": 1, "guid": guid, "name": name, "bulk": bulk})
+        .to_string()
+}
+
+fn names_of(out: &[ServerMessage]) -> Vec<String> {
+    match out.last() {
+        Some(ServerMessage::Reply {
+            reply: Reply::Names { names },
+            ..
+        }) => names.clone(),
+        other => panic!("not names: {other:?} in {out:?}"),
+    }
+}
+
+fn error_of(out: &[ServerMessage]) -> String {
+    match out.last() {
+        Some(ServerMessage::Error { error, .. }) => error.message.clone(),
+        other => panic!("not an error: {other:?}"),
+    }
+}
+
+fn read_json(file: &FilePath) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+}
+
+#[test]
+fn the_content_browser_makes_renames_moves_copies_and_deletes_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let content = dir.path().join("Content");
+    std::fs::create_dir_all(content.join("Meshes")).unwrap();
+    std::fs::create_dir_all(content.join("Imported/Rock")).unwrap();
+    let mesh = content.join("Meshes/Rock.fthing");
+    std::fs::write(&mesh, named_thing(GUIDS[0], "Rock", &["Rock.fthing.bulk"])).unwrap();
+    std::fs::write(content.join("Meshes/Rock.fthing.bulk"), "bytes").unwrap();
+    // A user of the mesh, by GUID.
+    let user = format!(
+        r#"{{"format": "fe.thing", "schema_version": 1, "guid": "{}", "name": "User", "mesh": "{}"}}"#,
+        GUIDS[1], GUIDS[0]
+    );
+    std::fs::write(content.join("User.fthing"), user).unwrap();
+    // An importer's output.
+    std::fs::write(
+        content.join("Imported/Rock/Out.fthing"),
+        named_thing(GUIDS[2], "Out", &[]),
+    )
+    .unwrap();
+    std::fs::write(
+        content.join("Imported/Rock.fimport"),
+        r#"{"format": "fe.import", "assets": {"mesh": {"guid": "x", "files": ["Imported/Rock/Out.fthing"]}}}"#,
+    )
+    .unwrap();
+    let mut m = model();
+    let mut s = Session::with_content(&content);
+    let trashed = std::rc::Rc::new(std::cell::RefCell::new(Vec::<PathBuf>::new()));
+    let seen = trashed.clone();
+    s.set_trash(move |paths| {
+        seen.borrow_mut().extend_from_slice(paths);
+        content::delete_for_good(paths)
+    });
+    hello(&mut s, &mut m);
+    let mut id = 10;
+    let mut req = |s: &mut Session, m: &mut EditorModel, r: Value| {
+        id += 1;
+        send(s, m, id, r)
+    };
+
+    // The listing marks what an import owns.
+    let out = req(&mut s, &mut m, json!({"type": "files"}));
+    let Some(ServerMessage::Reply {
+        reply: Reply::Files { files, .. },
+        ..
+    }) = out.last()
+    else {
+        panic!("{out:?}")
+    };
+    let out_file = files
+        .iter()
+        .find(|f| f.name == "Imported/Rock/Out.fthing")
+        .unwrap();
+    assert_eq!(out_file.managed.as_deref(), Some("Imported/Rock.fimport"));
+
+    // A folder, and a new asset in it with a fresh GUID and its file's name.
+    let out = req(
+        &mut s,
+        &mut m,
+        json!({"type": "create_folder", "name": "Props"}),
+    );
+    assert!(
+        matches!(
+            out.last(),
+            Some(ServerMessage::Reply {
+                reply: Reply::Done,
+                ..
+            })
+        ),
+        "{out:?}"
+    );
+    let out = req(
+        &mut s,
+        &mut m,
+        json!({"type": "new_asset", "name": "Props/Crate.fthing",
+               "root": {"format": "fe.thing", "schema_version": 1, "guid": GUIDS[3], "name": "x"}}),
+    );
+    assert_eq!(names_of(&out), ["Props/Crate.fthing"]);
+    let crate_json = read_json(&content.join("Props/Crate.fthing"));
+    assert_eq!(crate_json["name"], "Crate");
+    assert_ne!(crate_json["guid"], GUIDS[3]);
+    assert!(m.documents().is_empty(), "written, not left open");
+    let out = req(
+        &mut s,
+        &mut m,
+        json!({"type": "create_folder", "name": "Props"}),
+    );
+    assert!(error_of(&out).contains("already exists"));
+    let out = req(
+        &mut s,
+        &mut m,
+        json!({"type": "create_folder", "name": "../Out"}),
+    );
+    assert!(error_of(&out).contains("not a name"));
+
+    // Rename the open mesh: its sidecar and name follow, and so does its document.
+    let doc = m.open(&mesh).unwrap();
+    let out = req(
+        &mut s,
+        &mut m,
+        json!({"type": "rename", "name": "Meshes/Rock.fthing", "to": "Meshes/Boulder.fthing"}),
+    );
+    assert_eq!(names_of(&out), ["Meshes/Boulder.fthing"]);
+    let boulder = content.join("Meshes/Boulder.fthing");
+    let j = read_json(&boulder);
+    assert_eq!(j["name"], "Boulder");
+    assert_eq!(j["bulk"][0]["file"], "Boulder.fthing.bulk");
+    assert!(content.join("Meshes/Boulder.fthing.bulk").exists());
+    assert!(!mesh.exists() && !content.join("Meshes/Rock.fthing.bulk").exists());
+    assert_eq!(m.file(doc).unwrap(), boulder);
+    assert_eq!(
+        m.get(doc, "/name").unwrap().and_then(Node::as_str),
+        Some("Boulder")
+    );
+    assert!(!m.is_dirty(doc).unwrap());
+    // The mirror heard: the document's file moved.
+    assert!(out.iter().any(|o| matches!(o, ServerMessage::Events { events } if events.iter().any(|e| matches!(e, fe_editor_model::Event::Moved { .. })))));
+    let out = req(
+        &mut s,
+        &mut m,
+        json!({"type": "rename", "name": "Meshes/Boulder.fthing", "to": "Meshes/Boulder.fmap"}),
+    );
+    assert!(error_of(&out).contains("extension"));
+
+    // Unsaved changes refuse a move; saved, the folder moves with the document inside.
+    m.transact("Edit", |tx| tx.set(doc, "/extra", 1u32))
+        .unwrap();
+    let out = req(
+        &mut s,
+        &mut m,
+        json!({"type": "move", "names": ["Meshes"], "folder": "Props"}),
+    );
+    assert!(error_of(&out).contains("unsaved"), "{out:?}");
+    m.save(doc).unwrap();
+    let out = req(
+        &mut s,
+        &mut m,
+        json!({"type": "move", "names": ["Meshes"], "folder": "Props"}),
+    );
+    assert_eq!(names_of(&out), ["Props/Meshes"]);
+    assert_eq!(
+        m.file(doc).unwrap(),
+        content.join("Props/Meshes/Boulder.fthing")
+    );
+    let out = req(
+        &mut s,
+        &mut m,
+        json!({"type": "move", "names": ["Props"], "folder": "Props/Meshes"}),
+    );
+    assert!(error_of(&out).contains("into itself"));
+
+    // A copy: beside it, a fresh GUID, its own name and sidecar.
+    let out = req(
+        &mut s,
+        &mut m,
+        json!({"type": "duplicate", "name": "Props/Meshes/Boulder.fthing"}),
+    );
+    assert_eq!(names_of(&out), ["Props/Meshes/Boulder 2.fthing"]);
+    let copy = read_json(&content.join("Props/Meshes/Boulder 2.fthing"));
+    assert_eq!(copy["name"], "Boulder 2");
+    assert_ne!(copy["guid"], GUIDS[0]);
+    assert_eq!(copy["bulk"][0]["file"], "Boulder 2.fthing.bulk");
+    assert!(content.join("Props/Meshes/Boulder 2.fthing.bulk").exists());
+
+    // References: the user holds the mesh's GUID; the copy holds its own.
+    let out = req(
+        &mut s,
+        &mut m,
+        json!({"type": "references", "names": ["Props/Meshes/Boulder.fthing"]}),
+    );
+    assert_eq!(names_of(&out), ["User.fthing"]);
+    let out = req(
+        &mut s,
+        &mut m,
+        json!({"type": "references", "names": ["Props"]}),
+    );
+    assert_eq!(names_of(&out), ["User.fthing"]);
+
+    // An importer's outputs stay where it put them, but copy freely.
+    let out = req(
+        &mut s,
+        &mut m,
+        json!({"type": "delete", "names": ["Imported/Rock/Out.fthing"]}),
+    );
+    assert!(error_of(&out).contains("Imported/Rock.fimport"));
+    let out = req(
+        &mut s,
+        &mut m,
+        json!({"type": "move", "names": ["Imported"], "folder": "Props"}),
+    );
+    assert!(error_of(&out).contains("owns it"));
+    let out = req(
+        &mut s,
+        &mut m,
+        json!({"type": "duplicate", "name": "Imported/Rock/Out.fthing"}),
+    );
+    assert_eq!(names_of(&out), ["Imported/Rock/Out 2.fthing"]);
+
+    // Delete: the file with its sidecar goes to the trash, and its open document closes.
+    let out = req(
+        &mut s,
+        &mut m,
+        json!({"type": "delete", "names": ["Props/Meshes/Boulder.fthing"]}),
+    );
+    assert!(
+        matches!(
+            out.last(),
+            Some(ServerMessage::Reply {
+                reply: Reply::Done,
+                ..
+            })
+        ),
+        "{out:?}"
+    );
+    assert!(m.documents().is_empty());
+    let trashed: Vec<String> = trashed
+        .borrow()
+        .iter()
+        .map(|p| content::relative(&content, p))
+        .collect();
+    assert_eq!(
+        trashed,
+        [
+            "Props/Meshes/Boulder.fthing.bulk",
+            "Props/Meshes/Boulder.fthing"
+        ]
+    );
+    assert!(!content.join("Props/Meshes/Boulder.fthing.bulk").exists());
 }

@@ -64,6 +64,12 @@ pub enum Event {
     Closed {
         doc: DocId,
     },
+    /// A document's file was moved or renamed ([`EditorModel::relocate`]): it saves to
+    /// `file` now.
+    Moved {
+        doc: DocId,
+        file: PathBuf,
+    },
     /// Ops applied to a document (by a transaction, undo or redo), in order.
     Changed {
         doc: DocId,
@@ -866,6 +872,54 @@ impl EditorModel {
     /// Replaces the selection (each item must name an existing node). Not an undo step.
     pub fn select(&mut self, items: impl IntoIterator<Item = Item>) -> Result<(), EditError> {
         self.transact("Select", |tx| tx.select(items))
+    }
+
+    /// The document's file was moved or renamed (the content browser moved it, its sidecars
+    /// and any `name` that follows the file name): the document is `file`'s now. The file is
+    /// read again and its content replaces the document's without an undo step (the history
+    /// stays), and the document stays clean. Refused for a document with unsaved changes, and
+    /// when `file` is open as another document or does not load.
+    pub fn relocate(&mut self, doc: DocId, file: impl AsRef<FilePath>) -> Result<(), EditError> {
+        let file = absolute(file.as_ref());
+        let d = self.doc(doc)?;
+        if d.dirty() {
+            return Err(EditError::Failed(format!(
+                "{} has unsaved changes",
+                file_name(&d.file)
+            )));
+        }
+        if self.find(&file).is_some_and(|other| other != doc) {
+            return Err(EditError::Failed(format!(
+                "{} is already open",
+                file.display()
+            )));
+        }
+        let text = std::fs::read_to_string(&file).map_err(|error| EditError::Io {
+            file: file.clone(),
+            error,
+        })?;
+        let (root, _) = upgrade(&*d.kind, parse(&file, &text)?, &file)?;
+        d.kind
+            .check(&root, &file)
+            .map_err(|message| EditError::Invalid {
+                doc: Some(doc),
+                file: file.clone(),
+                message,
+            })?;
+        let ops = diff(&d.root, &root);
+        let d = self.docs.get_mut(&doc).expect("checked above");
+        d.file = file.clone();
+        d.root = root;
+        d.disk = Some(blake3::hash(text.as_bytes()));
+        if !ops.is_empty() {
+            d.revision += 1;
+        }
+        self.merge_open = false;
+        self.events.push(Event::Moved { doc, file });
+        if !ops.is_empty() {
+            self.events.push(Event::Changed { doc, ops });
+        }
+        Ok(())
     }
 
     // ----------------------------------------------------------------------------------

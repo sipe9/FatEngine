@@ -123,6 +123,8 @@ export function applyEvent(state: State, event: Event): State {
       documents.delete(event.doc);
       return { ...state, documents };
     }
+    case "moved":
+      return withDocument(state, { ...document(state, event.doc), file: event.file });
     case "changed": {
       const doc = document(state, event.doc);
       const root = event.ops.reduce(applyOp, doc.root);

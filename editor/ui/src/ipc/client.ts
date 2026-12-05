@@ -210,10 +210,47 @@ export class Client {
     expect(await this.request({ type: "keep_changes", doc }), "done");
   }
 
-  /** The files `open` can open, under the project's content folder. */
-  async files(): Promise<{ root: string | null; files: FileEntry[] }> {
+  /** The files `open` can open, under the project's content folder, and every folder there. */
+  async files(): Promise<{ root: string | null; files: FileEntry[]; folders: string[] }> {
     const reply = expect(await this.request({ type: "files" }), "files");
-    return { root: reply.root ?? null, files: reply.files };
+    return { root: reply.root ?? null, files: reply.files, folders: reply.folders ?? [] };
+  }
+
+  // The content browser's file operations. Names are relative to the content folder, with
+  // `/` separators.
+
+  async createFolder(name: string): Promise<void> {
+    expect(await this.request({ type: "create_folder", name }), "done");
+  }
+
+  /** Writes a new asset from a starter document; resolves with its name. */
+  async newAsset(name: string, root: JsonValue): Promise<string> {
+    return only(expect(await this.request({ type: "new_asset", name, root }), "names").names);
+  }
+
+  /** Renames a file or folder to the whole name `to`; resolves with it. */
+  async rename(name: string, to: string): Promise<string> {
+    return only(expect(await this.request({ type: "rename", name, to }), "names").names);
+  }
+
+  /** Moves files and folders into `folder`; resolves with their new names. */
+  async move(names: string[], folder: string): Promise<string[]> {
+    return expect(await this.request({ type: "move", names, folder }), "names").names;
+  }
+
+  /** Copies a file with a fresh GUID; resolves with the copy's name. */
+  async duplicate(name: string): Promise<string> {
+    return only(expect(await this.request({ type: "duplicate", name }), "names").names);
+  }
+
+  /** The files that reference these files (or what these folders hold). */
+  async references(names: string[]): Promise<string[]> {
+    return expect(await this.request({ type: "references", names }), "names").names;
+  }
+
+  /** Deletes files and folders (to the recycle bin). */
+  async deleteFiles(names: string[]): Promise<void> {
+    expect(await this.request({ type: "delete", names }), "done");
   }
 
   #mirror(message: ServerMessage): void {
@@ -257,4 +294,10 @@ function expect<K extends Reply["kind"]>(reply: Reply, kind: K): Extract<Reply, 
     throw new IpcRequestError("bad_message", `expected a '${kind}' reply, got '${reply.kind}'`, null, null);
   }
   return reply as Extract<Reply, { kind: K }>;
+}
+
+function only(names: string[]): string {
+  const name = names[0];
+  if (name === undefined) throw new Error("the core named nothing");
+  return name;
 }

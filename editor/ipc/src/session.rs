@@ -19,12 +19,15 @@
 //!   `keep_changes`.
 //! - **Viewports:** where the UI shows them (`viewports`), for the host to render
 //!   ([`Session::take_viewports`]).
+//! - **Content files:** the content browser's operations ([`crate::content`]); deleting goes
+//!   through the host's trash ([`Session::set_trash`]).
 
 use std::path::{Path, PathBuf};
 
 use fe_asset::Guid;
 use fe_editor_model::{DiskChange, DocId, EditError, EditorModel, Recoverable};
 
+use crate::content::{self, Content, Trash};
 use crate::protocol::{
     ClientMessage, DiskConflict, DocumentState, ErrorCode, FileEntry, IpcError, PROTOCOL_VERSION,
     PageRect, RecoveryEntry, RendererState, Reply, Request, ServerMessage, Snapshot, ViewportRect,
@@ -66,6 +69,8 @@ pub struct Session {
     renderer: RendererState,
     /// What the UI asked of the window, until the host takes it.
     window: Option<WindowRequest>,
+    /// Where `delete` sends files (`None`: deleted for good).
+    trash: Option<Trash>,
 }
 
 impl Session {
@@ -80,6 +85,12 @@ impl Session {
             content: Some(std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())),
             ..Session::default()
         }
+    }
+
+    /// Sends what `delete` deletes through `trash` (the recycle bin) instead of deleting it
+    /// for good.
+    pub fn set_trash(&mut self, trash: impl FnMut(&[PathBuf]) -> std::io::Result<()> + 'static) {
+        self.trash = Some(Trash(Box::new(trash)));
     }
 
     /// Offers the documents an autosave folder holds for recovery (see
@@ -338,6 +349,13 @@ impl Session {
             }
             _ if !self.greeted => Err(protocol_error("the first request must be hello".into())),
             Request::Files => files(model, self.content.as_deref()).map_err(|e| ipc_error(&e)),
+            Request::CreateFolder { .. }
+            | Request::NewAsset { .. }
+            | Request::Rename { .. }
+            | Request::Move { .. }
+            | Request::Duplicate { .. }
+            | Request::References { .. }
+            | Request::Delete { .. } => self.content_request(model, request),
             Request::Snapshot => Ok(Reply::Snapshot {
                 snapshot: self.snapshot(model),
             }),
@@ -434,7 +452,14 @@ fn run(model: &mut EditorModel, request: Request) -> Result<Reply, EditError> {
         | Request::KeepChanges { .. }
         | Request::Viewports { .. }
         | Request::CloseWindow
-        | Request::Quit { .. } => unreachable!("handled by the session"),
+        | Request::Quit { .. }
+        | Request::CreateFolder { .. }
+        | Request::NewAsset { .. }
+        | Request::Rename { .. }
+        | Request::Move { .. }
+        | Request::Duplicate { .. }
+        | Request::References { .. }
+        | Request::Delete { .. } => unreachable!("handled by the session"),
         Request::Execute {
             command,
             arguments,
@@ -478,6 +503,38 @@ fn run(model: &mut EditorModel, request: Request) -> Result<Reply, EditError> {
     })
 }
 
+impl Session {
+    /// A content browser request, against the content folder.
+    fn content_request(
+        &mut self,
+        model: &mut EditorModel,
+        request: Request,
+    ) -> Result<Reply, IpcError> {
+        let Some(root) = self.content.clone() else {
+            return Err(ipc_error(&EditError::Failed(
+                "this session has no content folder".into(),
+            )));
+        };
+        let mut c = Content { root: &root, model };
+        let names = |names: Vec<String>| Reply::Names { names };
+        let result = match request {
+            Request::CreateFolder { name } => c.create_folder(&name).map(|()| Reply::Done),
+            Request::NewAsset { name, root } => c.new_asset(&name, root).map(|n| names(vec![n])),
+            Request::Rename { name, to } => c.rename(&name, &to).map(|n| names(vec![n])),
+            Request::Move { names: n, folder } => c.move_into(&n, &folder).map(names),
+            Request::Duplicate { name } => c.duplicate(&name).map(|n| names(vec![n])),
+            Request::References { names: n } => c.references(&n).map(names),
+            Request::Delete { names: n } => {
+                let mut fallback = Trash(Box::new(content::delete_for_good));
+                let trash = self.trash.as_mut().unwrap_or(&mut fallback);
+                c.delete(&n, trash).map(|()| Reply::Done)
+            }
+            _ => unreachable!("only content requests come here"),
+        };
+        result.map_err(|e| ipc_error(&e))
+    }
+}
+
 /// The files under `root` the model can open, by name.
 fn files(model: &EditorModel, root: Option<&Path>) -> Result<Reply, EditError> {
     fn walk(
@@ -503,19 +560,27 @@ fn files(model: &EditorModel, root: Option<&Path>) -> Result<Reply, EditError> {
                     path,
                     format,
                     guid,
+                    managed: None,
                 });
             }
         }
         Ok(())
     }
     let mut files = Vec::new();
+    let mut folders = Vec::new();
     if let Some(root) = root {
         walk(model, root, "", &mut files)?;
         files.sort_by(|a, b| a.name.cmp(&b.name));
+        let managed = content::managed(root);
+        for f in &mut files {
+            f.managed = managed.get(&f.name).cloned();
+        }
+        folders = content::folders(root);
     }
     Ok(Reply::Files {
         root: root.map(Path::to_path_buf),
         files,
+        folders,
     })
 }
 

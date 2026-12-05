@@ -113,6 +113,7 @@ impl Mirror {
                     .remove(doc)
                     .ok_or_else(|| format!("{doc} closed but not open"))?;
             }
+            Event::Moved { doc, file } => doc_mut(&mut self.documents, doc)?.file = file.clone(),
             Event::Changed { doc, ops } => {
                 let d = doc_mut(&mut self.documents, doc)?;
                 for op in ops {

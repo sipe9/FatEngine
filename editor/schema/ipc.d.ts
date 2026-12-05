@@ -96,6 +96,7 @@ export type ErrorCode =
  *
  * - `opened`: A document was opened or created (clean; a created one is followed by `dirty_changed`).
  * - `closed`
+ * - `moved`: A document's file was moved or renamed ([`EditorModel::relocate`]): it saves to `file` now.
  * - `changed`: Ops applied to a document (by a transaction, undo or redo), in order.
  * - `saved`
  * - `dirty_changed`
@@ -105,6 +106,7 @@ export type ErrorCode =
 export type Event =
   | { event: "opened"; doc: number; file: string; root: JsonValue }
   | { event: "closed"; doc: number }
+  | { event: "moved"; doc: number; file: string }
   | { event: "changed"; doc: number; ops: Op[] }
   | { event: "saved"; doc: number }
   | { event: "dirty_changed"; doc: number; dirty: boolean }
@@ -129,6 +131,11 @@ export interface FileEntry {
    * @format guid
    */
   guid?: string | null;
+  /**
+   * The import that made it (`Imported/Helmet.fimport`): the importer owns it, so it is
+   * not renamed, moved or deleted here.
+   */
+  managed?: string | null;
 }
 
 /** Why a request failed. */
@@ -210,7 +217,8 @@ export type RendererState =
  * - `label`: The label undone or redone (`null`: nothing to do).
  * - `doc`
  * - `docs`
- * - `files`: To `files`: the content folder (`null` when the session has none) and the files in it, sorted by name.
+ * - `files`: To `files`: the content folder (`null` when the session has none) and the files in it, sorted by name, and every folder in it (empty ones too), by name.
+ * - `names`: Files or folders, by name relative to the content folder.
  */
 export type Reply =
   | { kind: "welcome"; protocol: number; snapshot: Snapshot }
@@ -220,7 +228,8 @@ export type Reply =
   | { kind: "label"; label?: string | null }
   | { kind: "doc"; doc: number }
   | { kind: "docs"; docs: number[] }
-  | { kind: "files"; root?: string | null; files: FileEntry[] };
+  | { kind: "files"; root?: string | null; files: FileEntry[]; folders?: string[] }
+  | { kind: "names"; names: string[] };
 
 /**
  * What the UI asks of the core.
@@ -242,6 +251,13 @@ export type Reply =
  * - `keep_changes`: Keeps the editor's version of a document whose file changed on disk (`done`): the notice goes, and saving writes over the file.
  * - `close_window`: Closes the editor's window as its close button does (`done`): with unsaved changes the core asks the UI first (`confirm_close`).
  * - `quit`: Closes the editor (`done`), after saving every dirty document when `save`. Refused when saving fails: the editor stays open.
+ * - `create_folder`: Makes a folder under the content folder, with its parents (`done`). Names here are relative to the content folder, with `/` separators (`Maps/Caves`).
+ * - `new_asset`: Writes a new asset (`names`: its name): `root` with a fresh `guid` and a `name` from the file name, checked by its kind and saved.
+ * - `rename`: Renames a file or folder to the whole name `to` (`names`: it). Sidecars, and a `name` that follows the file name, go along; an open document follows its file. Refused for an importer's outputs and for open documents with unsaved changes.
+ * - `move`: Moves files and folders into `folder` (`""`: the top) (`names`: their new names, in order), as `rename` does.
+ * - `duplicate`: Copies a file beside itself with a fresh GUID and its own sidecars (`names`: the copy).
+ * - `references`: The files that reference any of these files (or the files in these folders) by GUID (`names`), the named files themselves left out.
+ * - `delete`: Deletes files (with their sidecars) and folders, to the recycle bin where the host has one (`done`). Open documents among them close; refused as `rename` is.
  * - `viewports`: Where the UI shows viewports (`done`): the whole list each time, so a viewport left out is gone. The host renders each one under the UI, in the hole the UI leaves for it.
  */
 export type Request =
@@ -262,6 +278,13 @@ export type Request =
   | { type: "keep_changes"; doc: number }
   | { type: "close_window" }
   | { type: "quit"; save: boolean }
+  | { type: "create_folder"; name: string }
+  | { type: "new_asset"; name: string; root: JsonValue }
+  | { type: "rename"; name: string; to: string }
+  | { type: "move"; names: string[]; folder: string }
+  | { type: "duplicate"; name: string }
+  | { type: "references"; names: string[] }
+  | { type: "delete"; names: string[] }
   | { type: "viewports"; dpr: number; viewports: ViewportRect[]; occluders: PageRect[] };
 
 /**

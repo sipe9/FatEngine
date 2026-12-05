@@ -56,7 +56,9 @@ pub fn editor_model() -> EditorModel {
     m
 }
 
-/// Copies the files under `from` that `model` can open into `to`, keeping the folders.
+/// Copies the files under `from` that `model` can open, and the import manifests that say
+/// which of them an import made (`.fimport`), into `to`, keeping the folders. Returns how
+/// many assets it copied (the manifests not counted).
 pub fn copy_assets(model: &EditorModel, from: &Path, to: &Path) -> std::io::Result<usize> {
     let mut copied = 0;
     for entry in std::fs::read_dir(from)? {
@@ -69,6 +71,9 @@ pub fn copy_assets(model: &EditorModel, from: &Path, to: &Path) -> std::io::Resu
             std::fs::create_dir_all(to)?;
             std::fs::copy(&path, &target)?;
             copied += 1;
+        } else if path.extension().is_some_and(|e| e == "fimport") {
+            std::fs::create_dir_all(to)?;
+            std::fs::copy(&path, &target)?;
         }
     }
     Ok(copied)

@@ -479,6 +479,16 @@ pub(crate) fn take_events() -> Vec<Event> {
     ROUTER.with(|r| std::mem::take(&mut r.borrow_mut().events))
 }
 
+/// Whether a click waits to be taken, in viewport `id` (the automated run waits for it).
+pub(crate) fn click_queued(id: &str) -> bool {
+    ROUTER.with(|r| {
+        r.borrow()
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Click { viewport, .. } if viewport == id))
+    })
+}
+
 /// While a viewport is looking (right button), where W A S D Q E fly it: the viewport, the
 /// direction (x right, y up, z forward) and the speed boost (Shift: 4 times as fast).
 pub(crate) fn flying() -> Option<(String, fe_math::Vec3, f32)> {

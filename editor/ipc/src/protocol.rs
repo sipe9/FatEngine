@@ -96,6 +96,44 @@ pub enum Request {
     Quit {
         save: bool,
     },
+    /// Makes a folder under the content folder, with its parents (`done`). Names here are
+    /// relative to the content folder, with `/` separators (`Maps/Caves`).
+    CreateFolder {
+        name: String,
+    },
+    /// Writes a new asset (`names`: its name): `root` with a fresh `guid` and a `name` from the
+    /// file name, checked by its kind and saved.
+    NewAsset {
+        name: String,
+        root: Node,
+    },
+    /// Renames a file or folder to the whole name `to` (`names`: it). Sidecars, and a `name`
+    /// that follows the file name, go along; an open document follows its file. Refused for an
+    /// importer's outputs and for open documents with unsaved changes.
+    Rename {
+        name: String,
+        to: String,
+    },
+    /// Moves files and folders into `folder` (`""`: the top) (`names`: their new names, in
+    /// order), as `rename` does.
+    Move {
+        names: Vec<String>,
+        folder: String,
+    },
+    /// Copies a file beside itself with a fresh GUID and its own sidecars (`names`: the copy).
+    Duplicate {
+        name: String,
+    },
+    /// The files that reference any of these files (or the files in these folders) by GUID
+    /// (`names`), the named files themselves left out.
+    References {
+        names: Vec<String>,
+    },
+    /// Deletes files (with their sidecars) and folders, to the recycle bin where the host has
+    /// one (`done`). Open documents among them close; refused as `rename` is.
+    Delete {
+        names: Vec<String>,
+    },
     /// Where the UI shows viewports (`done`): the whole list each time, so a viewport left out
     /// is gone. The host renders each one under the UI, in the hole the UI leaves for it.
     Viewports {
@@ -219,10 +257,16 @@ pub enum Reply {
         docs: Vec<DocId>,
     },
     /// To `files`: the content folder (`null` when the session has none) and the files in it,
-    /// sorted by name.
+    /// sorted by name, and every folder in it (empty ones too), by name.
     Files {
         root: Option<PathBuf>,
         files: Vec<FileEntry>,
+        #[serde(default)]
+        folders: Vec<String>,
+    },
+    /// Files or folders, by name relative to the content folder.
+    Names {
+        names: Vec<String>,
     },
 }
 
@@ -239,6 +283,10 @@ pub struct FileEntry {
     /// Its header's `guid`, what references to it hold; `null` without a readable header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guid: Option<Guid>,
+    /// The import that made it (`Imported/Helmet.fimport`): the importer owns it, so it is
+    /// not renamed, moved or deleted here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed: Option<String>,
 }
 
 /// The core's state, as the UI mirrors it.

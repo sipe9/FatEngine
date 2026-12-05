@@ -142,11 +142,13 @@ enum Step {
     /// Waits until the model passes the check, a check on what viewport input did. Passes at
     /// once when the viewports are turned off.
     ViewportModel(&'static str, Check),
-    /// Presses on the first element, moves onto the second in four steps a poll apart with
-    /// the button held, and releases there.
+    /// Presses on the first element, moves onto the second (scrolled into view) in four steps
+    /// a poll apart with the button held, and releases there.
     DragTo(&'static str, &'static str, &'static str),
     /// Clicks the element only when the viewports are on (undoing what viewport input did).
     ViewportClick(&'static str, &'static str),
+    /// Presses and releases the right button on the element (a context menu).
+    RightClick(&'static str, &'static str),
 }
 
 impl Step {
@@ -177,7 +179,8 @@ impl Step {
             | Step::ViewportHovered(w, _)
             | Step::ViewportModel(w, _)
             | Step::DragTo(w, ..)
-            | Step::ViewportClick(w, _) => w,
+            | Step::ViewportClick(w, _)
+            | Step::RightClick(w, _) => w,
         }
     }
 }
@@ -187,10 +190,10 @@ fn scenario() -> Vec<Step> {
         Step::OnEveryPage("record mouse events and errors on every page", RECORDER),
         // Chromium drops input that comes before a page's first paint.
         Step::Page(
-            "the UI has painted, said hello and lists the content",
+            "the UI has painted, said hello and lists the content's folders",
             r#"(() => {
                 return performance.getEntriesByType("paint").some((p) => p.name === "first-contentful-paint")
-                    && !!document.querySelector('[data-fe-id="file:Maps/Boot.fmap"]');
+                    && !!document.querySelector('[data-fe-id="folder:Maps"]');
             })()"#,
         ),
         Step::Page(
@@ -232,6 +235,14 @@ fn scenario() -> Vec<Step> {
         }),
         // Another map than the one double-clicked next: two clicks on one file, however far
         // apart the steps are, may count as a double-click.
+        Step::Click("open the Maps folder in Content", "folder:Maps"),
+        // Rows fit the short Content panel of the test window; tiles are checked at the end.
+        Step::Click("show Content as a list", "content:view-list"),
+        Step::Page(
+            "Content shows the maps",
+            r#"!!document.querySelector('[data-fe-id="file:Maps/Boot.fmap"]')
+                && (document.querySelector('[data-fe-id="content:path"]')?.textContent ?? "").includes("Maps")"#,
+        ),
         Step::Click(
             "choose LocalShadows.fmap in Content",
             "file:Maps/LocalShadows.fmap",
@@ -814,6 +825,7 @@ fn scenario() -> Vec<Step> {
             "the viewport shows the suit outlined",
             "Maps/ImportedScene.fmap",
         ),
+        Step::Click("open the Imported folder in Content", "folder:Imported"),
         Step::Click(
             "choose Helmet.fscene in Content",
             "file:Imported/Helmet.fscene",
@@ -902,6 +914,7 @@ fn scenario() -> Vec<Step> {
             "opened on purpose, Helmet.fscene has a tab",
             r#"[...document.querySelectorAll('.dock-tab-title')].some((t) => t.textContent === "Helmet.fscene")"#,
         ),
+        Step::Click("back to the Maps folder", "folder:Maps"),
         Step::DoubleClick(
             "open LocalShadows.fmap, a map with spot lights",
             "file:Maps/LocalShadows.fmap",
@@ -1095,7 +1108,154 @@ fn scenario() -> Vec<Step> {
             "the file list shows it",
             r#"!!document.querySelector('[data-fe-id="file:Maps/Added.fmap"]')"#,
         ),
+        // The content browser: folders, new assets, moves, copies, renames, deletes.
+        Step::Click("open Content's Add menu", "content:add"),
+        Step::Click("add a folder", "content:add:menu:new-folder"),
+        Step::Type(
+            "name it Caves",
+            "content:folder:Maps/New Folder:rename",
+            "Caves",
+        ),
+        Step::Model("Maps/Caves is a folder", |_, content| {
+            content
+                .join("Maps/Caves")
+                .is_dir()
+                .then_some(())
+                .ok_or_else(|| "no Maps/Caves".to_owned())
+        }),
+        Step::Click("open Content's Add menu", "content:add"),
+        Step::Click("create a material", "content:add:menu:new-material"),
+        Step::Type("name it Rock", "file:Maps/New Material.fmat:rename", "Rock"),
+        Step::Model(
+            "Maps/Rock.fmat is a material named after its file, with a GUID of its own",
+            |_, content| {
+                let rock = read_json(&content.join("Maps/Rock.fmat"))?;
+                if rock["format"] == "fe.material"
+                    && rock["name"] == "Rock"
+                    && rock["guid"].as_str().is_some_and(|g| g.len() == 36)
+                {
+                    Ok(())
+                } else {
+                    Err(format!("{rock}"))
+                }
+            },
+        ),
+        Step::Page(
+            "Details shows the new material",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "file"
+                && !!document.querySelector('[data-fe-id="value:/roughness"]')"#,
+        ),
+        Step::DragTo(
+            "drag Rock.fmat onto the Caves folder in the tree",
+            "file:Maps/Rock.fmat",
+            "folder:Maps/Caves",
+        ),
+        Step::Model("it moved into Caves", |_, content| {
+            (content.join("Maps/Caves/Rock.fmat").is_file()
+                && !content.join("Maps/Rock.fmat").exists())
+            .then_some(())
+            .ok_or_else(|| "Rock.fmat did not move".to_owned())
+        }),
+        Step::DoubleClick("enter Caves", "content:folder:Maps/Caves"),
+        Step::RightClick("right-click Rock.fmat", "file:Maps/Caves/Rock.fmat"),
+        Step::Page(
+            "its menu offers rename, duplicate and delete",
+            r#"!!document.querySelector('[data-fe-id="content:menu:rename"]')
+                && !!document.querySelector('[data-fe-id="content:menu:duplicate"]')
+                && !document.querySelector('[data-fe-id="content:menu:delete"]')?.disabled"#,
+        ),
+        Step::Click("duplicate it", "content:menu:duplicate"),
+        Step::Model("the copy has its own GUID and name", |_, content| {
+            let rock = read_json(&content.join("Maps/Caves/Rock.fmat"))?;
+            let copy = read_json(&content.join("Maps/Caves/Rock 2.fmat"))?;
+            if copy["name"] == "Rock 2" && copy["guid"] != rock["guid"] {
+                Ok(())
+            } else {
+                Err(format!("{copy}"))
+            }
+        }),
+        Step::Click("pick the copy", "file:Maps/Caves/Rock 2.fmat"),
+        Step::Key("press F2", "F2", 113),
+        Step::Type(
+            "rename it Pebble",
+            "file:Maps/Caves/Rock 2.fmat:rename",
+            "Pebble",
+        ),
+        Step::Model("it is Pebble.fmat, named Pebble", |_, content| {
+            let pebble = read_json(&content.join("Maps/Caves/Pebble.fmat"))?;
+            (pebble["name"] == "Pebble" && !content.join("Maps/Caves/Rock 2.fmat").exists())
+                .then_some(())
+                .ok_or_else(|| format!("{pebble}"))
+        }),
+        Step::Key("press Delete", "Delete", 46),
+        Step::Page(
+            "a dialog asks, naming the recycle bin",
+            r#"(document.querySelector('[data-fe-id="dialog"]')?.textContent ?? "").includes("recycle bin")"#,
+        ),
+        Step::Click("delete it", "dialog:confirm"),
+        Step::Model("Pebble.fmat is gone", |_, content| {
+            (!content.join("Maps/Caves/Pebble.fmat").exists())
+                .then_some(())
+                .ok_or_else(|| "Pebble.fmat is still there".to_owned())
+        }),
+        Step::Disk("another file starts using Rock.fmat", |_, content| {
+            let rock = read_json(&content.join("Maps/Caves/Rock.fmat"))?;
+            let mut user = rock.clone();
+            user["guid"] = json!("5b7e2a10-3c4d-4e5f-8a9b-0c1d2e3f4a5b");
+            user["name"] = json!("Uses");
+            user["notes"] = rock["guid"].clone();
+            std::fs::write(
+                content.join("Maps/Caves/Uses.fmat"),
+                serde_json::to_string_pretty(&user).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())
+        }),
+        Step::Page(
+            "Content lists it",
+            r#"!!document.querySelector('[data-fe-id="file:Maps/Caves/Uses.fmat"]')"#,
+        ),
+        Step::RightClick("right-click Rock.fmat", "file:Maps/Caves/Rock.fmat"),
+        Step::Click("delete it", "content:menu:delete"),
+        Step::Page(
+            "the dialog names the file that uses it",
+            r#"(document.querySelector('[data-fe-id="dialog:users"]')?.textContent ?? "").includes("Maps/Caves/Uses.fmat")"#,
+        ),
+        Step::Click("cancel", "dialog:cancel"),
+        Step::Model("Rock.fmat stays", |_, content| {
+            content
+                .join("Maps/Caves/Rock.fmat")
+                .is_file()
+                .then_some(())
+                .ok_or_else(|| "Rock.fmat was deleted".to_owned())
+        }),
+        Step::Click("show Content as tiles", "content:view-grid"),
+        Step::Page(
+            "the items are tiles, sized by the slider",
+            r#"!!document.querySelector('.content-items.grid [data-fe-id="file:Maps/Caves/Rock.fmat"]')
+                && !!document.querySelector('[data-fe-id="content:size"]')"#,
+        ),
+        Step::Click("back to the list", "content:view-list"),
+        Step::Type("search Content for Base", "content:search", "Base"),
+        Step::RightClick(
+            "right-click a material the helmet's import made",
+            "file:Imported/Helmet/Materials/Base.fmat",
+        ),
+        Step::Page(
+            "rename and delete are off: the import owns it",
+            r#"(() => {
+                const del = document.querySelector('[data-fe-id="content:menu:delete"]');
+                return !!del && del.disabled && del.textContent.includes("Imported/Helmet.fimport")
+                    && document.querySelector('[data-fe-id="content:menu:rename"]')?.disabled === true;
+            })()"#,
+        ),
+        Step::Key("close the menu", "Escape", 27),
     ]
+}
+
+/// A file's JSON.
+fn read_json(file: &Path) -> Result<Value, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// The notes the crashed session left in Meshes.fmap, and those another tool writes.
@@ -1590,6 +1750,7 @@ impl Auto {
                 }
             }
             Step::DragTo(_, from, to) => self.drag_to(host, from, to),
+            Step::RightClick(_, target) => self.right_click(host, target),
             Step::ViewportClick(_, target) => {
                 if host.viewports.enabled() {
                     self.click(host, target, 0, 0)
@@ -1734,6 +1895,11 @@ impl Auto {
                 if !host.viewports.enabled() {
                     return Tick::Done;
                 }
+                // The selection may already be the one wanted: the click's answer comes first
+                // (else it lands later and moves Details back to the level).
+                if host.viewports.clicking(VIEWPORT) {
+                    return Tick::Retry("the click waits for its pick".to_owned());
+                }
                 match expect_selected(&host.model, want) {
                     Ok(()) => Tick::Done,
                     Err(why) => Tick::Retry(why),
@@ -1862,6 +2028,36 @@ impl Auto {
         }
     }
 
+    /// Moves onto the element, waits for it to stand still, and presses and releases the right
+    /// button there.
+    fn right_click(&mut self, host: &Host, target: &str) -> Tick {
+        if self.phase >= 2 {
+            post_mouse(host, WM_RBUTTONUP, 0, self.at);
+            return Tick::Done;
+        }
+        let first = self.phase == 0;
+        let found = match self.call(|| host.script(&locate(target, first))) {
+            None => return Tick::Busy,
+            Some(Err(e)) => return Tick::Fail(e),
+            Some(Ok(Value::Null)) => return Tick::Retry(format!("no element {target}")),
+            Some(Ok(at)) => at,
+        };
+        let dpr = found["dpr"].as_f64().unwrap_or(1.0);
+        let at = (
+            (found["x"].as_f64().unwrap_or(0.0) * dpr).round() as i32,
+            (found["y"].as_f64().unwrap_or(0.0) * dpr).round() as i32,
+        );
+        if first || at != self.at {
+            self.at = at;
+            post_mouse(host, WM_MOUSEMOVE, 0, self.at);
+            self.phase = 1;
+            return Tick::Retry(format!("moving onto {target}"));
+        }
+        post_mouse(host, WM_RBUTTONDOWN, MK_RBUTTON, self.at);
+        self.phase = 2;
+        Tick::Retry("pressed".into())
+    }
+
     /// Presses on `from` (as `click` does), moves onto `to` in four steps a poll apart with the
     /// button held, and releases there.
     fn drag_to(&mut self, host: &Host, from: &str, to: &str) -> Tick {
@@ -1869,7 +2065,8 @@ impl Auto {
         match self.phase {
             0 | 1 => self.click(host, from, 0, 0),
             2 => {
-                let found = match self.call(|| host.script(&locate(to, false))) {
+                // Scrolled into view: the press is held, so the source may move away.
+                let found = match self.call(|| host.script(&locate(to, true))) {
                     None => return Tick::Busy,
                     Some(Err(e)) => return Tick::Fail(e),
                     Some(Ok(Value::Null)) => return Tick::Retry(format!("no element {to}")),
