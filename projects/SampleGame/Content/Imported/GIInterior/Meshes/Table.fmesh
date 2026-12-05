@@ -8,7 +8,7 @@
   "bounds": {
     "min": [
       2.2,
-      0.0,
+      -0.005,
       2.0
     ],
     "max": [
@@ -39,7 +39,7 @@
   "bulk": [
     {
       "file": "Table.fmesh.bulk",
-      "hash": "0e11e29d7b94989811f2870a20b921d6f3bd1f4c2094b3ba7edb338476a6af88"
+      "hash": "ac6526e60977c60a1cbc358e8d55e3cd48e8335e57438293c00cf803b2ba865d"
     }
   ]
 }

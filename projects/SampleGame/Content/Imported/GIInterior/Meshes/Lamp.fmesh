@@ -13,7 +13,7 @@
     ],
     "max": [
       3.2,
-      3.0,
+      3.005,
       2.7
     ]
   },
@@ -39,7 +39,7 @@
   "bulk": [
     {
       "file": "Lamp.fmesh.bulk",
-      "hash": "659bfbae203711e0d03afb74a2f6f7aeb1c29e86b0a28b0392ea2253e7683c03"
+      "hash": "672d1ef717cd80b0f71a5df5d7b7576050c5f280dbfd537063e6d5664f2f5fbc"
     }
   ]
 }

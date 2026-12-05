@@ -20,6 +20,13 @@ Metres, +Y up; import without turning it (`--forward -z`): the file's axes are t
 
 Materials are factor-only and rough (roughness 0.9, no metal) except the table top (0.35, a
 little gloss).
+
+No two boxes share a face: where pieces meet they overlap by `OVERLAP` (5 mm) instead. Faces
+that touch back to back (a wall standing on the floor, the door leaf in its jambs) make every
+ray that reaches them a tie between a front and a back face, which the BVH's build order
+decides: probes inside geometry then see different back-face shares run to run, relocate
+differently, and the probe GI is not deterministic. Overlapping faces cross inside the solid
+instead.
 """
 
 from __future__ import annotations
@@ -34,6 +41,7 @@ ROOM = (6.0, 3.0, 5.0)
 WINDOW = {"z0": 2.0, "z1": 3.0, "y0": 1.1, "y1": 2.1}
 DOOR = {"x0": 3.8, "x1": 4.8, "y1": 2.1}
 DOOR_LEAF = 0.05
+OVERLAP = 0.005
 
 
 class Gltf:
@@ -161,47 +169,53 @@ def interior() -> None:
     lamp = g.material("Lamp", (0.9, 0.9, 0.88))
     w, h, d = ROOM
     t = WALL
-    g.mesh("Floor", boxes(((-t, -t, -t), (w + t, 0.0, d + t))), floor)
-    g.mesh("Ceiling", boxes(((-t, h, -t), (w + t, h + t, d + t))), ceiling)
+    e = OVERLAP
+    # The floor and ceiling stop `e` inside the walls' outer faces, so the walls reaching into
+    # them share no face with their sides either.
+    g.mesh("Floor", boxes(((e - t, -t, e - t), (w + t - e, 0.0, d + t - e))), floor)
+    g.mesh("Ceiling", boxes(((e - t, h, e - t), (w + t - e, h + t, d + t - e))), ceiling)
     win = WINDOW
+    # Every piece reaches `e` into the floor and the ceiling, and into the pieces beside it.
     walls = [
         # North (z = 0) and east (x = 6), whole.
-        ((-t, 0.0, -t), (w + t, h, 0.0)),
-        ((w, 0.0, 0.0), (w + t, h, d)),
+        ((-t, -e, -t), (w + t, h + e, 0.0)),
+        ((w, -e, -e), (w + t, h + e, d + e)),
         # West (x = 0) around the window.
-        ((-t, 0.0, 0.0), (0.0, h, win["z0"])),
-        ((-t, 0.0, win["z1"]), (0.0, h, d)),
-        ((-t, 0.0, win["z0"]), (0.0, win["y0"], win["z1"])),
-        ((-t, win["y1"], win["z0"]), (0.0, h, win["z1"])),
+        ((-t, -e, -e), (0.0, h + e, win["z0"])),
+        ((-t, -e, win["z1"]), (0.0, h + e, d + e)),
+        ((-t, -e, win["z0"] - e), (0.0, win["y0"], win["z1"] + e)),
+        ((-t, win["y1"], win["z0"] - e), (0.0, h + e, win["z1"] + e)),
         # South (z = 5) around the door.
-        ((-t, 0.0, d), (DOOR["x0"], h, d + t)),
-        ((DOOR["x1"], 0.0, d), (w + t, h, d + t)),
-        ((DOOR["x0"], DOOR["y1"], d), (DOOR["x1"], h, d + t)),
+        ((-t, -e, d), (DOOR["x0"], h + e, d + t)),
+        ((DOOR["x1"], -e, d), (w + t, h + e, d + t)),
+        ((DOOR["x0"] - e, DOOR["y1"], d), (DOOR["x1"] + e, h + e, d + t)),
     ]
     g.mesh("Walls", boxes(*walls), white)
     g.mesh("Ground", boxes(((-20.0, -0.3, -20.0), (20.0, -0.02, 20.0))), ground)
-    # The leaf in its node's frame: the hinge at the origin, closed along +X.
+    # The leaf in its node's frame: the hinge at the origin, closed along +X, reaching `e` into
+    # the jambs, the lintel and the floor.
     width = DOOR["x1"] - DOOR["x0"]
-    leaf = ((0.0, 0.0, -DOOR_LEAF / 2), (width, DOOR["y1"], DOOR_LEAF / 2))
+    leaf = ((-e, -e, -DOOR_LEAF / 2), (width + e, DOOR["y1"] + e, DOOR_LEAF / 2))
     g.mesh("Door", boxes(leaf), door, translation=(DOOR["x0"], 0.0, d + t / 2))
+    # Furniture reaches `e` into the floor, the walls and the ceiling it stands against.
     g.mesh(
         "Sofa",
-        boxes(((1.2, 0.0, 0.0), (3.4, 0.45, 0.9)), ((1.2, 0.45, 0.0), (3.4, 0.9, 0.25))),
+        boxes(((1.2, -e, -e), (3.4, 0.45, 0.9)), ((1.2, 0.45 - e, -e), (3.4, 0.9, 0.25))),
         sofa,
     )
     g.mesh(
         "Table",
         boxes(
             ((2.2, 0.7, 2.0), (3.8, 0.75, 3.0)),
-            ((2.3, 0.0, 2.1), (2.4, 0.7, 2.2)),
-            ((3.6, 0.0, 2.1), (3.7, 0.7, 2.2)),
-            ((2.3, 0.0, 2.8), (2.4, 0.7, 2.9)),
-            ((3.6, 0.0, 2.8), (3.7, 0.7, 2.9)),
+            ((2.3, -e, 2.1), (2.4, 0.7 + e, 2.2)),
+            ((3.6, -e, 2.1), (3.7, 0.7 + e, 2.2)),
+            ((2.3, -e, 2.8), (2.4, 0.7 + e, 2.9)),
+            ((3.6, -e, 2.8), (3.7, 0.7 + e, 2.9)),
         ),
         table,
     )
-    g.mesh("Shelf", boxes(((5.6, 0.0, 1.0), (6.0, 2.0, 2.6))), shelf)
-    g.mesh("Lamp", boxes(((2.8, 2.85, 2.3), (3.2, 3.0, 2.7))), lamp)
+    g.mesh("Shelf", boxes(((5.6, -e, 1.0), (6.0 + e, 2.0, 2.6))), shelf)
+    g.mesh("Lamp", boxes(((2.8, 2.85, 2.3), (3.2, 3.0 + e, 2.7))), lamp)
     g.write()
 
 

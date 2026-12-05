@@ -338,13 +338,19 @@ pub fn interior_shot(tick: u64) -> InteriorShot {
     }
 }
 
+/// Where `GIInterior.fmap` places the room (its scene's translation): off the probe lattice.
+/// Measured in whole spacings from the origin, the walls would lie on probe planes and the
+/// furniture exactly at relocation thresholds (a tenth of a metre from probes 0.5 m apart),
+/// where the last bits of a ray's hit distance decide whether a probe moves.
+pub const INTERIOR_ORIGIN: Vec3 = Vec3::new(0.13, 0.07, 0.11);
+
 /// The `GIInterior` camera: from the north-east corner at eye height, the window (west wall),
 /// the door (south wall) and the floor between them in view. The room spans x 0 to 6 m, y 0 to
-/// 3 m and z 0 to 5 m (`make_interior.py`).
+/// 3 m and z 0 to 5 m (`make_interior.py`) from [`INTERIOR_ORIGIN`].
 pub fn interior_camera() -> Camera {
     Camera {
-        position: Vec3::new(5.5, 1.6, 0.5),
-        target: Vec3::new(1.5, 0.9, 4.0),
+        position: INTERIOR_ORIGIN + Vec3::new(5.5, 1.6, 0.5),
+        target: INTERIOR_ORIGIN + Vec3::new(1.5, 0.9, 4.0),
         up: Vec3::Y,
         fov_y: 70f32.to_radians(),
         near: 0.05,
@@ -881,12 +887,21 @@ mod tests {
     fn the_interior_cycle_opens_the_door_switches_the_lamp_and_shuts_both() {
         let open = std::f32::consts::FRAC_PI_2;
         let at = |tick| interior_shot(tick);
-        assert_eq!((at(0).label, at(0).door, at(0).lamp), ("window", 0.0, false));
+        assert_eq!(
+            (at(0).label, at(0).door, at(0).lamp),
+            ("window", 0.0, false)
+        );
         assert_eq!(at(360).door, 0.0);
         assert!(at(390).door > 0.0 && at(390).door < open);
         assert_eq!((at(420).door, at(420).lamp), (open, false));
-        assert_eq!((at(720).label, at(720).door, at(720).lamp), ("lamp", open, true));
-        assert_eq!((at(1080).label, at(1080).door, at(1080).lamp), ("closed", 0.0, false));
+        assert_eq!(
+            (at(720).label, at(720).door, at(720).lamp),
+            ("lamp", open, true)
+        );
+        assert_eq!(
+            (at(1080).label, at(1080).door, at(1080).lamp),
+            ("closed", 0.0, false)
+        );
         assert_eq!(at(INTERIOR_CYCLE + 30), at(30));
     }
 }

@@ -52,7 +52,9 @@ Intermediate map assets (`*.fmap`, canonical JSON per D-008). The cooker turns t
   plays a 24-second cycle (`interior_shot`): the window alone, the door opening at 6 s, the
   lamp on at 12 s, both shut at 18 s; it finds the door by its node name
   (`InitContext::placed_nodes`). `--hold-at <tick>` holds one moment; `fe gi-reference run`
-  compares three held moments and the convergence after the shut with the reference.
+  compares three held moments and the convergence after the shut with the reference. The scene is
+  placed at (0.13, 0.07, 0.11) (`INTERIOR_ORIGIN`), off the probe lattice: in whole spacings
+  from the origin the walls would lie on probe planes and the furniture at relocation thresholds.
 - `Sky.fmap` (M6.7): the `ImportedScene` stage on a summer evening at 60° north (the sun from
   `time_of_day`), under a physically based atmosphere (sky, sky lighting, the sun through the
   air, aerial perspective) with light height fog, EV100 15. `--time-of-day <hours>` moves the

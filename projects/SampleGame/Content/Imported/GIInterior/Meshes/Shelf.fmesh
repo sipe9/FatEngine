@@ -8,11 +8,11 @@
   "bounds": {
     "min": [
       5.6,
-      0.0,
+      -0.005,
       1.0
     ],
     "max": [
-      6.0,
+      6.005,
       2.0,
       2.6
     ]
@@ -39,7 +39,7 @@
   "bulk": [
     {
       "file": "Shelf.fmesh.bulk",
-      "hash": "9fc714a6762abf502fae52c149c6d26ffade010fa984725e53edbe847be5a257"
+      "hash": "1104a979ebb732d1de32d4856bf30cf4a26e2289b86642ffbbf9d177e129f8e4"
     }
   ]
 }

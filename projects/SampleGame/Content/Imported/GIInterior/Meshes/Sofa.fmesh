@@ -8,8 +8,8 @@
   "bounds": {
     "min": [
       1.2,
-      0.0,
-      0.0
+      -0.005,
+      -0.005
     ],
     "max": [
       3.4,
@@ -39,7 +39,7 @@
   "bulk": [
     {
       "file": "Sofa.fmesh.bulk",
-      "hash": "a1607ba1e0fd583770b3f1f97ac3fcd7030fa165d3ef0aa57072868c96111d29"
+      "hash": "1a83b8454c6073fe1649e950d8682a84bf637c183ed53d7ff09c1ced1d919c20"
     }
   ]
 }

@@ -7,14 +7,14 @@
   "index_count": 36,
   "bounds": {
     "min": [
-      -0.25,
+      -0.245,
       3.0,
-      -0.25
+      -0.245
     ],
     "max": [
-      6.25,
+      6.245,
       3.25,
-      5.25
+      5.245
     ]
   },
   "streams": [
@@ -39,7 +39,7 @@
   "bulk": [
     {
       "file": "Ceiling.fmesh.bulk",
-      "hash": "709503a2a0aa723242a3b80392ad1364fe39f5b692663eb768ec2756e8b66cf4"
+      "hash": "382a065c5e92266628eee070cad26fab145ae9020b4270bc60ed36de8cbf9cd4"
     }
   ]
 }

@@ -7,14 +7,14 @@
   "index_count": 36,
   "bounds": {
     "min": [
+      -0.245,
       -0.25,
-      -0.25,
-      -0.25
+      -0.245
     ],
     "max": [
-      6.25,
+      6.245,
       0.0,
-      5.25
+      5.245
     ]
   },
   "streams": [
@@ -39,7 +39,7 @@
   "bulk": [
     {
       "file": "Floor.fmesh.bulk",
-      "hash": "0b63ca2caa27bb5ae1468a5a86d0b6506e1b51eebb11a5fc8e850dec31fc18b5"
+      "hash": "2cb3bc17db4eda08ae8d3e04b1f225887da4b0227ecb373df5df58267059d5a7"
     }
   ]
 }

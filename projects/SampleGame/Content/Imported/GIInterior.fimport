@@ -12,8 +12,8 @@
     "discover_textures": false
   },
   "inputs": {
-    "interior.bin": "927df45d87b1407ab9798dde20a6267256ce7e5a2f66791c3189334bef523999",
-    "interior.gltf": "7ad520203977baa3373bd7bfd7132a3d8c8314d64ead707d2e6d86945f776523"
+    "interior.bin": "c6fc480797a4ed896873e522f6935f675800332aedd5fc806deae812b2e894e0",
+    "interior.gltf": "299fd3882d2e3402fc4dae1fae51ac69d498fd21e885dbe592df5dc5b6f2f8b7"
   },
   "assets": {
     "material/Ceiling": {

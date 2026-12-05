@@ -8,12 +8,12 @@
   "bounds": {
     "min": [
       -0.25,
-      0.0,
+      -0.005,
       -0.25
     ],
     "max": [
       6.25,
-      3.0,
+      3.005,
       5.25
     ]
   },
@@ -39,7 +39,7 @@
   "bulk": [
     {
       "file": "Walls.fmesh.bulk",
-      "hash": "0e0b808ce7257f229f99bf6c63eb8e4134025fb3d77696fb6b269ac50e7ed8e0"
+      "hash": "e6fbdb0c3de69584a8d41a14933179e7aee6cc114d74c9c8b9392ffe54112957"
     }
   ]
 }

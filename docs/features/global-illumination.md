@@ -272,7 +272,7 @@ _In progress: `GICornell` and `GIInterior` done (`GIInterior` over its cost targ
 - **Measured** (RTX 5060 Ti, 2560 × 1440, the median of three interleaved runs; `fe perf` reports `GICornell.gi_low_ms` and `gi_medium_ms`):
   - **`GICornell`** (a third of the screen is the black outside): Low 1.47 ms (target 1.5), Medium 2.45 ms (target 3).
   - **`GIInterior`** (the room fills the screen): Low 2.06 ms, Medium 3.12 ms, both over. The probe gather in material shading takes 1.5 to 1.7 ms of it: at the material pass's occupancy its eight probes' fetches wait one after another. Next: the gather as its own pass.
-- **Goldens:** `gicornell` and `giinterior` (the window moment) at tick 16 on WARP (the probe rays take seconds a frame there), with editor-standalone and packaged parity.
+- **Goldens:** `gicornell` and `giinterior` (the window moment) at tick 16 on WARP (the probe rays take seconds a frame there), with editor-standalone and packaged parity. WARP does not render them deterministically (about 1 run in 3 diverges; the RTX 5060 Ti does), so they can fail on their own: an open item in [STATUS.md](../STATUS.md).
 
 ## Key technical challenges
 | Challenge | Plan |
