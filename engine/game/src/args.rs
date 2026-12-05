@@ -31,6 +31,14 @@ Options:
                         default to none. Default from FE_GPU if set.
   --vsync <on|off>      Wait for vertical blank when presenting (default: on for visible
                         windows, off for hidden windows and headless runs).
+  --pace <on|off>       Run ticks in real time (default: on with a window or an agent, off
+                        headless). off runs one tick per frame as fast as the machine
+                        allows: fe perf uses it, since a GPU that idles between paced
+                        frames changes its clocks with the load and its timings with them.
+  --gpu-wait <block|spin>
+                        How the CPU waits for a free frame slot (default block). spin polls
+                        the fence: fe perf uses it, since a thread that blocks for most of
+                        a GPU-bound frame does its own work more slowly.
   --gpu-debug <LEVEL>   off (default), layer (D3D12 validation) or gbv (+ GPU-based
                         validation); dev/automation builds only. Default from FE_GPU_DEBUG.
   --scene-path <PATH>   How the 3D scene is drawn: visibility (default: clusters into a
@@ -226,6 +234,10 @@ pub struct LaunchArgs {
     pub render_scale: Option<f32>,
     /// `--vsync`; `None` = on for visible windows only.
     pub vsync: Option<bool>,
+    /// `--pace`; `None` = paced with a window or an agent, unpaced headless.
+    pub pace: Option<bool>,
+    /// `--gpu-wait spin`: poll the frame slot's fence instead of blocking.
+    pub gpu_wait_spin: bool,
     pub screenshot_on_exit: Option<PathBuf>,
     /// `--capture-frames`: a PNG per presented frame in this folder.
     pub capture_frames: Option<PathBuf>,
@@ -296,6 +308,8 @@ impl Default for LaunchArgs {
             taa: None,
             render_scale: None,
             vsync: None,
+            pace: None,
+            gpu_wait_spin: false,
             screenshot_on_exit: None,
             capture_frames: None,
             gpu_capture_on_exit: None,
@@ -401,6 +415,32 @@ where
                         });
                     }
                 });
+            }
+            "--pace" => {
+                let value = value_for("--pace")?;
+                parsed.pace = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--pace".to_owned(),
+                            value,
+                        });
+                    }
+                });
+            }
+            "--gpu-wait" => {
+                let value = value_for("--gpu-wait")?;
+                parsed.gpu_wait_spin = match value.as_str() {
+                    "block" => false,
+                    "spin" => true,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--gpu-wait".to_owned(),
+                            value,
+                        });
+                    }
+                };
             }
             "--gpu-debug" => {
                 let value = value_for("--gpu-debug")?;
@@ -889,6 +929,10 @@ mod tests {
             "gbv",
             "--vsync",
             "off",
+            "--pace",
+            "off",
+            "--gpu-wait",
+            "spin",
             "-h",
         ])
         .expect("valid");
@@ -901,6 +945,8 @@ mod tests {
         assert_eq!(args.gpu, Some(GpuArg::Use(fe_rhi::AdapterSelect::Warp)));
         assert_eq!(args.gpu_debug, Some(DebugLevel::GpuValidation));
         assert_eq!(args.vsync, Some(false));
+        assert_eq!(args.pace, Some(false));
+        assert!(args.gpu_wait_spin);
         assert!(args.help);
     }
 

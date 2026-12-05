@@ -863,6 +863,30 @@ impl Device {
         }
     }
 
+    /// [`Device::wait`] polling the fence instead of blocking: the thread stays busy, so the
+    /// OS keeps its core's clock up and keeps it where it is (measurements of CPU time per
+    /// frame would otherwise grow with the time spent waiting, on a hybrid CPU especially).
+    pub fn wait_spinning(&self, kind: QueueKind, value: u64, timeout_ms: u32) -> Result<()> {
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_millis(u64::from(timeout_ms));
+        loop {
+            let done = self.queue(kind).completed();
+            if done == u64::MAX {
+                return Err(self.removed_error());
+            }
+            if done >= value {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(RhiError::Timeout {
+                    what: format!("{} queue reaching fence value {value}", kind.as_str()),
+                    millis: timeout_ms,
+                });
+            }
+            std::hint::spin_loop();
+        }
+    }
+
     /// Blocks until `kind`'s queue reaches `value`, at most `timeout_ms`.
     pub fn wait(&self, kind: QueueKind, value: u64, timeout_ms: u32) -> Result<()> {
         let queue = self.queue(kind);

@@ -605,7 +605,8 @@ impl ReplaySession {
 struct FrameTimes {
     /// Time between consecutive presents.
     intervals_us: std::collections::VecDeque<u64>,
-    /// Work time of a frame (loop start to present done; excludes pacing sleep).
+    /// Work time of a frame (loop start to present done; excludes pacing sleep and waits for
+    /// the GPU).
     cpu_us: std::collections::VecDeque<u64>,
     frames: u64,
     last_present: Option<Instant>,
@@ -621,11 +622,8 @@ impl FrameTimes {
         window.push_back(value);
     }
 
-    fn record(&mut self, frame_start: Instant, presented: Instant) {
-        Self::push(
-            &mut self.cpu_us,
-            (presented - frame_start).as_micros() as u64,
-        );
+    fn record(&mut self, cpu: Duration, presented: Instant) {
+        Self::push(&mut self.cpu_us, cpu.as_micros() as u64);
         if let Some(last) = self.last_present {
             Self::push(
                 &mut self.intervals_us,
@@ -1291,8 +1289,9 @@ fn create_surface(
 
 /// Pump → automation point → events → fixed ticks → present.
 ///
-/// With a window (or an attached agent), ticks are paced to real time; plain headless runs go
-/// one tick per iteration as fast as possible (the tick count, not wall time, defines a run).
+/// With a window (or an attached agent), ticks are paced to real time; plain headless runs, and
+/// any run with `--pace off`, go one tick per iteration as fast as possible (the tick count,
+/// not wall time, defines a run).
 /// In automation step mode, ticks run only as stepped (unpaced, so steps return quickly).
 #[allow(
     clippy::too_many_arguments,
@@ -1310,7 +1309,9 @@ fn main_loop<G: Game>(
     draw: &mut DrawList,
 ) -> Result<RunSummary, RunError> {
     let step = info.step;
-    let paced_by_default = !args.headless || hooks.automation_active();
+    let paced_by_default = args
+        .pace
+        .unwrap_or(!args.headless || hooks.automation_active());
     let tick_duration = Duration::from_secs_f64(step.dt());
     let mut input = InputAccumulator::default();
     let mut tick = Tick::ZERO;
@@ -1427,7 +1428,7 @@ fn main_loop<G: Game>(
                 return finish(tick, QuitReason::Game);
             }
             if !paced {
-                // Headless and step mode: one tick per iteration, so the automation point
+                // Unpaced and step mode: one tick per iteration, so the automation point
                 // (scheduled input, e.g. key releases) and event draining happen between ticks.
                 break;
             }
@@ -1457,9 +1458,11 @@ fn main_loop<G: Game>(
             }
             needs_present = false;
             let now = Instant::now();
-            frame_times.record(frame_start, now);
+            // The CPU's own work: an unpaced run waits on the GPU when the GPU is the bottleneck.
+            let cpu = (now - frame_start).saturating_sub(services.presenter.take_gpu_wait());
+            frame_times.record(cpu, now);
             if let Some(perf) = &mut services.perf {
-                perf.record(frame_start, now);
+                perf.record(cpu, now);
                 if let Some(stats) = services.presenter.streaming() {
                     perf.record_streaming(&stats, now);
                 }
@@ -1467,7 +1470,7 @@ fn main_loop<G: Game>(
                     perf.record_vt_streaming(&stats, now);
                 }
             }
-            fe_core::stat_set!("frame.cpu_us", (now - frame_start).as_micros() as i64);
+            fe_core::stat_set!("frame.cpu_us", cpu.as_micros() as i64);
             fe_core::stat_set!("present.draw_cmds", draw.cmds.len() as i64);
             fe_core::profile_plot!("ticks per frame", f64::from(ran));
             fe_core::stats::end_frame();

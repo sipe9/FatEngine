@@ -15,6 +15,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use fe_asset::font::FontAsset;
 use fe_asset::shader::ShaderLibrary;
@@ -177,6 +178,11 @@ pub struct GpuPresenter {
     vsync: bool,
     frames: u64,
     occluded: u64,
+    /// CPU time spent blocked on the GPU since the last [`GpuPresenter::take_gpu_wait`]: the
+    /// wait for a free frame slot and a `Present` that blocks on a full queue.
+    gpu_wait: Duration,
+    /// Poll the frame slot's fence instead of blocking (see [`GpuPresenter::set_spin_wait`]).
+    spin_wait: bool,
     profiler: GpuProfiler,
     transients: TransientPool,
     /// The 3D scene renderer (needs `Engine/Shaders/Scene`; see [`GpuPresenter::enable_scene`]).
@@ -233,6 +239,8 @@ impl GpuPresenter {
             vsync: desc.vsync,
             frames: 0,
             occluded: 0,
+            gpu_wait: Duration::ZERO,
+            spin_wait: false,
             profiler,
             transients: TransientPool::new(),
             scene: None,
@@ -292,6 +300,20 @@ impl GpuPresenter {
     /// Frames the window did not show (hidden, minimized, covered).
     pub fn occluded_frames(&self) -> u64 {
         self.occluded
+    }
+
+    /// Waits for a free frame slot by polling its fence (`fe perf`): a thread that blocks for
+    /// most of a GPU-bound frame runs its own work more slowly (the OS lowers its core's clock
+    /// or moves it to an efficiency core), so blocking would make CPU time per frame grow with
+    /// GPU load.
+    pub fn set_spin_wait(&mut self, spin: bool) {
+        self.spin_wait = spin;
+    }
+
+    /// CPU time spent blocked on the GPU since the last call (a frame's CPU time without it is
+    /// the CPU's own work, whether or not the GPU is the bottleneck).
+    pub fn take_gpu_wait(&mut self) -> Duration {
+        std::mem::take(&mut self.gpu_wait)
     }
 
     /// Rebuilds the overlay pipeline from a reloaded `Engine/Shaders/Overlay`; `Ok(false)` if
@@ -690,11 +712,16 @@ impl GpuPresenter {
             self.resize(size.0, size.1)?;
         }
         let slot = (self.frames % self.slots.len() as u64) as usize;
-        self.device.wait(
-            QueueKind::Graphics,
-            self.slots[slot],
-            gpu_timeout(&self.device),
-        )?;
+        let waiting = Instant::now();
+        let timeout = gpu_timeout(&self.device);
+        if self.spin_wait {
+            self.device
+                .wait_spinning(QueueKind::Graphics, self.slots[slot], timeout)?;
+        } else {
+            self.device
+                .wait(QueueKind::Graphics, self.slots[slot], timeout)?;
+        }
+        self.gpu_wait += waiting.elapsed();
         let label = scene.as_ref().and_then(|s| s.frame_label);
         self.profiler.begin_frame(slot, label);
 
@@ -709,11 +736,14 @@ impl GpuPresenter {
             scene.submitted(fence);
         }
 
-        if let Some(swapchain) = &self.swapchain
-            && swapchain.present(&self.device, self.vsync)? == PresentStatus::Occluded
-        {
-            self.occluded += 1;
-            fe_core::stat_add!("render.occluded", 1);
+        if let Some(swapchain) = &self.swapchain {
+            let presenting = Instant::now();
+            let status = swapchain.present(&self.device, self.vsync)?;
+            self.gpu_wait += presenting.elapsed();
+            if status == PresentStatus::Occluded {
+                self.occluded += 1;
+                fe_core::stat_add!("render.occluded", 1);
+            }
         }
         self.frames += 1;
         fe_core::stat_add!("render.frames", 1);

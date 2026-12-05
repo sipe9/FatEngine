@@ -57,6 +57,15 @@ def test_compare_flags_and_fails_regressions() -> None:
     assert not same.regressions and not same.flagged
 
 
+def test_paced_results_are_not_compared_with_unpaced_ones() -> None:
+    now = perf.build_result({None: [_report(1.0, 0.2)]}, perf.RunSettings(runs=1), "a")
+    assert now["settings"]["paced"] is False
+    before = {**now, "settings": {k: v for k, v in now["settings"].items() if k != "paced"}}
+    result = perf.compare(before, now)
+    assert not result.comparable
+    assert perf.compare(now, now).comparable
+
+
 def test_results_from_other_gpus_or_sizes_are_not_compared() -> None:
     base = perf.build_result({None: [_report(1.0, 0.2)]}, perf.RunSettings(runs=1), "a")
     other = dict(base, machine={"gpu": {"name": "GPU Y", "driver": "9"}})
@@ -69,9 +78,13 @@ def test_game_args_fix_every_setting() -> None:
     from pathlib import Path  # noqa: PLC0415
 
     args = perf.RunSettings().game_args(Path("r.json"))
-    for flag in ("--frames", "--window", "--vsync", "--gpu-debug", "--perf-report"):
+    for flag in ("--frames", "--window", "--vsync", "--pace", "--gpu-debug", "--perf-report"):
         assert flag in args
     assert args[args.index("--vsync") + 1] == "off"
+    assert args[args.index("--pace") + 1] == "off"
+    assert args[args.index("--gpu-wait") + 1] == "spin"
+    streaming = perf.RunSettings().game_args(Path("r.json"), perf.VGEO_MAP)
+    assert streaming[streaming.index("--pace") + 1] == "on"
     assert "--map" not in args
     with_map = perf.RunSettings().game_args(Path("r.json"), "Maps/Instances1k")
     assert with_map[:2] == ["--map", "Maps/Instances1k"]

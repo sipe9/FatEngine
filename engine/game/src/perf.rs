@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Frames at the start of a run that are not measured (shader/pipeline warm-up, first
 /// allocations, window activation).
@@ -71,14 +71,15 @@ pub(crate) fn summarize(values: &[f64]) -> serde_json::Value {
 
 impl PerfRecorder {
     /// Records one presented frame (CPU time from frame start to present done).
-    pub(crate) fn record(&mut self, frame_start: Instant, presented: Instant) {
+    /// Records a presented frame: `cpu` is its CPU work (without pacing sleep or waits for the
+    /// GPU).
+    pub(crate) fn record(&mut self, cpu: Duration, presented: Instant) {
         self.frames += 1;
         let last = self.last_present.replace(presented);
         if self.frames <= WARMUP_FRAMES {
             return;
         }
-        self.cpu_ms
-            .push((presented - frame_start).as_secs_f64() * 1000.0);
+        self.cpu_ms.push(cpu.as_secs_f64() * 1000.0);
         if let Some(last) = last {
             self.interval_ms
                 .push((presented - last).as_secs_f64() * 1000.0);
@@ -247,7 +248,6 @@ pub(crate) fn write(path: &Path, report: &serde_json::Value) -> std::io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn summaries() {
@@ -266,7 +266,7 @@ mod tests {
         let start = Instant::now();
         for i in 0..(WARMUP_FRAMES + 10) {
             let t = start + Duration::from_millis(i * 16);
-            perf.record(t, t + Duration::from_millis(2));
+            perf.record(Duration::from_millis(2), t + Duration::from_millis(2));
         }
         let gpu = BTreeMap::from([("upload".to_owned(), vec![0.5; WARMUP_FRAMES as usize + 4])]);
         let report = perf.report(serde_json::json!({}), None, &gpu);
@@ -323,7 +323,7 @@ mod tests {
         let total = WARMUP_FRAMES as usize + pattern.len();
         for i in 0..total {
             let t = start + Duration::from_millis(i as u64 * 10);
-            perf.record(t, t);
+            perf.record(Duration::ZERO, t);
             let ok = i < WARMUP_FRAMES as usize || pattern[i - WARMUP_FRAMES as usize];
             perf.record_streaming(if ok { &settled } else { &behind }, t);
         }

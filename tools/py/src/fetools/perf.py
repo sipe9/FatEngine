@@ -33,9 +33,14 @@ copy with fixed settings and `--perf-report`, and writes the median of the runs 
   for an RTX 3070-class GPU).
 
 Runs are interleaved (every map once, then again), so slow drift of the machine's state affects
-all maps alike. The **gate** (TESTING.md): median CPU frame time at 100k instances <= 1.10x the
-median at 1k, and <= 2.0 ms. `fe perf compare A B` flags regressions >5% and fails above 10%,
-only between results of the same GPU, driver and rendered size.
+all maps alike. They are unpaced (`--pace off`, one tick per frame as fast as the machine
+allows) with the CPU polling for a free frame slot (`--gpu-wait spin`): paced to the tick, the
+GPU and the CPU idled most of each frame and set their clocks from the load, so timings followed
+it. The streaming demos stay paced (`MapRun.paced`): their catch-up is counted in frames. Results
+record the pacing (`settings.paced`) and are only compared with alike ones. The **gate**
+(TESTING.md): median CPU frame time at 100k instances <= 1.10x the median at 1k, and <= 2.0 ms.
+`fe perf compare A B` flags regressions >5% and fails above 10%, only between results of the
+same GPU, driver, rendered size and pacing.
 """
 
 import json
@@ -115,14 +120,17 @@ class MapRun:
     extra: tuple[str, ...] = ()
     # Frames instead of the run's (a scripted camera's full cycle).
     frames: int | None = None
+    # Paced to the tick, as played: streaming catch-up is counted in frames, and unpaced frames
+    # are a few milliseconds long, so the same I/O spans more of them.
+    paced: bool = False
 
 
 # The M4 demo runs at the target's 1440p (hidden: the size must not depend on the monitor) with
 # a page pool smaller than its streamed pages (79), so camera cuts evict and stream.
 MAP_RUNS: dict[str, MapRun] = {
-    VGEO_MAP: MapRun(2560, 1440, window="hidden", extra=("--page-pool", "6")),
+    VGEO_MAP: MapRun(2560, 1440, window="hidden", extra=("--page-pool", "6"), paced=True),
     # The M5 demo: a cache of about a tenth of its tile data, so cuts evict and stream.
-    VT_MAP: MapRun(2560, 1440, window="hidden", extra=("--vt-cache", "32")),
+    VT_MAP: MapRun(2560, 1440, window="hidden", extra=("--vt-cache", "32"), paced=True),
     # The M6 demo: its four 240-tick shots (still, pan, spin, dusk).
     LAB_MAP: MapRun(2560, 1440, window="hidden", frames=960),
     # The M7 demos: each at both tiers and without GI.
@@ -171,6 +179,15 @@ class RunSettings:
             *run.extra,
             "--vsync",
             "off",
+            # Unpaced: a GPU that idles between real-time frames picks its clocks from the
+            # load, so pass timings would follow how busy each frame happens to keep it.
+            "--pace",
+            "on" if run.paced else "off",
+            # The CPU polls for a free frame slot: a thread that blocks for most of a GPU-bound
+            # frame runs its own work more slowly (lower clock, or an efficiency core), which
+            # made CPU time per frame follow GPU load (the flat-CPU gate's 100k map).
+            "--gpu-wait",
+            "spin",
             "--gpu",
             "auto",
             "--gpu-debug",
@@ -364,10 +381,12 @@ def aggregate(reports: list[dict[str, Any]]) -> dict[str, float]:
 
 
 def machine_key(result: dict[str, Any]) -> str:
-    """What must match for two results to be comparable: GPU, driver and rendered size."""
+    """What must match for two results to be comparable: GPU, driver, rendered size and frame
+    pacing (results from before `--pace off` have no `paced` and were paced)."""
     gpu = _dict(_dict(result.get("machine")).get("gpu"))
-    size = _dict(result.get("settings")).get("actual_size")
-    return f"{gpu.get('name')}|{gpu.get('driver')}|{size}"
+    settings = _dict(result.get("settings"))
+    paced = "paced" if settings.get("paced", True) else "unpaced"
+    return f"{gpu.get('name')}|{gpu.get('driver')}|{settings.get('actual_size')}|{paced}"
 
 
 def slug(text: str) -> str:
@@ -433,6 +452,8 @@ def build_result(
         },
         "settings": {
             "runs": settings.runs,
+            "paced": False,
+            "gpu_wait": "spin",
             "frames": settings.frames,
             "requested_size": [settings.width, settings.height],
             "actual_size": [
@@ -447,6 +468,7 @@ def build_result(
                     "window": r.window,
                     "extra": list(r.extra),
                     "frames": r.frames,
+                    "paced": r.paced,
                 }
                 for m, r in MAP_RUNS.items()
                 if m in reports

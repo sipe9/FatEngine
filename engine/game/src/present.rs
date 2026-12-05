@@ -111,6 +111,7 @@ impl Presenter {
                 font,
             )
             .map_err(|e| RunError::Gpu(e.to_string()))?;
+            presenter.set_spin_wait(args.gpu_wait_spin);
             // HDR output (M6.8): `--hdr`, falling back to SDR if the display cannot show it.
             if let Some(mode) = args.hdr.as_deref() {
                 let defaults = fe_render::exposure::DisplayOutput::default();
@@ -448,6 +449,15 @@ impl Presenter {
         }
         #[cfg(not(windows))]
         let _ = library;
+    }
+
+    /// CPU time spent blocked on the GPU since the last call.
+    pub(crate) fn take_gpu_wait(&mut self) -> std::time::Duration {
+        match self {
+            Presenter::Software => std::time::Duration::ZERO,
+            #[cfg(windows)]
+            Presenter::Gpu(p) => p.take_gpu_wait(),
+        }
     }
 
     /// Virtual geometry streaming counters; `None` without a GPU scene renderer.
