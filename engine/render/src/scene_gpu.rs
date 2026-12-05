@@ -59,7 +59,8 @@ use crate::types::{
     GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, MAX_HZB_LEVELS,
     MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED,
     RT_REFERENCE_PIXEL_CENTER, SHADOW_VIEW_RESET, SceneFrame, SceneParams, SceneVertex,
-    ShadowParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster, VisParams,
+    SelectParams, ShadowParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster,
+    VisParams,
 };
 
 /// Shader library of the GPU scene.
@@ -68,6 +69,13 @@ pub const SCENE_LIBRARY: &str = "Engine/Shaders/Scene";
 pub const VISIBILITY_LIBRARY: &str = "Engine/Shaders/Visibility";
 /// The shader library of virtual shadow maps (M6.4).
 pub const SHADOWS_LIBRARY: &str = "Engine/Shaders/Shadows";
+/// The shader library of tools' selection: picking and outlines (editor viewports).
+pub const SELECT_LIBRARY: &str = "Engine/Shaders/Select";
+/// The selection outline's colour (sRGB, the editor's accent) and width in pixels.
+const OUTLINE_COLOR: [f32; 4] = [1.0, 0.769, 0.0, 1.0];
+const OUTLINE_WIDTH: f32 = 2.0;
+/// How much of the outline's colour tints selected surfaces.
+const OUTLINE_FILL: f32 = 0.12;
 /// Physical pages of the sun's shadow atlas by default (64 MiB of depth).
 pub const DEFAULT_SHADOW_POOL: u32 = 1024;
 
@@ -306,6 +314,46 @@ fn entry<'a>(library: &'a ShaderLibrary, name: &str, stage: ShaderStage) -> Resu
         )));
     }
     Ok(&e.bytecode)
+}
+
+/// Tools' selection (`Engine/Shaders/Select`): the pick and the outline over the frame.
+#[derive(Debug)]
+struct SelectPipelines {
+    pick: ComputePipeline,
+    outline: GraphicsPipeline,
+    digest: [u8; 32],
+}
+
+impl SelectPipelines {
+    fn build(device: &Device, library: &ShaderLibrary, format: Format) -> Result<SelectPipelines> {
+        Ok(SelectPipelines {
+            pick: device.create_compute_pipeline(
+                &format!("{SELECT_LIBRARY}:pick"),
+                entry(library, "pick", ShaderStage::Compute)?,
+            )?,
+            outline: device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                name: "Engine/Shaders/Select:outline",
+                shaders: GraphicsShaders::Vertex {
+                    vertex: entry(library, "outline_vs", ShaderStage::Vertex)?,
+                    pixel: entry(library, "outline_ps", ShaderStage::Pixel)?,
+                },
+                color_formats: &[format],
+                blend: fe_rhi::BlendMode::Alpha,
+                cull: CullMode::None,
+                depth: None,
+            })?,
+            digest: library.digest,
+        })
+    }
+}
+
+/// What a pick ([`SceneRenderer::request_pick`]) found.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Picked {
+    /// The instance under the pixel (its key), if any.
+    pub key: Option<u64>,
+    /// Its reversed depth (1 at the near plane, towards 0 far away; 0: nothing).
+    pub depth: f32,
 }
 
 /// Virtual shadow maps' pipelines (`Engine/Shaders/Shadows`, M6.4–M6.5).
@@ -1714,6 +1762,8 @@ pub struct SceneFrameData {
     reflections: bool,
     /// Volumetric fog this frame (M7.8; visibility path): froxels across, down, slices.
     fog: Option<(u32, u32, u32)>,
+    /// Instances marked selected: the outline draws (visibility path, select pipelines).
+    selected: bool,
 }
 
 /// Draws a [`Scene`] through the render graph.
@@ -1825,6 +1875,13 @@ pub struct SceneRenderer {
     /// adapted exposure (none before the first measurement); this frame's exposure.
     exposure_readback: Vec<(Buffer, bool)>,
     adapted_exposure: Option<f32>,
+    /// Tools' selection (`Engine/Shaders/Select`), once enabled: its pipelines; the pixel
+    /// asked for (output pixels) and not drawn yet; per frame slot, the pick's readback and
+    /// whether a frame wrote it; the last pick read and not yet taken.
+    select: Option<SelectPipelines>,
+    pick_request: Option<(u32, u32)>,
+    pick_readback: Vec<(Buffer, bool)>,
+    picked: Option<Picked>,
     exposure: f32,
     /// Temporal antialiasing (M6.8): on/off, the render scale it upscales from, its state; the
     /// instances' previous transforms.
@@ -2227,6 +2284,10 @@ impl SceneRenderer {
                 })
                 .collect::<Result<Vec<_>>>()?,
             adapted_exposure: None,
+            select: None,
+            pick_request: None,
+            pick_readback: Vec::new(),
+            picked: None,
             exposure: crate::lighting::default_exposure(),
             taa_enabled: false,
             render_scale: 1.0,
@@ -2354,6 +2415,78 @@ impl SceneRenderer {
         }
         self.shadow_pipelines = Some(ShadowPipelines::build(device, library)?);
         Ok(true)
+    }
+
+    /// Adds tools' selection (`Engine/Shaders/Select`): [`SceneRenderer::request_pick`] and the
+    /// outline of instances marked selected ([`Scene::set_selected`]), in the visibility path.
+    /// Rebuilds it from a reloaded library; `Ok(false)` if unchanged.
+    pub fn enable_selection(&mut self, device: &Device, library: &ShaderLibrary) -> Result<bool> {
+        if self
+            .select
+            .as_ref()
+            .is_some_and(|p| p.digest == library.digest)
+        {
+            return Ok(false);
+        }
+        self.select = Some(SelectPipelines::build(device, library, self.format)?);
+        if self.pick_readback.is_empty() {
+            self.pick_readback = (0..self.exposure_readback.len())
+                .map(|_| {
+                    Ok((
+                        device.create_buffer(16, MemoryKind::Readback, "fe.scene.pick")?,
+                        false,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+        }
+        Ok(true)
+    }
+
+    /// Asks what is at `pixel` (output pixels, from the top left) in the next frame drawn; the
+    /// answer comes from [`SceneRenderer::take_pick`] once that frame's slot comes around
+    /// again. Without selection enabled, or outside the visibility path, nothing is found.
+    /// A newer request replaces one not drawn yet.
+    pub fn request_pick(&mut self, pixel: (u32, u32)) {
+        if self.select.is_some() && self.path == ScenePath::Visibility {
+            self.pick_request = Some(pixel);
+        } else {
+            self.picked = Some(Picked {
+                key: None,
+                depth: 0.0,
+            });
+        }
+    }
+
+    /// The answer to the last [`SceneRenderer::request_pick`], once it is there.
+    pub fn take_pick(&mut self) -> Option<Picked> {
+        self.picked.take()
+    }
+
+    /// Whether a pick was asked for and not answered yet.
+    pub fn pick_pending(&self) -> bool {
+        self.pick_request.is_some() || self.pick_readback.iter().any(|r| r.1)
+    }
+
+    /// The pick frame slot `slot` read back, now that its frame finished.
+    fn read_pick(&mut self, scene: &Scene, slot: usize) {
+        let Some(readback) = self
+            .pick_readback
+            .get_mut(slot % self.exposure_readback.len())
+        else {
+            return;
+        };
+        if !std::mem::take(&mut readback.1) {
+            return;
+        }
+        let bytes = readback.0.readback();
+        let word = |i: usize| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().expect("4"));
+        let (instance, depth) = (word(0), word(1));
+        self.picked = Some(Picked {
+            key: (instance != u32::MAX)
+                .then(|| scene.key_at(instance))
+                .flatten(),
+            depth: f32::from_bits(depth),
+        });
     }
 
     /// Sun shadows (on by default, once [`SceneRenderer::enable_shadows`] added them).
@@ -2984,6 +3117,7 @@ impl SceneRenderer {
         };
 
         let auto_exposure = self.update_exposure(scene, slot);
+        self.read_pick(scene, slot);
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         // TAA (M6.8): a sub-pixel jitter of the projection each frame.
         let taa_on = self.taa_enabled && !self.debug_view.ray_traced();
@@ -3779,6 +3913,7 @@ impl SceneRenderer {
             gtao: gtao_settings.is_some(),
             reflections: reflection_settings.is_some(),
             fog: fog_frame,
+            selected: scene.selected_count() > 0,
         })
     }
 
@@ -4617,6 +4752,8 @@ impl SceneRenderer {
             }
             _ => None,
         };
+        // The visibility buffer and the visible cluster list, for the selection passes.
+        let mut vis_outputs: Option<VisOutputs> = None;
         if visibility {
             let vis = self.vis.as_ref().expect("set_path checks the pipelines");
             let chunk_buffer = geometry
@@ -4754,7 +4891,7 @@ impl SceneRenderer {
                         BufferAccess::CopyDest,
                     )
                 });
-            let vis_buffer = add_visibility_passes(
+            let outputs = add_visibility_passes(
                 graph,
                 vis,
                 VisInputs {
@@ -4794,6 +4931,8 @@ impl SceneRenderer {
                 frame,
                 shadow_inputs,
             );
+            vis_outputs = Some(outputs);
+            let vis_buffer = outputs.vis;
             // RT reflections (M7.7): rays from the surfaces shading handed over, hit-shaded
             // through the TLAS, denoised, then added to the scene colour.
             if let Some(rr) = reflections {
@@ -5225,6 +5364,93 @@ impl SceneRenderer {
                 ctx.cmd.draw(3, 1);
                 Ok(())
             });
+        if let (Some(select), Some(outputs)) = (self.select.as_ref(), vis_outputs) {
+            let params = SelectParams {
+                vis_size: [size.0, size.1],
+                target_size: [output.0, output.1],
+                width: OUTLINE_WIDTH,
+                fill: OUTLINE_FILL,
+                color: OUTLINE_COLOR,
+                ..SelectParams::default()
+            };
+            let set = |cmd: &mut fe_rhi_d3d12::CommandList, p: &SelectParams| {
+                cmd.set_constants(p).map_err(|e| invalid(e.0))
+            };
+            if let Some(pixel) = self.pick_request.take() {
+                let pick_slot = slot % self.exposure_readback.len();
+                self.pick_readback[pick_slot].1 = true;
+                let readback = graph.import_buffer(
+                    "pick readback",
+                    &self.pick_readback[pick_slot].0,
+                    BufferAccess::CopyDest,
+                    BufferAccess::CopyDest,
+                );
+                let result = graph.create_buffer("pick", 16);
+                // The output pixel's centre in the visibility buffer.
+                let at = |p: u32, from: u32, to: u32| {
+                    ((u64::from(p) * 2 + 1) * u64::from(to) / (u64::from(from.max(1)) * 2))
+                        .min(u64::from(to.max(1) - 1)) as u32
+                };
+                let pick_pixel = [at(pixel.0, output.0, size.0), at(pixel.1, output.1, size.1)];
+                graph
+                    .add_pass("pick")
+                    .texture(outputs.vis, TextureUse::Sampled)
+                    .buffer(outputs.clusters, BufferUse::ShaderRead(CLUSTER))
+                    .buffer(result, BufferUse::Storage(U32))
+                    .execute(move |ctx| {
+                        ctx.cmd.set_compute_pipeline(&select.pick);
+                        set(
+                            ctx.cmd,
+                            &SelectParams {
+                                vis: ctx.res.srv(outputs.vis),
+                                clusters: ctx.res.buffer_srv(outputs.clusters, CLUSTER),
+                                pick: ctx.res.buffer_uav(result, U32),
+                                pick_pixel,
+                                ..params
+                            },
+                        )?;
+                        ctx.cmd.dispatch(1, 1, 1);
+                        Ok(())
+                    });
+                graph
+                    .add_pass("pick-readback")
+                    .buffer(result, BufferUse::CopySource)
+                    .buffer(readback, BufferUse::CopyDest)
+                    .execute(move |ctx| {
+                        ctx.cmd.copy_buffer_region(
+                            ctx.res.buffer(readback),
+                            0,
+                            ctx.res.buffer(result),
+                            0,
+                            8,
+                        );
+                        Ok(())
+                    });
+            }
+            if frame.selected {
+                graph
+                    .add_pass("selection-outline")
+                    .texture(outputs.vis, TextureUse::Sampled)
+                    .buffer(outputs.clusters, BufferUse::ShaderRead(CLUSTER))
+                    .buffer(instances, BufferUse::ShaderRead(INSTANCE))
+                    .texture(target, TextureUse::RenderTarget)
+                    .execute(move |ctx| {
+                        ctx.cmd.begin_render(&[ctx.res.rtv(target)], None);
+                        ctx.cmd.set_graphics_pipeline(&select.outline);
+                        set(
+                            ctx.cmd,
+                            &SelectParams {
+                                vis: ctx.res.srv(outputs.vis),
+                                clusters: ctx.res.buffer_srv(outputs.clusters, CLUSTER),
+                                instances: ctx.res.buffer_srv(instances, INSTANCE),
+                                ..params
+                            },
+                        )?;
+                        ctx.cmd.draw(3, 1);
+                        Ok(())
+                    });
+            }
+        }
         graph
             .add_pass("scene-stats")
             .buffer(args, BufferUse::CopySource)
@@ -5536,7 +5762,7 @@ fn add_visibility_passes<'a>(
     size: (u32, u32),
     frame: SceneFrameData,
     shadows: Option<ShadowInputs<'a>>,
-) -> ResourceId {
+) -> VisOutputs {
     let capacity = frame.cluster_capacity;
     let l = VisLists {
         // The hardware region, then the software region from element `capacity`.
@@ -5900,7 +6126,18 @@ fn add_visibility_passes<'a>(
                 Ok(())
             });
     }
-    l.vis
+    VisOutputs {
+        vis: l.vis,
+        clusters: l.clusters,
+    }
+}
+
+/// What the visibility passes leave for later passes: the visibility buffer and the visible
+/// cluster list its payloads index.
+#[derive(Debug, Clone, Copy)]
+struct VisOutputs {
+    vis: ResourceId,
+    clusters: ResourceId,
 }
 
 const ITEM: BufferView = BufferView::Structured { stride: 16 };

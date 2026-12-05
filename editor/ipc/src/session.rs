@@ -156,6 +156,11 @@ impl Session {
         self.if_greeted(ServerMessage::FilesChanged)
     }
 
+    /// Tells a connected UI that a viewport click changed the selection in `doc`.
+    pub fn picked(&self, doc: DocId) -> Vec<ServerMessage> {
+        self.if_greeted(ServerMessage::Picked { doc })
+    }
+
     /// The model's state and the session's, as the UI mirrors them.
     pub fn snapshot(&self, model: &EditorModel) -> Snapshot {
         Snapshot {

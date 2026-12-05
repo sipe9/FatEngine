@@ -83,6 +83,9 @@ export function App() {
     if (newest !== undefined) setLevel(newest.doc);
   }, [documents]);
   const map = state?.documents.has(level ?? -1) ? level : (documents.filter((d) => isMap(d.file)).at(-1)?.doc ?? null);
+  // A click in a viewport changed a map's selection: Details shows the selection, as after a
+  // click in the Outliner.
+  useEffect(() => client.onPicked((doc) => setFocus({ doc, key: "selection", show: "selection" })), [client]);
   // The viewports' places go to the core once it has said welcome.
   useEffect(() => {
     if (!connected) return;

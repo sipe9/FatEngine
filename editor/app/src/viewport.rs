@@ -12,6 +12,10 @@
 //! - **Cameras:** each viewport's camera starts framing its map and follows the mouse and keys
 //!   the host routes to it (viewport_input.rs, camera.rs): look and fly, orbit, pan, dolly,
 //!   frame.
+//! - **Selection:** a left click asks the renderer which placement is under the cursor (a pick
+//!   in the next frame, answered a couple of frames later) and changes the document's selection
+//!   as a click in the Outliner would (pick.rs); the host applies it. Every frame each world
+//!   outlines the placements the document has selected, however they were selected.
 //! - **A viewport renders after a change, until it settles:** a new or edited map, a new size,
 //!   being shown again, a camera move. It renders for a few seconds (temporal effects and GI converge), then
 //!   stops until the next change; a still scene costs nothing.
@@ -29,13 +33,13 @@ use std::time::{Duration, Instant};
 
 use fe_cook::MapSource;
 use fe_editor_ipc::{RendererState, ViewportLayout};
-use fe_editor_model::{DocId, EditorModel};
+use fe_editor_model::{DocId, EditorModel, Item, Path as JsonPath};
 use fe_game::GpuArg;
 use fe_game::view::{MapView, MapWorld, ViewEngine, framing_camera};
 use fe_math::Camera;
 
 use crate::camera::ViewCamera;
-use crate::viewport_input::{self, Drag, Event};
+use crate::viewport_input::{self, Drag, Event, Pick};
 use windows::Win32::Graphics::DirectComposition::{
     IDCompositionDesktopDevice, IDCompositionVisual2,
 };
@@ -70,6 +74,8 @@ struct Viewport {
     problem: Option<String>,
     /// Renders until then (after a change); `None`: settled.
     settle_until: Option<Instant>,
+    /// A click waiting for its pick's answer, and what it does to the selection.
+    pick: Option<Pick>,
 }
 
 impl Viewport {
@@ -120,6 +126,48 @@ pub(crate) struct Outcome {
     pub problems: Vec<String>,
     /// The composition tree changed: commit it.
     pub commit: bool,
+    /// A click changed the selection to these (document, JSON pointers; the last the primary
+    /// one): apply it.
+    pub select: Option<(DocId, Vec<String>)>,
+}
+
+/// The placements' list in a map document.
+const SCENES: &str = "/settings/scenes";
+
+/// The placements (indices into `settings.scenes`) the selection holds in `doc`.
+fn selected_placements(model: &EditorModel, doc: DocId) -> Vec<usize> {
+    model
+        .selection()
+        .iter()
+        .filter(|item| item.doc == doc)
+        .filter_map(|item| {
+            let pointer = item.path.to_string();
+            pointer
+                .strip_prefix(SCENES)?
+                .strip_prefix('/')?
+                .parse()
+                .ok()
+        })
+        .collect()
+}
+
+/// The selection's pointers in `doc`, in order.
+fn selected_pointers(model: &EditorModel, doc: DocId) -> Vec<String> {
+    model
+        .selection()
+        .iter()
+        .filter(|item| item.doc == doc)
+        .map(|item| item.path.to_string())
+        .collect()
+}
+
+/// The model's items for pointers in `doc` (pointers that do not parse are left out).
+pub(crate) fn items(doc: DocId, pointers: &[String]) -> Vec<Item> {
+    pointers
+        .iter()
+        .filter_map(|p| JsonPath::parse(p).ok())
+        .map(|path| Item::new(doc, path))
+        .collect()
 }
 
 impl Viewports {
@@ -205,6 +253,7 @@ impl Viewports {
                         shown: None,
                         problem: None,
                         settle_until: None,
+                        pick: None,
                     })
                 }
             };
@@ -215,6 +264,7 @@ impl Viewports {
             if v.doc != r.doc {
                 v.doc = r.doc;
                 v.camera = None;
+                v.pick = None;
                 v.changed();
             }
             // Hidden viewports move off-screen and keep their content.
@@ -254,6 +304,11 @@ impl Viewports {
         Ok(())
     }
 
+    /// Viewport `id`'s place in the window's client area, in physical pixels.
+    pub(crate) fn rect(&self, id: &str) -> Option<(i32, i32, u32, u32)> {
+        self.views.get(id).map(|v| v.rect)
+    }
+
     /// Viewport `id`'s camera now (`None` before it shows a map).
     pub(crate) fn camera(&self, id: &str) -> Option<Camera> {
         self.views.get(id)?.camera.map(|c| c.camera())
@@ -285,11 +340,25 @@ impl Viewports {
             let id = match &event {
                 Event::Drag { viewport, .. }
                 | Event::Wheel { viewport, .. }
-                | Event::Frame { viewport } => viewport.clone(),
+                | Event::Frame { viewport }
+                | Event::Click { viewport, .. } => viewport.clone(),
             };
             let Some(v) = self.views.get_mut(&id) else {
                 continue;
             };
+            if let Event::Click { x, y, pick, .. } = event {
+                let (left, top, w, h) = v.rect;
+                let (px, py) = (x - left, y - top);
+                if let Some(shown) = v.shown.as_mut()
+                    && (0..w as i32).contains(&px)
+                    && (0..h as i32).contains(&py)
+                {
+                    shown.view.request_pick((px as u32, py as u32));
+                    v.pick = Some(pick);
+                    v.changed();
+                }
+                continue;
+            }
             let Some(mut cam) = camera(v) else { continue };
             match event {
                 Event::Drag { drag, dx, dy, .. } => match drag {
@@ -307,9 +376,13 @@ impl Viewports {
                 }
                 Event::Frame { .. } => {
                     if let Some(shown) = v.shown.as_ref() {
-                        cam = framing(shown);
+                        match shown.world.selection_bounds() {
+                            Some(b) => cam.frame_sphere(b.center, b.radius),
+                            None => cam = framing(shown),
+                        }
                     }
                 }
+                Event::Click { .. } => unreachable!("handled above"),
             }
             v.camera = Some(cam);
             v.changed();
@@ -348,6 +421,26 @@ impl Viewports {
                 let Some(shown) = v.shown.as_mut() else {
                     return Ok(());
                 };
+                // The document's selection, outlined (a new world starts with none).
+                if shown
+                    .world
+                    .set_selection(&selected_placements(model, shown.doc))
+                {
+                    v.settle_until = Some(started + SETTLE);
+                }
+                if let Some(pick) = v.pick
+                    && let Some(hit) = shown.view.take_pick(&shown.world)
+                {
+                    v.pick = None;
+                    let current = selected_pointers(model, shown.doc);
+                    let hit = hit.map(|i| format!("{SCENES}/{i}"));
+                    let next = crate::pick::next_selection(&current, hit.as_deref(), pick);
+                    // Hitting something shows the selection in Details even when it was
+                    // already selected.
+                    if next != current || hit.is_some() {
+                        out.select = Some((shown.doc, next));
+                    }
+                }
                 if w == 0 || h == 0 {
                     return Ok(());
                 }

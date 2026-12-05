@@ -498,6 +498,33 @@ impl GpuPresenter {
         }
     }
 
+    /// Adds tools' selection: picking and outlines (see
+    /// [`crate::scene_gpu::SceneRenderer::enable_selection`]); `Ok(false)` if unchanged.
+    pub fn enable_selection(&mut self, library: &ShaderLibrary) -> Result<bool> {
+        match &mut self.scene {
+            Some(scene) => scene.enable_selection(&self.device, library),
+            None => Ok(false),
+        }
+    }
+
+    /// Asks what is at `pixel` in the next frame (see
+    /// [`crate::scene_gpu::SceneRenderer::request_pick`]).
+    pub fn request_pick(&mut self, pixel: (u32, u32)) {
+        if let Some(scene) = &mut self.scene {
+            scene.request_pick(pixel);
+        }
+    }
+
+    /// The answer to the last pick, once it is there.
+    pub fn take_pick(&mut self) -> Option<crate::scene_gpu::Picked> {
+        self.scene.as_mut().and_then(|s| s.take_pick())
+    }
+
+    /// Whether a pick waits for its answer (frames must keep coming).
+    pub fn pick_pending(&self) -> bool {
+        self.scene.as_ref().is_some_and(|s| s.pick_pending())
+    }
+
     /// Sun shadows on or off (on by default once enabled).
     pub fn set_shadows(&mut self, enabled: bool) {
         if let Some(scene) = &mut self.scene {

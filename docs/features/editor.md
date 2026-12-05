@@ -86,7 +86,7 @@
 0. ✅ **UI host spike (D-018), M2.9:** WebView2 composition prototyped and measured, CEF assessed; recommendation (a) with host-routed viewport input ([spikes/d018-ui-host.md](../spikes/d018-ui-host.md))
 1. App shell: UI host, docking layout, panels, settings, theming, command palette. Docking done ([third slice](#implemented-third-slice-docking)). ✅ First slice ([below](#implemented-first-slice-the-app-shell)): `fe-editor` hosts the React UI in WebView2 composition mode and carries the IPC; a file list, document tabs, an inspector that edits values, undo, redo and save; an automated run that drives the real UI in `fe ci`. Second slice ([below](#implemented-second-slice-the-ui-kit-and-the-schema-driven-inspector)): the shared UI kit and the tokens. Docking, settings, theming and the command palette are next
 2. Editor model: documents, commands, transactions, undo/redo (heavily tested) + IPC + TS codegen. ✅ The model (`fe_editor_model`): documents, transactions, undo, selection, autosave and recovery, and reload of files changed on disk. The IPC layer (`fe_editor_ipc`): the messages, a session serving them from the model, their generated TypeScript, and the UI's client and state mirror (`editor/ui/src/ipc`). The app shell (1) carries it over WebView2 messages
-3. Viewport with the runtime renderer + compositing + camera + selection + gizmos
+3. Viewport with the runtime renderer + compositing + camera + selection + gizmos. 🟨 The renderer under the UI ([tenth slice](#implemented-tenth-slice-the-viewport)), camera controls ([twelfth](#implemented-twelfth-slice-camera-controls)) and selection of placements ([thirteenth](#implemented-thirteenth-slice-selection)); lights in the viewport and gizmos are next
 4. Asset browser + import/reimport + thumbnails
 5. Inspector (reflection-driven). 🟨 Laid out from the reflected schemas with the kit's controls ([second slice](#implemented-second-slice-the-ui-kit-and-the-schema-driven-inspector)), with asset pickers, rotation and direction fields, and multi-object editing (slices four to eight); multi-object editing across documents waits for the viewport's selection
 6. World editing + outliner + partition minimap + partial loading
@@ -316,16 +316,45 @@ Each viewport's camera follows the mouse and keys, routed by the host (D-018: th
   - flying follows the view and the speed.
 
   `fe-editor --auto` (117 steps, on a GPU, on WARP and with `--gpu none`) right-drags in the viewport (the camera turns in place), presses F (framed again), turns the wheel (closer, same target), middle-drags (camera and target move together), and holds W while looking (it flies forward, still looking the same way). Its mouse messages go through the same routing as real input, but the real cursor's hiding and return to the press point are not covered by it.
+
+  Tried by hand afterwards (looking, flying, orbit, pan, dolly): the controls feel right.
 - **Known limits:** the page does not show which viewport has the keyboard focus; F frames the whole map, not the selection (that comes with selection); orthographic views come with quad view.
+
+## Implemented (thirteenth slice): selection
+A left click in a viewport selects the placement under the cursor. The selection is the document's, shared with the Outliner and Details, and every view of the map outlines it.
+- **Clicks** (`viewport_input.rs`, `pick.rs`): a left press and release that moves at most 4 pixels is a click (Alt + left still orbits). The click follows the Outliner's rules (`nextSelection`, here on JSON pointers, unit-tested):
+  - A plain click selects what is under the cursor alone; a click on nothing clears the selection.
+  - Ctrl adds it or takes it out.
+  - Shift selects the run from the last selected placement.
+- **Picking on the GPU** (`Engine/Shaders/Select`, a new library, loaded only by views; the scene library's root constants were full):
+  - `SceneRenderer::request_pick(pixel)` adds a one-thread compute pass to the next frame. It reads the visibility buffer at that pixel, follows the payload to the visible cluster and its instance slot, and writes the slot and depth.
+  - A per-frame-slot readback brings them back when that slot comes round again, two frames later. `Scene::key_at(slot)` turns the slot into the instance's key; `take_pick` returns it.
+  - `MapWorld` keeps the instance keys each placement made, so the key becomes a placement index, `/settings/scenes/i`. Nothing placed under the cursor (the background, the instance field) counts as nothing.
+- **Applying it:** the viewport hands the new selection to the host. The host sets it in the model, forwards the selection events, then sends a new `picked` message. The UI switches Details to the selection on `picked` only: clicking a field in Details selects that field too, and following every selection change would rebuild Details under the field being typed into.
+- **The outline** (`selection-outline`, after the scene resolve, alpha blended over the frame):
+  - `Scene::set_selected(key, bool)` sets a new instance flag, `INSTANCE_SELECTED`. It survives `Scene::set` and goes when the instance is removed.
+  - Each frame the viewport gives its world the placements the document has selected, however they were selected (a click, the Outliner, Details, undo). A new world after an edit gets them again.
+  - The pass reads the visibility buffer and the instance flags. Pixels within 2 pixels of a selected instance's draw in the editor's accent (`#ffc400`); the instance's own pixels take a 12% tint. It runs only while something is selected.
+- **F** frames the selection (the bounding sphere of its instances) from the current direction, or the whole map when nothing is selected.
+- **Checked:**
+  - Unit tests: the click rules, `Scene`'s selection flag and slot keys, framing a sphere.
+  - A GPU test (`tools/gpu_tests/tests/select.rs`, WARP): a pick at a quad finds its key and a pick on the background finds nothing; once the quad is selected the frame has an outline and a tint, and neither once it is not; the forward path answers a pick with nothing at once.
+  - `fe-editor --auto` (133 steps, on a GPU and on WARP): presses F, clicks the helmet where the camera projects it (the helmet's placement alone is selected, its Outliner row is highlighted and Details shows it), Ctrl+clicks the suit (both selected) and the helmet (the suit alone), presses F (the camera moves close to the suit, looking the same way), and saves the frame with the suit outlined.
+- **Known limits:**
+  - Picking and the outline need the visibility buffer path (the editor's default). In the forward path a click finds nothing.
+  - The outline follows what is seen: the parts of a selected placement hidden behind something else are not outlined.
+  - A placed scene is selected as a whole; its nodes are not selectable on their own.
+  - Lights are not drawn in the viewport, so they cannot be clicked yet.
 
 ## Next steps
 In order; each is a slice with its own `fe ci --quick` and commit.
 
-1. **Selection:** GPU picking, the selected objects highlighted in every view of the map, in step with the inspector.
+1. **Lights in the viewport:** markers for point and spot lights (and the spot's cone when selected), selected by a click like placements.
 2. **The menu bar:** File (open a map, save), Edit, View (single, two or four viewports), Window (reopen panels).
-3. **More views:** quad view with orthographic views, views of one map sharing its world (a renderer change), preview panels with worlds of their own (a mesh, a material), and a render thread.
-4. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set.
-5. **The content browser:** asset thumbnails rendered by the runtime renderer, and a grid or list view of a folder.
+3. **Gizmos:** move, rotate and scale the selection in the viewport, as one undo step per drag.
+4. **More views:** quad view with orthographic views, views of one map sharing its world (a renderer change), preview panels with worlds of their own (a mesh, a material), and a render thread.
+5. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set.
+6. **The content browser:** asset thumbnails rendered by the runtime renderer, and a grid or list view of a folder.
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

@@ -48,6 +48,7 @@ export class Client {
   readonly #errorListeners = new Set<(error: Error) => void>();
   readonly #noticeListeners = new Set<(text: string, error: boolean) => void>();
   readonly #filesListeners = new Set<() => void>();
+  readonly #pickedListeners = new Set<(doc: number) => void>();
 
   constructor(send: (text: string) => void) {
     this.#send = send;
@@ -86,6 +87,12 @@ export class Client {
     return () => this.#filesListeners.delete(listener);
   }
 
+  /** Calls `listener` with the document a viewport click changed the selection of. */
+  onPicked(listener: (doc: number) => void): () => void {
+    this.#pickedListeners.add(listener);
+    return () => this.#pickedListeners.delete(listener);
+  }
+
   /** Takes in a text the core sent. */
   receive(text: string): void {
     const message = JSON.parse(text) as ServerMessage;
@@ -94,6 +101,8 @@ export class Client {
       for (const listener of this.#noticeListeners) listener(message.text, message.error);
     } else if (message.type === "files_changed") {
       for (const listener of this.#filesListeners) listener();
+    } else if (message.type === "picked") {
+      for (const listener of this.#pickedListeners) listener(message.doc);
     } else if (message.type === "reply") {
       this.#settle(message.id)?.resolve(message.reply);
     } else if (message.type === "error") {

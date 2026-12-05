@@ -287,6 +287,21 @@ struct SceneParams
     uint rt_output; // offset 124
 };
 
+// 64 bytes
+struct SelectParams
+{
+    uint vis; // offset 0
+    uint clusters; // offset 4
+    uint instances; // offset 8
+    uint pick; // offset 12
+    uint2 pick_pixel; // offset 16
+    uint2 vis_size; // offset 24
+    uint2 target_size; // offset 32
+    float width; // offset 40
+    float fill; // offset 44
+    float4 color; // offset 48
+};
+
 // 1456 bytes
 struct SceneFrame
 {

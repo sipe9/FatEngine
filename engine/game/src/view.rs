@@ -9,6 +9,10 @@
 //!   settings for that map (GI, reflections, GTAO and fog when the map has GI settings), from
 //!   a camera of its own.
 //!
+//! A world knows which instances each of the map's placements made, so a view's pick (the
+//! instance under a pixel, [`MapView::request_pick`]) finds the placement, and selecting
+//! placements ([`MapWorld::set_selection`]) outlines their instances.
+//!
 //! The renderer's GPU scene takes each change from one CPU scene, so for now every view has
 //! a world of its own; views sharing one world is a renderer change still to come.
 
@@ -101,6 +105,10 @@ pub struct MapWorld {
     map: MapAsset,
     scene: Scene,
     bounds: Option<Sphere>,
+    /// The instance keys of each placement (`settings.scenes`).
+    placed: Vec<Vec<u64>>,
+    /// The placements selected (indices into `settings.scenes`).
+    selected: Vec<usize>,
 }
 
 impl MapWorld {
@@ -117,13 +125,70 @@ impl MapWorld {
             }
             .extent(),
         });
+        let mut keys = Vec::new();
         if !map.settings.scenes.is_empty() {
-            let (_placement, placed) = Placement::place(&engine.assets, &map, &mut scene)
+            let (placement, placed) = Placement::place(&engine.assets, &map, &mut scene)
                 .map_err(|e| RunError::Content(ContentError::Io(e)))?;
             bounds = placed.bounds;
+            keys = placement.scene_keys();
             scene.activate();
         }
-        Ok(MapWorld { map, scene, bounds })
+        Ok(MapWorld {
+            map,
+            scene,
+            bounds,
+            placed: keys,
+            selected: Vec::new(),
+        })
+    }
+
+    /// The placement (index into `settings.scenes`) that made instance `key`.
+    pub fn placement_of(&self, key: u64) -> Option<usize> {
+        self.placed.iter().position(|keys| keys.contains(&key))
+    }
+
+    /// Selects placements `selected` (indices into `settings.scenes`; others are ignored):
+    /// their instances are outlined in every view of this world. `false` if that was already
+    /// the selection.
+    pub fn set_selection(&mut self, selected: &[usize]) -> bool {
+        let mut wanted: Vec<usize> = selected
+            .iter()
+            .copied()
+            .filter(|&i| i < self.placed.len())
+            .collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        if wanted == self.selected {
+            return false;
+        }
+        for (i, keys) in self.placed.iter().enumerate() {
+            let on = wanted.binary_search(&i).is_ok();
+            for &key in keys {
+                self.scene.set_selected(key, on);
+            }
+        }
+        self.selected = wanted;
+        true
+    }
+
+    /// The selected placements (sorted).
+    pub fn selection(&self) -> &[usize] {
+        &self.selected
+    }
+
+    /// What the selected placements hold, for framing a camera on them.
+    pub fn selection_bounds(&self) -> Option<Sphere> {
+        let spheres: Vec<Sphere> = self
+            .selected
+            .iter()
+            .flat_map(|&i| &self.placed[i])
+            .filter_map(|&key| self.scene.slot_of(key))
+            .map(|slot| {
+                let b = self.scene.slot(slot as usize).bounds;
+                Sphere::new(Vec3::new(b[0], b[1], b[2]), b[3])
+            })
+            .collect();
+        crate::placement::enclosing(&spheres)
     }
 
     pub fn map(&self) -> &MapAsset {
@@ -223,7 +288,40 @@ impl MapView {
             engine.shaders.get(fe_render::scene_gpu::VISIBILITY_LIBRARY),
             crate::scene_options(&engine.defaults, &world.map, &engine.shaders, None),
         )?;
+        if let Presenter::Gpu(p) = &mut presenter
+            && let Some(library) = engine.shaders.get(fe_render::scene_gpu::SELECT_LIBRARY)
+            && let Err(e) = p.enable_selection(library)
+        {
+            tracing::error!("viewport picking unavailable: {e}");
+        }
         Ok(MapView { presenter })
+    }
+
+    /// Asks which placement is at `pixel` (from the top left) of the next frame rendered; the
+    /// answer comes from [`MapView::take_pick`] a couple of frames later.
+    pub fn request_pick(&mut self, pixel: (u32, u32)) {
+        if let Presenter::Gpu(p) = &mut self.presenter {
+            p.request_pick(pixel);
+        }
+    }
+
+    /// The answer to the last [`MapView::request_pick`] once it is there: `Some(None)` when
+    /// nothing placed was there (the background, the instance field).
+    pub fn take_pick(&mut self, world: &MapWorld) -> Option<Option<usize>> {
+        match &mut self.presenter {
+            Presenter::Gpu(p) => p
+                .take_pick()
+                .map(|picked| picked.key.and_then(|key| world.placement_of(key))),
+            Presenter::Software => Some(None),
+        }
+    }
+
+    /// Whether a pick waits for frames to answer it.
+    pub fn pick_pending(&self) -> bool {
+        match &self.presenter {
+            Presenter::Gpu(p) => p.pick_pending(),
+            Presenter::Software => false,
+        }
     }
 
     /// The swapchain, for a composition visual's content.

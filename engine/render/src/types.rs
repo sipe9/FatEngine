@@ -81,6 +81,8 @@ pub struct OverlayParams {
 
 /// Instance flag: the slot holds a live instance (zeroed slots are empty).
 pub const INSTANCE_ALIVE: u32 = 1;
+/// Instance flag: selected in a tool (the editor's viewports outline it, `Engine/Shaders/Select`).
+pub const INSTANCE_SELECTED: u32 = 2;
 
 /// One instance of the GPU scene (`Engine/Shaders/Scene`), 96 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
@@ -93,7 +95,7 @@ pub struct GpuInstance {
     /// World-space bounding sphere `[x, y, z, radius]`.
     pub bounds: [f32; 4],
     pub mesh: u32,
-    /// [`INSTANCE_ALIVE`].
+    /// [`INSTANCE_ALIVE`], [`INSTANCE_SELECTED`].
     pub flags: u32,
     pub reserved: [u32; 2],
 }
@@ -483,6 +485,31 @@ pub struct SceneParams {
     /// The RT debug view's output (M7.1): `RWTexture2D<float4>`, colour and instance slot + 1;
     /// the scene colour the reflections are composited into (M7.7).
     pub rt_output: u32,
+}
+
+/// Root constants of `Engine/Shaders/Select`: what a tool's click hits, and the outline of
+/// selected instances (visibility path).
+#[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
+#[repr(C)]
+pub struct SelectParams {
+    /// The visibility buffer (SRV), the visible cluster list and the instances.
+    pub vis: u32,
+    pub clusters: u32,
+    pub instances: u32,
+    /// The pick's output, `RWStructuredBuffer<uint>`: the instance slot hit (`u32::MAX`:
+    /// nothing), then the reversed depth's bits.
+    pub pick: u32,
+    /// The pixel picked, in visibility buffer pixels.
+    pub pick_pixel: [u32; 2],
+    /// The visibility buffer's size and the target's, in pixels.
+    pub vis_size: [u32; 2],
+    pub target_size: [u32; 2],
+    /// The outline's width in target pixels.
+    pub width: f32,
+    /// How much of the colour tints the selected surfaces themselves.
+    pub fill: f32,
+    /// The outline's colour (sRGB-encoded, straight alpha).
+    pub color: [f32; 4],
 }
 
 /// An instance's transform before this frame's scatter upload moved it (M6.8, motion
@@ -1067,6 +1094,7 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<GpuVirtualTexture>(),
         info::<DrawArgs>(),
         info::<SceneParams>(),
+        info::<SelectParams>(),
         info::<SceneFrame>(),
         info::<GpuLight>(),
         info::<GpuShadowView>(),

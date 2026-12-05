@@ -164,6 +164,11 @@ pub enum ServerMessage {
     },
     /// Files were added, removed or renamed under the content folder: list them again.
     FilesChanged,
+    /// A click in a viewport changed the selection in document `doc` (the selection itself
+    /// came in events before this): Details shows it.
+    Picked {
+        doc: DocId,
+    },
 }
 
 impl ServerMessage {

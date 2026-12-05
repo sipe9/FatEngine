@@ -640,6 +640,23 @@ impl Host {
             let out = self.session.notify(problem, true);
             self.post_all(&out);
         }
+        // A click in a viewport selected something: the UI hears the selection as from any
+        // change, then that a viewport made it (Details shows it).
+        if let Some((doc, pointers)) = outcome.select {
+            match self.model.select(crate::viewport::items(doc, &pointers)) {
+                Ok(()) => {
+                    for events in self.session.pump_text(&mut self.model) {
+                        self.post(&events);
+                    }
+                    let out = self.session.picked(doc);
+                    self.post_all(&out);
+                }
+                Err(e) => {
+                    let out = self.session.notify(format!("Viewport: {e}"), true);
+                    self.post_all(&out);
+                }
+            }
+        }
         if commit || outcome.commit {
             // SAFETY: valid device on the UI thread.
             unsafe { self.dcomp.Commit()? };

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use fe_cook::MapSource;
 use fe_editor_model::{DocId, EditorModel};
-use fe_math::Camera;
+use fe_math::{Camera, Vec3};
 use serde_json::{Value, json};
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -124,6 +124,13 @@ enum Step {
     /// Waits until the main viewport's camera passes the check, then remembers it. Passes at
     /// once when the viewports are turned off.
     Camera(&'static str, CameraCheck),
+    /// Clicks (a left press and release, with these `MK_` keys) where the main viewport shows
+    /// this world point, through the host's routing. Passes at once when the viewports are
+    /// turned off.
+    ViewportClickAt(&'static str, [f32; 3], usize),
+    /// Waits until the selection is exactly these paths (as a viewport click left it). Passes
+    /// at once when the viewports are turned off.
+    ViewportSelected(&'static str, &'static [&'static str]),
 }
 
 impl Step {
@@ -146,7 +153,9 @@ impl Step {
             | Step::ViewportWheel(w, _)
             | Step::WindowKey(w, ..)
             | Step::Wait(w, _)
-            | Step::Camera(w, _) => w,
+            | Step::Camera(w, _)
+            | Step::ViewportClickAt(w, ..)
+            | Step::ViewportSelected(w, _) => w,
         }
     }
 }
@@ -454,6 +463,68 @@ fn scenario() -> Vec<Step> {
                 return Err(format!("moved {moved} looking along {forward}"));
             }
             Ok(())
+        }),
+        // Selection: clicks in the viewport pick placements, as clicks in the Outliner do.
+        Step::WindowKey("press F", WM_KEYDOWN, b'F' as u16),
+        Step::WindowKey("release F", WM_KEYUP, b'F' as u16),
+        Step::Camera("F framed the map", |now, _, framing| {
+            same_camera(now, framing)
+        }),
+        Step::ViewportClickAt("click the helmet in the viewport", HELMET_AT, 0),
+        Step::ViewportSelected("the click selected the helmet's placement", &[SCENE[1]]),
+        Step::Page(
+            "the Outliner and Details show the helmet's placement",
+            r#"(() => {
+                const v = document.querySelector('[data-fe-id="viewport:main"]');
+                if (v?.dataset.feRenderer !== "ready") return true;
+                const row = document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:/settings/scenes/1"]');
+                return row?.getAttribute("aria-selected") === "true"
+                    && document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "selection"
+                    && !!document.querySelector('[data-fe-id="value:/settings/scenes/1/scene"]')
+                    && !document.querySelector('[data-fe-id="value:/settings/scenes/2/scene"]');
+            })()"#,
+        ),
+        Step::ViewportClickAt("Ctrl+click the suit to add it", SUIT_AT, MK_CONTROL),
+        Step::ViewportSelected("helmet and suit are selected", &[SCENE[1], SCENE[2]]),
+        Step::ViewportClickAt(
+            "Ctrl+click the helmet to take it out",
+            HELMET_AT,
+            MK_CONTROL,
+        ),
+        Step::ViewportSelected("the suit alone is selected", &[SCENE[2]]),
+        Step::WindowKey("press F", WM_KEYDOWN, b'F' as u16),
+        Step::WindowKey("release F", WM_KEYUP, b'F' as u16),
+        Step::Camera(
+            "F framed the suit, looking the same way",
+            |now, before, _| {
+                let suit = Vec3::from(SUIT_AT);
+                let (d0, d1) = (
+                    before.position.distance(before.target),
+                    now.position.distance(now.target),
+                );
+                let (f0, f1) = (
+                    (before.target - before.position).normalize(),
+                    (now.target - now.position).normalize(),
+                );
+                if now.target.distance(suit) > 1.0 || d1 > d0 * 0.6 || f0.dot(f1) < 0.999 {
+                    return Err(format!(
+                        "looking at {} from {d1} (was {d0}), along {f1} (was {f0})",
+                        now.target
+                    ));
+                }
+                Ok(())
+            },
+        ),
+        Step::Viewport(
+            "the viewport shows the suit outlined",
+            "Maps/ImportedScene.fmap",
+        ),
+        Step::Click(
+            "click the map in the Outliner",
+            "outliner:ImportedScene.fmap:map",
+        ),
+        Step::Model("choosing the map cleared the selection", |m, _| {
+            expect_selected(m, &[])
         }),
         Step::Click("open the scene picker", PLACED),
         Step::Page(
@@ -831,6 +902,15 @@ const LIGHT: [&str; 3] = [
     "/settings/lighting/lights/2",
 ];
 const HELMET: &str = "084da671-a653-4c51-83c4-0bc9ee3befb7";
+/// ImportedScene.fmap's placements: the stage, the helmet and the suit; where the helmet and
+/// the suit stand (their placements' translations, on the pedestals).
+const SCENE: [&str; 3] = [
+    "/settings/scenes/0",
+    "/settings/scenes/1",
+    "/settings/scenes/2",
+];
+const HELMET_AT: [f32; 3] = [-1.6, 1.51, 0.0];
+const SUIT_AT: [f32; 3] = [1.6, 1.5, 0.0];
 const SUIT: &str = "dcc53c6e-743c-4a2b-87ec-c55fb46ee6f2";
 
 /// ImportedScene.fmap's second placement holds `scene`, and the map is (or is not) dirty.
@@ -1192,6 +1272,38 @@ impl Auto {
                     Tick::Done
                 } else {
                     Tick::Retry("waiting".into())
+                }
+            }
+            Step::ViewportClickAt(_, point, keys) => {
+                if !host.viewports.enabled() {
+                    return Tick::Done;
+                }
+                let (Some(camera), Some((x, y, w, h))) =
+                    (host.viewports.camera(VIEWPORT), host.viewports.rect(VIEWPORT))
+                else {
+                    return Tick::Retry("the viewport has no camera yet".into());
+                };
+                let ndc = camera
+                    .view_projection(w as f32 / h.max(1) as f32)
+                    .project_point3(Vec3::from(point));
+                if ndc.x.abs() > 0.95 || ndc.y.abs() > 0.95 {
+                    return Tick::Fail(format!("{point:?} is outside the view ({ndc})"));
+                }
+                let at = (
+                    x + ((ndc.x * 0.5 + 0.5) * w as f32) as i32,
+                    y + ((0.5 - ndc.y * 0.5) * h as f32) as i32,
+                );
+                post_mouse(host, WM_LBUTTONDOWN, MK_LBUTTON | keys, at);
+                post_mouse(host, WM_LBUTTONUP, keys, at);
+                Tick::Done
+            }
+            Step::ViewportSelected(_, want) => {
+                if !host.viewports.enabled() {
+                    return Tick::Done;
+                }
+                match expect_selected(&host.model, want) {
+                    Ok(()) => Tick::Done,
+                    Err(why) => Tick::Retry(why),
                 }
             }
             Step::Camera(_, check) => {

@@ -16,7 +16,7 @@ use crate::mesh::{
     BuiltinMesh, MaterialData, MaterialId, MeshData, MeshId, PageSourceRef, TextureData, TextureId,
     builtin_meshes,
 };
-use crate::types::{GpuInstance, INSTANCE_ALIVE, InstanceUpdate};
+use crate::types::{GpuInstance, INSTANCE_ALIVE, INSTANCE_SELECTED, InstanceUpdate};
 
 /// One instance.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -33,6 +33,10 @@ pub struct Scene {
     /// GPU layout of every slot (empty slots are zeroed).
     slots: Vec<GpuInstance>,
     keys: HashMap<u64, u32>,
+    /// The key of each slot (meaningless for free slots).
+    slot_keys: Vec<u64>,
+    /// Instances with [`INSTANCE_SELECTED`].
+    selected: u32,
     free: Vec<u32>,
     /// Dirty slots in the order they changed (deduplicated by `dirty_mark`).
     dirty: Vec<u32>,
@@ -101,6 +105,8 @@ impl Scene {
         let mut scene = Scene {
             slots: Vec::new(),
             keys: HashMap::new(),
+            slot_keys: Vec::new(),
+            selected: 0,
             free: Vec::new(),
             dirty: Vec::new(),
             dirty_next: 0,
@@ -290,6 +296,44 @@ impl Scene {
         self.keys.get(&key).copied()
     }
 
+    /// The key of the instance in `slot`, if the slot holds one.
+    pub fn key_at(&self, slot: u32) -> Option<u64> {
+        let gpu = self.slots.get(slot as usize)?;
+        (gpu.flags & INSTANCE_ALIVE != 0).then(|| self.slot_keys[slot as usize])
+    }
+
+    /// Marks instance `key` selected or not (tools outline selected instances); `false` if
+    /// there is no such instance. Setting the instance again keeps the mark.
+    pub fn set_selected(&mut self, key: u64, selected: bool) -> bool {
+        let Some(&slot) = self.keys.get(&key) else {
+            return false;
+        };
+        let flags = &mut self.slots[slot as usize].flags;
+        let was = *flags & INSTANCE_SELECTED != 0;
+        if was != selected {
+            *flags ^= INSTANCE_SELECTED;
+            if selected {
+                self.selected += 1;
+            } else {
+                self.selected -= 1;
+            }
+            self.mark(slot);
+        }
+        true
+    }
+
+    /// Whether instance `key` is selected.
+    pub fn is_selected(&self, key: u64) -> bool {
+        self.keys
+            .get(&key)
+            .is_some_and(|&slot| self.slots[slot as usize].flags & INSTANCE_SELECTED != 0)
+    }
+
+    /// Instances marked selected.
+    pub fn selected_count(&self) -> u32 {
+        self.selected
+    }
+
     fn mark(&mut self, slot: u32) {
         if !self.dirty_mark[slot as usize] {
             self.dirty_mark[slot as usize] = true;
@@ -314,12 +358,15 @@ impl Scene {
             .copied()
             .unwrap_or_default()
             .transformed(&desc.transform);
+        let selected = self.keys.get(&key).map_or(0, |&slot| {
+            self.slots[slot as usize].flags & INSTANCE_SELECTED
+        });
         let gpu = GpuInstance {
             transform: rows(&desc.transform),
             color: [desc.color[0], desc.color[1], desc.color[2], 1.0],
             bounds: bounds.to_array(),
             mesh: desc.mesh.0,
-            flags: INSTANCE_ALIVE,
+            flags: INSTANCE_ALIVE | selected,
             reserved: [0; 2],
         };
         let slot = match self.keys.get(&key) {
@@ -337,10 +384,12 @@ impl Scene {
                 self.mesh_instances[desc.mesh.0 as usize] += 1;
                 let slot = self.free.pop().unwrap_or_else(|| {
                     self.slots.push(GpuInstance::default());
+                    self.slot_keys.push(0);
                     self.dirty_mark.push(false);
                     (self.slots.len() - 1) as u32
                 });
                 self.keys.insert(key, slot);
+                self.slot_keys[slot as usize] = key;
                 slot
             }
         };
@@ -353,7 +402,11 @@ impl Scene {
         let Some(slot) = self.keys.remove(&key) else {
             return false;
         };
-        self.mesh_instances[self.slots[slot as usize].mesh as usize] -= 1;
+        let old = &self.slots[slot as usize];
+        self.mesh_instances[old.mesh as usize] -= 1;
+        if old.flags & INSTANCE_SELECTED != 0 {
+            self.selected -= 1;
+        }
         self.slots[slot as usize] = GpuInstance::default();
         self.free.push(slot);
         self.mark(slot);
@@ -507,6 +560,39 @@ mod tests {
         assert_eq!(scene.slot_of(99), Some(1), "the freed slot is reused");
         assert_eq!(scene.slot_count(), 4);
         assert_eq!(scene.len(), 4);
+    }
+
+    #[test]
+    fn selection_marks_survive_sets_and_slots_know_their_keys() {
+        let mut scene = Scene::new();
+        scene.set(7, &desc(1.0));
+        scene.set(9, &desc(2.0));
+        drain(&mut scene);
+        assert_eq!(scene.key_at(scene.slot_of(9).unwrap()), Some(9));
+        assert_eq!(scene.key_at(100), None);
+        assert!(scene.set_selected(9, true));
+        assert!(!scene.set_selected(42, true), "no such instance");
+        assert_eq!(scene.selected_count(), 1);
+        let updates = drain(&mut scene);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].flags, INSTANCE_ALIVE | INSTANCE_SELECTED);
+        // Selecting again changes nothing; moving it keeps the mark.
+        scene.set_selected(9, true);
+        assert_eq!(scene.pending_updates(), 0);
+        scene.set(9, &desc(5.0));
+        assert!(scene.is_selected(9));
+        assert_eq!(
+            drain(&mut scene)[0].flags,
+            INSTANCE_ALIVE | INSTANCE_SELECTED
+        );
+        // Removing it drops the mark with it; its slot is free.
+        let slot = scene.slot_of(9).unwrap();
+        scene.remove(9);
+        assert_eq!(scene.selected_count(), 0);
+        assert_eq!(scene.key_at(slot), None);
+        scene.set(11, &desc(3.0));
+        assert!(!scene.is_selected(11), "a reused slot starts unselected");
+        assert_eq!(scene.key_at(slot), Some(11));
     }
 
     #[test]

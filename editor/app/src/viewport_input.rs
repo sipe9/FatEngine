@@ -48,15 +48,40 @@ pub(crate) enum Event {
     },
     /// Wheel notches (positive: away from the user, towards the scene).
     Wheel { viewport: String, notches: f32 },
-    /// F: look at the whole map.
+    /// F: look at the selection, or the whole map.
     Frame { viewport: String },
+    /// A left click (press and release without moving): pick what is at `x`, `y` (client
+    /// pixels).
+    Click {
+        viewport: String,
+        x: i32,
+        y: i32,
+        pick: Pick,
+    },
 }
+
+/// What a click does to the selection (as clicks in the Outliner do).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pick {
+    /// Selects what was clicked alone (nothing: clears the selection).
+    Replace,
+    /// Ctrl: adds it, or takes it out.
+    Toggle,
+    /// Shift: the run from the last selected.
+    Range,
+}
+
+/// How far a left press may move and still be a click, in pixels.
+const CLICK_SLOP: i32 = 4;
 
 /// A press that went to a viewport, until every button is up.
 struct Gesture {
     viewport: String,
-    /// `None`: a button that does nothing yet (the left one, for selection to come).
+    /// `None`: the left button without Alt, which clicks to pick.
     drag: Option<Drag>,
+    /// Where the press was (client pixels), and how a click picks; `None` once it moved
+    /// too far to be a click.
+    click: Option<((i32, i32), Pick)>,
     /// Where the drag measures from, in client pixels.
     last: (i32, i32),
     /// Where the cursor goes back to after each move, in screen pixels (`None`: automated).
@@ -218,9 +243,17 @@ pub(crate) fn route_mouse(
                     let _ = SetFocus(Some(hwnd));
                 }
                 r.focus = Some(viewport.clone());
+                let pick = if wparam.0 & 0x0008 != 0 {
+                    Pick::Toggle // MK_CONTROL
+                } else if wparam.0 & 0x0004 != 0 {
+                    Pick::Range // MK_SHIFT
+                } else {
+                    Pick::Replace
+                };
                 r.gesture = Some(Gesture {
                     viewport,
                     drag,
+                    click: (drag.is_none() && msg == WM_LBUTTONDOWN).then_some(((x, y), pick)),
                     last: (x, y),
                     anchor,
                     hidden,
@@ -232,6 +265,11 @@ pub(crate) fn route_mouse(
                     return Routed::Page;
                 };
                 let (dx, dy) = (x - g.last.0, y - g.last.1);
+                if let Some(((px, py), _)) = g.click
+                    && ((x - px).abs() > CLICK_SLOP || (y - py).abs() > CLICK_SLOP)
+                {
+                    g.click = None;
+                }
                 if let Some(anchor) = g.anchor {
                     // The cursor goes back to the press; its own move back reads as none.
                     let mut home = anchor;
@@ -268,7 +306,16 @@ pub(crate) fn route_mouse(
                 }
                 // SAFETY: plain Win32 call.
                 let _ = unsafe { ReleaseCapture() };
-                if r.gesture.is_some() {
+                if let Some(g) = r.gesture.as_ref() {
+                    if let Some(((x, y), pick)) = g.click {
+                        let viewport = g.viewport.clone();
+                        r.events.push(Event::Click {
+                            viewport,
+                            x,
+                            y,
+                            pick,
+                        });
+                    }
                     end_gesture(&mut r);
                     Routed::Viewport
                 } else {

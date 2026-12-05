@@ -87,7 +87,8 @@ impl Mirror {
             ServerMessage::Reply { .. }
             | ServerMessage::Error { .. }
             | ServerMessage::Notice { .. }
-            | ServerMessage::FilesChanged => Ok(()),
+            | ServerMessage::FilesChanged
+            | ServerMessage::Picked { .. } => Ok(()),
         }
     }
 

@@ -33,6 +33,8 @@ mod camera;
 #[cfg(windows)]
 mod host;
 #[cfg(windows)]
+mod pick;
+#[cfg(windows)]
 mod viewport;
 #[cfg(windows)]
 mod viewport_input;

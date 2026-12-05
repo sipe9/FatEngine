@@ -271,6 +271,7 @@ export type Request =
  * - `renderer`: The viewports' renderer changed state.
  * - `notice`: Something to tell the user that no request asked for (a document reloaded because its file changed, autosave failing).
  * - `files_changed`: Files were added, removed or renamed under the content folder: list them again.
+ * - `picked`: A click in a viewport changed the selection in document `doc` (the selection itself came in events before this): Details shows it.
  */
 export type ServerMessage =
   | { type: "events"; events: Event[] }
@@ -280,7 +281,8 @@ export type ServerMessage =
   | { type: "disk"; changes: DiskConflict[] }
   | { type: "renderer"; renderer: RendererState }
   | { type: "notice"; text: string; error: boolean }
-  | { type: "files_changed" };
+  | { type: "files_changed" }
+  | { type: "picked"; doc: number };
 
 /** The core's state, as the UI mirrors it. */
 export interface Snapshot {

@@ -10,7 +10,8 @@
 //!   the target follows the mouse.
 //! - **Dolly** (wheel, Alt + right button): moves towards the target, pushing the target ahead
 //!   once it is very close.
-//! - **Frame** (F): looks at the whole map again.
+//! - **Frame** (F): looks at the selection from where the camera looks now, or at the whole
+//!   map again.
 
 use fe_math::{Camera, Vec3};
 
@@ -156,6 +157,19 @@ impl ViewCamera {
         self.target += along.normalize() * (FLY * self.scale * self.speed * boost * seconds);
     }
 
+    /// Looks at the sphere at `center` of `radius` from the direction it looks now, from just
+    /// far enough to see all of it.
+    pub fn frame_sphere(&mut self, center: Vec3, radius: f32) {
+        let radius = if radius.is_finite() && radius > 0.0 {
+            radius
+        } else {
+            self.scale * 0.05
+        };
+        self.target = center;
+        self.distance = (radius / (self.fov_y * 0.5).sin()).max(self.near * 4.0);
+        self.near = self.near.min((self.distance * 0.002).clamp(0.01, 0.5));
+    }
+
     /// Changes the flying speed by `notches` wheel notches.
     pub fn change_speed(&mut self, notches: f32) {
         self.speed = (self.speed * SPEED_STEP.powf(notches)).clamp(SPEEDS.0, SPEEDS.1);
@@ -256,6 +270,18 @@ mod tests {
         }
         assert!((c.distance - c.closest()).abs() < 1e-5);
         assert!(c.target.dot(forward) > 0.0, "the target moved ahead");
+    }
+
+    #[test]
+    fn framing_a_sphere_keeps_the_direction() {
+        let mut c = start();
+        let forward = c.forward();
+        c.frame_sphere(Vec3::new(3.0, 0.0, 3.0), 0.5);
+        assert!(near(c.forward(), forward));
+        assert!(near(c.target, Vec3::new(3.0, 0.0, 3.0)));
+        // The sphere just fits the vertical field of view.
+        assert!((c.distance - 0.5 / 0.5f32.sin()).abs() < 1e-4);
+        assert!(c.near < c.distance - 0.5);
     }
 
     #[test]

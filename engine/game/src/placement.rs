@@ -270,7 +270,7 @@ fn tile_source(
 
 /// A sphere around `spheres`: centred on their bounding box, just large enough to hold each
 /// (tighter than the box's own sphere, which a wide flat floor inflates).
-fn enclosing(spheres: &[Sphere]) -> Option<Sphere> {
+pub(crate) fn enclosing(spheres: &[Sphere]) -> Option<Sphere> {
     let first = spheres.first()?;
     let (lo, hi) = spheres.iter().fold(
         (
@@ -342,6 +342,14 @@ pub struct Placement {
 }
 
 impl Placement {
+    /// The instance keys of each placed scene, in the map's order (`settings.scenes`).
+    pub fn scene_keys(&self) -> Vec<Vec<u64>> {
+        self.scenes
+            .iter()
+            .map(|s| s.instances.iter().map(|i| i.key).collect())
+            .collect()
+    }
+
     /// Every placed node, in placement order.
     pub fn nodes(&self) -> Vec<PlacedNode> {
         self.scenes
