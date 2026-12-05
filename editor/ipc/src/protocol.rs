@@ -88,6 +88,14 @@ pub enum Request {
     KeepChanges {
         doc: DocId,
     },
+    /// Closes the editor's window as its close button does (`done`): with unsaved changes the
+    /// core asks the UI first (`confirm_close`).
+    CloseWindow,
+    /// Closes the editor (`done`), after saving every dirty document when `save`. Refused when
+    /// saving fails: the editor stays open.
+    Quit {
+        save: bool,
+    },
     /// Where the UI shows viewports (`done`): the whole list each time, so a viewport left out
     /// is gone. The host renders each one under the UI, in the hole the UI leaves for it.
     Viewports {
@@ -168,6 +176,11 @@ pub enum ServerMessage {
     /// came in events before this): Details shows it.
     Picked {
         doc: DocId,
+    },
+    /// The window is closing with unsaved changes in these files: the UI asks whether to save
+    /// them, then sends `quit`, or nothing to stay open.
+    ConfirmClose {
+        files: Vec<PathBuf>,
     },
 }
 

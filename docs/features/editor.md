@@ -387,20 +387,57 @@ Fixes from hand tests of the level layout.
     - picks scenes and edits lights through the Outliner.
   - Viewport steps (hover, a look drag) each timed out once on a busy machine and passed on the next run.
 
+## Implemented (sixteenth slice): the menu bar, menus and dialogs
+- **Kit: menus** (`kit/menu.tsx`): one `Menu` behind a `MenuButton`, the menu bar and context menus (`useContextMenu`).
+  - Entries: items (a shortcut shown; disabled; dangerous ones in red), checkboxes that keep the menu open (for filters), submenus, headings and separators.
+  - Menus render in a portal marked `data-fe-overlay`, so over a viewport the host gives the mouse to the page.
+  - Keys: Up and Down move, Right opens a submenu, Left goes back, Enter or Space chooses, Escape closes. A press outside closes the menu.
+- **Kit: dialogs** (`kit/dialog.tsx`): `ask` puts a question in the page, not the system's box; `DialogHost` shows one at a time.
+  - The backdrop dims the window and takes its input, viewports included.
+  - Escape answers cancel and Enter the primary button. A red button loses something, so the dialog focuses the safe button first.
+- **The menu bar:**
+  - File: open a map (a submenu of the project's maps), save, save all, close the document shown, exit.
+  - Edit: undo and redo, named after the step.
+  - Select: select all the level's placements and lights, deselect all.
+  - Window: bring a panel forward, reset the layout (it left the toolbar).
+  - Help: keyboard shortcuts, about.
+  - The toolbar keeps undo, redo, save and save all as buttons.
+- **No more system dialogs:**
+  - Closing a map or asset with unsaved changes asks: Cancel, Close without saving, Save and close.
+  - Discarding a crashed session's changes asks, with a red Discard.
+- **Closing the window:**
+  - With unsaved changes and a UI connected, the host sends `confirm_close`. The page asks, then sends `quit { save }`, or nothing to stay open. A failed save keeps the editor open.
+  - File, Exit sends `close_window`, the same as the close button.
+  - The system box asks only when no UI has connected.
+- **The Outliner:** maps other than the level are dimmed, and their tooltip says a click makes them the level.
+- **Checked:**
+  - `fe-editor --auto` (161 steps, on a GPU) now:
+    - closes the unsaved Boot.fmap from the Outliner (the dialog offers to save; cancel keeps it);
+    - posts `WM_CLOSE` (the page asks about Boot.fmap; cancel stays open);
+    - resets the layout from the Window menu;
+    - undoes from the Edit menu, which names the step and shows Ctrl+Z.
+  - Screen captures of the dialog and an open menu.
+
 ## Next steps
 In order; each is a slice with its own `fe ci --quick` and commit.
 
-1. **The content browser:**
+1. **The Outliner, polished:**
+   - a toolbar: Add (placements, lights, folders), search, a filter by kind;
+   - show and lock columns: hidden entities are not drawn in the viewport, locked ones are not picked;
+   - folders: a System folder holds the environment; your own folders sit beside it, and entities are dragged into them;
+   - a row context menu: rename, duplicate, delete, new folder.
+
+   Names, folders, hidden and locked go in an optional editor section of each placement and light, with the map's folder list, which the cooker reads and ignores.
+2. **The content browser:**
    - a folder tree beside the folder's items, shown as a grid or a list, with a size slider;
    - filtering by kind and searching;
    - new folders and new assets of each kind (their schema defaults);
    - rename, duplicate and delete, and moving files and folders by drag and drop. References are GUIDs, so moves keep them.
    - a context menu for all of these;
    - later: thumbnails rendered by the runtime renderer, and import.
-2. **Lights in the viewport:** markers for point and spot lights (and the spot's cone when selected), selected by a click like placements.
-3. **The menu bar:** File (open a map, save), Edit, View (single, two or four viewports), Window (reopen panels).
+3. **Lights in the viewport:** markers for point and spot lights (and the spot's cone when selected), selected by a click like placements.
 4. **Gizmos:** move, rotate and scale the selection in the viewport, as one undo step per drag.
-5. **More views:** quad view with orthographic views, views of one map sharing its world (a renderer change), preview panels with worlds of their own (a mesh, a material), and a render thread.
+5. **More views** (and the menu bar's View menu): quad view with orthographic views, views of one map sharing its world (a renderer change), preview panels with worlds of their own (a mesh, a material), and a render thread.
 6. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set.
 
 ## Open questions

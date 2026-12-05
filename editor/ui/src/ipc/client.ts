@@ -49,6 +49,7 @@ export class Client {
   readonly #noticeListeners = new Set<(text: string, error: boolean) => void>();
   readonly #filesListeners = new Set<() => void>();
   readonly #pickedListeners = new Set<(doc: number) => void>();
+  readonly #closeListeners = new Set<(files: string[]) => void>();
 
   constructor(send: (text: string) => void) {
     this.#send = send;
@@ -93,6 +94,13 @@ export class Client {
     return () => this.#pickedListeners.delete(listener);
   }
 
+  /** Calls `listener` with the unsaved files when the window is closing: the UI asks, then
+   *  calls `quit` (or nothing, to stay open). */
+  onConfirmClose(listener: (files: string[]) => void): () => void {
+    this.#closeListeners.add(listener);
+    return () => this.#closeListeners.delete(listener);
+  }
+
   /** Takes in a text the core sent. */
   receive(text: string): void {
     const message = JSON.parse(text) as ServerMessage;
@@ -103,6 +111,8 @@ export class Client {
       for (const listener of this.#filesListeners) listener();
     } else if (message.type === "picked") {
       for (const listener of this.#pickedListeners) listener(message.doc);
+    } else if (message.type === "confirm_close") {
+      for (const listener of this.#closeListeners) listener(message.files);
     } else if (message.type === "reply") {
       this.#settle(message.id)?.resolve(message.reply);
     } else if (message.type === "error") {
@@ -156,6 +166,16 @@ export class Client {
   /** Opens a file (or finds it open); resolves with its document id. */
   async open(file: string): Promise<number> {
     return expect(await this.request({ type: "open", file }), "doc").doc;
+  }
+
+  /** Closes the window as its close button does (asking about unsaved changes first). */
+  async closeWindow(): Promise<void> {
+    expect(await this.request({ type: "close_window" }), "done");
+  }
+
+  /** Closes the editor, saving every dirty document first when `save`. */
+  async quit(save: boolean): Promise<void> {
+    expect(await this.request({ type: "quit", save }), "done");
   }
 
   async close(doc: number): Promise<void> {

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use fe_editor_ipc::{ServerMessage, Session};
+use fe_editor_ipc::{ServerMessage, Session, WindowRequest};
 use fe_editor_model::{DocId, EditorModel};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_COLOR, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
@@ -256,7 +256,15 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
             };
             host.post_all(&out);
         }
-        if CLOSE_REQUESTED.with(|c| c.replace(false)) && (auto.is_some() || host.confirm_close()) {
+        let quit = match host.session.take_window() {
+            Some(WindowRequest::Close) => {
+                CLOSE_REQUESTED.with(|c| c.set(true));
+                false
+            }
+            Some(WindowRequest::Quit) => true,
+            None => false,
+        };
+        if quit || (CLOSE_REQUESTED.with(|c| c.replace(false)) && host.confirm_close()) {
             // SAFETY: our window; WM_DESTROY posts the quit message.
             unsafe { DestroyWindow(host.hwnd)? };
         }
@@ -736,8 +744,9 @@ impl Host {
         slot
     }
 
-    /// Before the window closes: saves, discards or keeps unsaved changes as the user says.
-    /// True when the window may close.
+    /// Before the window closes: true when nothing is unsaved. Otherwise a connected UI asks
+    /// in the page (it answers with `quit`, or nothing to stay open); without one, the system's
+    /// box asks here and saves, discards or keeps the changes as the user says.
     fn confirm_close(&mut self) -> bool {
         let dirty: Vec<PathBuf> = self
             .model
@@ -748,6 +757,11 @@ impl Host {
             .collect();
         if dirty.is_empty() {
             return true;
+        }
+        if self.session.greeted() {
+            let out = self.session.confirm_close(dirty);
+            self.post_all(&out);
+            return false;
         }
         let names: Vec<String> = dirty
             .iter()

@@ -101,11 +101,13 @@ function MapTree({
             role="treeitem"
             aria-selected={on}
             aria-expanded={node.children === undefined ? undefined : open}
-            className={["outliner-row", on ? "selected" : "", isRoot && wb.map === doc ? "level" : ""].join(" ")}
+            className={["outliner-row", on ? "selected" : "", isRoot ? (wb.map === doc ? "level" : "other-map") : ""].join(" ")}
             style={{ paddingLeft: 4 + depth * 14 }}
             data-fe-id={`outliner:${tag}:${node.key}`}
             data-fe-dirty={isRoot ? document.dirty : undefined}
-            title={isRoot ? document.file : undefined}
+            title={isRoot ? (wb.map === doc ? `${document.file}
+The level: the Viewport and Details show it` : `${document.file}
+Open; click to make it the level`) : undefined}
             onClick={(e) => (node.kind === "folder" ? onToggle(id) : choose(node, e))}
           >
             {node.children !== undefined ? (

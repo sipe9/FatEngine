@@ -107,9 +107,36 @@ code {
   display: block;
 }
 
-.product {
-  font-weight: 700;
+/* The menu bar's titles: flat until hovered; the open one in the accent. */
+.menubar {
+  display: flex;
+  align-self: stretch;
+  align-items: center;
   margin-right: var(--s2);
+}
+
+.menubar-title {
+  height: 26px;
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text);
+  font: var(--size) var(--font);
+  cursor: default;
+}
+
+.menubar-title:hover {
+  background: var(--hover);
+}
+
+.menubar-title.open {
+  background: var(--hover);
+  color: var(--accent);
+}
+
+.menubar-title:focus-visible {
+  outline: 1px solid var(--accent);
 }
 
 .tool-group {
@@ -317,4 +344,25 @@ code {
 .status-counts {
   flex: none;
   white-space: nowrap;
+}
+
+/* Help, Keyboard shortcuts. */
+.shortcuts {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.shortcuts td {
+  padding: 2px var(--s2) 2px 0;
+  vertical-align: top;
+}
+
+.shortcut-keys {
+  color: var(--text-dim);
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+
+.fe-dialog-body .dim {
+  color: var(--text-dim);
 }

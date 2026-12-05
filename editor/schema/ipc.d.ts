@@ -240,6 +240,8 @@ export type Reply =
  * - `recover`: Recovers these files' autosaved changes from a session that did not close cleanly (`docs`: the documents, each opened with the changes as one undoable edit).
  * - `discard_recovery`: Throws away what is left to recover (`done`).
  * - `keep_changes`: Keeps the editor's version of a document whose file changed on disk (`done`): the notice goes, and saving writes over the file.
+ * - `close_window`: Closes the editor's window as its close button does (`done`): with unsaved changes the core asks the UI first (`confirm_close`).
+ * - `quit`: Closes the editor (`done`), after saving every dirty document when `save`. Refused when saving fails: the editor stays open.
  * - `viewports`: Where the UI shows viewports (`done`): the whole list each time, so a viewport left out is gone. The host renders each one under the UI, in the hole the UI leaves for it.
  */
 export type Request =
@@ -258,6 +260,8 @@ export type Request =
   | { type: "recover"; files: string[] }
   | { type: "discard_recovery" }
   | { type: "keep_changes"; doc: number }
+  | { type: "close_window" }
+  | { type: "quit"; save: boolean }
   | { type: "viewports"; dpr: number; viewports: ViewportRect[]; occluders: PageRect[] };
 
 /**
@@ -272,6 +276,7 @@ export type Request =
  * - `notice`: Something to tell the user that no request asked for (a document reloaded because its file changed, autosave failing).
  * - `files_changed`: Files were added, removed or renamed under the content folder: list them again.
  * - `picked`: A click in a viewport changed the selection in document `doc` (the selection itself came in events before this): Details shows it.
+ * - `confirm_close`: The window is closing with unsaved changes in these files: the UI asks whether to save them, then sends `quit`, or nothing to stay open.
  */
 export type ServerMessage =
   | { type: "events"; events: Event[] }
@@ -282,7 +287,8 @@ export type ServerMessage =
   | { type: "renderer"; renderer: RendererState }
   | { type: "notice"; text: string; error: boolean }
   | { type: "files_changed" }
-  | { type: "picked"; doc: number };
+  | { type: "picked"; doc: number }
+  | { type: "confirm_close"; files: string[] };
 
 /** The core's state, as the UI mirrors it. */
 export interface Snapshot {

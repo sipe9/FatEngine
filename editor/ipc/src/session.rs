@@ -39,6 +39,15 @@ pub struct ViewportLayout {
     pub occluders: Vec<PageRect>,
 }
 
+/// What the UI asked of the editor's window, for the host to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowRequest {
+    /// As the close button: ask about unsaved changes first.
+    Close,
+    /// Close now (what was unsaved was saved or discarded on purpose).
+    Quit,
+}
+
 /// One UI's session.
 #[derive(Debug, Default)]
 pub struct Session {
@@ -55,6 +64,8 @@ pub struct Session {
     /// The UI's latest viewport layout, until the host takes it.
     viewports: Option<ViewportLayout>,
     renderer: RendererState,
+    /// What the UI asked of the window, until the host takes it.
+    window: Option<WindowRequest>,
 }
 
 impl Session {
@@ -263,6 +274,16 @@ impl Session {
         self.viewports.take()
     }
 
+    /// What the UI asked of the window since the last call (`close_window`, `quit`).
+    pub fn take_window(&mut self) -> Option<WindowRequest> {
+        self.window.take()
+    }
+
+    /// Asks a connected UI whether to save these files before the window closes.
+    pub fn confirm_close(&self, files: Vec<PathBuf>) -> Vec<ServerMessage> {
+        self.if_greeted(ServerMessage::ConfirmClose { files })
+    }
+
     /// The UI has said hello with a matching protocol.
     pub fn greeted(&self) -> bool {
         self.greeted
@@ -337,6 +358,19 @@ impl Session {
                 });
                 Ok(Reply::Done)
             }
+            Request::CloseWindow => {
+                self.window = Some(WindowRequest::Close);
+                Ok(Reply::Done)
+            }
+            Request::Quit { save } => if save {
+                model.save_all().map(|_| ()).map_err(|e| ipc_error(&e))
+            } else {
+                Ok(())
+            }
+            .map(|()| {
+                self.window = Some(WindowRequest::Quit);
+                Reply::Done
+            }),
             Request::KeepChanges { doc } => model
                 .file(doc)
                 .map(|_| {
@@ -398,7 +432,9 @@ fn run(model: &mut EditorModel, request: Request) -> Result<Reply, EditError> {
         | Request::Recover { .. }
         | Request::DiscardRecovery
         | Request::KeepChanges { .. }
-        | Request::Viewports { .. } => unreachable!("handled by the session"),
+        | Request::Viewports { .. }
+        | Request::CloseWindow
+        | Request::Quit { .. } => unreachable!("handled by the session"),
         Request::Execute {
             command,
             arguments,

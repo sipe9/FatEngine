@@ -5,10 +5,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FileEntry } from "../../schema/ipc";
-import { Dock, resetDockLayout } from "./dock/Dock.tsx";
-import { isMap } from "./dock/layout.ts";
+import { Dock, resetDockLayout, showDockPanel } from "./dock/Dock.tsx";
+import { FIXED_PANELS, isMap } from "./dock/layout.ts";
 import { type Notice, useClient, useEditorState } from "./editor.ts";
 import { RecoveryBanner } from "./FileNotices.tsx";
+import { ask, confirmDanger, DialogHost, type MenuEntry } from "./kit/index.ts";
+import type { MenuBarMenu } from "./MenuBar.tsx";
 import { baseName, errorText, shortenPaths } from "./text.ts";
 import { Toolbar } from "./Toolbar.tsx";
 import { setViewportClient } from "./viewports.ts";
@@ -194,10 +196,31 @@ export function App() {
   }, [save, saveAll, undo, redo]);
 
   const close = useCallback(
-    (doc: number) => {
+    async (doc: number) => {
       const d = state?.documents.get(doc);
-      if (d?.dirty && !window.confirm(`Close ${baseName(d.file)} and discard its unsaved changes?`)) return;
-      void attempt(() => client.close(doc));
+      if (d?.dirty) {
+        const name = baseName(d.file);
+        const choice = await ask({
+          title: `Close ${name}`,
+          body: <p>{name} has unsaved changes.</p>,
+          buttons: [
+            { label: "Cancel", value: "cancel", id: "cancel" },
+            { label: "Close without saving", value: "discard", kind: "danger", id: "discard" },
+            { label: "Save and close", value: "save", kind: "primary", id: "save" },
+          ],
+          cancel: "cancel",
+        });
+        if (choice === "cancel") return;
+        if (choice === "save") {
+          commitEdits();
+          const saved = await attempt(async () => {
+            await client.save(doc);
+            return true;
+          });
+          if (!saved) return;
+        }
+      }
+      await attempt(() => client.close(doc));
     },
     [attempt, client, state],
   );
@@ -224,13 +247,52 @@ export function App() {
     }
   }, [attempt, client, recovery, report]);
   const discardRecovery = useCallback(async () => {
-    if (!window.confirm("Throw away the unsaved changes the last session left? This cannot be undone.")) return;
+    const sure = await confirmDanger(
+      "Discard recovered changes",
+      <p>Throw away the unsaved changes the last session left? This cannot be undone.</p>,
+      "Discard",
+    );
+    if (!sure) return;
     const done = await attempt(async () => {
       await client.discardRecovery();
       return true;
     });
     if (done) report("Discarded the recovered changes");
   }, [attempt, client, report]);
+  // The window is closing with unsaved changes: ask here, then quit (or stay open).
+  const askingClose = useRef(false);
+  useEffect(
+    () =>
+      client.onConfirmClose(async (closing) => {
+        if (askingClose.current) return;
+        askingClose.current = true;
+        const choice = await ask({
+          title: "Close the editor",
+          body: (
+            <>
+              <p>Save changes before closing?</p>
+              <ul>
+                {closing.map((f) => (
+                  <li key={f}>{baseName(f)}</li>
+                ))}
+              </ul>
+            </>
+          ),
+          buttons: [
+            { label: "Cancel", value: "cancel", id: "cancel" },
+            { label: "Close without saving", value: "discard", kind: "danger", id: "discard" },
+            { label: "Save and close", value: "save", kind: "primary", id: "save" },
+          ],
+          cancel: "cancel",
+        });
+        askingClose.current = false;
+        if (choice === "cancel") return;
+        commitEdits();
+        await attempt(() => client.quit(choice === "save"));
+      }),
+    [client, attempt],
+  );
+
   const workbench = useMemo<Workbench>(
     () => ({
       documents,
@@ -241,7 +303,7 @@ export function App() {
       open: (file) => void open(file),
       files,
       refreshFiles: () => void refreshFiles(),
-      close,
+      close: (doc) => void close(doc),
       log,
       clearLog,
       disk: state?.disk ?? [],
@@ -266,6 +328,25 @@ export function App() {
     return <p className="no-host">Connecting to the editor core...</p>;
   }
   const dirty = documents.filter((d) => d.dirty).length;
+  const menus = menuBar({
+    state,
+    shown,
+    dirty,
+    level: map,
+    files: files ?? [],
+    open: (file) => void open(file),
+    save: () => void save(),
+    saveAll: () => void saveAll(),
+    close: (doc) => void close(doc),
+    exit: () => void attempt(() => client.closeWindow()),
+    undo: () => void undo(),
+    redo: () => void redo(),
+    select: (items) => {
+      void attempt(() => client.execute("selection.set", { items }));
+      if (map !== null) focusLevel({ doc: map, key: "selection", show: "selection" });
+    },
+    deselect: () => void attempt(() => client.execute("selection.clear", {})),
+  });
   return (
     <WorkbenchContext value={workbench}>
       <div className={recovery.length > 0 ? "shell with-banner" : "shell"}>
@@ -277,7 +358,7 @@ export function App() {
           onRedo={redo}
           onSave={save}
           onSaveAll={saveAll}
-          onResetLayout={resetDockLayout}
+          menus={menus}
         />
         {recovery.length > 0 && (
           <RecoveryBanner entries={recovery} onRecover={() => void recover()} onDiscard={() => void discardRecovery()} />
@@ -298,8 +379,150 @@ export function App() {
           </span>
         </footer>
       </div>
+      <DialogHost />
     </WorkbenchContext>
   );
+}
+
+interface MenuActions {
+  state: NonNullable<ReturnType<typeof useEditorState>>;
+  shown: { doc: number; file: string; dirty: boolean } | null;
+  dirty: number;
+  level: number | null;
+  files: readonly FileEntry[];
+  open: (file: string) => void;
+  save: () => void;
+  saveAll: () => void;
+  close: (doc: number) => void;
+  exit: () => void;
+  undo: () => void;
+  redo: () => void;
+  select: (items: { doc: number; path: string }[]) => void;
+  deselect: () => void;
+}
+
+/** The menu bar's menus, from the state and the app's commands. */
+function menuBar(a: MenuActions): MenuBarMenu[] {
+  const item = (id: string, label: string, onSelect: () => void, more: { shortcut?: string; disabled?: boolean } = {}): MenuEntry => ({
+    kind: "item",
+    id,
+    label,
+    onSelect,
+    ...more,
+  });
+  const maps = a.files.filter((f) => isMap(f.path));
+  const levelDoc = a.level === null ? undefined : a.state.documents.get(a.level);
+  const everything = levelDoc === undefined ? [] : levelEntities(levelDoc.doc, levelDoc.root);
+  return [
+    {
+      id: "file",
+      label: "File",
+      entries: [
+        {
+          kind: "submenu",
+          id: "open-map",
+          label: "Open map",
+          disabled: maps.length === 0,
+          entries: maps.map((f) => item(f.name, f.name, () => a.open(f.path))),
+        },
+        { kind: "separator" },
+        item("save", a.shown === null ? "Save" : `Save ${baseName(a.shown.file)}`, a.save, { shortcut: "Ctrl+S", disabled: !(a.shown?.dirty ?? false) }),
+        item("save-all", "Save all", a.saveAll, { shortcut: "Ctrl+Shift+S", disabled: a.dirty === 0 }),
+        { kind: "separator" },
+        item("close", a.shown === null ? "Close" : `Close ${baseName(a.shown.file)}`, () => a.shown !== null && a.close(a.shown.doc), { disabled: a.shown === null }),
+        { kind: "separator" },
+        item("exit", "Exit", a.exit),
+      ],
+    },
+    {
+      id: "edit",
+      label: "Edit",
+      entries: [
+        item("undo", a.state.undo === null ? "Undo" : `Undo ${a.state.undo}`, a.undo, { shortcut: "Ctrl+Z", disabled: a.state.undo === null }),
+        item("redo", a.state.redo === null ? "Redo" : `Redo ${a.state.redo}`, a.redo, { shortcut: "Ctrl+Y", disabled: a.state.redo === null }),
+      ],
+    },
+    {
+      id: "select",
+      label: "Select",
+      entries: [
+        item("all", "Select all placements and lights", () => a.select(everything), { disabled: everything.length === 0 }),
+        item("none", "Deselect all", a.deselect, { disabled: a.state.selection.length === 0 }),
+      ],
+    },
+    {
+      id: "window",
+      label: "Window",
+      entries: [
+        ...FIXED_PANELS.map((p) => item(p.id, p.title, () => showDockPanel(p.id))),
+        { kind: "separator" },
+        item("reset-layout", "Reset layout", resetDockLayout),
+      ],
+    },
+    {
+      id: "help",
+      label: "Help",
+      entries: [item("shortcuts", "Keyboard shortcuts", showShortcuts), item("about", "About FatEngine Editor", showAbout)],
+    },
+  ];
+}
+
+/** The level's placements and lights, as selection items. */
+function levelEntities(doc: number, root: unknown): { doc: number; path: string }[] {
+  const settings = (root as { settings?: { scenes?: unknown[]; lighting?: { lights?: unknown[] } } } | null)?.settings;
+  const scenes = (Array.isArray(settings?.scenes) ? settings.scenes : []).map((_, i) => `/settings/scenes/${i}`);
+  const lights = (Array.isArray(settings?.lighting?.lights) ? settings.lighting.lights : []).map((_, i) => `/settings/lighting/lights/${i}`);
+  return [...scenes, ...lights].map((path) => ({ doc, path }));
+}
+
+const SHORTCUTS: [string, string][] = [
+  ["Ctrl+S", "Save"],
+  ["Ctrl+Shift+S", "Save all"],
+  ["Ctrl+Z", "Undo"],
+  ["Ctrl+Y, Ctrl+Shift+Z", "Redo"],
+  ["Click", "Select (in a viewport or the Outliner)"],
+  ["Ctrl+click, Shift+click", "Add to the selection, select a run"],
+  ["F", "Frame the selection, or the whole map"],
+  ["Right drag, WASD QE", "Look and fly"],
+  ["Alt+left drag", "Orbit"],
+  ["Middle drag", "Pan"],
+  ["Wheel, Alt+right drag", "Dolly"],
+  ["Double-click in Content", "Open a file (a map as the level)"],
+];
+
+function showShortcuts() {
+  void ask({
+    title: "Keyboard shortcuts",
+    body: (
+      <table className="shortcuts">
+        <tbody>
+          {SHORTCUTS.map(([keys, what]) => (
+            <tr key={keys}>
+              <td className="shortcut-keys">{keys}</td>
+              <td>{what}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    ),
+    buttons: [{ label: "Close", value: null, kind: "primary", id: "close" }],
+    cancel: null,
+  });
+}
+
+function showAbout() {
+  const chrome = /Edg\/([\d.]+)/.exec(navigator.userAgent)?.[1] ?? /Chrome\/([\d.]+)/.exec(navigator.userAgent)?.[1] ?? "unknown";
+  void ask({
+    title: "About FatEngine Editor",
+    body: (
+      <>
+        <p>FatEngine Editor: a Rust core with this web UI, rendering through the engine's own renderer.</p>
+        <p className="dim">WebView2 {chrome}</p>
+      </>
+    ),
+    buttons: [{ label: "Close", value: null, kind: "primary", id: "close" }],
+    cancel: null,
+  });
 }
 
 /** `set` without `items`. */

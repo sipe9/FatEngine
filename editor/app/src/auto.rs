@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    PostMessageW, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
@@ -251,6 +251,34 @@ fn scenario() -> Vec<Step> {
         Step::Model("the edit reached the model", |m, _| {
             expect_tint(m, 0.25, true)
         }),
+        // Dialogs in the page, not the system's: closing an unsaved map asks first.
+        Step::Click(
+            "close Boot.fmap from the Outliner, unsaved",
+            "outliner:Boot.fmap:close",
+        ),
+        Step::Page(
+            "a dialog asks, offering to save",
+            r#"(document.querySelector('[data-fe-id="dialog"]')?.textContent ?? "").includes("Close Boot.fmap")
+                && !!document.querySelector('[data-fe-id="dialog:save"]')
+                && !!document.querySelector('[data-fe-id="dialog:discard"]')"#,
+        ),
+        Step::Click("cancel", "dialog:cancel"),
+        Step::Model("Boot.fmap is still open with its change", |m, _| {
+            expect_tint(m, 0.25, true)
+        }),
+        Step::WindowKey("ask the window to close", WM_CLOSE, 0),
+        Step::Page(
+            "the page asks about the unsaved Boot.fmap before the editor closes",
+            r#"(() => {
+                const d = document.querySelector('[data-fe-id="dialog"]')?.textContent ?? "";
+                return d.includes("Close the editor") && d.includes("Boot.fmap");
+            })()"#,
+        ),
+        Step::Click("stay open", "dialog:cancel"),
+        Step::Page(
+            "the dialog closed",
+            r#"!document.querySelector('[data-fe-id="dialog"]')"#,
+        ),
         Step::Model(
             "autosave keeps the unsaved tint, and nothing for the clean Meshes.fmap",
             |_, content| {
@@ -371,7 +399,8 @@ fn scenario() -> Vec<Step> {
             "the output log has the refusal",
             r#"!!document.querySelector('[data-fe-id="log"] .log-line.error')"#,
         ),
-        Step::Click("reset the layout", "toolbar:reset-layout"),
+        Step::Click("open the Window menu", "menubar:window"),
+        Step::Click("reset the layout from it", "menu:window:reset-layout"),
         Step::Page(
             "after the reset the fixed panels are docked and Details shows the map",
             r#"(() => ["viewport", "outliner", "details", "content", "log"].every((id) => document.querySelector(`[data-fe-id="panel:${id}"]`))
@@ -634,7 +663,15 @@ fn scenario() -> Vec<Step> {
             r#"(document.querySelector('[data-fe-id="value:/settings/scenes/1/scene"]')?.textContent ?? "").includes("Suit")
                 && !document.querySelector('.fe-asset-popup')"#,
         ),
-        Step::Click("click Undo", "toolbar:undo"),
+        Step::Click("open the Edit menu", "menubar:edit"),
+        Step::Page(
+            "it offers to undo the scene change, with its shortcut",
+            r#"(() => {
+                const undo = document.querySelector('[data-fe-id="menu:edit:undo"]');
+                return !!undo && !undo.disabled && undo.textContent.includes("Ctrl+Z");
+            })()"#,
+        ),
+        Step::Click("undo from the Edit menu", "menu:edit:undo"),
         Step::Model("undo put the helmet back", |m, _| {
             expect_placed(m, HELMET, false)
         }),

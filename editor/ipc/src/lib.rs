@@ -35,4 +35,4 @@ pub use protocol::{
     ClientMessage, DiskConflict, DocumentState, ErrorCode, FileEntry, IpcError, PROTOCOL_VERSION,
     PageRect, RecoveryEntry, RendererState, Reply, Request, ServerMessage, Snapshot, ViewportRect,
 };
-pub use session::{Session, ViewportLayout, ipc_error, snapshot};
+pub use session::{Session, ViewportLayout, WindowRequest, ipc_error, snapshot};

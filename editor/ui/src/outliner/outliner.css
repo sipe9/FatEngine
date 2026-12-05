@@ -35,6 +35,11 @@
   font-weight: 600;
 }
 
+/* Other open maps than the level: dimmed, so the level stands out. */
+.outliner-row.other-map {
+  color: var(--text-dim);
+}
+
 .outliner-twist {
   display: grid;
   place-items: center;

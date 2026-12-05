@@ -30,6 +30,11 @@ export function resetDockLayout() {
   current?.reset();
 }
 
+/** Brings a panel forward (the Window menu). */
+export function showDockPanel(id: string) {
+  current?.api.getPanel(id)?.api.setActive();
+}
+
 function ContentPanel() {
   const wb = useWorkbench();
   return (

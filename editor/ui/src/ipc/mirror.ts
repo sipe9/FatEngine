@@ -103,6 +103,7 @@ export function receive(state: State | null, message: ServerMessage): State | nu
     case "notice":
     case "files_changed":
     case "picked":
+    case "confirm_close":
       return state;
   }
 }

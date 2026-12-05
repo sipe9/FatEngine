@@ -37,6 +37,12 @@
 
   --error: #ff7a7a;
   --error-soft: #4a2626;
+  /* Buttons that lose something (Delete, Close without saving): white text at 5:1. */
+  --danger: #b5403a;
+  --on-danger: #ffffff;
+  /* Menus and dialogs float above the panels. */
+  --float: #383838;
+  --shadow: 0 6px 20px rgb(0 0 0 / 55%);
 
   /* Sizes. */
   --s1: 4px;
