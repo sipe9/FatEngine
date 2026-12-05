@@ -165,6 +165,14 @@ export type Op =
   | { op: "insert"; path: string; value: JsonValue; at?: number | null }
   | { op: "remove"; path: string };
 
+/** A rectangle of the page in CSS pixels from its top left. */
+export interface PageRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 /** A document with autosaved changes to recover. */
 export interface RecoveryEntry {
   /** @format path */
@@ -250,7 +258,7 @@ export type Request =
   | { type: "recover"; files: string[] }
   | { type: "discard_recovery" }
   | { type: "keep_changes"; doc: number }
-  | { type: "viewports"; dpr: number; viewports: ViewportRect[] };
+  | { type: "viewports"; dpr: number; viewports: ViewportRect[]; occluders: PageRect[] };
 
 /**
  * A message from the core.

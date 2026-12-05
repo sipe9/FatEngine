@@ -94,7 +94,20 @@ pub enum Request {
         /// Device pixels per CSS pixel.
         dpr: f64,
         viewports: Vec<ViewportRect>,
+        /// What the page shows over viewports (popups, floating panels): input there is the
+        /// page's.
+        occluders: Vec<PageRect>,
     },
+}
+
+/// A rectangle of the page in CSS pixels from its top left.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+pub struct PageRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 /// One viewport the UI shows: its place in CSS pixels from the page's top left, and what it

@@ -109,7 +109,7 @@ fn viewports_reach_the_host_and_the_renderer_state_reaches_the_ui() {
     let place = |x: f64| {
         json!({"type": "viewports", "dpr": 1.5, "viewports": [
             {"id": "main", "doc": null, "x": x, "y": 20.0, "width": 300.0, "height": 200.0},
-        ]})
+        ], "occluders": [{"x": 5.0, "y": 6.0, "width": 7.0, "height": 8.0}]})
     };
     let out = send(&mut s, &mut m, 2, place(10.0));
     assert!(
@@ -130,6 +130,8 @@ fn viewports_reach_the_host_and_the_renderer_state_reaches_the_ui() {
         (layout.viewports[0].id.as_str(), layout.viewports[0].x),
         ("main", 40.0)
     );
+    assert_eq!(layout.occluders.len(), 1);
+    assert_eq!(layout.occluders[0].height, 8.0);
     assert!(s.take_viewports().is_none());
     // A layout with unknown fields is refused.
     let out = send(
@@ -138,7 +140,7 @@ fn viewports_reach_the_host_and_the_renderer_state_reaches_the_ui() {
         4,
         json!({"type": "viewports", "dpr": 1.0, "viewports": [
             {"id": "main", "doc": null, "x": 0, "y": 0, "width": 1, "height": 1, "z": 0},
-        ]}),
+        ], "occluders": []}),
     );
     assert!(
         matches!(out.as_slice(), [ServerMessage::Error { .. }]),

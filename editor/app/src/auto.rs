@@ -10,10 +10,13 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use fe_cook::MapSource;
 use fe_editor_model::{DocId, EditorModel};
+use fe_math::Camera;
 use serde_json::{Value, json};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    PostMessageW, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
 use crate::BoxError;
@@ -73,6 +76,13 @@ const RECORDER: &str = r#"(() => {
 /// A check of the model and the content folder.
 type Check = fn(&EditorModel, &Path) -> Result<(), String>;
 
+/// A check of the main viewport's camera: now, as the last camera step left it, and the
+/// camera that frames its map.
+type CameraCheck = fn(&Camera, &Camera, &Camera) -> Result<(), String>;
+
+/// The main viewport's id (`MAIN_VIEWPORT` in the UI).
+const VIEWPORT: &str = "main";
+
 enum Step {
     /// Waits until a page expression is true.
     Page(&'static str, &'static str),
@@ -102,6 +112,18 @@ enum Step {
     /// saves its frame next to the report. Passes at once when the viewports are turned off
     /// (`--gpu none`).
     Viewport(&'static str, &'static str),
+    /// Posts a mouse message (with its `MK_` keys) at the main viewport's centre moved by
+    /// `dx`, `dy` CSS pixels, through the host's routing.
+    ViewportMouse(&'static str, u32, usize, i32, i32),
+    /// Turns the wheel over the main viewport's centre by this many notches.
+    ViewportWheel(&'static str, i16),
+    /// Posts a key message (`WM_KEYDOWN` or `WM_KEYUP`, a virtual-key code) to the window.
+    WindowKey(&'static str, u32, u16),
+    /// Waits this many milliseconds.
+    Wait(&'static str, u64),
+    /// Waits until the main viewport's camera passes the check, then remembers it. Passes at
+    /// once when the viewports are turned off.
+    Camera(&'static str, CameraCheck),
 }
 
 impl Step {
@@ -119,7 +141,12 @@ impl Step {
             | Step::Key(w, _, _)
             | Step::Release(w)
             | Step::Disk(w, _)
-            | Step::Viewport(w, _) => w,
+            | Step::Viewport(w, _)
+            | Step::ViewportMouse(w, ..)
+            | Step::ViewportWheel(w, _)
+            | Step::WindowKey(w, ..)
+            | Step::Wait(w, _)
+            | Step::Camera(w, _) => w,
         }
     }
 }
@@ -338,6 +365,96 @@ fn scenario() -> Vec<Step> {
                 return v?.dataset.feRenderer !== "ready" || v.classList.contains("live");
             })()"#,
         ),
+        // Camera controls, through the host's input routing.
+        Step::Camera("the viewport's camera frames the map", |now, _, framing| {
+            same_camera(now, framing)
+        }),
+        Step::ViewportMouse(
+            "press the right button in the viewport",
+            WM_RBUTTONDOWN,
+            MK_RBUTTON,
+            0,
+            0,
+        ),
+        Step::ViewportMouse("drag 60 px right", WM_MOUSEMOVE, MK_RBUTTON, 60, 0),
+        Step::ViewportMouse("release the right button", WM_RBUTTONUP, 0, 60, 0),
+        Step::Camera(
+            "looking turned the camera where it stands",
+            |now, before, _| {
+                if now.position.distance(before.position) > 1e-3 {
+                    return Err(format!(
+                        "it moved from {} to {}",
+                        before.position, now.position
+                    ));
+                }
+                if now.target.distance(before.target) < 1e-3 {
+                    return Err("it did not turn".into());
+                }
+                Ok(())
+            },
+        ),
+        Step::WindowKey("press F", WM_KEYDOWN, b'F' as u16),
+        Step::WindowKey("release F", WM_KEYUP, b'F' as u16),
+        Step::Camera("F framed the map again", |now, _, framing| {
+            same_camera(now, framing)
+        }),
+        Step::ViewportWheel("turn the wheel two notches towards the scene", 2),
+        Step::Camera("the wheel moved closer to the target", |now, before, _| {
+            let (d0, d1) = (
+                before.position.distance(before.target),
+                now.position.distance(now.target),
+            );
+            if now.target.distance(before.target) > 1e-3 || d1 > d0 * 0.8 {
+                return Err(format!(
+                    "distance {d0} -> {d1}, target {} -> {}",
+                    before.target, now.target
+                ));
+            }
+            Ok(())
+        }),
+        Step::ViewportMouse("press the middle button", WM_MBUTTONDOWN, MK_MBUTTON, 0, 0),
+        Step::ViewportMouse(
+            "drag 40 px left and 30 px down",
+            WM_MOUSEMOVE,
+            MK_MBUTTON,
+            -40,
+            30,
+        ),
+        Step::ViewportMouse("release the middle button", WM_MBUTTONUP, 0, -40, 30),
+        Step::Camera(
+            "panning moved camera and target together",
+            |now, before, _| {
+                let moved = now.target - before.target;
+                if moved.length() < 1e-3 || (now.position - before.position - moved).length() > 1e-3
+                {
+                    return Err(format!(
+                        "target moved {moved}, camera {}",
+                        now.position - before.position
+                    ));
+                }
+                Ok(())
+            },
+        ),
+        Step::ViewportMouse(
+            "press the right button again",
+            WM_RBUTTONDOWN,
+            MK_RBUTTON,
+            0,
+            0,
+        ),
+        Step::WindowKey("hold W", WM_KEYDOWN, b'W' as u16),
+        Step::Wait("fly for a moment", 300),
+        Step::WindowKey("let go of W", WM_KEYUP, b'W' as u16),
+        Step::ViewportMouse("release the right button", WM_RBUTTONUP, 0, 0, 0),
+        Step::Camera("W flew forward, looking the same way", |now, before, _| {
+            let forward = (before.target - before.position).normalize();
+            let moved = now.position - before.position;
+            if moved.dot(forward) <= 1e-3 || (moved - forward * moved.dot(forward)).length() > 1e-3
+            {
+                return Err(format!("moved {moved} looking along {forward}"));
+            }
+            Ok(())
+        }),
         Step::Click("open the scene picker", PLACED),
         Step::Page(
             "the picker lists the scenes and nothing else",
@@ -597,6 +714,18 @@ fn rewrite_notes(file: &Path) -> Result<(), String> {
 }
 
 /// The open document whose file ends with `name`.
+/// Two cameras in the same place looking at the same point.
+fn same_camera(a: &Camera, b: &Camera) -> Result<(), String> {
+    if a.position.distance(b.position) < 1e-3 && a.target.distance(b.target) < 1e-3 {
+        Ok(())
+    } else {
+        Err(format!(
+            "camera at {} looking at {}, expected {} and {}",
+            a.position, a.target, b.position, b.target
+        ))
+    }
+}
+
 fn open_doc(m: &EditorModel, name: &str) -> Result<DocId, String> {
     m.documents()
         .into_iter()
@@ -690,6 +819,8 @@ const PLACED: &str = "value:/settings/scenes/1/scene";
 
 /// Mouse message key flags (`MK_*`), as `WM_AUTO_MOUSE` forwards them.
 const MK_LBUTTON: usize = 0x0001;
+const MK_RBUTTON: usize = 0x0002;
+const MK_MBUTTON: usize = 0x0010;
 const MK_SHIFT: usize = 0x0004;
 const MK_CONTROL: usize = 0x0008;
 
@@ -800,6 +931,8 @@ pub(crate) struct Auto {
     results: Vec<Value>,
     failed: bool,
     screenshot: Option<PathBuf>,
+    /// The main viewport's camera as the last camera step left it.
+    camera: Option<Camera>,
     /// After a failure: what the page showed (its status bar, the mouse events it got).
     diagnosis: Option<Value>,
 }
@@ -832,6 +965,7 @@ impl Auto {
             results: Vec::new(),
             failed: false,
             screenshot: None,
+            camera: None,
             diagnosis: None,
         }
     }
@@ -1027,6 +1161,55 @@ impl Auto {
                 Tick::Done
             }
             Step::Viewport(_, map) => self.viewport(host, map),
+            Step::ViewportMouse(_, msg, keys, dx, dy) => match self.viewport_point(host, dx, dy) {
+                Err(tick) => tick,
+                Ok(at) => {
+                    post_mouse(host, msg, keys, at);
+                    Tick::Done
+                }
+            },
+            Step::ViewportWheel(_, notches) => match self.viewport_point(host, 0, 0) {
+                Err(tick) => tick,
+                Ok(at) => {
+                    let mut p = POINT { x: at.0, y: at.1 };
+                    // SAFETY: our own window and a point.
+                    let _ = unsafe { ClientToScreen(host.hwnd, &mut p) };
+                    let wparam = WPARAM(((notches * 120) as u16 as usize) << 16);
+                    let lparam = LPARAM((((p.y & 0xFFFF) << 16) | (p.x & 0xFFFF)) as isize);
+                    // Wheels carry their delta where posted mouse messages carry the message:
+                    // routed directly (on this thread, as the window procedure would).
+                    crate::viewport_input::route_mouse(host.hwnd, WM_MOUSEWHEEL, wparam, lparam, true);
+                    Tick::Done
+                }
+            },
+            Step::WindowKey(_, msg, vk) => {
+                // SAFETY: our own window.
+                let _ = unsafe { PostMessageW(Some(host.hwnd), msg, WPARAM(usize::from(vk)), LPARAM(0)) };
+                Tick::Done
+            }
+            Step::Wait(_, ms) => {
+                if self.step_started.elapsed() >= Duration::from_millis(ms) {
+                    Tick::Done
+                } else {
+                    Tick::Retry("waiting".into())
+                }
+            }
+            Step::Camera(_, check) => {
+                if !host.viewports.enabled() {
+                    return Tick::Done;
+                }
+                let (Some(now), Some(framing)) = (host.viewports.camera(VIEWPORT), host.viewports.framing_camera(VIEWPORT)) else {
+                    return Tick::Retry("the viewport has no camera yet".into());
+                };
+                let before = self.camera.unwrap_or(now);
+                match check(&now, &before, &framing) {
+                    Ok(()) => {
+                        self.camera = Some(now);
+                        Tick::Done
+                    }
+                    Err(why) => Tick::Retry(why),
+                }
+            }
             Step::Screenshot(_) => {
                 match self.call(|| host.devtools("Page.captureScreenshot", &json!({"format": "png"})))
                 {
@@ -1166,6 +1349,25 @@ impl Auto {
             Some(Ok(_)) => {
                 self.phase += 1;
                 Tick::Busy
+            }
+        }
+    }
+
+    /// The main viewport's centre moved by `dx`, `dy` CSS pixels, in window pixels (an
+    /// `Err` tick while it is not found yet). Passes the step when viewports are off.
+    fn viewport_point(&mut self, host: &Host, dx: i32, dy: i32) -> Result<(i32, i32), Tick> {
+        if !host.viewports.enabled() {
+            return Err(Tick::Done);
+        }
+        match self.call(|| host.script(&locate("viewport:main", false))) {
+            None => Err(Tick::Busy),
+            Some(Err(e)) => Err(Tick::Fail(e)),
+            Some(Ok(Value::Null)) => Err(Tick::Retry("no viewport on the page".into())),
+            Some(Ok(found)) => {
+                let dpr = found["dpr"].as_f64().unwrap_or(1.0);
+                let x = found["x"].as_f64().unwrap_or(0.0) + f64::from(dx);
+                let y = found["y"].as_f64().unwrap_or(0.0) + f64::from(dy);
+                Ok(((x * dpr).round() as i32, (y * dpr).round() as i32))
             }
         }
     }

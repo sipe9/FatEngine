@@ -41,9 +41,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetClientRect, HTCLIENT, IDC_ARROW, IDNO, IDYES, LoadCursorW, MB_ICONERROR,
     MB_ICONWARNING, MB_OK, MB_YESNOCANCEL, MSG, MessageBoxW, MsgWaitForMultipleObjects, PM_REMOVE,
     PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassExW, SM_CXICON, SM_CXSMICON, SW_SHOW,
-    SetCursor, SetForegroundWindow, ShowWindow, TranslateMessage, WM_CLOSE, WM_DESTROY,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WNDCLASSEXW,
+    SetCursor, SetForegroundWindow, ShowWindow, TranslateMessage, WM_CAPTURECHANGED, WM_CLOSE,
+    WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW,
     WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, w};
@@ -52,6 +53,7 @@ use crate::args::{Args, Ui};
 use crate::auto::Auto;
 use crate::recovery::{self, AUTOSAVE_INTERVAL, Report, Start};
 use crate::viewport::Viewports;
+use crate::viewport_input::{self, KeyRouted, Routed};
 use crate::watch::ContentWatch;
 use crate::{BoxError, EXIT_NO_WEBVIEW2};
 
@@ -322,18 +324,81 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }
         m if (WM_MOUSEMOVE..=WM_MOUSEHWHEEL).contains(&m) || m == WM_MOUSELEAVE => {
             if !AUTOMATED.with(Cell::get) {
-                forward_mouse(hwnd, m, wparam, lparam);
+                route_mouse(hwnd, m, wparam, lparam, false);
             }
             LRESULT(0)
         }
         WM_AUTO_MOUSE => {
             let m = (wparam.0 >> 16) as u32;
-            forward_mouse(hwnd, m, WPARAM(wparam.0 & 0xFFFF), lparam);
+            route_mouse(hwnd, m, WPARAM(wparam.0 & 0xFFFF), lparam, true);
             LRESULT(0)
+        }
+        WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
+            match viewport_input::route_key(msg, wparam) {
+                KeyRouted::Viewport => LRESULT(0),
+                KeyRouted::Shortcut(key, shift) => {
+                    page_shortcut(key, shift);
+                    LRESULT(0)
+                }
+                // SAFETY: default handling.
+                KeyRouted::Window => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            }
+        }
+        WM_CAPTURECHANGED => {
+            viewport_input::capture_lost();
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            viewport_input::focus_lost();
+            // SAFETY: default handling.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         // SAFETY: default handling.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+/// Routes a window mouse message: to a viewport (viewport_input.rs) or to WebView2.
+fn route_mouse(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, automated: bool) {
+    match viewport_input::route_mouse(hwnd, msg, wparam, lparam, automated) {
+        Routed::Viewport => {}
+        Routed::Page => forward_mouse(hwnd, msg, wparam, lparam),
+        Routed::PageTakesFocus => {
+            COMPOSITION.with(|c| {
+                if let Some(controller) = c
+                    .borrow()
+                    .as_ref()
+                    .and_then(|c| c.cast::<ICoreWebView2Controller>().ok())
+                {
+                    // SAFETY: valid controller on its UI thread.
+                    let _ = unsafe {
+                        controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
+                    };
+                }
+            });
+            forward_mouse(hwnd, msg, wparam, lparam);
+        }
+    }
+}
+
+/// Hands a Ctrl shortcut pressed in a viewport to the page's shortcut handler (it listens for
+/// `keydown` on the window).
+fn page_shortcut(key: char, shift: bool) {
+    let script = format!(
+        "window.dispatchEvent(new KeyboardEvent('keydown', {{key: '{key}', ctrlKey: true, shiftKey: {shift}}}))"
+    );
+    COMPOSITION.with(|c| {
+        let webview = c
+            .borrow()
+            .as_ref()
+            .and_then(|c| c.cast::<ICoreWebView2Controller>().ok())
+            // SAFETY: valid controller on its UI thread.
+            .and_then(|controller| unsafe { controller.CoreWebView2() }.ok());
+        if let Some(webview) = webview {
+            // SAFETY: valid webview on its UI thread; the result is not needed.
+            let _ = unsafe { webview.ExecuteScript(&HSTRING::from(script), None) };
+        }
+    });
 }
 
 /// Sends a window mouse message to WebView2 (composition hosting forwards all mouse input).

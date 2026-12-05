@@ -292,15 +292,40 @@ The window is laid out around the level: the Viewport on the left, the Outliner 
 - **Checked:** Node tests for the tree. `fe-editor --auto` (97 steps, on a GPU and on WARP) now finds maps' unsaved marks in the Outliner, opens the Output Log's tab before reading it, checks the reset layout has all five panels, clicks a spot light in the Outliner (it alone is selected; Details shows its fields only), clicks Sun (the selection clears; Details shows the Sun fields), and clicks the map (everything again). A screen capture of the window showed the layout and a selected light.
 - **Known limits:** placed scenes do not expand into their nodes yet; the Outliner has no keyboard navigation, search or filter yet; a resized window scales the default columns proportionally instead of keeping the right column's width.
 
+## Implemented (twelfth slice): camera controls
+Each viewport's camera follows the mouse and keys, routed by the host (D-018: through the web UI costs a frame).
+- **Controls** (`editor/app/src/camera.rs`, unit-tested):
+  - Right button: look around where the camera stands. While it is held, W A S D fly, Q goes down and E up, Shift is four times as fast, and the wheel changes the flying speed.
+  - Middle button: pan; the point at the target's depth follows the mouse.
+  - Alt with the left button: orbit around the target. Alt with the right button: dolly by dragging.
+  - Wheel: dolly towards the target. Close in, it keeps going and pushes the target ahead.
+  - F: frame the whole map again.
+  - Speeds follow the map's size (its bounds' radius). The left button is kept for selection.
+- **Routing** (`viewport_input.rs`), in the window procedure, before anything reaches WebView2:
+  - A press or wheel turn inside a visible viewport belongs to that viewport until every button is up. Popups and floating panels over it are excluded: the UI reports them with the viewports, as `occluders` (elements marked `data-fe-overlay`, dockview's floating groups).
+  - A gesture that starts in the page stays the page's, even across a viewport. Moves with no button down go to the page, so its hover states stay right.
+  - Drags hide the cursor and put it back where the press was after each move, so they never run out of screen.
+  - The viewport that takes a press takes the keyboard focus, so W A S D and F act there rather than typing into a field. The next press in the page gives the focus back. Ctrl shortcuts pressed while the viewport has the focus (undo, redo, save) go on to the page's handler as a `keydown`.
+  - A viewport renders while its camera moves and while a fly key is held, then settles as before.
+- **IPC:** the `viewports` request carries `occluders`.
+- **Checked:** unit tests for the camera:
+  - looking keeps the position and orbiting keeps the target;
+  - right and up match the view matrix;
+  - a pan of a full view height moves the target by the view's height at its distance;
+  - the dolly pushes the target at the closest distance;
+  - flying follows the view and the speed.
+
+  `fe-editor --auto` (117 steps, on a GPU, on WARP and with `--gpu none`) right-drags in the viewport (the camera turns in place), presses F (framed again), turns the wheel (closer, same target), middle-drags (camera and target move together), and holds W while looking (it flies forward, still looking the same way). Its mouse messages go through the same routing as real input, but the real cursor's hiding and return to the press point are not covered by it.
+- **Known limits:** the page does not show which viewport has the keyboard focus; F frames the whole map, not the selection (that comes with selection); orthographic views come with quad view.
+
 ## Next steps
 In order; each is a slice with its own `fe ci --quick` and commit.
 
-1. **Camera controls:** right mouse button to fly (WASD, Q and E), middle button to pan, Alt with the left button to orbit, the wheel to dolly, F to frame; input routed by the host (D-018).
-2. **Selection:** GPU picking, the selected objects highlighted in every view of the map, in step with the inspector.
-3. **The menu bar:** File (open a map, save), Edit, View (single, two or four viewports), Window (reopen panels).
-4. **More views:** quad view with orthographic views, views of one map sharing its world (a renderer change), preview panels with worlds of their own (a mesh, a material), and a render thread.
-5. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set.
-6. **The content browser:** asset thumbnails rendered by the runtime renderer, and a grid or list view of a folder.
+1. **Selection:** GPU picking, the selected objects highlighted in every view of the map, in step with the inspector.
+2. **The menu bar:** File (open a map, save), Edit, View (single, two or four viewports), Window (reopen panels).
+3. **More views:** quad view with orthographic views, views of one map sharing its world (a renderer change), preview panels with worlds of their own (a mesh, a material), and a render thread.
+4. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set.
+5. **The content browser:** asset thumbnails rendered by the runtime renderer, and a grid or list view of a folder.
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

@@ -33,6 +33,6 @@ pub mod typescript;
 pub use mirror::Mirror;
 pub use protocol::{
     ClientMessage, DiskConflict, DocumentState, ErrorCode, FileEntry, IpcError, PROTOCOL_VERSION,
-    RecoveryEntry, RendererState, Reply, Request, ServerMessage, Snapshot, ViewportRect,
+    PageRect, RecoveryEntry, RendererState, Reply, Request, ServerMessage, Snapshot, ViewportRect,
 };
 pub use session::{Session, ViewportLayout, ipc_error, snapshot};

@@ -27,7 +27,7 @@ use fe_editor_model::{DiskChange, DocId, EditError, EditorModel, Recoverable};
 
 use crate::protocol::{
     ClientMessage, DiskConflict, DocumentState, ErrorCode, FileEntry, IpcError, PROTOCOL_VERSION,
-    RecoveryEntry, RendererState, Reply, Request, ServerMessage, Snapshot, ViewportRect,
+    PageRect, RecoveryEntry, RendererState, Reply, Request, ServerMessage, Snapshot, ViewportRect,
 };
 
 /// Where the UI shows its viewports (`viewports`): device pixels per CSS pixel, and each
@@ -36,6 +36,7 @@ use crate::protocol::{
 pub struct ViewportLayout {
     pub dpr: f64,
     pub viewports: Vec<ViewportRect>,
+    pub occluders: Vec<PageRect>,
 }
 
 /// One UI's session.
@@ -319,8 +320,16 @@ impl Session {
                 .discard_recovery()
                 .map(|()| Reply::Done)
                 .map_err(|e| ipc_error(&e)),
-            Request::Viewports { dpr, viewports } => {
-                self.viewports = Some(ViewportLayout { dpr, viewports });
+            Request::Viewports {
+                dpr,
+                viewports,
+                occluders,
+            } => {
+                self.viewports = Some(ViewportLayout {
+                    dpr,
+                    viewports,
+                    occluders,
+                });
                 Ok(Reply::Done)
             }
             Request::KeepChanges { doc } => model

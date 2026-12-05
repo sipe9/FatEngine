@@ -2,9 +2,10 @@
 // a composition visual under the page, so the page leaves a transparent hole and tells the
 // host where it is. Panels register their hole's element; every animation frame the places
 // are measured, and when anything moved (a dock drag, a resize, a tab switch) the whole list
-// goes to the core.
+// goes to the core. So do the places of what the page shows over viewports (popups marked
+// `data-fe-overlay`, floating dock panels): the host routes input there to the page.
 
-import type { ViewportRect } from "../../schema/ipc";
+import type { PageRect, ViewportRect } from "../../schema/ipc";
 import type { Client } from "./ipc/client.ts";
 
 interface Entry {
@@ -51,6 +52,16 @@ export function measure(list: ReadonlyMap<string, Entry>): ViewportRect[] {
   });
 }
 
+/** What the page shows over viewports: marked popups and dockview's floating groups. */
+const OVERLAYS = "[data-fe-overlay], .dv-resize-container";
+
+export function measureOccluders(root: ParentNode): PageRect[] {
+  return [...root.querySelectorAll(OVERLAYS)].flatMap((e) => {
+    const r = e.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 ? [{ x: r.left, y: r.top, width: r.width, height: r.height }] : [];
+  });
+}
+
 function schedule() {
   if (frame === 0) frame = requestAnimationFrame(tick);
 }
@@ -59,11 +70,12 @@ function tick() {
   frame = 0;
   if (client !== null) {
     const viewports = measure(entries);
+    const occluders = measureOccluders(document);
     const dpr = window.devicePixelRatio;
-    const text = JSON.stringify({ dpr, viewports });
+    const text = JSON.stringify({ dpr, viewports, occluders });
     if (text !== sent) {
       sent = text;
-      client.request({ type: "viewports", dpr, viewports }).catch(() => {
+      client.request({ type: "viewports", dpr, viewports, occluders }).catch(() => {
         // The core reports refused requests through the client's error listener.
         sent = "";
       });

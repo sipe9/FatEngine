@@ -9,8 +9,11 @@
 //! - **Each viewport renders its map from the open document,** as the game would load it
 //!   (`MapSource::to_asset`, then `fe_game::view`). An edit to the document shows at once: a
 //!   change to lighting updates the scene in place, one to what the map places rebuilds it.
+//! - **Cameras:** each viewport's camera starts framing its map and follows the mouse and keys
+//!   the host routes to it (viewport_input.rs, camera.rs): look and fly, orbit, pan, dolly,
+//!   frame.
 //! - **A viewport renders after a change, until it settles:** a new or edited map, a new size,
-//!   being shown again. It renders for a few seconds (temporal effects and GI converge), then
+//!   being shown again, a camera move. It renders for a few seconds (temporal effects and GI converge), then
 //!   stops until the next change; a still scene costs nothing.
 //! - **Rendering shares the UI thread, at most half of it:** a frame that takes longer than a
 //!   display refresh (a slow GPU, WARP) puts the next one off by as long, so input and IPC
@@ -30,6 +33,9 @@ use fe_editor_model::{DocId, EditorModel};
 use fe_game::GpuArg;
 use fe_game::view::{MapView, MapWorld, ViewEngine, framing_camera};
 use fe_math::Camera;
+
+use crate::camera::ViewCamera;
+use crate::viewport_input::{self, Drag, Event};
 use windows::Win32::Graphics::DirectComposition::{
     IDCompositionDesktopDevice, IDCompositionVisual2,
 };
@@ -58,7 +64,7 @@ struct Viewport {
     /// In physical pixels: x, y, width, height (width or height 0: hidden).
     rect: (i32, i32, u32, u32),
     doc: Option<DocId>,
-    camera: Option<Camera>,
+    camera: Option<ViewCamera>,
     shown: Option<Shown>,
     /// The last problem reported for this viewport, so it is reported once.
     problem: Option<String>,
@@ -85,6 +91,18 @@ pub(crate) struct Viewports {
     views: HashMap<String, Viewport>,
     /// A slow last frame: the next waits until then.
     next_frame: Option<Instant>,
+    /// The last frame, for flying's time step.
+    last_frame: Option<Instant>,
+}
+
+/// The longest time step a flying frame takes (after a stall it does not jump).
+const MAX_STEP: f32 = 0.05;
+
+/// A camera framing what `shown` shows.
+fn framing(shown: &Shown) -> ViewCamera {
+    let bounds = shown.world.bounds();
+    let scale = bounds.map_or(5.0, |b| b.radius);
+    ViewCamera::from_camera(&framing_camera(bounds), scale)
 }
 
 /// How long a viewport renders after a change: long enough for temporal effects and GI to
@@ -113,6 +131,7 @@ impl Viewports {
             engine: Engine::Idle,
             views: HashMap::new(),
             next_frame: None,
+            last_frame: None,
         }
     }
 
@@ -121,10 +140,12 @@ impl Viewports {
     /// the display), longer after a slow frame.
     pub(crate) fn wait(&self) -> Option<Duration> {
         let now = Instant::now();
+        let flying = viewport_input::flying().is_some_and(|(_, dir, _)| dir != fe_math::Vec3::ZERO);
         let rendering = matches!(self.engine, Engine::Ready(_))
-            && self.views.values().any(|v| {
-                v.shown.is_some() && v.visible() && v.settle_until.is_some_and(|t| now < t)
-            });
+            && (flying
+                || self.views.values().any(|v| {
+                    v.shown.is_some() && v.visible() && v.settle_until.is_some_and(|t| now < t)
+                }));
         rendering.then(|| {
             self.next_frame.map_or(Duration::ZERO, |t| {
                 t.saturating_duration_since(Instant::now())
@@ -208,7 +229,100 @@ impl Viewports {
                 v.visual.SetOffsetY2(y)?;
             }
         }
+        // The host routes input by these places (in client pixels, as window messages have).
+        let visible = self
+            .views
+            .iter()
+            .filter(|(_, v)| v.visible())
+            .map(|(id, v)| {
+                (
+                    id.clone(),
+                    v.rect.0,
+                    v.rect.1,
+                    v.rect.2 as i32,
+                    v.rect.3 as i32,
+                )
+            })
+            .collect();
+        let px = |v: f64| (v * dpr).round() as i32;
+        let occluders = layout
+            .occluders
+            .iter()
+            .map(|r| (px(r.x), px(r.y), px(r.width), px(r.height)))
+            .collect();
+        viewport_input::set_layout(visible, occluders);
         Ok(())
+    }
+
+    /// Viewport `id`'s camera now (`None` before it shows a map).
+    pub(crate) fn camera(&self, id: &str) -> Option<Camera> {
+        self.views.get(id)?.camera.map(|c| c.camera())
+    }
+
+    /// The camera that frames what viewport `id` shows.
+    pub(crate) fn framing_camera(&self, id: &str) -> Option<Camera> {
+        self.views
+            .get(id)?
+            .shown
+            .as_ref()
+            .map(|s| framing(s).camera())
+    }
+
+    /// Applies the input the host routed since the last frame to the cameras.
+    fn steer(&mut self) {
+        let now = Instant::now();
+        let step = self
+            .last_frame
+            .map_or(0.0, |t| (now - t).as_secs_f32().min(MAX_STEP));
+        self.last_frame = Some(now);
+        let flying = viewport_input::flying();
+        let events = viewport_input::take_events();
+        let camera = |v: &mut Viewport| -> Option<ViewCamera> {
+            let shown = v.shown.as_ref()?;
+            Some(*v.camera.get_or_insert_with(|| framing(shown)))
+        };
+        for event in events {
+            let id = match &event {
+                Event::Drag { viewport, .. }
+                | Event::Wheel { viewport, .. }
+                | Event::Frame { viewport } => viewport.clone(),
+            };
+            let Some(v) = self.views.get_mut(&id) else {
+                continue;
+            };
+            let Some(mut cam) = camera(v) else { continue };
+            match event {
+                Event::Drag { drag, dx, dy, .. } => match drag {
+                    Drag::Look => cam.look(dx, dy),
+                    Drag::Orbit => cam.orbit(dx, dy),
+                    Drag::Pan => cam.pan(dx, dy, v.rect.3 as f32),
+                    Drag::Dolly => cam.dolly_drag(dy),
+                },
+                Event::Wheel { notches, .. } => {
+                    if flying.as_ref().is_some_and(|(f, ..)| *f == id) {
+                        cam.change_speed(notches);
+                    } else {
+                        cam.dolly(notches);
+                    }
+                }
+                Event::Frame { .. } => {
+                    if let Some(shown) = v.shown.as_ref() {
+                        cam = framing(shown);
+                    }
+                }
+            }
+            v.camera = Some(cam);
+            v.changed();
+        }
+        if let Some((id, dir, boost)) = flying
+            && dir != fe_math::Vec3::ZERO
+            && let Some(v) = self.views.get_mut(&id)
+            && let Some(mut cam) = camera(v)
+        {
+            cam.fly(dir, step, boost);
+            v.camera = Some(cam);
+            v.changed();
+        }
     }
 
     /// Starts the renderer when a viewport first needs it, follows the documents, and
@@ -217,6 +331,10 @@ impl Viewports {
         let mut out = Outcome::default();
         let wanted = self.views.values().any(|v| v.doc.is_some());
         self.poll_engine(wanted, &mut out);
+        if !matches!(self.engine, Engine::Ready(_)) {
+            return out;
+        }
+        self.steer();
         let Engine::Ready(engine) = &self.engine else {
             return out;
         };
@@ -240,9 +358,7 @@ impl Viewports {
                         return Ok(());
                     }
                 }
-                let camera = *v
-                    .camera
-                    .get_or_insert_with(|| framing_camera(shown.world.bounds()));
+                let camera = v.camera.get_or_insert_with(|| framing(shown)).camera();
                 shown
                     .view
                     .render(&mut shown.world, camera, (w, h))

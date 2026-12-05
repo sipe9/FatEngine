@@ -29,9 +29,13 @@ mod recovery;
 #[cfg(windows)]
 mod auto;
 #[cfg(windows)]
+mod camera;
+#[cfg(windows)]
 mod host;
 #[cfg(windows)]
 mod viewport;
+#[cfg(windows)]
+mod viewport_input;
 #[cfg(windows)]
 mod watch;
 
