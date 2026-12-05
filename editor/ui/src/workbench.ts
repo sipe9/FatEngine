@@ -4,6 +4,7 @@
 
 import { createContext, useContext } from "react";
 import type { DiskConflict, DocumentState, FileEntry, Item, RendererState } from "../../schema/ipc";
+import type { Focus } from "./outliner/outline.ts";
 
 export interface LogEntry {
   n: number;
@@ -11,6 +12,14 @@ export interface LogEntry {
   time: string;
   text: string;
   error: boolean;
+}
+
+/** What Details shows for map `doc`: the Outliner row `key` chose, either a part of the map
+ *  (`Focus`) or the document's selection (placements and lights, selected from the Outliner). */
+export interface DetailsFocus {
+  doc: number;
+  key: string;
+  show: Focus | "selection";
 }
 
 export interface Workbench {
@@ -36,8 +45,14 @@ export interface Workbench {
   reload: (doc: number) => void;
   /** Keeps the editor's version of a document whose file changed. */
   keepChanges: (doc: number) => void;
-  /** The map the viewport shows: the map document shown last, while it is open. */
+  /** The level: the map the Viewport, Outliner and Details work on (the map opened or chosen
+   *  last, while it is open; else the last open map). */
   map: number | null;
+  /** Makes an open map the level. */
+  showMap: (doc: number) => void;
+  /** What Details shows; `null` or another map's: the whole level. */
+  focus: DetailsFocus | null;
+  setFocus: (focus: DetailsFocus | null) => void;
   /** The viewports' renderer. */
   renderer: RendererState;
 }

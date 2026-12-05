@@ -1,16 +1,18 @@
-// The editor's window: toolbar, the dock (content list, a panel per document, output log),
-// status bar. The core holds every piece of document state; this keeps only view state (which
-// document is showing, the log of notices, the dock's layout).
+// The editor's window: toolbar, the dock (viewport, outliner, details, content, output log, a
+// panel per document that is not a map), status bar. The core holds every piece of document
+// state; this keeps only view state (which document is showing, which map is the level, what
+// Details shows, the log of notices, the dock's layout).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FileEntry } from "../../schema/ipc";
 import { Dock, resetDockLayout } from "./dock/Dock.tsx";
+import { isMap } from "./dock/layout.ts";
 import { type Notice, useClient, useEditorState } from "./editor.ts";
 import { RecoveryBanner } from "./FileNotices.tsx";
 import { baseName, errorText, shortenPaths } from "./text.ts";
 import { Toolbar } from "./Toolbar.tsx";
 import { setViewportClient } from "./viewports.ts";
-import { type LogEntry, type Workbench, WorkbenchContext } from "./workbench.ts";
+import { type DetailsFocus, type LogEntry, type Workbench, WorkbenchContext } from "./workbench.ts";
 
 /** Notices the log keeps. */
 const LOG_LIMIT = 1000;
@@ -69,12 +71,18 @@ export function App() {
   // The tab showing: the active document while it is open, else the last one opened.
   const documents = useMemo(() => (state === null ? [] : [...state.documents.values()]), [state]);
   const shown = state?.documents.get(active ?? -1) ?? documents.at(-1) ?? null;
-  // The map the viewport shows: the map shown last while it stays open, else the last open map.
-  const [lastMap, setLastMap] = useState<number | null>(null);
+  // The level: the map opened or chosen last while it stays open, else the last open map. A map
+  // that opens (from Content, a recovery, another UI's request) becomes the level.
+  const [level, setLevel] = useState<number | null>(null);
+  const [focus, setFocus] = useState<DetailsFocus | null>(null);
+  const seen = useRef(new Set<number>());
   useEffect(() => {
-    if (shown !== null && isMap(shown.file)) setLastMap(shown.doc);
-  }, [shown]);
-  const map = state?.documents.has(lastMap ?? -1) ? lastMap : (documents.filter((d) => isMap(d.file)).at(-1)?.doc ?? null);
+    const opened = documents.filter((d) => !seen.current.has(d.doc));
+    seen.current = new Set(documents.map((d) => d.doc));
+    const newest = opened.filter((d) => isMap(d.file)).at(-1);
+    if (newest !== undefined) setLevel(newest.doc);
+  }, [documents]);
+  const map = state?.documents.has(level ?? -1) ? level : (documents.filter((d) => isMap(d.file)).at(-1)?.doc ?? null);
   // The viewports' places go to the core once it has said welcome.
   useEffect(() => {
     if (!connected) return;
@@ -87,6 +95,8 @@ export function App() {
       const doc = await attempt(() => client.open(file));
       if (doc !== undefined) {
         setActive(doc);
+        // An open map opened again becomes the level too.
+        if (isMap(file)) setLevel(doc);
       }
     },
     [attempt, client],
@@ -193,9 +203,12 @@ export function App() {
       reload: (doc) => void reload(doc),
       keepChanges,
       map,
+      showMap: setLevel,
+      focus,
+      setFocus,
       renderer: state?.renderer ?? { state: "idle" },
     }),
-    [documents, state?.selection, shown?.doc, attempt, open, files, refreshFiles, close, log, clearLog, state?.disk, reload, keepChanges, map, state?.renderer],
+    [documents, state?.selection, shown?.doc, attempt, open, files, refreshFiles, close, log, clearLog, state?.disk, reload, keepChanges, map, focus, state?.renderer],
   );
 
   if (failed !== null) {
@@ -239,11 +252,6 @@ export function App() {
       </div>
     </WorkbenchContext>
   );
-}
-
-/** A map document (the viewport shows maps). */
-function isMap(file: string): boolean {
-  return file.toLowerCase().endsWith(".fmap");
 }
 
 /** HH:MM:SS, whatever the locale. */

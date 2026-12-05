@@ -274,6 +274,24 @@ The runtime renderer draws the open map into a Viewport dock panel, under the we
   - Each viewport has a world of its own: the renderer's GPU scene takes each change from one CPU scene, so two views of one map would hold two copies until views can share one.
   - Rendering and world builds run on the UI thread. A change to what a map places loads the placed scenes there; choosing a scene in the picker holds the UI for one to three seconds. A render thread, with world builds off the UI thread, is planned.
 
+## Implemented (eleventh slice): the Outliner and Details
+The window is laid out around the level: the Viewport on the left, the Outliner over Details on the right (half and half), Content and the Output Log tabbed along the bottom. The left edge is kept for a Tools panel later.
+- **Maps are the level, not tabs:** opening a map makes it the level that the Viewport, Outliner and Details work on. The level is the map opened or chosen last (from Content, a recovery, or a click in the Outliner) while it stays open. Other documents (meshes, materials, scenes) open as tabs beside the Viewport, with their inspector as before.
+- **The Outliner** (`outliner/outline.ts`, pure and Node-tested; `Outliner.tsx` draws it) shows every open map as a tree. The level is in bold and other maps start collapsed. Each map's row carries its unsaved mark, a "changed on disk" note and a close button.
+  - **Environment:** Sun, Sky, Exposure and Global illumination ("off" when the map has none) stand for those categories of the map's lighting; the instance field shows when there is one.
+  - **Scenes:** each placement, named by its scene asset.
+  - **Lights:** each light, numbered by kind (Spot light 1, Point light 1), and the light field.
+- **Selection:** clicking a placement or a light selects it in the document (Ctrl adds, Shift selects a run). This is the model's selection, so the inspector, multi-edit and, later, the viewports share it. Clicking the map, an environment row or a field only chooses what Details shows, and clears the selection.
+- **Details** shows the level's properties for the Outliner's choice. The inspector takes a `scope`:
+  - the whole map (the map's row, or nothing chosen: everything as before, including multi-edit from list headers);
+  - one category of the lighting, with a button that adds lighting when the map has none;
+  - one entry's fields;
+  - for several selected entries, the block that edits them together.
+  A choice that no longer applies (the selection emptied, the entry was removed) falls back to the whole map. The question about a map changed on disk shows at the top of Details.
+- **Layout:** saved under `fe:dock-layout:v3` (older layouts are replaced by the new default). The right column takes at most 40 % of the dock (420 px), the bottom row at most 35 % (260 px).
+- **Checked:** Node tests for the tree. `fe-editor --auto` (97 steps, on a GPU and on WARP) now finds maps' unsaved marks in the Outliner, opens the Output Log's tab before reading it, checks the reset layout has all five panels, clicks a spot light in the Outliner (it alone is selected; Details shows its fields only), clicks Sun (the selection clears; Details shows the Sun fields), and clicks the map (everything again). A screen capture of the window showed the layout and a selected light.
+- **Known limits:** placed scenes do not expand into their nodes yet; the Outliner has no keyboard navigation, search or filter yet; a resized window scales the default columns proportionally instead of keeping the right column's width.
+
 ## Next steps
 In order; each is a slice with its own `fe ci --quick` and commit.
 
@@ -282,6 +300,7 @@ In order; each is a slice with its own `fe ci --quick` and commit.
 3. **The menu bar:** File (open a map, save), Edit, View (single, two or four viewports), Window (reopen panels).
 4. **More views:** quad view with orthographic views, views of one map sharing its world (a renderer change), preview panels with worlds of their own (a mesh, a material), and a render thread.
 5. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set.
+6. **The content browser:** asset thumbnails rendered by the runtime renderer, and a grid or list view of a folder.
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

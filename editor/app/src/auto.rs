@@ -209,13 +209,13 @@ fn scenario() -> Vec<Step> {
             },
         ),
         Step::Page(
-            "the tab shows unsaved changes",
-            r#"!!document.querySelector('[data-fe-id^="tab:"][data-fe-dirty="true"]')"#,
+            "the map's row in the Outliner shows unsaved changes",
+            r#"!!document.querySelector('[data-fe-id="outliner:Boot.fmap:map"][data-fe-dirty="true"]')"#,
         ),
         Step::Reload("reload the UI"),
         Step::Page(
-            "after the reload the tab still shows unsaved changes",
-            r#"!!document.querySelector('[data-fe-id^="tab:"][data-fe-dirty="true"]')"#,
+            "after the reload the map's row still shows unsaved changes",
+            r#"!!document.querySelector('[data-fe-id="outliner:Boot.fmap:map"][data-fe-dirty="true"]')"#,
         ),
         Step::Page(
             "after the reload the UI shows the edit again",
@@ -297,15 +297,16 @@ fn scenario() -> Vec<Step> {
                 other => Err(format!("schema_version and dirty: {other:?}")),
             }
         }),
+        Step::Click("show the Output Log (a tab beside Content)", "panel:log"),
         Step::Page(
             "the output log has the refusal",
             r#"!!document.querySelector('[data-fe-id="log"] .log-line.error')"#,
         ),
         Step::Click("reset the layout", "toolbar:reset-layout"),
         Step::Page(
-            "after the reset the document and the fixed panels are docked",
-            r#"(() => ["panel:content", "panel:log"].every((id) => document.querySelector(`[data-fe-id="${id}"]`))
-                && !!document.querySelector('[data-fe-id^="tab:"]')
+            "after the reset the fixed panels are docked and Details shows the map",
+            r#"(() => ["viewport", "outliner", "details", "content", "log"].every((id) => document.querySelector(`[data-fe-id="panel:${id}"]`))
+                && !!document.querySelector('[data-fe-id="outliner:Boot.fmap:map"]')
                 && !!document.querySelector('[data-fe-id="value:/settings/clear_color/0"]'))()"#,
         ),
         Step::Type("search the properties", "inspector:search", "clear"),
@@ -464,6 +465,42 @@ fn scenario() -> Vec<Step> {
         Step::Model(
             "the second spot and the point light are selected",
             |m, _| expect_selected(m, &[LIGHT[1], LIGHT[2]]),
+        ),
+        Step::Click(
+            "click the first spot light in the Outliner",
+            "outliner:LocalShadows.fmap:/settings/lighting/lights/0",
+        ),
+        Step::Model("the Outliner selected it alone", |m, _| {
+            expect_selected(m, &[LIGHT[0]])
+        }),
+        Step::Page(
+            "Details shows that light's fields and nothing else",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "selection"
+                && !!document.querySelector('[data-fe-id="value:/settings/lighting/lights/0/lumens"]')
+                && !document.querySelector('[data-fe-id="value:/settings/lighting/lights/1/lumens"]')
+                && !document.querySelector('[data-fe-id="value:/settings/clear_color/0"]')"#,
+        ),
+        Step::Click(
+            "click Sun in the Outliner",
+            "outliner:LocalShadows.fmap:sun",
+        ),
+        Step::Model("choosing Sun cleared the selection", |m, _| {
+            expect_selected(m, &[])
+        }),
+        Step::Page(
+            "Details shows the lighting's Sun fields",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "category"
+                && !!document.querySelector('[data-fe-id="value:/settings/lighting/sun_lux"]')
+                && !document.querySelector('[data-fe-id="value:/settings/lighting/sky_nits"]')"#,
+        ),
+        Step::Click(
+            "click the map in the Outliner",
+            "outliner:LocalShadows.fmap:map",
+        ),
+        Step::Page(
+            "Details shows the whole map again",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "all"
+                && !!document.querySelector('[data-fe-id="value:/settings/clear_color/0"]')"#,
         ),
         Step::Disk(
             "another tool rewrites ImportedScene.fmap, open with no unsaved changes",

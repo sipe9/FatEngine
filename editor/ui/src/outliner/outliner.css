@@ -1,0 +1,77 @@
+/* Outliner: one row per part of each open map, indented by depth. */
+
+.outliner {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--s1) 0;
+}
+
+.outliner-empty {
+  margin: 0;
+  padding: var(--s3);
+  color: var(--text-dim);
+}
+
+.outliner-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  height: 24px;
+  padding-right: var(--s2);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.outliner-row:hover {
+  background: var(--hover);
+}
+
+.outliner-row.selected {
+  background: var(--accent-soft);
+}
+
+.outliner-row.level > .outliner-label {
+  font-weight: 600;
+}
+
+.outliner-twist {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-dim);
+}
+
+.outliner-icon {
+  flex: none;
+  color: var(--text-dim);
+}
+
+.outliner-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.outliner-note {
+  color: var(--text-dim);
+}
+
+.outliner-note.warn {
+  color: var(--accent);
+}
+
+.outliner-close {
+  margin-left: auto;
+  visibility: hidden;
+}
+
+.outliner-row:hover > .outliner-close,
+.outliner-row.level > .outliner-close {
+  visibility: visible;
+}

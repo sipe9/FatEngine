@@ -61,16 +61,24 @@ import {
   setAxisOnAll,
   setDegreeOnAll,
   setOnAll,
+  typeAt,
   valueAt,
 } from "./multi.ts";
+import type { Focus } from "../outliner/outline.ts";
 import { quaternionFromDegrees } from "../kit/rotation.ts";
-import { type FieldDef, rootOf, type Schema, type SchemaType, type StructDef } from "./schema.ts";
+import { type FieldDef, lookup, rootOf, type Schema, type SchemaType, type StructDef } from "./schema.ts";
 import { schema } from "./schemaData.ts";
+
+/** What the inspector shows of its document: a part an Outliner row chose (all of it by
+ *  default), or the document's selection (one entry's fields; for several, the block that
+ *  edits them together). */
+export type Scope = Focus | { kind: "selection" };
 
 interface Props {
   document: DocumentState;
   selection: readonly Item[];
   attempt: <T>(work: () => Promise<T>) => Promise<T | undefined>;
+  scope?: Scope;
 }
 
 /** Entries shown in one list or map before the rest are summarized. */
@@ -102,7 +110,7 @@ function useCtx(): Context {
   return c;
 }
 
-export function DocumentInspector({ document, selection, attempt }: Props) {
+export function DocumentInspector({ document, selection, attempt, scope = { kind: "all" } }: Props) {
   const client = useClient();
   const root = rootOf(schema, document.root);
   const edits = useMemo(
@@ -147,10 +155,14 @@ export function DocumentInspector({ document, selection, attempt }: Props) {
             }}
           />
         </div>
-        <MultiEdit root={root} value={document.root} paths={order} />
+        {(scope.kind === "all" || scope.kind === "selection") && <MultiEdit root={root} value={document.root} paths={order} />}
         <div className="inspector" aria-label={document.file} data-fe-id="inspector">
           <Search value={search.trim().toLowerCase()}>
-            <StructFields def={root} value={document.root} path="" depth={0} />
+            {scope.kind === "all" ? (
+              <StructFields def={root} value={document.root} path="" depth={0} />
+            ) : (
+              <ScopedFields root={root} value={document.root} scope={scope} order={order} />
+            )}
           </Search>
         </div>
       </div>
@@ -299,14 +311,41 @@ function isObject(value: unknown): value is { [key: string]: JsonValue } {
 
 /** A struct's fields: uncategorized ones as rows, then a sub-section per category. Fields the
  *  file has but the schema does not know are shown as JSON at the end. */
-function StructFields({ def, value, path, depth }: { def: StructDef; value: { [key: string]: JsonValue }; path: string; depth: number }) {
+/** The part of the document `scope` names. */
+function ScopedFields({ root, value, scope, order }: { root: StructDef; value: JsonValue; scope: Exclude<Scope, { kind: "all" }>; order: readonly string[] }) {
+  const ctx = useCtx();
+  if (scope.kind === "selection" && order.length !== 1) return null;
+  const path = scope.kind === "selection" ? (order[0] ?? "") : scope.path;
+  const type = typeAt(ctx.schema, root, path);
+  const def = type?.kind === "named" ? lookup(ctx.schema, type) : undefined;
+  const at = valueAt(value as Json, path) as JsonValue | undefined;
+  if (def?.kind !== "struct") return <div className="inspector-more">Nothing to show at {path}.</div>;
+  if (!isObject(at)) {
+    // An optional struct the document does not have yet (a map without lighting).
+    const name = labelOf(path.slice(path.lastIndexOf("/") + 1)).toLowerCase();
+    return (
+      <div className="inspector-more">
+        The map has no {name} settings yet; it uses the defaults.{" "}
+        <button type="button" className="fe-button" data-fe-id={`add:${path}`} onClick={() => ctx.set(path, {})}>
+          Add {name}
+        </button>
+      </div>
+    );
+  }
+  return <StructFields def={def} value={at} path={path} depth={0} category={scope.kind === "category" ? scope.category : undefined} />;
+}
+
+/** A struct's fields, in sections by category; with `category`, only that category's fields,
+ *  without its section. */
+function StructFields({ def, value, path, depth, category }: { def: StructDef; value: { [key: string]: JsonValue }; path: string; depth: number; category?: string }) {
   const ctx = useCtx();
   const needle = useContext(Search);
   const known = new Set(def.fields.map((f) => f.name));
-  const extra = Object.keys(value).filter((k) => !known.has(k) && k.toLowerCase().includes(needle));
+  const extra = category !== undefined ? [] : Object.keys(value).filter((k) => !known.has(k) && k.toLowerCase().includes(needle));
+  const groups = category === undefined ? groupFields(def) : groupFields(def).filter((g) => g.category === category).map((g): { category?: string; fields: FieldDef[] } => ({ fields: g.fields }));
   return (
     <>
-      {groupFields(def).map((group) => {
+      {groups.map((group) => {
         // A category whose name matches shows all its fields.
         const whole = needle !== "" && group.category?.toLowerCase().includes(needle) === true;
         const shown = whole ? group.fields : group.fields.filter((f) => matchesSearch(ctx.schema, fieldWords(f), f.type, value[f.name], needle));
