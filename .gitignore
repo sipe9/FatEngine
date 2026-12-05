@@ -47,3 +47,6 @@ Thumbs.db
 # New fuzz crashes (see fuzz/README.md)
 /fuzz/crashes/
 .vscode/settings.json
+
+# Content
+Export
