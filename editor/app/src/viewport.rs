@@ -8,7 +8,8 @@
 //!   the UI says "starting".
 //! - **Each viewport renders its map from the open document,** as the game would load it
 //!   (`MapSource::to_asset`, then `fe_game::view`). An edit to the document shows at once: a
-//!   change to lighting updates the scene in place, one to what the map places rebuilds it.
+//!   change to lighting or to the placements (moved, hidden, added, removed) updates the
+//!   scene in place; the instance field, GI or a map's first placement rebuild it.
 //! - **Cameras:** each viewport's camera starts framing its map and follows the mouse and keys
 //!   the host routes to it (viewport_input.rs, camera.rs): look and fly, orbit, pan, dolly,
 //!   frame.
@@ -691,7 +692,9 @@ impl Viewports {
 }
 
 /// Brings what `v` shows up to date with its document: builds the world and view the first
-/// time, updates the world in place after a lighting change, rebuilds both after any other.
+/// time, updates the world in place after a change to lighting or placements (moved, hidden,
+/// added, removed), and rebuilds both after any other (the instance field, GI, a first
+/// placement in a map that had none).
 fn follow(
     engine: &ViewEngine,
     model: &EditorModel,
@@ -722,14 +725,21 @@ fn follow(
     let map = source.to_asset(file).map_err(|e| e.to_string())?;
     if let Some(shown) = v.shown.as_mut()
         && shown.doc == doc
-        && shown.placements.kept == placements.kept
         && shown.world.can_update(&map)
     {
-        shown.world.update(map);
-        shown.text = text;
+        // Placements hidden or shown: the world's indices mean other placements now, so the
+        // cursor's placement is asked again.
+        if shown.placements.kept != placements.kept {
+            shown.world.set_hover(None);
+            v.hover_at = None;
+        }
         shown.placements = placements;
+        let result = shown.world.update(engine, map).map_err(|e| e.to_string());
+        if result.is_ok() {
+            shown.text = text;
+        }
         v.changed();
-        return Ok(());
+        return result;
     }
     let world = MapWorld::build(engine, map).map_err(|e| e.to_string())?;
     let (_, _, w, h) = v.rect;

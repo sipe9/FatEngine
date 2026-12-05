@@ -13,6 +13,11 @@
 //! - a **mesh** is uploaded again and its instances move to the new one;
 //! - a **scene** has its instances removed and placed again from its new nodes.
 //!
+//! **Edits (the editor's viewport):** [`Placement::update`] follows a new version of the
+//! map's list of placements in place: a placement keeps its instances and their keys and
+//! moves them, and only a placement whose scene changed is placed again. Every scene placed
+//! stays loaded, so hiding, removing and restoring placements never loads (or cooks) again.
+//!
 //! An asset that fails to load keeps its previous version. Replaced meshes and textures stay
 //! resident until the map unloads (editing sessions only).
 
@@ -305,6 +310,8 @@ fn placement_transform(p: &ScenePlacement) -> Affine3A {
 struct PlacedInstance {
     key: u64,
     mesh: Guid,
+    /// The node's transform in its scene; `transform` is the placement's root times it.
+    local: Affine3A,
     transform: Affine3A,
     /// The node's name and the renderer's mesh, for [`PlacedNode`].
     name: String,
@@ -338,6 +345,8 @@ pub struct Placement {
     map: Guid,
     added: Added,
     scenes: Vec<PlacedScene>,
+    /// Every scene placed so far, placed now or not, to place again without a load.
+    loaded: HashMap<Guid, Arc<SceneAsset>>,
     next_key: u64,
 }
 
@@ -383,6 +392,7 @@ impl Placement {
             map: map.guid,
             added: Added::default(),
             scenes: Vec::new(),
+            loaded: HashMap::new(),
             next_key: PLACED_KEY_BASE,
         };
         let mut placed = Placed::default();
@@ -394,6 +404,7 @@ impl Placement {
                 root: placement_transform(p),
                 instances: Vec::new(),
             };
+            placement.loaded.insert(p.scene, Arc::clone(&asset));
             placement.instantiate(loader, scene, &mut placed_scene, &asset)?;
             for instance in &placed_scene.instances {
                 let mesh = placement.added.meshes[&instance.mesh];
@@ -412,6 +423,86 @@ impl Placement {
         Ok((placement, placed))
     }
 
+    /// Follows `scenes`, a new version of the map's placements (an editor's edit), by index:
+    /// a placement of the same scene moves its instances in place (their keys stay), one of
+    /// another scene is placed again (a scene placed before is not loaded again), and
+    /// placements past the new end are removed. On an error, the placements before it are
+    /// up to date and the rest as they were; the next update tries again.
+    pub fn update(
+        &mut self,
+        loader: &AssetLoader,
+        scene: &mut Scene,
+        scenes: &[ScenePlacement],
+    ) -> Result<(), IoError> {
+        for gone in self.scenes.drain(scenes.len().min(self.scenes.len())..) {
+            for instance in gone.instances {
+                scene.remove(instance.key);
+            }
+        }
+        for (i, p) in scenes.iter().enumerate() {
+            let root = placement_transform(p);
+            if let Some(placed) = self.scenes.get_mut(i)
+                && placed.guid == p.scene
+            {
+                if placed.root != root {
+                    placed.root = root;
+                    for instance in &mut placed.instances {
+                        instance.transform = root * instance.local;
+                        scene.set(
+                            instance.key,
+                            &InstanceDesc {
+                                mesh: instance.mesh_id,
+                                transform: instance.transform,
+                                color: [1.0; 3],
+                            },
+                        );
+                    }
+                }
+                continue;
+            }
+            let asset = match self.loaded.get(&p.scene) {
+                Some(asset) => Arc::clone(asset),
+                None => {
+                    let asset = loader
+                        .load_with_priority::<SceneAsset>(p.scene, fe_io::IoPriority::Critical)
+                        .wait()?;
+                    self.loaded.insert(p.scene, Arc::clone(&asset));
+                    asset
+                }
+            };
+            let mut placed = PlacedScene {
+                guid: p.scene,
+                root,
+                instances: Vec::new(),
+            };
+            if let Err(e) = self.instantiate(loader, scene, &mut placed, &asset) {
+                for instance in placed.instances {
+                    scene.remove(instance.key);
+                }
+                return Err(e);
+            }
+            if let Some(old) = self.scenes.get_mut(i) {
+                for instance in std::mem::replace(old, placed).instances {
+                    scene.remove(instance.key);
+                }
+            } else {
+                self.scenes.push(placed);
+            }
+        }
+        Ok(())
+    }
+
+    /// World bounds of every placed instance (`None`: nothing placed).
+    pub fn bounds(&self, scene: &Scene) -> Option<Sphere> {
+        let spheres: Vec<Sphere> = self
+            .scenes
+            .iter()
+            .flat_map(|s| &s.instances)
+            .filter_map(|i| Some(scene.mesh_bounds(i.mesh_id)?.transformed(&i.transform)))
+            .collect();
+        enclosing(&spheres)
+    }
+
     /// Adds an instance for every node of `asset` that has a mesh.
     fn instantiate(
         &mut self,
@@ -425,8 +516,8 @@ impl Placement {
                 continue;
             };
             let mesh = self.added.mesh(loader, scene, mesh_guid)?;
-            let world = Affine3A::from_mat4(Mat4::from_cols_array_2d(&node.world));
-            let transform = placed.root * world;
+            let local = Affine3A::from_mat4(Mat4::from_cols_array_2d(&node.world));
+            let transform = placed.root * local;
             let key = self.next_key;
             self.next_key += 1;
             scene.set(
@@ -440,6 +531,7 @@ impl Placement {
             placed.instances.push(PlacedInstance {
                 key,
                 mesh: mesh_guid,
+                local,
                 transform,
                 name: node.name.clone(),
                 mesh_id: mesh,
@@ -466,6 +558,12 @@ impl Placement {
         changed: &[Guid],
     ) -> Reloaded {
         let mut out = Reloaded::default();
+        // A changed scene kept loaded but not placed now loads again when placed.
+        for guid in changed {
+            if !self.scenes.iter().any(|s| s.guid == *guid) {
+                self.loaded.remove(guid);
+            }
+        }
         let changed: Vec<Guid> = changed.iter().copied().filter(|&g| self.uses(g)).collect();
         if changed.is_empty() {
             return out;
@@ -524,8 +622,9 @@ impl Placement {
             match self.added.upload_mesh(loader, scene, guid) {
                 Ok(mesh) => {
                     out.meshes += 1;
-                    for instance in self.scenes.iter().flat_map(|s| &s.instances) {
+                    for instance in self.scenes.iter_mut().flat_map(|s| &mut s.instances) {
                         if instance.mesh == guid {
+                            instance.mesh_id = mesh;
                             scene.set(
                                 instance.key,
                                 &InstanceDesc {
@@ -557,6 +656,7 @@ impl Placement {
                     for instance in before {
                         scene.remove(instance.key);
                     }
+                    self.loaded.insert(placed.guid, asset);
                     out.scenes += 1;
                 }
                 Err(e) => {
@@ -732,6 +832,100 @@ mod tests {
     fn mesh_of(scene: &Scene, key: u64) -> u32 {
         let slot = scene.slot_of(key).expect("instance");
         scene.slot(slot as usize).mesh
+    }
+
+    #[test]
+    fn edited_placements_move_in_place_and_change_scene_by_index() {
+        let source = Arc::new(Source::default());
+        texture(&source, 10);
+        material(&source, [1.0; 4]);
+        mesh(&source, 1.0);
+        scene_asset(&source, 2);
+        let jobs = Arc::new(fe_core::jobs::JobSystem::new(2));
+        let loader = AssetLoader::new(Arc::clone(&source) as Arc<dyn AssetSource>, jobs);
+        let at = |scene: u128, x: f32, scale: f32| ScenePlacement {
+            scene: g(scene),
+            translation: [x, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale,
+        };
+        let map = MapAsset {
+            guid: g(100),
+            name: "map".into(),
+            settings: MapSettings {
+                clear_color: [0.0; 3],
+                instance_field: None,
+                scenes: vec![at(SCENE, 0.0, 1.0)],
+                lighting: Default::default(),
+            },
+        };
+        let mut scene = Scene::new();
+        let (mut placement, _) = Placement::place(&loader, &map, &mut scene).expect("place");
+        let keys = placement.scene_keys();
+        let x_of = |scene: &Scene, key: u64| {
+            let slot = scene.slot_of(key).expect("instance");
+            scene.slot(slot as usize).transform[0][3]
+        };
+
+        // Moved and scaled: the same instances, the nodes' offsets scaled too.
+        placement
+            .update(&loader, &mut scene, &[at(SCENE, 5.0, 2.0)])
+            .expect("move");
+        assert_eq!(placement.scene_keys(), keys);
+        assert_eq!(x_of(&scene, keys[0][0]), 5.0);
+        assert_eq!(x_of(&scene, keys[0][1]), 7.0);
+        assert_eq!(scene.len(), 2);
+
+        // A mesh reloaded, then a move keeps the new mesh.
+        mesh(&source, 2.0);
+        placement.reload(&loader, &mut scene, &[g(MESH)]);
+        let reloaded = mesh_of(&scene, keys[0][0]);
+        placement
+            .update(&loader, &mut scene, &[at(SCENE, 1.0, 1.0)])
+            .expect("move");
+        assert_eq!(mesh_of(&scene, keys[0][0]), reloaded);
+
+        // A second placement of the same scene, then gone again.
+        placement
+            .update(
+                &loader,
+                &mut scene,
+                &[at(SCENE, 1.0, 1.0), at(SCENE, 9.0, 1.0)],
+            )
+            .expect("add");
+        assert_eq!(scene.len(), 4);
+        let second = placement.scene_keys()[1].clone();
+        assert_eq!(x_of(&scene, second[0]), 9.0);
+        placement
+            .update(&loader, &mut scene, &[at(SCENE, 1.0, 1.0)])
+            .expect("remove");
+        assert_eq!(scene.len(), 2);
+        assert!(scene.slot_of(second[0]).is_none());
+
+        // Removed, then restored: placed again from the scene kept loaded, even when the
+        // loader can no longer give it.
+        placement.update(&loader, &mut scene, &[]).expect("empty");
+        assert_eq!(scene.len(), 0);
+        loader.evict(g(SCENE));
+        source.0.lock().unwrap().remove(&g(SCENE));
+        placement
+            .update(&loader, &mut scene, &[at(SCENE, 1.0, 1.0)])
+            .expect("restore");
+        assert_eq!(scene.len(), 2);
+        let keys = placement.scene_keys();
+
+        // A scene that does not load: an error, and the scene as it was.
+        assert!(
+            placement
+                .update(
+                    &loader,
+                    &mut scene,
+                    &[at(SCENE, 1.0, 1.0), at(999, 0.0, 1.0)]
+                )
+                .is_err()
+        );
+        assert_eq!(scene.len(), 2);
+        assert_eq!(placement.scene_keys(), keys);
     }
 
     #[test]

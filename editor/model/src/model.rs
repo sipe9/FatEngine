@@ -337,6 +337,28 @@ impl EditorModel {
         Ok(doc)
     }
 
+    /// Writes a new file from `root`, checked and in canonical text as a save would write it,
+    /// without opening it: no document, no events (the content browser's new assets).
+    pub fn write_new(&self, file: impl AsRef<FilePath>, root: &Node) -> Result<(), EditError> {
+        let file = absolute(file.as_ref());
+        if self.find(&file).is_some() {
+            return Err(EditError::Failed(format!(
+                "{} is already open",
+                file.display()
+            )));
+        }
+        let kind = self.kind_for(&file)?;
+        let invalid = |message| EditError::Invalid {
+            doc: None,
+            file: file.clone(),
+            message,
+        };
+        kind.check(root, &file).map_err(invalid)?;
+        let text = kind.to_text(root).map_err(invalid)?;
+        write_atomically(&file, &text)?;
+        Ok(())
+    }
+
     fn add(
         &mut self,
         file: PathBuf,

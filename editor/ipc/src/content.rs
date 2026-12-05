@@ -249,10 +249,8 @@ impl Content<'_> {
             .ok_or_else(|| failed("a new asset must be an object"))?;
         object.set("guid", Node::from(new_guid()?.to_string().as_str()));
         object.set("name", Node::from(stem));
-        let doc = self.model.create(&path, root)?;
-        let saved = self.model.save(doc);
-        self.model.close(doc)?;
-        saved?;
+        // Written, not opened: an open and a close would come and go in the UI.
+        self.model.write_new(&path, &root)?;
         Ok(name.to_owned())
     }
 

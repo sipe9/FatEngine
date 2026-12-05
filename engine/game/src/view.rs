@@ -106,6 +106,9 @@ pub struct MapWorld {
     map: MapAsset,
     scene: Scene,
     bounds: Option<Sphere>,
+    /// The placed scenes, kept to follow edits in place (`None`: the map placed none when
+    /// built, so its views render no scene).
+    placement: Option<Placement>,
     /// The instance keys of each placement (`settings.scenes`).
     placed: Vec<Vec<u64>>,
     /// The placements selected (indices into `settings.scenes`).
@@ -129,17 +132,20 @@ impl MapWorld {
             .extent(),
         });
         let mut keys = Vec::new();
+        let mut kept = None;
         if !map.settings.scenes.is_empty() {
             let (placement, placed) = Placement::place(&engine.assets, &map, &mut scene)
                 .map_err(|e| RunError::Content(ContentError::Io(e)))?;
             bounds = placed.bounds;
             keys = placement.scene_keys();
             scene.activate();
+            kept = Some(placement);
         }
         Ok(MapWorld {
             map,
             scene,
             bounds,
+            placement: kept,
             placed: keys,
             selected: Vec::new(),
             hovered: None,
@@ -227,18 +233,51 @@ impl MapWorld {
     }
 
     /// Whether `map`, a new version of this world's map, can replace it in place
-    /// ([`MapWorld::update`]): only its background and lighting differ. GI settings decide
-    /// how views render, so changing them needs new views too.
+    /// ([`MapWorld::update`]): its background, lighting and placements may differ, not its
+    /// instance field. GI settings decide how views render, and a world built without
+    /// placements has views without a scene, so changing those needs new views too.
     pub fn can_update(&self, map: &MapAsset) -> bool {
         let (old, new) = (&self.map.settings, &map.settings);
-        old.scenes == new.scenes
-            && old.instance_field == new.instance_field
+        old.instance_field == new.instance_field
             && old.lighting.gi == new.lighting.gi
+            && (self.placement.is_some() || new.scenes.is_empty())
     }
 
     /// Replaces the map with `map` (see [`MapWorld::can_update`]): background and lighting
-    /// start over from the engine's defaults, then take the map's.
-    pub fn update(&mut self, map: MapAsset) {
+    /// start over from the engine's defaults, then take the map's; placements move in place
+    /// and a placement of another scene is placed again (loading it if the world has none of
+    /// it). The selection and hover marks stay on the same placement indices.
+    pub fn update(&mut self, engine: &ViewEngine, map: MapAsset) -> Result<(), RunError> {
+        if let Some(placement) = self.placement.as_mut()
+            && self.map.settings.scenes != map.settings.scenes
+        {
+            let result = placement.update(&engine.assets, &mut self.scene, &map.settings.scenes);
+            self.placed = placement.scene_keys();
+            self.bounds = placement.bounds(&self.scene).or(self.bounds);
+            self.remark();
+            result.map_err(|e| RunError::Content(ContentError::Io(e)))?;
+        }
+        self.update_lighting(map);
+        Ok(())
+    }
+
+    /// Marks the selected and hovered placements' instances again (placed again, they are new
+    /// instances), dropping indices past the end.
+    fn remark(&mut self) {
+        let count = self.placed.len();
+        self.selected.retain(|&i| i < count);
+        self.hovered = self.hovered.filter(|&i| i < count);
+        for (i, keys) in self.placed.iter().enumerate() {
+            let selected = self.selected.binary_search(&i).is_ok();
+            let hovered = self.hovered == Some(i);
+            for &key in keys {
+                self.scene.set_selected(key, selected);
+                self.scene.set_hovered(key, hovered);
+            }
+        }
+    }
+
+    fn update_lighting(&mut self, map: MapAsset) {
         let fresh = Scene::new();
         let scene = &mut self.scene;
         scene.sun = fresh.sun;
