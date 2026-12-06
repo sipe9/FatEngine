@@ -133,6 +133,53 @@ pub fn cube(half: f32, material: MaterialId) -> MeshData {
     }
 }
 
+/// A box with half extents `half` around the origin, faces outwards.
+pub fn slab(half: Vec3, material: MaterialId) -> MeshData {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    let h = half.to_array();
+    for axis in 0..3 {
+        for sign in [-1.0f32, 1.0] {
+            let mut n = [0.0f32; 3];
+            n[axis] = sign;
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let mut t = [0.0f32; 3];
+            t[u] = 1.0;
+            let base = vertices.len() as u32;
+            for (a, b) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let mut p = [0.0f32; 3];
+                p[axis] = sign * h[axis];
+                p[u] = a * h[u];
+                p[v] = b * h[v];
+                vertices.push(SceneVertex {
+                    position: p,
+                    normal: n,
+                    tangent: [t[0], t[1], t[2], 1.0],
+                    uv: [a * 0.5 + 0.5, b * 0.5 + 0.5],
+                });
+            }
+            if sign > 0.0 {
+                indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            } else {
+                indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
+            }
+        }
+    }
+    MeshData {
+        name: "slab".into(),
+        vertices,
+        indices,
+        submeshes: vec![Submesh {
+            first_index: 0,
+            index_count: 36,
+            material,
+        }],
+        bounds: Sphere::new(Vec3::ZERO, half.length()),
+        virtual_geometry: None,
+        page_source: None,
+    }
+}
+
 pub fn lambert(scene: &mut Scene, color: [f32; 3]) -> MaterialId {
     scene.add_material(MaterialData {
         base_color: [color[0], color[1], color[2], 1.0],

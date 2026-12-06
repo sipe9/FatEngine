@@ -85,13 +85,16 @@ Measurable, so each step can be checked:
 | R8 | No spikes | on a camera cut and a teleport, the GPU frame within 10 % of the median |
 | R9 | Disocclusion | a revealed surface within 10 % of its converged light on the first frame it is seen (from the cache), against the same view held for 600 frames |
 
-**The temporal instability metric:** each frame is compared with the previous one reprojected
-through the motion vectors TAA already uses, over pixels that were visible in both (depth and
-normal agree), as the mean absolute luminance difference relative to the mean luminance. Motion
-itself cancels out, so what is left is the image changing by itself: GI noise, shimmer,
-popping. The renderer computes it in a debug pass, and `fe gi-stability` runs the fixed camera
-paths and reports it per demo. It runs in CI on WARP over short paths and on the GPU in
-`fe perf`.
+**The temporal instability metric** (built in step 0): each frame the player sees (TAA's
+output) is compared with the one before (TAA's history) reprojected through TAA's motion
+vectors, as the mean absolute difference of the luminance on a display-like scale (l / (1 + l)
+of the pre-exposed luminance, reported on 0..255) over the pixels whose previous position was on
+screen. Motion itself cancels out, so what is left is the image changing by itself: GI noise,
+shimmer, popping. Disocclusion and TAA's resampling are left too, which is why R3 compares with
+the same path with GI off rather than with zero. The renderer computes it in a pass after TAA
+(`stability_measure`, `--stability-report`), and `fe gi-stability run` runs the fixed camera
+paths (`--camera-path`) with GI on and off and reports both. Later it can run in CI on WARP over
+short paths.
 
 ## Overview
 
@@ -226,15 +229,19 @@ the screen probes' radiance, history and irradiance about 15 MB.
 
 Each step lands with its tests, `fe ci --quick` and a commit; v1 keeps working until step 4.
 
+0. **Measuring first** (done, 2026-12-06). The temporal instability metric and
+   `fe gi-stability` with the R3 camera paths in the three demos; the R5 leak scenes as GPU
+   tests (`gi_leaks.rs`, ignored while v1 fails them); the in-shade measure in `fe gi-reference`
+   and a sunset demo with R5's limits in shade. v1's numbers on all of them are in
+   [global-illumination.md](../features/global-illumination.md), so every later step is
+   measured against them.
 1. **World radiance cache.** The hash table, levels by distance, inserts and sweeps, writes and
    the resolve, the entries' own update rays, the debug view. Shading's gather and hit shading
    read the cache directly (one lookup per pixel at half resolution, filtered by TAA). Done
    when R1 holds (GI at 500 m, no band) and the furnace and Cornell tests pass against the
    cache alone. This removes the edge before anything else.
 2. **Screen probes, basic.** Placement on tiles, uniform rays with the cache at their ends, the
-   temporal filter, irradiance and the gather, and the temporal instability metric with
-   `fe gi-stability` (so every later step is measured). Done when R2, R5 and R9 hold in the
-   three demos.
+   temporal filter, irradiance and the gather. Done when R2, R5 and R9 hold in the three demos.
 3. **Screen probes, quality.** Adaptive placement, importance sampling, the spatial filter. Done
    when R3 and R4 hold and the `gi-reference` demos pass at their limits.
 4. **Everything on the new caches.** Reflections, fog, translucency and the debug view move
@@ -250,11 +257,18 @@ Each step lands with its tests, `fe ci --quick` and a commit; v1 keeps working u
 - **Kept:** the white furnace (multiple bounces converge to π·Le / (1 − ρ)), the Cornell box
   against the reference after a light goes off, the ceiling light through the probes, the
   thin-walled room keeping the sky out, the stable view, the `gi-reference` demos.
-- **New:** coverage at distance (R1), motion stability along fixed camera paths (R3, the probe
-  tool `gi_noise` made into a `fe` command), hash table behaviour (inserts under contention,
+- **New:** coverage at distance (R1), motion stability along fixed camera paths (R3,
+  `fe gi-stability`, from step 0), leaks with thin walls and floors under walls (R5,
+  `gi_leaks.rs`), hash table behaviour (inserts under contention,
   probe limits, sweeps), the level rule (continuous across bands on average).
 
 ## Open questions
+
+- **R3 where GI off barely changes:** the ratio to GI off suits scenes where TAA and
+  disocclusion leave a clear baseline (`GIOutdoor`'s strafe: 0.25 with GI off). Where they
+  leave almost nothing (`GICornell`'s strafe: 0.006) any GI noise is a large ratio. R3 may need
+  an absolute floor there, such as at most 1.25x GI off or GI off plus R2's 0.05, whichever is
+  larger; to be decided against v2's first numbers.
 
 - **64-bit atomics on WARP:** CI runs the GPU tests on WARP. If its 64-bit atomics on buffers
   are missing, keys pack into 32 bits with a separate check word (two-phase insert).

@@ -13,6 +13,11 @@
       "stage": "compute"
     },
     {
+      "name": "stability_measure",
+      "function": "stability_measure",
+      "stage": "compute"
+    },
+    {
       "name": "rt_debug",
       "function": "rt_debug",
       "stage": "compute"

@@ -69,6 +69,14 @@ def test_png_and_exr_writers_are_read_back_by_flip(tmp_path: Path) -> None:
     exr = tmp_path / "a.exr"
     exr.write_bytes(golden.encode_exr(hdr))
     assert np.array_equal(golden.load_image(exr), hdr), "FLOAT EXR round trip is exact"
+    channels = golden.load_exr_channels(exr)
+    assert sorted(channels) == ["B", "G", "R"]
+    for i, name in enumerate("RGB"):
+        assert np.array_equal(channels[name], hdr[..., i]), name
+    png_as_exr = tmp_path / "b.exr"
+    png_as_exr.write_bytes(png.read_bytes())
+    with pytest.raises(FeError):
+        golden.load_exr_channels(png_as_exr)
 
 
 def test_compare_reports_threshold_violations(tmp_path: Path) -> None:

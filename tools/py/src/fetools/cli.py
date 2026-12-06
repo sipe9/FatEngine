@@ -121,6 +121,19 @@ def _add_gi_reference_parser(add_parser: Callable[..., argparse.ArgumentParser])
     gi_ref_run.add_argument("--demo", help="only this demo (a name in reference.toml)")
 
 
+def _add_gi_stability_parser(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    gi_stab = add_parser(
+        "gi-stability",
+        help="GI's temporal instability along fixed camera paths, GI on and off (GPU)",
+    )
+    gi_stab_sub = gi_stab.add_subparsers(dest="gi_stability_command", required=True)
+    gi_stab_run = gi_stab_sub.add_parser(
+        "run", help="package, run each camera path with GI on and off, compare"
+    )
+    _add_project(gi_stab_run)
+    gi_stab_run.add_argument("--only", help="only this demo or demo/path (names in stability.toml)")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fe", description="FatEngine developer CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -144,6 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     perf_compare.add_argument("files", nargs="*", type=Path)
     _add_gi_reference_parser(sub.add_parser)
+    _add_gi_stability_parser(sub.add_parser)
     shader_p = sub.add_parser(
         "shader", help="shader tools: gen-types [--check], compile <path> --entry --stage"
     )
@@ -331,6 +345,17 @@ def _gi_reference(root: Path, args: argparse.Namespace) -> int:
     return 0 if passed else 1
 
 
+def _gi_stability(root: Path, args: argparse.Namespace) -> int:
+    from fetools import gi_stability  # noqa: PLC0415
+
+    proj = project.load(root, args.project)
+    staged, exe_name = suites.package_build(suites.Context(root, proj), Config.DEVELOPMENT)
+    out = root / "test-results" / "gi-stability"
+    passed = gi_stability.run(staged / exe_name, staged, proj.dir, out, args.only)
+    print(f"fe gi-stability: {'passed' if passed else 'FAILED'} ({out / 'results.json'})")
+    return 0 if passed else 1
+
+
 def _dashboard(root: Path, args: argparse.Namespace) -> int:
     from fetools import dashboard  # noqa: PLC0415
 
@@ -383,6 +408,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return _perf(root, args)
     if command == "gi-reference":
         return _gi_reference(root, args)
+    if command == "gi-stability":
+        return _gi_stability(root, args)
     if command == "shader":
         return shader.run(root, _game_args(args.shader_args))
     if command == "gpu":

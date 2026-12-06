@@ -600,6 +600,8 @@ struct Pipelines {
     light_cull: ComputePipeline,
     /// Temporal antialiasing (M6.8).
     taa_resolve: ComputePipeline,
+    /// The temporal instability metric (GI v2 step 0).
+    stability_measure: ComputePipeline,
     /// The RT debug view (M7.1), hit shading's view and the reference on the scene (M7.2).
     rt_debug: ComputePipeline,
     rt_shading: ComputePipeline,
@@ -708,6 +710,7 @@ impl Pipelines {
             light_cull_reset: compute("light_cull_reset")?,
             light_cull: compute("light_cull")?,
             taa_resolve: compute("taa_resolve")?,
+            stability_measure: compute("stability_measure")?,
             rt_debug: compute("rt_debug")?,
             rt_shading: compute("rt_shading")?,
             rt_reference: compute("rt_reference")?,
@@ -805,6 +808,32 @@ fn halton(mut i: u32, base: u32) -> f32 {
 
 /// Sub-pixel jitter offsets per frame (Halton 2, 3).
 const TAA_SAMPLES: u32 = 8;
+
+/// One frame of the temporal instability metric (see [`SceneRenderer::set_stability_metric`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StabilitySample {
+    /// The renderer frame it measured (its frame index).
+    pub frame: u32,
+    /// The mean change of the measured pixels from the previous frame reprojected, on a
+    /// display-like scale (the pre-exposed luminance `l` as `l / (1 + l)`) times 255.
+    pub change: f64,
+    /// The share of the output's pixels measured (the rest had no previous position on the
+    /// screen).
+    pub measured: f64,
+}
+
+/// Pixels a group of the instability metric covers along each axis.
+const STABILITY_GROUP: u32 = 16;
+
+/// A frame slot's readback of the instability metric: the per-group sums of the frame that
+/// wrote it (`frame`), and how many groups and output pixels it had.
+#[derive(Debug, Default)]
+struct StabilityReadback {
+    buffer: Option<Buffer>,
+    frame: Option<u32>,
+    groups: u32,
+    pixels: u64,
+}
 
 /// Temporal antialiasing state (M6.8): the velocity texture (render size), two history textures
 /// (output size; one read, the other written, alternating), and what the history holds.
@@ -1885,6 +1914,11 @@ pub struct SceneRenderer {
     /// adapted exposure (none before the first measurement); this frame's exposure.
     exposure_readback: Vec<(Buffer, bool)>,
     adapted_exposure: Option<f32>,
+    /// The temporal instability metric (GI v2 step 0): on or off, per frame slot its readback,
+    /// and the frames measured and not yet taken.
+    stability: bool,
+    stability_readback: Vec<StabilityReadback>,
+    stability_samples: Vec<StabilitySample>,
     /// Tools' selection (`Engine/Shaders/Select`), once enabled: its pipelines; the pixels
     /// asked for (output pixels) with their tags, not drawn yet; per frame slot, the picks'
     /// readback and the tags a frame wrote there; the picks read and not yet taken.
@@ -2296,6 +2330,11 @@ impl SceneRenderer {
                 })
                 .collect::<Result<Vec<_>>>()?,
             adapted_exposure: None,
+            stability: false,
+            stability_readback: (0..frames_in_flight.max(1))
+                .map(|_| StabilityReadback::default())
+                .collect(),
+            stability_samples: Vec::new(),
             select: None,
             pick_requests: Vec::new(),
             pick_readback: Vec::new(),
@@ -2552,6 +2591,68 @@ impl SceneRenderer {
     /// The exposure multiplier the last prepared frame used (the scene's, or auto exposure's).
     pub fn exposure(&self) -> f32 {
         self.exposure
+    }
+
+    /// Measures the temporal instability metric each frame (GI v2 step 0,
+    /// `docs/research/gi-v2-design.md`): how much the picture changes by itself, each frame
+    /// against the previous one reprojected through the motion vectors. Needs TAA (its velocity
+    /// and history); frames without them are not measured. Off by default.
+    pub fn set_stability_metric(&mut self, on: bool) {
+        self.stability = on;
+        if !on {
+            self.stability_samples.clear();
+        }
+    }
+
+    /// The frames measured since the last call, oldest first (they arrive a few frames late,
+    /// when their frame slot comes around again).
+    pub fn take_stability(&mut self) -> Vec<StabilitySample> {
+        std::mem::take(&mut self.stability_samples)
+    }
+
+    /// The number of the frame last prepared (wraps); [`StabilitySample::frame`] names frames
+    /// by it.
+    pub fn frame_index(&self) -> u32 {
+        self.frame_index
+    }
+
+    /// Frame slot `slot`'s instability sums, read back now that its frame finished; and its
+    /// readback made big enough for an output of `output` pixels.
+    fn read_stability(&mut self, device: &Device, output: (u32, u32), slot: usize) -> Result<()> {
+        let count = self.stability_readback.len();
+        let readback = &mut self.stability_readback[slot % count];
+        if let (Some(frame), Some(buffer)) = (readback.frame.take(), readback.buffer.as_ref()) {
+            let bytes = buffer.readback();
+            let (mut change, mut measured) = (0.0f64, 0.0f64);
+            for group in bytes
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .take(readback.groups as usize)
+            {
+                change += f64::from(f32::from_le_bytes([group[0], group[1], group[2], group[3]]));
+                measured += f64::from(f32::from_le_bytes([group[4], group[5], group[6], group[7]]));
+            }
+            if measured > 0.0 {
+                self.stability_samples.push(StabilitySample {
+                    frame,
+                    change: change / measured * 255.0,
+                    measured: measured / readback.pixels.max(1) as f64,
+                });
+            }
+        }
+        if self.stability {
+            let groups = output.0.div_ceil(STABILITY_GROUP) * output.1.div_ceil(STABILITY_GROUP);
+            let bytes = u64::from(groups) * 16;
+            if readback.buffer.as_ref().is_none_or(|b| b.size() < bytes) {
+                readback.buffer = Some(device.create_buffer(
+                    bytes,
+                    MemoryKind::Readback,
+                    "fe.scene.stability",
+                )?);
+            }
+        }
+        Ok(())
     }
 
     /// The frame's exposure: the scene's, or with auto exposure, adapted towards what frame slot
@@ -3150,6 +3251,7 @@ impl SceneRenderer {
 
         let auto_exposure = self.update_exposure(scene, slot);
         self.read_pick(scene, slot);
+        self.read_stability(device, output, slot)?;
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         // TAA (M6.8): a sub-pixel jitter of the projection each frame.
         let taa_on = self.taa_enabled && !self.debug_view.ray_traced();
@@ -5377,6 +5479,66 @@ impl SceneRenderer {
                             .dispatch(output.0.div_ceil(8), output.1.div_ceil(8), 1);
                         Ok(())
                     });
+                // The temporal instability metric (GI v2 step 0): this frame's resolved colour
+                // against the history reprojected, summed per group and read back when this
+                // frame slot comes around again.
+                let readback_slot = slot % self.stability_readback.len();
+                if self.stability && self.stability_readback[readback_slot].buffer.is_some() {
+                    let groups_x = output.0.div_ceil(STABILITY_GROUP);
+                    let groups_y = output.1.div_ceil(STABILITY_GROUP);
+                    let bytes = u64::from(groups_x * groups_y) * 16;
+                    let r = &mut self.stability_readback[readback_slot];
+                    r.frame = Some(self.frame_index);
+                    r.groups = groups_x * groups_y;
+                    r.pixels = u64::from(output.0) * u64::from(output.1);
+                    let buffer = self.stability_readback[readback_slot]
+                        .buffer
+                        .as_ref()
+                        .expect("checked above");
+                    let sums = graph.create_buffer("stability sums", bytes);
+                    let readback = graph.import_buffer(
+                        "stability readback",
+                        buffer,
+                        BufferAccess::CopyDest,
+                        BufferAccess::CopyDest,
+                    );
+                    graph
+                        .add_pass("stability")
+                        .texture(next, TextureUse::Sampled)
+                        .texture(velocity, TextureUse::Sampled)
+                        .texture(history, TextureUse::Sampled)
+                        .buffer(sums, BufferUse::Storage(F32X4))
+                        .execute(move |ctx| {
+                            ctx.cmd.set_compute_pipeline(&pipelines.stability_measure);
+                            ctx.cmd.set_frame_constants(frame.frame_constants);
+                            constants(
+                                ctx.cmd,
+                                &SceneParams {
+                                    scene_color: ctx.res.srv(next),
+                                    taa_velocity: ctx.res.srv(velocity),
+                                    taa_history: ctx.res.srv(history),
+                                    histogram: ctx.res.buffer_uav(sums, F32X4),
+                                    ..base
+                                },
+                            )?;
+                            ctx.cmd.dispatch(groups_x, groups_y, 1);
+                            Ok(())
+                        });
+                    graph
+                        .add_pass("stability-readback")
+                        .buffer(sums, BufferUse::CopySource)
+                        .buffer(readback, BufferUse::CopyDest)
+                        .execute(move |ctx| {
+                            ctx.cmd.copy_buffer_region(
+                                ctx.res.buffer(readback),
+                                0,
+                                ctx.res.buffer(sums),
+                                0,
+                                bytes,
+                            );
+                            Ok(())
+                        });
+                }
                 next
             }
             _ => scene_color,

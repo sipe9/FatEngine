@@ -1,0 +1,143 @@
+# GI's temporal instability along fixed camera paths (GI v2 step 0, requirement R3 in
+# docs/research/gi-v2-design.md): `fe gi-stability run`. Each path runs with probe GI and with
+# GI off (the rest of the lighting as with GI), at 1280 x 720 on the machine's GPU; the metric
+# (each frame against the previous one reprojected through TAA's motion vectors, 0..255) is
+# averaged over the moving ticks. R3: GI on at most `ratio_limit` times GI off.
+#
+# A path starts from `position` (metres), `yaw` (degrees, 0 looks along -Z, positive turns
+# towards +X) and `pitch`; the camera holds it until `settle` ticks after `hold_at` (the map's
+# animation held there), then runs the segments: `seconds`, and velocities in the camera's frame
+# (`forward`, `right`, `up` in metres a second, `yaw` and `pitch` in degrees a second). A
+# segment with only `seconds` is still. See tools/py/src/fetools/gi_stability.py.
+
+# GIOutdoor at 13:00 (tick 1440). North (-Z) is the portico (its roof from z = -8 to -5, columns
+# at x = -9.5, -4.75, 0, 4.75 and 9.5 along z = -5.3) and the hall behind it (x -10 to 10, z -14
+# to -8, 5 m high). Paths keep clear of the terracotta wall (x = 8), the blue block (x -3.5 to
+# -2.5, z -0.5 to 0.5) and the sphere on its plinth (around x = 2, z = 1).
+[[demo]]
+name = "gioutdoor"
+map = "Maps/GIOutdoor"
+hold_at = 1440
+settle = 240
+
+[[demo.path]]
+name = "walk"
+position = [-1.2, 1.7, 1.0]
+segments = [{ seconds = 6.0, forward = 1.5 }]
+ratio_limit = 1.25
+
+# Along the portico's columns, looking into the hall (stopping short of the terracotta wall).
+[[demo.path]]
+name = "strafe"
+position = [-12.0, 1.7, -1.5]
+segments = [{ seconds = 2.4, right = 8.0 }]
+ratio_limit = 1.25
+
+# From the courtyard under the portico (between two columns) into the hall.
+[[demo.path]]
+name = "flight"
+position = [3.5, 2.5, 36.0]
+segments = [{ seconds = 2.3, forward = 20.0 }]
+ratio_limit = 1.25
+
+# Under the portico, from west through the hall to east.
+[[demo.path]]
+name = "turn"
+position = [0.0, 1.7, -6.5]
+yaw = -90.0
+segments = [{ seconds = 6.0, yaw = 30.0 }]
+ratio_limit = 1.25
+
+[[demo.path]]
+name = "quick-turn"
+position = [0.0, 1.7, -6.5]
+segments = [{ seconds = 1.0, yaw = 360.0 }, { seconds = 0.5 }]
+ratio_limit = 1.25
+
+# 90 degrees in 0.1 s, then still: right, back, right, back.
+[[demo.path]]
+name = "flicks"
+position = [0.0, 1.7, 0.0]
+segments = [
+    { seconds = 0.1, yaw = 900.0 },
+    { seconds = 0.4 },
+    { seconds = 0.1, yaw = -900.0 },
+    { seconds = 0.4 },
+    { seconds = 0.1, yaw = 900.0 },
+    { seconds = 0.4 },
+    { seconds = 0.1, yaw = -900.0 },
+    { seconds = 0.4 },
+]
+ratio_limit = 1.25
+
+# GIInterior with the sun through the window alone (tick 300). The room is x 0 to 6, z 0 to 5,
+# 3 m high; the window in the west wall (x = 0), the door in the south wall (z = 5).
+[[demo]]
+name = "giinterior"
+map = "Maps/GIInterior"
+hold_at = 300
+settle = 240
+
+# From the door's corner towards the window.
+[[demo.path]]
+name = "walk"
+position = [5.3, 1.7, 4.3]
+yaw = -90.0
+segments = [{ seconds = 2.5, forward = 1.5 }]
+ratio_limit = 1.25
+
+# Across the room and back, looking north.
+[[demo.path]]
+name = "strafe"
+position = [0.6, 1.7, 4.5]
+segments = [{ seconds = 0.6, right = 8.0 }, { seconds = 0.6, right = -8.0 }]
+ratio_limit = 1.25
+
+[[demo.path]]
+name = "turn"
+position = [3.0, 1.6, 3.6]
+segments = [{ seconds = 4.0, yaw = 30.0 }]
+ratio_limit = 1.25
+
+[[demo.path]]
+name = "quick-turn"
+position = [3.0, 1.6, 3.6]
+segments = [{ seconds = 1.0, yaw = 360.0 }, { seconds = 0.5 }]
+ratio_limit = 1.25
+
+[[demo.path]]
+name = "flicks"
+position = [5.3, 1.7, 4.3]
+yaw = -90.0
+segments = [
+    { seconds = 0.1, yaw = 900.0 },
+    { seconds = 0.4 },
+    { seconds = 0.1, yaw = -900.0 },
+    { seconds = 0.4 },
+]
+ratio_limit = 1.25
+
+# GICornell (no animation): the 5.5 m box, its opening at z = 0 facing -Z.
+[[demo]]
+name = "gicornell"
+map = "Maps/GICornell"
+settle = 240
+
+[[demo.path]]
+name = "strafe"
+position = [0.78, 2.73, -3.5]
+yaw = 180.0
+segments = [{ seconds = 0.5, right = -8.0 }]
+ratio_limit = 1.25
+
+[[demo.path]]
+name = "flicks"
+position = [2.78, 2.73, -3.5]
+yaw = 180.0
+segments = [
+    { seconds = 0.1, yaw = 900.0 },
+    { seconds = 0.4 },
+    { seconds = 0.1, yaw = -900.0 },
+    { seconds = 0.4 },
+]
+ratio_limit = 1.25

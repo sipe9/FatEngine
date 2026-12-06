@@ -478,6 +478,42 @@ impl Presenter {
         }
     }
 
+    /// The temporal instability metric on or off (`--stability-report`; GPU scene renderer
+    /// only, see `fe_render::scene_gpu::SceneRenderer::set_stability_metric`).
+    pub(crate) fn set_stability_metric(&mut self, on: bool) {
+        match self {
+            Presenter::Software => {}
+            #[cfg(windows)]
+            Presenter::Gpu(p) => p.set_stability_metric(on),
+        }
+    }
+
+    /// The scene renderer's number for the frame last presented; `None` without one.
+    pub(crate) fn scene_frame(&self) -> Option<u32> {
+        match self {
+            Presenter::Software => None,
+            #[cfg(windows)]
+            Presenter::Gpu(p) => p.scene_renderer().map(|s| s.frame_index()),
+        }
+    }
+
+    /// The frames the instability metric measured since the last call, oldest first.
+    pub(crate) fn take_stability(&mut self) -> Vec<crate::stability::Sample> {
+        match self {
+            Presenter::Software => Vec::new(),
+            #[cfg(windows)]
+            Presenter::Gpu(p) => p
+                .take_stability()
+                .into_iter()
+                .map(|s| crate::stability::Sample {
+                    frame: s.frame,
+                    change: s.change,
+                    measured: s.measured,
+                })
+                .collect(),
+        }
+    }
+
     /// Whether virtual geometry and virtual texture streaming have both settled (scenes
     /// without streamed data have; `None` without a GPU scene renderer).
     fn all_settled(&self) -> Option<bool> {

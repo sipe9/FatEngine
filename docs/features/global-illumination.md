@@ -58,6 +58,7 @@ _Replaces the probe clipmap. Proposed, not started; D-009 is revised to match. T
 5. **ReSTIR GI** (Epic): per-pixel reservoirs of indirect samples with temporal and spatial reuse, on top of the screen probes.
 
 **Steps** (each with its tests, `fe ci --quick` and a commit; the clipmap stays until step 4 replaces it):
+0. **Measuring first** (done): the temporal instability metric and `fe gi-stability` along fixed camera paths, leak scenes as GPU tests, limits in shade in `fe gi-reference` with a sunset demo, and v1's numbers on all of them (below, "GI v2 step 0").
 1. **World radiance cache:** the hash table, allocation, distance bands, update rays, a debug view; shading reads it directly. GI then reaches every distance (coarsely), which fixes the edge first.
 2. **Screen probes:** placement, tracing with the cache at the end of rays, temporal filtering, the per-pixel gather.
 3. **Quality of the screen probes:** adaptive placement, importance sampling, spatial filtering.
@@ -308,6 +309,35 @@ _Done: the three demos meet their targets in `fe perf`; M7 is complete (`milesto
   - **`GIOutdoor`** (its whole day, 2,880 frames): Low 0.97 ms, Medium 2.22 ms.
   - These are the M7 exit result (`perf/results/20261205-0920-…`); earlier full runs agreed within 0.13 ms. One run in which other programs shared the GPU put `GIInterior` at Low at 1.75 ms: check that the machine is idle before measuring. Paced, before the gather pass, `GIInterior` measured 2.33 and 3.46 ms and `GICornell` 1.47 and 2.45 ms; paced numbers ran high and unsteady (above), so they compare only roughly.
 - **Goldens:** `gicornell`, `giinterior` (the window moment) and `gioutdoor` (6:00) at tick 16 on WARP (the probe rays take seconds a frame there), with editor-standalone and packaged parity. WARP does not render them deterministically (about 1 run in 3 diverges; the RTX 5060 Ti does), so they can fail on their own: an open item in [STATUS.md](../STATUS.md).
+
+## Implemented (GI v2 step 0: measuring v1)
+_Done 2026-12-06: the measurements v2 is judged by ([gi-v2-design.md](../research/gi-v2-design.md), R3 and R5), and v1's numbers on them._
+- **The temporal instability metric** (`stability_measure` in `Scene.hlsl`, after TAA): each output pixel compares the frame the player sees with the one before (TAA's history), reprojected through TAA's velocity, as the absolute difference of l / (1 + l) of the pre-exposed luminance, over pixels whose previous position was on screen. 16 × 16 groups write sums; the frame's mean (on 0..255) is read back a few frames later. `SceneRenderer::set_stability_metric`, `take_stability`.
+- **`--camera-path <FILE>`** (`fe_game::camera_path`): the camera follows keys (`tick`, `position`, `yaw` and `pitch` in degrees, linear between keys) instead of the game, keeping the game's lens. **`--stability-report <FILE>`** (`fe_game::stability`): the metric of every measured frame by tick, as JSON (`fe.stability` v1). Both need a dev or automation build.
+- **`fe gi-stability run [--only DEMO[/PATH]]`** (`tools/py/src/fetools/gi_stability.py`, on the GPU, not in `fe ci`): each path in `Tests/stability/stability.toml` runs packaged at 1280 × 720 with probe GI and with GI off (`--gi off --ao on --reflections on --volumetric-fog on`). A path is a start pose and segments of velocities in the camera's frame, keyed every tick; the camera holds the start until `settle` ticks after the hold. It reports the mean over the moving ticks (and the 95th percentile and the worst frame) and over the last second still before them, and the ratio to GI off against `ratio_limit` (R3: 1.25). Results go to `test-results/gi-stability/`.
+- **v1 along the paths** (RTX 5060 Ti; GI on against GI off, mean change while moving; still: the second before):
+
+  | Path | Moving | GI off | Ratio | Still (GI off) |
+  |---|---|---|---|---|
+  | `gioutdoor/walk` (1.5 m/s) | 0.151 | 0.055 | 2.75x | 0.039 (0.011) |
+  | `gioutdoor/strafe` (8 m/s) | 0.383 | 0.249 | 1.54x | 0.024 (0.007) |
+  | `gioutdoor/flight` (20 m/s) | 0.233 | 0.143 | 1.63x | 0.005 (0.004) |
+  | `gioutdoor/turn` (30°/s) | 0.099 | 0.018 | 5.41x | 0.034 (0.006) |
+  | `gioutdoor/quick-turn` (360°/s) | 0.090 | 0.020 | 4.45x | 0.103 (0.004) |
+  | `gioutdoor/flicks` (90° in 0.1 s) | 0.044 | 0.017 | 2.64x | 0.035 (0.010) |
+  | `giinterior/walk` | 1.292 | 0.114 | 11.3x | 0.522 (0.025) |
+  | `giinterior/strafe` | 1.418 | 0.541 | 2.62x | 0.649 (0.025) |
+  | `giinterior/turn` | 0.872 | 0.059 | 14.9x | 0.533 (0.023) |
+  | `giinterior/quick-turn` | 1.208 | 0.119 | 10.2x | 0.533 (0.023) |
+  | `giinterior/flicks` | 0.904 | 0.068 | 13.3x | 0.522 (0.025) |
+  | `gicornell/strafe` | 0.186 | 0.006 | 31.1x | 0.069 (0.003) |
+  | `gicornell/flicks` | 0.063 | 0.003 | 21.2x | 0.116 (0.003) |
+
+  Every path is over R3. `GIInterior` is noisy even still (0.52, R2 asks for 0.05), as the 2026-12-05 measurements with the editor showed. The first strafe ran through the terracotta wall: the path files keep clear of geometry.
+- **In shade in `fe gi-reference`** (R5): every demo also reports surface blocks (the GI capture's `gtao_depth`, 0 on the sky) under a quarter of the brightest surface block, by luminance: the ratio and the median and 90th percentile block error. `shade_median_block` and `shade_p90_block` make them limits. `fetools.golden.load_exr_channels` reads any channel of the engine's EXRs (FLIP's loader gives RGB only).
+- **`gioutdoor-sunset`:** `GIOutdoor` at 18:00 (tick 2469), the sun 16° up, the hall and the portico in shade, with R5's limits in shade (median 5 %, 90th percentile 12 %).
+- **v1 in shade** (RTX 5060 Ti; ratio, median, 90th percentile): `gicornell` 0.972, 3.8 %, 14.4 %; `giinterior` window 0.987, 5.4 %, 16.2 %, door 0.952, 5.3 %, 14.9 %, lamp 1.005, 4.5 %, 13.3 %, converge 1.038, 7.1 %, 17.0 %; `gioutdoor` morning 0.994, 3.3 %, 8.8 %, noon 0.989, 0.9 %, 5.6 %, evening 0.975, 2.9 %, 8.8 %, following the sun 1.006, 1.4 %, 4.9 %, sunset 0.960, 2.1 %, 13.7 %. The sunset fails its limit; the overall figures of every demo are as in M7.9. These differ from the M7.9 in-shade figures, measured by hand per channel.
+- **Leak tests** (`tools/gpu_tests/tests/gi_leaks.rs`, R5, ignored while v1 fails them; WARP): GI's own light (the frame with probe GI minus the frame without, sun only, so the direct sun cancels) at the demos' 0.5 m spacing. A sealed 2 m box with 0.05 m walls standing on sunlit ground must stay below 0.5 % of the ground outside: v1 lets in 3.4 % on WARP and 6.2 % on the RTX 5060 Ti. A 4 × 3 × 4 m room with 0.2 m walls standing on ground that runs on under them, lit through its door: GI's light on its floor must be within 10 % of the reference's indirect light: v1's is 1.39 times it on both (light from probes outside the walls reaches the floor inside).
 
 ## Key technical challenges
 | Challenge | Plan |

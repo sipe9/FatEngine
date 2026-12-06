@@ -467,6 +467,57 @@ void taa_resolve(uint3 id : SV_DispatchThreadID)
 }
 
 // ---------------------------------------------------------------------------------------------
+// The temporal instability metric (GI v2 step 0, docs/research/gi-v2-design.md): how much the
+// picture changes by itself from one frame to the next. Each output pixel compares this frame's
+// resolved colour with last frame's (TAA's history) reprojected through the velocity, as TAA
+// reads it, on a display-like scale (the pre-exposed luminance l as l / (1 + l)), so motion
+// cancels and what is left is noise, shimmer and popping. Pixels whose previous position is off
+// the screen are skipped. A group per 16 x 16 pixels writes its sums (change, pixels measured)
+// to `params.histogram` (`RWStructuredBuffer<float4>`, one element per group, row-major).
+
+groupshared float2 stability_sums[256];
+
+[numthreads(16, 16, 1)]
+void stability_measure(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex)
+{
+    int2 out_size = int2(frame.taa.xy);
+    float2 sums = 0.0;
+    if (all(int2(id.xy) < out_size) && frame.taa.z > 0.0)
+    {
+        Texture2D<float4> current = ResourceDescriptorHeap[params.scene_color];
+        Texture2D<float4> velocity = ResourceDescriptorHeap[params.taa_velocity];
+        Texture2D<float4> history = ResourceDescriptorHeap[params.taa_history];
+        int2 render = int2(frame.viewport.xy);
+        float2 uv = (float2(id.xy) + 0.5) / float2(out_size);
+        float2 r = uv * frame.viewport.xy;
+        float2 v = velocity.Load(int3(clamp(int2(r), 0, render - 1), 0)).xy;
+        float2 previous = uv - v;
+        if (all(previous >= 0.0) && all(previous <= 1.0))
+        {
+            float now = taa_luma(max(current.Load(int3(id.xy, 0)).rgb, 0.0));
+            float before = taa_luma(max(taa_bilinear(history, previous * float2(out_size), out_size) * frame.taa.w, 0.0));
+            sums = float2(abs(now / (1.0 + now) - before / (1.0 + before)), 1.0);
+        }
+    }
+    stability_sums[index] = sums;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint stride = 128; stride > 0; stride >>= 1)
+    {
+        if (index < stride)
+        {
+            stability_sums[index] += stability_sums[index + stride];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (index == 0)
+    {
+        RWStructuredBuffer<float4> sums_out = ResourceDescriptorHeap[params.histogram];
+        uint groups_x = (uint(out_size.x) + 15) / 16;
+        sums_out[group.y * groups_x + group.x] = float4(stability_sums[0], 0.0, 0.0);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Auto exposure (M6.8; fe_render::exposure): a histogram of the scene color's luminance (divided
 // by the exposure it was written with) in log2 nits, with each bin's sum of in-bin positions.
 

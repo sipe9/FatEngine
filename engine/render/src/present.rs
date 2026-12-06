@@ -602,6 +602,23 @@ impl GpuPresenter {
         }
     }
 
+    /// The temporal instability metric on or off (see
+    /// [`crate::scene_gpu::SceneRenderer::set_stability_metric`]).
+    pub fn set_stability_metric(&mut self, on: bool) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_stability_metric(on);
+        }
+    }
+
+    /// The frames the instability metric measured since the last call (see
+    /// [`crate::scene_gpu::SceneRenderer::take_stability`]).
+    pub fn take_stability(&mut self) -> Vec<crate::scene_gpu::StabilitySample> {
+        self.scene
+            .as_mut()
+            .map(|s| s.take_stability())
+            .unwrap_or_default()
+    }
+
     /// Holds probe GI's light as it is (see [`crate::scene_gpu::SceneRenderer::hold_gi`]).
     pub fn hold_gi(&mut self, hold: bool) {
         if let Some(scene) = &mut self.scene {

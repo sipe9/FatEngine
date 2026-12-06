@@ -18,6 +18,11 @@ gets wrong (a leak, a missing bounce, colour that does not bleed) covers blocks 
 pixels. The limits per demo: the mean ratio of the images, the median and the 90th percentile
 of the blocks' relative error, over blocks with light (above 2 % of the 95th percentile).
 
+In shade (GI v2 step 0, requirement R5 in `docs/research/gi-v2-design.md`): the same over the
+surface blocks (no sky: the GI capture's depth) whose reference luminance is under a quarter of
+the brightest surface block's, lit by GI and the sky alone, where leaks and missing occlusion
+show. Every demo reports it; `shade_median_block` and `shade_p90_block` make it a limit.
+
 Not part of `fe ci`: it needs a GPU with ray tracing and takes minutes per demo. Results go to
 `test-results/gi-reference/` (the captures and `results.json`).
 """
@@ -42,6 +47,8 @@ BLOCK = 16
 # Blocks darker than this share of the 95th percentile block are left out (their relative error
 # is noise). Not of the brightest: a light in view would leave out most of the room.
 LIT_SHARE = 0.02
+# Surface blocks under this share of the brightest surface block are in shade.
+SHADE_SHARE = 0.25
 
 Image = NDArray[np.float32]
 
@@ -58,6 +65,9 @@ class Demo:
     hold_at: int | None = None
     # The reference's hold when it differs from GI's.
     reference_hold_at: int | None = None
+    # Limits in shade (None: reported only).
+    shade_median_block: float | None = None
+    shade_p90_block: float | None = None
 
 
 def load_specs(project_dir: Path) -> list[Demo]:
@@ -81,6 +91,12 @@ def load_specs(project_dir: Path) -> list[Demo]:
                     hold_at=int(raw["hold_at"]) if "hold_at" in raw else None,
                     reference_hold_at=int(raw.get("reference_hold_at", raw.get("hold_at", -1)))
                     if "reference_hold_at" in raw or "hold_at" in raw
+                    else None,
+                    shade_median_block=float(raw["shade_median_block"])
+                    if "shade_median_block" in raw
+                    else None,
+                    shade_p90_block=float(raw["shade_p90_block"])
+                    if "shade_p90_block" in raw
                     else None,
                 )
             )
@@ -123,7 +139,56 @@ def measure(gi: Image, reference: Image) -> Measure:
     )
 
 
-def problems(demo: Demo, m: Measure) -> list[str]:
+@dataclass(frozen=True)
+class Shade:
+    """GI against the reference in shade: the blocks' luminance ratio and relative errors."""
+
+    ratio: float
+    median_block: float
+    p90_block: float
+    blocks: int
+
+
+def luminance(image: Image) -> NDArray[np.float32]:
+    return cast(
+        "NDArray[np.float32]",
+        image[..., 0] * 0.2126 + image[..., 1] * 0.7152 + image[..., 2] * 0.0722,
+    )
+
+
+def surface_mask(depth: NDArray[np.float32], shape: tuple[int, int]) -> NDArray[np.bool_]:
+    """Pixels with a surface (reversed depth above 0) at `shape`, from a depth at any whole
+    fraction of it (the half-resolution GTAO depth)."""
+    scale = shape[0] // depth.shape[0]
+    full = np.repeat(np.repeat(depth > 0.0, scale, axis=0), scale, axis=1)
+    if full.shape[0] < shape[0] or full.shape[1] < shape[1]:
+        raise FeError(f"depth {depth.shape} does not cover the image {shape}")
+    return full[: shape[0], : shape[1]]
+
+
+def measure_shade(gi: Image, reference: Image, surface: NDArray[np.bool_]) -> Shade | None:
+    """GI against the reference over surface blocks in shade; None if there are none."""
+    g, r = (
+        block_means(luminance(gi)[..., None])[..., 0],
+        block_means(luminance(reference)[..., None])[..., 0],
+    )
+    whole = block_means(surface.astype(np.float32)[..., None])[..., 0] >= 1.0
+    if not whole.any():
+        return None
+    brightest = float(r[whole].max())
+    shade = whole & (r < brightest * SHADE_SHARE) & (r > brightest * LIT_SHARE)
+    if not shade.any():
+        return None
+    errors = np.abs(g[shade] - r[shade]) / r[shade]
+    return Shade(
+        ratio=float(g[shade].sum() / r[shade].sum()),
+        median_block=float(np.median(errors)),
+        p90_block=float(np.percentile(errors, 90)),
+        blocks=int(shade.sum()),
+    )
+
+
+def problems(demo: Demo, m: Measure, shade: Shade | None = None) -> list[str]:
     found: list[str] = []
     if abs(m.mean_ratio - 1.0) > demo.mean_ratio:
         found.append(f"mean ratio {m.mean_ratio:.3f} (limit 1 ± {demo.mean_ratio})")
@@ -131,6 +196,20 @@ def problems(demo: Demo, m: Measure) -> list[str]:
         found.append(f"median block error {m.median_block:.3f} (limit {demo.median_block})")
     if m.p90_block > demo.p90_block:
         found.append(f"90th percentile block error {m.p90_block:.3f} (limit {demo.p90_block})")
+    if demo.shade_median_block is not None or demo.shade_p90_block is not None:
+        if shade is None:
+            found.append("no surface blocks in shade")
+        else:
+            if demo.shade_median_block is not None and shade.median_block > demo.shade_median_block:
+                found.append(
+                    f"median block error in shade {shade.median_block:.3f}"
+                    f" (limit {demo.shade_median_block})"
+                )
+            if demo.shade_p90_block is not None and shade.p90_block > demo.shade_p90_block:
+                found.append(
+                    f"90th percentile block error in shade {shade.p90_block:.3f}"
+                    f" (limit {demo.shade_p90_block})"
+                )
     return found
 
 
@@ -198,14 +277,38 @@ def run(exe: Path, cwd: Path, project_dir: Path, out: Path, only: str | None) ->
             ref_dir,
         )
         m = measure(gi, reference)
-        found = problems(demo, m)
+        depth = gi_dir / "gtao_depth.exr"
+        shade = (
+            measure_shade(
+                gi,
+                reference,
+                surface_mask(golden.load_exr_channels(depth)["Y"], (gi.shape[0], gi.shape[1])),
+            )
+            if depth.is_file()
+            else None
+        )
+        found = problems(demo, m, shade)
         passed = passed and not found
+        in_shade = (
+            "no shade"
+            if shade is None
+            else f"in shade {shade.ratio:.3f}, median {shade.median_block:.3f}"
+            f", 90th percentile {shade.p90_block:.3f} ({shade.blocks} blocks)"
+        )
         print(
             f"{demo.name}: mean ratio {m.mean_ratio:.3f}, block error median {m.median_block:.3f}"
-            f", 90th percentile {m.p90_block:.3f} ({m.blocks} blocks)"
+            f", 90th percentile {m.p90_block:.3f} ({m.blocks} blocks); {in_shade}"
             + ("" if not found else " -- " + "; ".join(found))
         )
-        results.append({"demo": demo.name, "map": demo.map, **m.__dict__, "problems": found})
+        results.append(
+            {
+                "demo": demo.name,
+                "map": demo.map,
+                **m.__dict__,
+                "shade": None if shade is None else shade.__dict__,
+                "problems": found,
+            }
+        )
     (out / "results.json").write_text(
         json.dumps(results, indent=2) + "\n", encoding="utf-8", newline="\n"
     )

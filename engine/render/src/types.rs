@@ -474,7 +474,9 @@ pub struct SceneParams {
     pub atmosphere: u32,
     /// The resolve pass's tone curve (M6.8, `Tonemapper::shader_value`).
     pub tonemap: u32,
-    /// The exposure histogram (M6.8): `RWStructuredBuffer<uint>`, counts then sums.
+    /// The exposure histogram (M6.8): `RWStructuredBuffer<uint>`, counts then sums. In the
+    /// `stability` pass, the instability metric's sums per group (`RWStructuredBuffer<float4>`;
+    /// the root constants are full, so it shares this field).
     pub histogram: u32,
     /// Motion (M6.8): if set, `scatter` writes each moved instance's previous transform here
     /// (`RWStructuredBuffer<GpuMotion>`), stamped with `motion_frame`.

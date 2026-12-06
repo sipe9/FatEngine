@@ -18,6 +18,7 @@
 //! tick rate: paced in real time with a window, unpaced when headless.
 
 mod args;
+mod camera_path;
 mod config;
 mod content;
 mod data;
@@ -30,6 +31,7 @@ mod present;
 pub mod replay;
 mod run_mode;
 mod shaders;
+mod stability;
 #[cfg(all(windows, feature = "editor"))]
 pub mod view;
 
@@ -365,6 +367,8 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
         (args.replay.is_some(), "--replay"),
         (args.gpu_debug.is_some(), "--gpu-debug"),
         (args.perf_report.is_some(), "--perf-report"),
+        (args.camera_path.is_some(), "--camera-path"),
+        (args.stability_report.is_some(), "--stability-report"),
     ] {
         if requested && !(BUILD.dev_tools || BUILD.automation) {
             eprintln!(
@@ -690,6 +694,10 @@ struct Services<'a> {
     pipelines: Option<fe_render::PipelineCache>,
     /// `--perf-report` samples.
     perf: Option<perf::PerfRecorder>,
+    /// `--camera-path`: the camera follows it instead of the game.
+    camera_path: Option<camera_path::CameraPath>,
+    /// `--stability-report` measurements.
+    stability: Option<stability::StabilityRecorder>,
 }
 
 impl Services<'_> {
@@ -1002,6 +1010,16 @@ pub fn run_in_mode<G: Game>(
             .perf_report
             .as_ref()
             .map(|_| perf::PerfRecorder::default()),
+        camera_path: args
+            .camera_path
+            .as_deref()
+            .map(camera_path::CameraPath::load)
+            .transpose()
+            .map_err(RunError::Environment)?,
+        stability: args
+            .stability_report
+            .as_ref()
+            .map(|_| stability::StabilityRecorder::default()),
     };
     if services.perf.is_some() {
         services.presenter.record_gpu_samples();
@@ -1121,6 +1139,23 @@ pub fn run_in_mode<G: Game>(
         perf::write(path, &report)
             .map_err(|e| RunError::Environment(format!("cannot write {}: {e}", path.display())))?;
         tracing::info!(path = %path.display(), "perf report written");
+    }
+    if let (Some(path), Some(recorder)) = (&args.stability_report, &services.stability) {
+        let (width, height) = surface.client_size();
+        let context = serde_json::json!({
+            "engine": env!("CARGO_PKG_VERSION"),
+            "project": project.name,
+            "build": BUILD.to_string(),
+            "map": map_name,
+            "presenter": services.presenter.name(),
+            "width": width,
+            "height": height,
+            "ticks": summary.ticks,
+            "camera_path": args.camera_path.as_ref().map(|p| p.display().to_string()),
+        });
+        perf::write(path, &recorder.report(context))
+            .map_err(|e| RunError::Environment(format!("cannot write {}: {e}", path.display())))?;
+        tracing::info!(path = %path.display(), "stability report written");
     }
     drop(services); // the presenter waits for its frames before the GPU shuts down
     if let Some(gpu) = gpu {
@@ -1393,9 +1428,21 @@ fn main_loop<G: Game>(
                         scene: &mut services.scene,
                     },
                 );
+                if let Some(path) = &services.camera_path {
+                    services.scene.camera = path.camera(tick.0, &services.scene.camera);
+                }
+                if services.stability.is_some() {
+                    services.presenter.set_stability_metric(true);
+                }
                 services
                     .presenter
                     .present(surface, draw, &mut services.scene)?;
+                if let Some(recorder) = &mut services.stability {
+                    if let Some(frame) = services.presenter.scene_frame() {
+                        recorder.presented(frame, tick.0);
+                    }
+                    recorder.measured(services.presenter.take_stability());
+                }
                 if let Some(dir) = &args.capture_frames {
                     save_frame(&mut services.presenter, surface, dir, tick.0)?;
                 }

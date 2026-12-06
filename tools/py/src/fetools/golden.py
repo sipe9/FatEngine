@@ -101,6 +101,54 @@ def load_image(path: Path) -> Image:
     return np.ascontiguousarray(image[:, :, :3])
 
 
+def load_exr_channels(path: Path) -> dict[str, NDArray[np.float32]]:
+    """Every channel (HxW) of an EXR in the engine's form (`fe_platform::exr`: single-part
+    scanline, uncompressed, HALF or FLOAT), by name. FLIP's loader gives only RGB."""
+    data = path.read_bytes()
+    if data[:4] != b"\x76\x2f\x31\x01":
+        raise FeError(f"{path}: not an EXR")
+    at = 8
+    channels: list[tuple[str, int]] = []
+    window: tuple[int, int, int, int] | None = None
+    compression = 0
+    while data[at] != 0:
+        name_end = data.index(0, at)
+        type_end = data.index(0, name_end + 1)
+        name = data[at:name_end].decode()
+        size = int.from_bytes(data[type_end + 1 : type_end + 5], "little")
+        value = data[type_end + 5 : type_end + 5 + size]
+        if name == "channels":
+            i = 0
+            while value[i] != 0:
+                end = value.index(0, i)
+                kind = int.from_bytes(value[end + 1 : end + 5], "little")
+                channels.append((value[i:end].decode(), kind))
+                i = end + 17
+        elif name == "dataWindow":
+            window = cast(
+                "tuple[int, int, int, int]",
+                tuple(
+                    int.from_bytes(value[j : j + 4], "little", signed=True) for j in range(0, 16, 4)
+                ),
+            )
+        elif name == "compression":
+            compression = value[0]
+        at = type_end + 5 + size
+    if window is None or compression != 0 or any(kind not in (1, 2) for _, kind in channels):
+        raise FeError(f"{path}: not an uncompressed scanline EXR of HALF or FLOAT channels")
+    width, height = window[2] - window[0] + 1, window[3] - window[1] + 1
+    at += 1 + height * 8
+    dtypes = [np.dtype("<f2") if kind == 1 else np.dtype("<f4") for _, kind in channels]
+    line = sum(d.itemsize for d in dtypes) * width
+    out = {name: np.zeros((height, width), np.float32) for name, _ in channels}
+    for y in range(height):
+        block = at + y * (8 + line) + 8
+        for (name, _), dtype in zip(channels, dtypes, strict=True):
+            out[name][y] = np.frombuffer(data, dtype, width, block)
+            block += dtype.itemsize * width
+    return out
+
+
 def flip(reference: Image, test: Image, kind: str) -> tuple[Image, float]:
     """FLIP error map (HxW, 0 = identical, 1 = maximal) and its mean."""
     dynamic = "HDR" if kind == "hdr" else "LDR"

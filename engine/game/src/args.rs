@@ -144,6 +144,12 @@ Options:
                         checkpoints; exit code 8 on divergence (dev/automation builds only).
   --perf-report <FILE>  Write CPU frame times and per-pass GPU timings (after a warm-up) as
                         JSON at exit (dev/automation builds; used by `fe perf`).
+  --camera-path <FILE>  Move the camera along a path of keys (JSON: tick, position, yaw and
+                        pitch in degrees) instead of the game's camera (dev/automation builds;
+                        used by `fe gi-stability`).
+  --stability-report <FILE>
+                        Measure the temporal instability metric each frame (needs TAA) and
+                        write it as JSON at exit (dev/automation builds; `fe gi-stability`).
   --crash-dir <DIR>     Crash report directory (default: %LOCALAPPDATA%/FatEngine/<project>/Crashes).
   --crash-test <KIND>   Crash on purpose after the first frame: panic, access-violation or
                         stack-overflow (dev/automation builds only; tests the crash handler).
@@ -256,6 +262,10 @@ pub struct LaunchArgs {
     pub agent_tier: String,
     pub crash_dir: Option<PathBuf>,
     pub perf_report: Option<PathBuf>,
+    /// `--camera-path`: a camera path file replacing the game's camera.
+    pub camera_path: Option<PathBuf>,
+    /// `--stability-report`: where to write the temporal instability metric.
+    pub stability_report: Option<PathBuf>,
     /// `--map`: overrides the project's startup map.
     pub map: Option<String>,
     pub crash_test: Option<CrashTest>,
@@ -326,6 +336,8 @@ impl Default for LaunchArgs {
             agent_tier: "interact".to_owned(),
             crash_dir: None,
             perf_report: None,
+            camera_path: None,
+            stability_report: None,
             map: None,
             crash_test: None,
             record: None,
@@ -883,6 +895,12 @@ where
             "--perf-report" => {
                 parsed.perf_report = Some(PathBuf::from(value_for("--perf-report")?));
             }
+            "--camera-path" => {
+                parsed.camera_path = Some(PathBuf::from(value_for("--camera-path")?));
+            }
+            "--stability-report" => {
+                parsed.stability_report = Some(PathBuf::from(value_for("--stability-report")?));
+            }
             "--crash-test" => {
                 let value = value_for("--crash-test")?;
                 parsed.crash_test =
@@ -1036,6 +1054,10 @@ mod tests {
             "low",
             "--hold-at",
             "300",
+            "--camera-path",
+            "path.json",
+            "--stability-report",
+            "stability.json",
             "--gi-debug",
             "irradiance",
             "--ao",
@@ -1062,6 +1084,8 @@ mod tests {
         assert_eq!(args.gi_cascades, Some(5));
         assert_eq!(args.gi_quality, Some(fe_render::gi::GiQuality::Low));
         assert_eq!(args.hold_at, Some(300));
+        assert_eq!(args.camera_path, Some(PathBuf::from("path.json")));
+        assert_eq!(args.stability_report, Some(PathBuf::from("stability.json")));
         assert!(parse_strs(&["--gi-quality", "epic"]).is_err());
         assert_eq!(args.ao, Some(false));
         assert_eq!(args.reflections, Some(true));
