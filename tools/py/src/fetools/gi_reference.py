@@ -220,7 +220,7 @@ def game_args(
     reference: bool,
     hold_at: int | None = None,
     *,
-    mode: str = "probes",
+    mode: str = "screen",
 ) -> list[str]:
     """The game's flags for a GI capture (GI as `mode` says, a key of `GI_MODES`) or the
     reference's."""
@@ -251,10 +251,10 @@ def game_args(
 
 
 # The game's flags for each GI mode `fe gi-reference` and `fe gi-stability` run: v1's probe
-# clipmap (the map's GI), the world radiance cache (GI v2 step 1), screen probes on the cache
-# (GI v2 step 2).
+# clipmap (the screen probes off), the world radiance cache (GI v2 step 1), screen probes on the
+# cache (GI v2 step 2, the game's default; given anyway, so a run says what it measured).
 GI_MODES = {
-    "probes": [],
+    "probes": ["--gi-screen-probes", "off"],
     "cache": ["--gi-cache", "on"],
     "screen": ["--gi-screen-probes", "on"],
 }
@@ -276,7 +276,7 @@ def capture(exe: Path, cwd: Path, args: list[str], frames: int, out_dir: Path) -
 
 
 def run(
-    exe: Path, cwd: Path, project_dir: Path, out: Path, only: str | None, *, mode: str = "probes"
+    exe: Path, cwd: Path, project_dir: Path, out: Path, only: str | None, *, mode: str = "screen"
 ) -> bool:
     """Runs the demos (or only `only`; GI as `mode` says, a key of `GI_MODES`), prints
     each against its limits and writes `results.json` to `out`. Returns whether every demo is

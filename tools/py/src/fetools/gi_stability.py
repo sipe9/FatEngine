@@ -161,7 +161,7 @@ def camera_keys(path: CameraPath, start: int) -> list[dict[str, Any]]:
 
 
 def game_args(
-    demo: Demo, frames: int, path_file: Path, report: Path, *, gi: bool, mode: str = "probes"
+    demo: Demo, frames: int, path_file: Path, report: Path, *, gi: bool, mode: str = "screen"
 ) -> list[str]:
     """The game's flags for one run: GI on (as `mode` says, a key of `GI_MODES`) or off."""
     args = [
@@ -210,7 +210,7 @@ def window(frames: list[dict[str, Any]], first: int, last: int) -> Window:
 
 
 def measure(
-    exe: Path, cwd: Path, demo: Demo, path: CameraPath, out: Path, *, gi: bool, mode: str = "probes"
+    exe: Path, cwd: Path, demo: Demo, path: CameraPath, out: Path, *, gi: bool, mode: str = "screen"
 ) -> tuple[Window, Window]:
     """Runs one path; (moving, still) windows."""
     start = (demo.hold_at or 0) + demo.settle
@@ -241,7 +241,7 @@ def ratio(on: float, off: float) -> float:
 
 
 def run(
-    exe: Path, cwd: Path, project_dir: Path, out: Path, only: str | None, *, mode: str = "probes"
+    exe: Path, cwd: Path, project_dir: Path, out: Path, only: str | None, *, mode: str = "screen"
 ) -> bool:
     """Runs the demos' paths (or only demo or `demo/path` `only`) with GI on (as `mode` says, a
     key of `GI_MODES`) and off, prints each and writes `results.json` to `out`.

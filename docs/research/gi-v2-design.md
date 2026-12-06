@@ -402,6 +402,10 @@ Each step lands with its tests, `fe ci --quick` and a commit; v1 keeps working u
      gather took the ring or the cache: the door's frame and the ceiling's seams, where the
      blotches were, which adaptive probes are for.
 
+   **On by default** (2026-12-06, at the user's call after the fly-through): wherever GI is on,
+   the screen probes on the cache light the view in the game and the editor; v1's probes stay
+   behind `--gi-screen-probes off` until step 4 removes them.
+
    Left for step 3:
    - R3 on the turns and flicks: with the per-pixel history five paths meet it (as committed,
      none), among them `GIInterior`'s new `mouse-look` (1.22x); the quick turns and flicks are at

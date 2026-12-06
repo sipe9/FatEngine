@@ -1534,9 +1534,10 @@ fn map_scene(scene: &mut Scene, map: &MapAsset) {
 }
 
 /// The 3D scene's settings for `map` under `args`: the game's and the editor's views share them.
-/// Probe GI (M7.3) is `--gi`, else on with `--gi-debug` or when the map has GI settings (M7.9);
-/// `--gi-cache on` lights shading from the world radiance cache instead (GI v2 step 1), and
-/// `--gi-screen-probes on` from screen probes on top of it (GI v2 step 2; turns the cache on);
+/// GI is `--gi`, else on with `--gi-debug` or when the map has GI settings (M7.9). Where it is
+/// on, GI v2's screen probes on the world radiance cache light it by default (step 2; the cache
+/// turns v1's probe clipmap off); `--gi-screen-probes off` gives v1's probes, `--gi-cache on`
+/// the cache alone (step 1), and `--gi-debug irradiance` v1's probes' view;
 /// reflections, GTAO and volumetric fog follow it unless their own flags say otherwise, at the
 /// quality tier's settings (`--gi-quality`, M7.9).
 #[cfg(windows)]
@@ -1548,14 +1549,14 @@ fn scene_options<'a>(
 ) -> present::SceneOptions<'a> {
     let map_gi = map.settings.lighting.gi;
     let quality = args.gi_quality.unwrap_or_default();
-    let screen_probes_on = args
-        .gi_screen_probes
-        .unwrap_or(args.gi_debug.as_deref() == Some("screen-probes"));
+    let map_gi_on = args
+        .gi
+        .unwrap_or(args.gi_debug.is_some() || map_gi.is_some());
+    let screen_probes_on = args.gi_screen_probes.unwrap_or(
+        map_gi_on && args.gi_cache != Some(true) && args.gi_debug.as_deref() != Some("irradiance"),
+    );
     let cache_on = screen_probes_on || args.gi_cache.unwrap_or(false);
-    let gi_on = cache_on
-        || args
-            .gi
-            .unwrap_or(args.gi_debug.is_some() || map_gi.is_some());
+    let gi_on = cache_on || map_gi_on;
     present::SceneOptions {
         path: args.scene_path.as_deref(),
         debug_view,
@@ -1603,9 +1604,10 @@ fn scene_options<'a>(
                 ..defaults
             }
         }),
-        // The world radiance cache (GI v2 step 1): `--gi-cache on`, in place of the probes.
+        // The world radiance cache (GI v2 step 1), in place of the probes: under the screen
+        // probes, or alone with `--gi-cache on`.
         radiance_cache: cache_on.then(fe_render::radiance_cache::CacheSettings::default),
-        // The screen probes (GI v2 step 2): `--gi-screen-probes on`, on top of the cache.
+        // The screen probes (GI v2 step 2), on top of the cache: the default GI.
         screen_probes: screen_probes_on
             .then(fe_render::screen_probes::ScreenProbeSettings::default),
     }

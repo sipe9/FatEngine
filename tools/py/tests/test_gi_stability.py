@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from fetools import gi_stability
+from fetools import gi_reference, gi_stability
 from fetools.errors import FeError
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -55,7 +55,10 @@ def test_gi_off_keeps_the_rest_of_the_lighting() -> None:
     off = gi_stability.game_args(demo, 99, Path("p.json"), Path("r.json"), gi=False)
     assert "--gi" not in on
     assert on[on.index("--hold-at") + 1] == "5"
-    assert off[len(on) :] == gi_stability.GI_OFF
+    # GI on is the default mode's flags (the screen probes) after the common ones.
+    mode = gi_reference.GI_MODES["screen"]
+    assert on[-len(mode) :] == mode
+    assert off[len(on) - len(mode) :] == gi_stability.GI_OFF
     no_hold = gi_stability.Demo("d", "Maps/M", settle=10)
     assert "--hold-at" not in gi_stability.game_args(no_hold, 9, Path("p"), Path("r"), gi=True)
 

@@ -71,12 +71,12 @@ impl std::fmt::Debug for ViewEngine {
     }
 }
 
-/// Which GI the views use in place of the map's probe GI (GI v2, in progress): the world
-/// radiance cache (step 1), screen probes on it (step 2; turns the cache on).
+/// The views' GI v2 flags, as the game's `--gi-cache` and `--gi-screen-probes` (`None`: the
+/// game's default, screen probes on the world radiance cache wherever the map has GI).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ViewGi {
-    pub cache: bool,
-    pub screen_probes: bool,
+    pub cache: Option<bool>,
+    pub screen_probes: Option<bool>,
 }
 
 impl ViewEngine {
@@ -97,8 +97,8 @@ impl ViewEngine {
             fe_io::AssetLoader::new(Arc::clone(&content) as Arc<dyn fe_io::AssetSource>, jobs);
         let defaults = LaunchArgs {
             gpu: Some(gpu),
-            gi_cache: Some(gi.cache),
-            gi_screen_probes: Some(gi.screen_probes),
+            gi_cache: gi.cache,
+            gi_screen_probes: gi.screen_probes,
             ..LaunchArgs::default()
         };
         let plan = gpu::plan(&defaults, |_| None)

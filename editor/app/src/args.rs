@@ -15,11 +15,11 @@ usage: fe-editor [--project DIR] [--ui-url URL | --ui-dir DIR] [--width PX] [--h
   --gpu GPU       what the viewports render on: auto (default, or FE_GPU), warp, an adapter
                   index, or none (no viewports)
   --gi-cache on|off
-                  GI from the world radiance cache (GI v2 step 1, in progress) in place of
-                  the probes in the viewports (default off)
+                  on: the viewports' GI from the world radiance cache alone (GI v2 step 1)
+                  in place of the screen probes (default: under the screen probes)
   --gi-screen-probes on|off
-                  GI from screen probes on the world radiance cache (GI v2 step 2, in
-                  progress) in the viewports (default off; turns the cache on)
+                  the viewports' GI from screen probes on the world radiance cache (GI v2
+                  step 2; default on wherever the map has GI); off: v1's probes
   --auto REPORT   drive the UI through the smoke scenario on a copy of the project's
                   content, write a JSON report and exit (0: passed)";
 
@@ -40,10 +40,12 @@ pub struct Args {
     pub height: i32,
     /// `--gpu`, as given (the host parses it); `None`: `FE_GPU`, else auto.
     pub gpu: Option<String>,
-    /// `--gi-cache`: the viewports' GI from the world radiance cache (GI v2 step 1).
-    pub gi_cache: bool,
-    /// `--gi-screen-probes`: the viewports' GI from screen probes on the cache (GI v2 step 2).
-    pub gi_screen_probes: bool,
+    /// `--gi-cache`: the viewports' GI from the world radiance cache alone (GI v2 step 1);
+    /// `None`: the game's default.
+    pub gi_cache: Option<bool>,
+    /// `--gi-screen-probes`: the viewports' GI from screen probes on the cache (GI v2 step 2);
+    /// `None`: the game's default (on wherever the map has GI).
+    pub gi_screen_probes: Option<bool>,
     pub auto: Option<PathBuf>,
 }
 
@@ -56,8 +58,8 @@ impl Args {
             width: 1600,
             height: 1000,
             gpu: None,
-            gi_cache: false,
-            gi_screen_probes: false,
+            gi_cache: None,
+            gi_screen_probes: None,
             auto: None,
         };
         let mut it = args.into_iter();
@@ -72,15 +74,15 @@ impl Args {
                 "--gpu" => out.gpu = Some(value()?),
                 "--gi-cache" => {
                     out.gi_cache = match value()?.as_str() {
-                        "on" => true,
-                        "off" => false,
+                        "on" => Some(true),
+                        "off" => Some(false),
                         other => return Err(format!("--gi-cache: on or off, not {other}")),
                     }
                 }
                 "--gi-screen-probes" => {
                     out.gi_screen_probes = match value()?.as_str() {
-                        "on" => true,
-                        "off" => false,
+                        "on" => Some(true),
+                        "off" => Some(false),
                         other => {
                             return Err(format!("--gi-screen-probes: on or off, not {other}"));
                         }
@@ -121,8 +123,7 @@ mod tests {
         assert!(a.project.ends_with("projects/SampleGame"));
         assert!(matches!(&a.ui, Ui::Dir(d) if d.ends_with("editor/ui/dist")));
         assert_eq!((a.width, a.height, a.auto), (1600, 1000, None));
-        assert!(!a.gi_cache);
-        assert!(!a.gi_screen_probes);
+        assert_eq!((a.gi_cache, a.gi_screen_probes), (None, None));
         let a = parse(&[
             "--project",
             "P",
@@ -140,8 +141,8 @@ mod tests {
             "on",
         ])
         .unwrap();
-        assert!(a.gi_cache);
-        assert!(a.gi_screen_probes);
+        assert_eq!(a.gi_cache, Some(true));
+        assert_eq!(a.gi_screen_probes, Some(true));
         assert!(parse(&["--gi-screen-probes", "maybe"]).is_err());
         assert!(parse(&["--gi-cache", "maybe"]).is_err());
         assert_eq!(a.project, PathBuf::from("P"));

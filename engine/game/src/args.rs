@@ -95,13 +95,13 @@ Options:
   --gi-quality <low|medium>
                         Probe GI's quality tier: low (64 rays, probes updated a third as often,
                         one GTAO slice, no ray traced reflections) or medium (default).
-  --gi-cache <on|off>   GI from the world radiance cache (GI v2 step 1, in progress): a sparse
-                        hash table of irradiance with no range limit, in place of the probes
-                        (default off; turns GI and ray tracing on).
+  --gi-cache <on|off>   GI from the world radiance cache alone (GI v2 step 1): a sparse hash
+                        table of irradiance with no range limit, in place of the screen probes
+                        (default: under the screen probes; on turns GI and ray tracing on).
   --gi-screen-probes <on|off>
-                        Screen probes (GI v2 step 2, in progress) on top of the world radiance
-                        cache: a probe per 16 x 16 pixel tile lights the view (default off; turns
-                        the cache on).
+                        Screen probes (GI v2 step 2) on top of the world radiance cache: a probe
+                        per 16 x 16 pixel tile lights the view (default: on wherever GI is, except
+                        with --gi-cache on or --gi-debug irradiance; off gives v1's probes).
   --gi-debug <VIEW>     GI debug view: irradiance (the probes' light on white diffuse surfaces;
                         turns probe GI on) or screen-probes (the screen probes by age and where
                         each pixel's light comes from; turns them on).
@@ -233,9 +233,9 @@ pub struct LaunchArgs {
     /// `--gi-quality`; `None` = medium.
     pub gi_quality: Option<fe_render::gi::GiQuality>,
     pub gi_debug: Option<String>,
-    /// `--gi-cache`; `None` = off.
+    /// `--gi-cache`; `None` = under the screen probes only.
     pub gi_cache: Option<bool>,
-    /// `--gi-screen-probes`; `None` = off.
+    /// `--gi-screen-probes`; `None` = on wherever GI is (see `scene_options`).
     pub gi_screen_probes: Option<bool>,
     /// `--atmosphere`, `--fog`; `None` = the map's.
     pub atmosphere: Option<bool>,

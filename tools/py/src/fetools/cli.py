@@ -122,9 +122,9 @@ def _add_gi_reference_parser(add_parser: Callable[..., argparse.ArgumentParser])
     gi_ref_run.add_argument(
         "--gi-mode",
         choices=["probes", "cache", "screen"],
-        default="probes",
-        help="v1's probes (default), the world radiance cache (GI v2 step 1) or screen probes on"
-        " it (step 2)",
+        default="screen",
+        help="v1's probes, the world radiance cache (GI v2 step 1) or screen probes on it (step"
+        " 2, the game's default and this one's)",
     )
 
 
@@ -142,9 +142,9 @@ def _add_gi_stability_parser(add_parser: Callable[..., argparse.ArgumentParser])
     gi_stab_run.add_argument(
         "--gi-mode",
         choices=["probes", "cache", "screen"],
-        default="probes",
-        help="v1's probes (default), the world radiance cache (GI v2 step 1) or screen probes on"
-        " it (step 2)",
+        default="screen",
+        help="v1's probes, the world radiance cache (GI v2 step 1) or screen probes on it (step"
+        " 2, the game's default and this one's)",
     )
     gi_stab_video = gi_stab_sub.add_parser(
         "video", help="package, render one path in two or three GI modes, MP4 side by side"
