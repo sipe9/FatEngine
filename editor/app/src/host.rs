@@ -166,7 +166,14 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
         &data_dir,
         model,
         Session::with_content(&content),
-        Viewports::new(&project, gpu, args.gi_cache),
+        Viewports::new(
+            &project,
+            gpu,
+            fe_game::view::ViewGi {
+                cache: args.gi_cache,
+                screen_probes: args.gi_screen_probes,
+            },
+        ),
     )?;
     host.webview2_version = version;
     // Deleted content goes to the recycle bin; an automated run works on a copy of the

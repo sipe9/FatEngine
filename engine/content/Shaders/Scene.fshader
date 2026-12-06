@@ -98,6 +98,16 @@
       "stage": "compute"
     },
     {
+      "name": "screen_probe_trace",
+      "function": "screen_probe_trace",
+      "stage": "compute"
+    },
+    {
+      "name": "screen_probe_filter",
+      "function": "screen_probe_filter",
+      "stage": "compute"
+    },
+    {
       "name": "exposure_clear",
       "function": "exposure_clear",
       "stage": "compute"

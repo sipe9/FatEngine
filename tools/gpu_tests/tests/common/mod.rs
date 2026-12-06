@@ -19,7 +19,10 @@ use fe_rhi::{AdapterSelect, BufferAccess, DebugLevel, InstanceDesc, MemoryKind, 
 use fe_rhi_d3d12::{Buffer, Device, Instance};
 use fe_shader::{Dxc, EntryRequest, Stage, resolve};
 
-pub const TIMEOUT_MS: u32 = 10_000;
+/// The tests' own waits (readbacks, idle): WARP's timeout in `fe_render`'s presenter, since a
+/// frame that compiles the GI passes' shaders can take minutes while `fe ci` runs eight test
+/// binaries at once.
+pub const TIMEOUT_MS: u32 = 300_000;
 
 /// A WARP device with the debug layer (where installed). `FE_TEST_GPU=hardware` uses the
 /// first adapter meeting the baseline instead (local runs on a real GPU).
@@ -245,6 +248,11 @@ pub fn visibility_library() -> ShaderLibrary {
             ("vis_ps", Stage::Pixel, ShaderStage::Pixel),
             ("vis_shade", Stage::Compute, ShaderStage::Compute),
             ("vis_gi_gather", Stage::Compute, ShaderStage::Compute),
+            (
+                "vis_screen_probe_place",
+                Stage::Compute,
+                ShaderStage::Compute,
+            ),
             ("vis_gtao_depth", Stage::Compute, ShaderStage::Compute),
             ("vis_gtao", Stage::Compute, ShaderStage::Compute),
             ("vis_gtao_blur", Stage::Compute, ShaderStage::Compute),
@@ -285,6 +293,8 @@ pub fn scene_library() -> ShaderLibrary {
             ("cache_maintain", Stage::Compute, ShaderStage::Compute),
             ("cache_update", Stage::Compute, ShaderStage::Compute),
             ("cache_warm", Stage::Compute, ShaderStage::Compute),
+            ("screen_probe_trace", Stage::Compute, ShaderStage::Compute),
+            ("screen_probe_filter", Stage::Compute, ShaderStage::Compute),
             ("exposure_clear", Stage::Compute, ShaderStage::Compute),
             ("exposure_histogram", Stage::Compute, ShaderStage::Compute),
             (

@@ -220,10 +220,10 @@ def game_args(
     reference: bool,
     hold_at: int | None = None,
     *,
-    cache: bool = False,
+    mode: str = "probes",
 ) -> list[str]:
-    """The game's flags for a GI capture (the world radiance cache with `cache`, else the map's
-    GI) or the reference's."""
+    """The game's flags for a GI capture (GI as `mode` says, a key of `GI_MODES`) or the
+    reference's."""
     args = [
         "--map",
         map_name,
@@ -243,11 +243,26 @@ def game_args(
     ]
     if reference:
         args += ["--rt-debug", "reference"]
-    elif cache:
-        args += ["--gi-cache", "on"]
+    else:
+        args += GI_MODES[mode]
     if hold_at is not None:
         args += ["--hold-at", str(hold_at)]
     return args
+
+
+# The game's flags for each GI mode `fe gi-reference` and `fe gi-stability` run: v1's probe
+# clipmap (the map's GI), the world radiance cache (GI v2 step 1), screen probes on the cache
+# (GI v2 step 2).
+GI_MODES = {
+    "probes": [],
+    "cache": ["--gi-cache", "on"],
+    "screen": ["--gi-screen-probes", "on"],
+}
+
+
+def results_dir(name: str, mode: str) -> str:
+    """The `test-results` folder of tool `name`'s runs in GI `mode` (the probes': `name`)."""
+    return name if mode == "probes" else f"{name}-{mode}"
 
 
 def capture(exe: Path, cwd: Path, args: list[str], frames: int, out_dir: Path) -> Image:
@@ -261,9 +276,9 @@ def capture(exe: Path, cwd: Path, args: list[str], frames: int, out_dir: Path) -
 
 
 def run(
-    exe: Path, cwd: Path, project_dir: Path, out: Path, only: str | None, *, cache: bool = False
+    exe: Path, cwd: Path, project_dir: Path, out: Path, only: str | None, *, mode: str = "probes"
 ) -> bool:
-    """Runs the demos (or only `only`; GI from the world radiance cache with `cache`), prints
+    """Runs the demos (or only `only`; GI as `mode` says, a key of `GI_MODES`), prints
     each against its limits and writes `results.json` to `out`. Returns whether every demo is
     within its limits."""
     demos = [d for d in load_specs(project_dir) if only is None or d.name == only]
@@ -278,7 +293,7 @@ def run(
         gi = capture(
             exe,
             cwd,
-            game_args(demo.map, demo.frames, gi_dir, False, demo.hold_at, cache=cache),
+            game_args(demo.map, demo.frames, gi_dir, False, demo.hold_at, mode=mode),
             demo.frames,
             gi_dir,
         )

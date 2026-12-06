@@ -73,6 +73,11 @@
       "stage": "compute"
     },
     {
+      "name": "vis_screen_probe_place",
+      "function": "vis_screen_probe_place",
+      "stage": "compute"
+    },
+    {
       "name": "vis_gtao_depth",
       "function": "vis_gtao_depth",
       "stage": "compute"

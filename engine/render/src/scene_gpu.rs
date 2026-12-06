@@ -56,12 +56,13 @@ use crate::types::{
     ATMOSPHERE_FOG, ATMOSPHERE_ON, AtmosphereParams, CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE,
     ClearParams, CompositeParams, CullParams, DrawArgs, DrawParams, ExposureParams, GI_CACHE,
     GI_DEBUG, GI_HISTORY, GI_ON, GI_RESTART, GpuBvhNode, GpuCacheEntry, GpuChunk, GpuDraw,
-    GpuGiCascade, GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuMotion, GpuProbe, GpuShadowView,
-    GpuVCluster, GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, LightCullParams,
-    MAX_HZB_LEVELS, MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS,
-    RT_LIGHT_GRID_CLAMPED, RT_REFERENCE_PIXEL_CENTER, ResolveParams, RtParams, SHADOW_VIEW_RESET,
-    ScatterParams, SceneFrame, SceneVertex, SelectParams, ShadowParams, StabilityParams, TaaParams,
-    VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster, VisParams,
+    GpuGiCascade, GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuMotion, GpuProbe, GpuScreenProbe,
+    GpuShadowView, GpuVCluster, GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION,
+    LightCullParams, MAX_HZB_LEVELS, MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE,
+    RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED, RT_REFERENCE_PIXEL_CENTER, ResolveParams, RtParams,
+    SCREEN_PROBES_HISTORY, SCREEN_PROBES_ON, SHADOW_VIEW_RESET, ScatterParams, SceneFrame,
+    SceneVertex, SelectParams, ShadowParams, StabilityParams, TaaParams, VSM_LEVELS, VSM_PAGE,
+    VSM_PAGES, VT_TEXTURE_FLAG, VisCluster, VisParams,
 };
 
 /// Shader library of the GPU scene.
@@ -529,6 +530,8 @@ struct VisPipelines {
     shade: ComputePipeline,
     /// The probes' light at each pixel before shading (M7.9).
     gi_gather: ComputePipeline,
+    /// Screen probe placement (GI v2 step 2).
+    screen_probe_place: ComputePipeline,
     /// GTAO (M7.6): the half-resolution horizons and their blur.
     gtao_depth: ComputePipeline,
     gtao: ComputePipeline,
@@ -577,6 +580,7 @@ impl VisPipelines {
             software: compute("vis_sw")?,
             shade: compute("vis_shade")?,
             gi_gather: compute("vis_gi_gather")?,
+            screen_probe_place: compute("vis_screen_probe_place")?,
             gtao_depth: compute("vis_gtao_depth")?,
             gtao: compute("vis_gtao")?,
             gtao_blur: compute("vis_gtao_blur")?,
@@ -619,6 +623,9 @@ struct Pipelines {
     cache_maintain: ComputePipeline,
     cache_update: ComputePipeline,
     cache_warm: ComputePipeline,
+    /// Screen probes (GI v2 step 2): history, rays, blend and irradiance.
+    screen_probe_trace: ComputePipeline,
+    screen_probe_filter: ComputePipeline,
     /// RT reflections (M7.7): the rays, the temporal and spatial denoisers, the composite.
     rt_reflect: ComputePipeline,
     reflect_temporal: ComputePipeline,
@@ -731,6 +738,8 @@ impl Pipelines {
             cache_maintain: compute("cache_maintain")?,
             cache_update: compute("cache_update")?,
             cache_warm: compute("cache_warm")?,
+            screen_probe_trace: compute("screen_probe_trace")?,
+            screen_probe_filter: compute("screen_probe_filter")?,
             rt_reflect: compute("rt_reflect")?,
             reflect_temporal: compute("reflect_temporal")?,
             reflect_spatial: compute("reflect_spatial")?,
@@ -1810,6 +1819,8 @@ pub struct SceneFrameData {
     /// The world radiance cache this frame (GI v2 step 1, in place of the probes): cleared,
     /// maintained and updated (not while held), and its update list's capacity.
     cache: Option<CacheFrame>,
+    /// The screen probes this frame (GI v2 step 2; with the cache, visibility path).
+    screen: Option<ScreenFrame>,
     /// GTAO this frame (M7.6; visibility path).
     gtao: bool,
     /// RT reflections this frame (M7.7; visibility path, ray tracing).
@@ -1969,6 +1980,10 @@ pub struct SceneRenderer {
     /// probes) and its table on the GPU.
     cache_settings: Option<crate::radiance_cache::CacheSettings>,
     cache: Option<CacheTable>,
+    /// The screen probes (GI v2 step 2): their settings (none: off; on with the cache, on the
+    /// visibility path) and their buffers on the GPU.
+    screen_settings: Option<crate::screen_probes::ScreenProbeSettings>,
+    screen: Option<ScreenProbeBuffers>,
     gi_state: crate::gi::GiState,
     gi_sampler: Descriptor,
     gi_updates: u32,
@@ -2068,6 +2083,104 @@ impl CacheTable {
             list,
             access: [BufferAccess::None; 3],
             cleared: false,
+            frame: 0,
+        })
+    }
+}
+
+/// The screen probes' frame constants (GI v2 step 2; `SceneFrame::gi_screen*`), all zero with
+/// them off.
+#[derive(Debug, Clone, Copy, Default)]
+struct ScreenConstants {
+    screen: [u32; 4],
+    grid: [u32; 4],
+    directions: [u32; 4],
+    params: [f32; 4],
+}
+
+/// The screen probes' frame (GI v2 step 2): the tiles, whether they are placed and traced (not
+/// while held: the gather reads the last ones) and which of the buffer pairs is this frame's.
+#[derive(Debug, Clone, Copy)]
+struct ScreenFrame {
+    tiles: (u32, u32),
+    trace: bool,
+    current: usize,
+}
+
+/// The screen probes on the GPU (GI v2 step 2, `ScreenProbes.hlsli`): two of each of the probes
+/// ([`GpuScreenProbe`] per tile), their cells (`float4` per probe x 64) and the cells' mean
+/// directions (`uint` per probe x 64), this frame's and last frame's in turn, and the irradiance
+/// (`float4` per probe x 36), with their UAVs and access.
+#[derive(Debug)]
+struct ScreenProbeBuffers {
+    tiles: (u32, u32),
+    probes: [Buffer; 2],
+    cells: [Buffer; 2],
+    directions: [Buffer; 2],
+    irradiance: Buffer,
+    probes_uav: [Descriptor; 2],
+    cells_uav: [Descriptor; 2],
+    directions_uav: [Descriptor; 2],
+    irradiance_uav: Descriptor,
+    /// Probes 0 and 1, cells 0 and 1, directions 0 and 1, the irradiance.
+    access: [BufferAccess; 7],
+    /// The pair the last traced frame wrote.
+    current: usize,
+    /// A frame has traced them (the pair holds probes).
+    traced: bool,
+    /// Traced frames, for the rays' sequence.
+    frame: u32,
+}
+
+impl ScreenProbeBuffers {
+    fn new(device: &Device, tiles: (u32, u32)) -> Result<ScreenProbeBuffers> {
+        use crate::screen_probes::{CELLS, IRRADIANCE_TEXELS};
+        let count = u64::from(tiles.0) * u64::from(tiles.1);
+        let probe =
+            |name| device.create_buffer(count * GpuScreenProbe::SIZE as u64, MemoryKind::Gpu, name);
+        let cell =
+            |name| device.create_buffer(count * u64::from(CELLS) * 16, MemoryKind::Gpu, name);
+        let probes = [
+            probe("fe.scene.gi_screen_probes_0")?,
+            probe("fe.scene.gi_screen_probes_1")?,
+        ];
+        let cells = [
+            cell("fe.scene.gi_screen_cells_0")?,
+            cell("fe.scene.gi_screen_cells_1")?,
+        ];
+        let direction =
+            |name| device.create_buffer(count * u64::from(CELLS) * 4, MemoryKind::Gpu, name);
+        let directions = [
+            direction("fe.scene.gi_screen_directions_0")?,
+            direction("fe.scene.gi_screen_directions_1")?,
+        ];
+        let irradiance = device.create_buffer(
+            count * u64::from(IRRADIANCE_TEXELS) * 16,
+            MemoryKind::Gpu,
+            "fe.scene.gi_screen_irradiance",
+        )?;
+        Ok(ScreenProbeBuffers {
+            tiles,
+            probes_uav: [
+                device.create_buffer_uav(&probes[0], SCREEN_PROBE)?,
+                device.create_buffer_uav(&probes[1], SCREEN_PROBE)?,
+            ],
+            cells_uav: [
+                device.create_buffer_uav(&cells[0], F32X4)?,
+                device.create_buffer_uav(&cells[1], F32X4)?,
+            ],
+            directions_uav: [
+                device.create_buffer_uav(&directions[0], U32)?,
+                device.create_buffer_uav(&directions[1], U32)?,
+            ],
+            irradiance_uav: device.create_buffer_uav(&irradiance, F32X4)?,
+            probes,
+            cells,
+            directions,
+            irradiance,
+            access: [BufferAccess::None; 7],
+            current: 0,
+            traced: false,
             frame: 0,
         })
     }
@@ -2443,6 +2556,8 @@ impl SceneRenderer {
             gi: None,
             cache_settings: None,
             cache: None,
+            screen_settings: None,
+            screen: None,
             gi_state: crate::gi::GiState::default(),
             gi_sampler: device.create_sampler(Filter::Linear, AddressMode::Clamp)?,
             gi_updates: 0,
@@ -2859,6 +2974,22 @@ impl SceneRenderer {
     /// The world radiance cache's settings, if on.
     pub fn radiance_cache(&self) -> Option<crate::radiance_cache::CacheSettings> {
         self.cache_settings
+    }
+
+    /// The screen probes (GI v2 step 2, [`crate::screen_probes`]): their settings, or `None` to
+    /// turn them off (the default). They light the visibility path's gather on top of the world
+    /// radiance cache, so they need it on ([`Self::set_radiance_cache`]); without it, or on the
+    /// forward path, they wait.
+    pub fn set_screen_probes(
+        &mut self,
+        settings: Option<crate::screen_probes::ScreenProbeSettings>,
+    ) {
+        self.screen_settings = settings.map(crate::screen_probes::ScreenProbeSettings::validated);
+    }
+
+    /// The screen probes' settings, if on.
+    pub fn screen_probes(&self) -> Option<crate::screen_probes::ScreenProbeSettings> {
+        self.screen_settings
     }
 
     /// Holds the probes' light as it is (`true`) rather than update it every frame: a still
@@ -3746,6 +3877,58 @@ impl SceneRenderer {
         } else {
             self.cache = None;
         }
+        // The screen probes (GI v2 step 2): on top of the cache, on the visibility path. Held,
+        // they keep the last traced frame's probes (once there is one) for the gather.
+        let mut screen_constants = ScreenConstants::default();
+        let mut screen_frame = None;
+        match self.screen_settings {
+            Some(settings) if cache_frame.is_some() && self.path == ScenePath::Visibility => {
+                let tiles = crate::screen_probes::tiles(size);
+                let buffers = match self.screen.take() {
+                    Some(b) if b.tiles == tiles => b,
+                    _ => ScreenProbeBuffers::new(device, tiles)?,
+                };
+                let b = self.screen.insert(buffers);
+                let trace = !self.gi_held || !b.traced;
+                let history = trace && b.traced && !light_jumped;
+                if trace {
+                    b.current ^= 1;
+                    b.frame = b.frame.wrapping_add(1);
+                    b.traced = true;
+                }
+                let (c, o) = (b.current, 1 - b.current);
+                let flags = SCREEN_PROBES_ON
+                    | if history { SCREEN_PROBES_HISTORY } else { 0 }
+                    | (b.frame << 8);
+                screen_constants = ScreenConstants {
+                    screen: [
+                        b.probes_uav[c].index(),
+                        b.probes_uav[o].index(),
+                        b.cells_uav[c].index(),
+                        b.cells_uav[o].index(),
+                    ],
+                    grid: [tiles.0, tiles.1, b.irradiance_uav.index(), flags],
+                    directions: [
+                        b.directions_uav[c].index(),
+                        b.directions_uav[o].index(),
+                        0,
+                        0,
+                    ],
+                    params: [
+                        settings.cell_factor(scene.camera.fov_y, size.1),
+                        settings.max_history as f32,
+                        settings.prior,
+                        0.0,
+                    ],
+                };
+                screen_frame = Some(ScreenFrame {
+                    tiles,
+                    trace,
+                    current: c,
+                });
+            }
+            _ => self.screen = None,
+        }
         let gi_on = gi_on || cache_frame.is_some();
         // The probes' light for shading (M7.9): on the visibility path, gathered at half the
         // render size before shading reads it.
@@ -4130,6 +4313,10 @@ impl SceneRenderer {
             gi_cache_grid: cache_constants.grid,
             gi_cache_table: cache_constants.table,
             gi_cache_work: cache_constants.work,
+            gi_screen: screen_constants.screen,
+            gi_screen_grid: screen_constants.grid,
+            gi_screen_directions: screen_constants.directions,
+            gi_screen_params: screen_constants.params,
             ao,
             ao_params,
             ao_depth,
@@ -4228,6 +4415,7 @@ impl SceneRenderer {
             gi_update,
             gi_gather: self.gi_gather.is_some(),
             cache: cache_frame,
+            screen: screen_frame,
             gtao: gtao_settings.is_some(),
             reflections: reflection_settings.is_some(),
             fog: fog_frame,
@@ -4594,10 +4782,6 @@ impl SceneRenderer {
         };
         const ARGS: BufferView = BufferView::Structured {
             stride: DrawArgs::SIZE as u32,
-        };
-        const INDEX: BufferView = BufferView::Structured { stride: 4 };
-        const DRAW: BufferView = BufferView::Structured {
-            stride: GpuDraw::SIZE as u32,
         };
         const MATERIAL: BufferView = BufferView::Structured {
             stride: GpuMaterial::SIZE as u32,
@@ -5170,6 +5354,42 @@ impl SceneRenderer {
             }
             _ => gi,
         };
+        // The screen probes (GI v2 step 2): placed, traced and gathered in the visibility passes.
+        let screen_inputs = match (self.screen.as_mut(), frame.screen) {
+            (Some(b), Some(sf)) => {
+                let from = std::mem::replace(&mut b.access, [BufferAccess::UnorderedAccess; 7]);
+                let import = |graph: &mut RenderGraph<'a>, name, buffer, from| {
+                    graph.import_buffer(name, buffer, from, BufferAccess::UnorderedAccess)
+                };
+                let (c, o) = (sf.current, 1 - sf.current);
+                let probes = [
+                    import(graph, "gi screen probes 0", &b.probes[0], from[0]),
+                    import(graph, "gi screen probes 1", &b.probes[1], from[1]),
+                ];
+                let cells = [
+                    import(graph, "gi screen cells 0", &b.cells[0], from[2]),
+                    import(graph, "gi screen cells 1", &b.cells[1], from[3]),
+                ];
+                let directions = [
+                    import(graph, "gi screen directions 0", &b.directions[0], from[4]),
+                    import(graph, "gi screen directions 1", &b.directions[1], from[5]),
+                ];
+                let irradiance = import(graph, "gi screen irradiance", &b.irradiance, from[6]);
+                Some(ScreenProbeInputs {
+                    trace_pipeline: &pipelines.screen_probe_trace,
+                    filter_pipeline: &pipelines.screen_probe_filter,
+                    probes: [probes[c], probes[o]],
+                    cells: [cells[c], cells[o]],
+                    directions: [directions[c], directions[o]],
+                    irradiance,
+                    tiles: sf.tiles,
+                    trace: sf.trace,
+                    tlas,
+                    draws,
+                })
+            }
+            _ => None,
+        };
         // The visibility buffer and the visible cluster list, for the selection passes.
         let mut vis_outputs: Option<VisOutputs> = None;
         if visibility {
@@ -5348,6 +5568,7 @@ impl SceneRenderer {
                 size,
                 frame,
                 shadow_inputs,
+                screen_inputs,
             );
             vis_outputs = Some(outputs);
             let vis_buffer = outputs.vis;
@@ -6178,6 +6399,31 @@ const CACHE_LIST_HEADER: u64 = 8;
 const CACHE_ENTRY: BufferView = BufferView::Structured {
     stride: GpuCacheEntry::SIZE as u32,
 };
+const SCREEN_PROBE: BufferView = BufferView::Structured {
+    stride: GpuScreenProbe::SIZE as u32,
+};
+const INDEX: BufferView = BufferView::Structured { stride: 4 };
+const DRAW: BufferView = BufferView::Structured {
+    stride: GpuDraw::SIZE as u32,
+};
+
+/// The screen probes' resources in this frame's graph (GI v2 step 2, imported by `add_passes`)
+/// and what the trace needs beyond the visibility passes' inputs.
+#[derive(Clone, Copy)]
+struct ScreenProbeInputs<'a> {
+    trace_pipeline: &'a ComputePipeline,
+    filter_pipeline: &'a ComputePipeline,
+    /// This frame's and last frame's.
+    probes: [ResourceId; 2],
+    cells: [ResourceId; 2],
+    directions: [ResourceId; 2],
+    irradiance: ResourceId,
+    tiles: (u32, u32),
+    /// Placed and traced this frame (else the gather reads the held ones).
+    trace: bool,
+    tlas: Option<ResourceId>,
+    draws: ResourceId,
+}
 
 /// GI's resources in the graph that shading reads: probe GI's atlases and probe states
 /// (relocated positions, inactive probes; M7.3, M7.5), or the world radiance cache's keys and
@@ -6278,6 +6524,7 @@ fn add_visibility_passes<'a>(
     size: (u32, u32),
     frame: SceneFrameData,
     shadows: Option<ShadowInputs<'a>>,
+    screen: Option<ScreenProbeInputs<'a>>,
 ) -> VisOutputs {
     let capacity = frame.cluster_capacity;
     let l = VisLists {
@@ -6496,46 +6743,141 @@ fn add_visibility_passes<'a>(
                 Ok(())
             });
     }
+    // The screen probes (GI v2 step 2): each tile's probe placed on the visibility buffer, then
+    // its history, rays (hit-shaded with the world cache) and blend, then the spatial filter
+    // between neighbours and the irradiance.
+    if let (Some(s), Some(g)) = (screen, r.gi)
+        && s.trace
+    {
+        graph
+            .add_pass("gi-screen-place")
+            .texture(l.vis, TextureUse::Sampled)
+            .buffer(s.probes[0], BufferUse::Storage(SCREEN_PROBE))
+            .buffer(s.probes[1], BufferUse::Storage(SCREEN_PROBE))
+            .buffer(l.clusters, BufferUse::ShaderRead(CLUSTER))
+            .buffer(r.chunks, BufferUse::ShaderRead(CHUNK))
+            .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+            .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
+            .buffer(r.indices, BufferUse::ShaderRead(U32))
+            .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
+            .buffer(r.pages, BufferUse::ShaderRead(RAW))
+            .execute(move |ctx| {
+                ctx.cmd.set_compute_pipeline(&vis.screen_probe_place);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                set_vis_constants(
+                    ctx.cmd,
+                    &VisParams {
+                        vis: ctx.res.srv(l.vis),
+                        clusters: ctx.res.buffer_srv(l.clusters, CLUSTER),
+                        chunks: ctx.res.buffer_srv(r.chunks, CHUNK),
+                        instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                        vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
+                        indices: ctx.res.buffer_srv(r.indices, U32),
+                        vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
+                        pages: ctx.res.buffer_srv(r.pages, RAW),
+                        ..VisParams::default()
+                    },
+                )?;
+                ctx.cmd.dispatch(s.tiles.0, s.tiles.1, 1);
+                Ok(())
+            });
+        let mut trace = g
+            .declare(graph.add_pass("gi-screen-trace"))
+            .buffer(s.probes[0], BufferUse::Storage(SCREEN_PROBE))
+            .buffer(s.probes[1], BufferUse::Storage(SCREEN_PROBE))
+            .buffer(s.cells[0], BufferUse::Storage(F32X4))
+            .buffer(s.cells[1], BufferUse::Storage(F32X4))
+            .buffer(s.directions[0], BufferUse::Storage(U32))
+            .buffer(s.directions[1], BufferUse::Storage(U32))
+            .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+            .buffer(r.meshes, BufferUse::ShaderRead(MESH))
+            .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
+            .buffer(r.indices, BufferUse::ShaderRead(INDEX))
+            .buffer(s.draws, BufferUse::ShaderRead(DRAW))
+            .buffer(r.materials, BufferUse::ShaderRead(MATERIAL))
+            .virtual_textures(r.vt);
+        if let Some(tlas) = s.tlas {
+            trace = trace.buffer(tlas, BufferUse::AccelerationStructure);
+        }
+        if let Some(atmosphere) = r.atmosphere {
+            trace = trace.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
+        }
+        let probes = s.tiles.0 * s.tiles.1;
+        trace.execute(move |ctx| {
+            ctx.cmd.set_compute_pipeline(s.trace_pipeline);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            constants(
+                ctx.cmd,
+                &RtParams {
+                    instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                    meshes: ctx.res.buffer_srv(r.meshes, MESH),
+                    vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
+                    draws: ctx.res.buffer_srv(s.draws, DRAW),
+                    materials: ctx.res.buffer_srv(r.materials, MATERIAL),
+                    output: 0,
+                },
+            )?;
+            ctx.cmd.dispatch(probes, 1, 1);
+            Ok(())
+        });
+        graph
+            .add_pass("gi-screen-filter")
+            .buffer(s.probes[0], BufferUse::Storage(SCREEN_PROBE))
+            .buffer(s.cells[0], BufferUse::Storage(F32X4))
+            .buffer(s.directions[0], BufferUse::Storage(U32))
+            .buffer(s.irradiance, BufferUse::Storage(F32X4))
+            .execute(move |ctx| {
+                ctx.cmd.set_compute_pipeline(s.filter_pipeline);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                constants(ctx.cmd, &RtParams::default())?;
+                ctx.cmd.dispatch(probes, 1, 1);
+                Ok(())
+            });
+    }
     // The probes' light at half resolution (M7.9): shading upsamples it, so the lookup runs at a
     // quarter of the pixels and not at shading's occupancy.
     if let (Some(g), Some((diffuse, specular, normal))) = (r.gi, r.gi_gather) {
         let half = crate::gtao::half_size(size);
         let half_tiles = (half.0.div_ceil(8), half.1.div_ceil(8));
-        g.declare(
-            graph
-                .add_pass("gi-gather")
-                .texture(l.vis, TextureUse::Sampled)
-                .texture(diffuse, TextureUse::Storage)
-                .texture(specular, TextureUse::Storage)
-                .texture(normal, TextureUse::Storage),
-        )
-        .buffer(l.clusters, BufferUse::ShaderRead(CLUSTER))
-        .buffer(r.chunks, BufferUse::ShaderRead(CHUNK))
-        .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
-        .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
-        .buffer(r.indices, BufferUse::ShaderRead(U32))
-        .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
-        .buffer(r.pages, BufferUse::ShaderRead(RAW))
-        .execute(move |ctx| {
-            ctx.cmd.set_compute_pipeline(&vis.gi_gather);
-            ctx.cmd.set_frame_constants(frame.frame_constants);
-            set_vis_constants(
-                ctx.cmd,
-                &VisParams {
-                    vis: ctx.res.srv(l.vis),
-                    clusters: ctx.res.buffer_srv(l.clusters, CLUSTER),
-                    chunks: ctx.res.buffer_srv(r.chunks, CHUNK),
-                    instances: ctx.res.buffer_srv(r.instances, INSTANCE),
-                    vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
-                    indices: ctx.res.buffer_srv(r.indices, U32),
-                    vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
-                    pages: ctx.res.buffer_srv(r.pages, RAW),
-                    ..VisParams::default()
-                },
-            )?;
-            ctx.cmd.dispatch(half_tiles.0, half_tiles.1, 1);
-            Ok(())
-        });
+        let mut gather = graph
+            .add_pass("gi-gather")
+            .texture(l.vis, TextureUse::Sampled)
+            .texture(diffuse, TextureUse::Storage)
+            .texture(specular, TextureUse::Storage)
+            .texture(normal, TextureUse::Storage);
+        if let Some(s) = screen {
+            gather = gather
+                .buffer(s.probes[0], BufferUse::Storage(SCREEN_PROBE))
+                .buffer(s.irradiance, BufferUse::Storage(F32X4));
+        }
+        g.declare(gather)
+            .buffer(l.clusters, BufferUse::ShaderRead(CLUSTER))
+            .buffer(r.chunks, BufferUse::ShaderRead(CHUNK))
+            .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+            .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
+            .buffer(r.indices, BufferUse::ShaderRead(U32))
+            .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
+            .buffer(r.pages, BufferUse::ShaderRead(RAW))
+            .execute(move |ctx| {
+                ctx.cmd.set_compute_pipeline(&vis.gi_gather);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                set_vis_constants(
+                    ctx.cmd,
+                    &VisParams {
+                        vis: ctx.res.srv(l.vis),
+                        clusters: ctx.res.buffer_srv(l.clusters, CLUSTER),
+                        chunks: ctx.res.buffer_srv(r.chunks, CHUNK),
+                        instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                        vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
+                        indices: ctx.res.buffer_srv(r.indices, U32),
+                        vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
+                        pages: ctx.res.buffer_srv(r.pages, RAW),
+                        ..VisParams::default()
+                    },
+                )?;
+                ctx.cmd.dispatch(half_tiles.0, half_tiles.1, 1);
+                Ok(())
+            });
     }
     let mut shade = graph
         .add_pass("vis-shade")

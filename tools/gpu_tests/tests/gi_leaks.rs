@@ -5,14 +5,15 @@
 //! - A room whose floor continues outside under its walls, lit by the sun through its door: GI's
 //!   light on the floor inside matches the reference's.
 //!
-//! Both measure GI's own light, the frame with probe GI minus the frame without, the sky black
-//! and the sun the only light: the direct sun is the same in both frames whatever the shadows do,
-//! and the probe rays shade their hits with shadow rays, so what is left is the probes' light,
-//! leaks included. The settings are the demos' (0.5 m probes, walls thinner than that).
+//! Both measure GI's own light, the frame with GI minus the frame without, the sky black and the
+//! sun the only light: the direct sun is the same in both frames whatever the shadows do, and the
+//! rays shade their hits with shadow rays, so what is left is GI's light, leaks included.
 //!
-//! Ignored while v1's probe clipmap fails them; GI v2 must pass them. v1: the box lets in 3.4 % of
-//! the outside's light on WARP and 6.2 % on an RTX 5060 Ti (`FE_TEST_GPU=hardware`), and the
-//! floor gets 1.39 times the reference's light on both. WARP, validation on.
+//! Each runs with v1's probe clipmap (the demos' settings: 0.5 m probes, walls thinner than
+//! that) and with GI v2's screen probes on the world radiance cache (visibility path). v1's are
+//! ignored while it fails them: the box lets in 3.4 % of the outside's light on WARP and 6.2 % on
+//! an RTX 5060 Ti (`FE_TEST_GPU=hardware`), and the floor gets 1.39 times the reference's light
+//! on both. WARP, validation on.
 
 #![cfg(windows)]
 
@@ -23,10 +24,60 @@ use std::sync::Arc;
 use common::rt::{capture, lambert, put, rt_presenter, run, scene_reference, slab};
 use common::{assert_clean, device};
 use fe_math::{Affine3A, Camera, Vec3};
+use fe_render::GpuPresenter;
 use fe_render::gi::GiSettings;
 use fe_render::mesh::MaterialId;
+use fe_render::radiance_cache::CacheSettings;
 use fe_render::scene::Scene;
-use fe_render::scene_gpu::{DebugView, SceneReference};
+use fe_render::scene_gpu::{DebugView, ScenePath, SceneReference};
+use fe_render::screen_probes::ScreenProbeSettings;
+
+/// The GI under test.
+#[derive(Clone, Copy, Debug)]
+enum Gi {
+    /// v1's probe clipmap.
+    Probes,
+    /// GI v2's screen probes on the world radiance cache (a small table for WARP), on the
+    /// visibility path.
+    ScreenProbes,
+}
+
+impl Gi {
+    fn presenter(self, device: &Arc<fe_rhi_d3d12::Device>, size: (u32, u32)) -> GpuPresenter {
+        let mut p = rt_presenter(device, size, DebugView::Off);
+        if let Gi::ScreenProbes = self {
+            p.set_scene_path(ScenePath::Visibility).expect("path");
+        }
+        p
+    }
+
+    /// Frames to converge: the cache's bounces build up a frame at a time, and the screen probes'
+    /// running mean (24 frames) follows them.
+    fn converge(self) -> u32 {
+        match self {
+            Gi::Probes => CONVERGE,
+            Gi::ScreenProbes => 160,
+        }
+    }
+
+    fn set(self, p: &mut GpuPresenter, on: bool) {
+        match self {
+            Gi::Probes => p.set_gi(on.then(settings)),
+            Gi::ScreenProbes => {
+                // A short history (as the cache's furnace test), so the bounces converge
+                // within the run: these scenes check leaks, not noise.
+                p.set_radiance_cache(on.then(|| CacheSettings {
+                    slots_log2: 15,
+                    update_budget: 8192,
+                    warm_rays: 2048,
+                    max_updates: 32,
+                    ..CacheSettings::default()
+                }));
+                p.set_screen_probes(on.then(ScreenProbeSettings::default));
+            }
+        }
+    }
+}
 
 /// Where pieces meet they overlap by this much (faces touching back to back make ray hits ties;
 /// see `GIInterior/make_interior.py`).
@@ -44,7 +95,7 @@ fn settings() -> GiSettings {
     }
 }
 
-/// Frames for the probes to converge.
+/// Frames for v1's probes to converge.
 const CONVERGE: u32 = 48;
 
 /// Sunlit ground, no sky: exposure 1, a sun of 3 lux from the south-west, 50° up.
@@ -82,22 +133,23 @@ fn lum(c: [f32; 4]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
-/// GI's own light seen from `camera`, per pixel: the frame with probe GI (converged) minus the
-/// frame without; and the frame with it. On a copy of `scene` (a presenter takes a scene's mesh
+/// GI's own light seen from `camera`, per pixel: the frame with `gi` (converged) minus the frame
+/// without; and the frame with it. On a copy of `scene` (a presenter takes a scene's mesh
 /// uploads, so each presenter needs one no other has presented).
 fn gi_light(
     device: &Arc<fe_rhi_d3d12::Device>,
     scene: &Scene,
     camera: Camera,
     size: (u32, u32),
+    gi: Gi,
 ) -> (Vec<f32>, Vec<f32>) {
     let mut scene = scene.clone();
     scene.camera = camera;
-    let mut p = rt_presenter(device, size, DebugView::Off);
-    p.set_gi(Some(settings()));
-    run(&mut p, &mut scene, CONVERGE);
+    let mut p = gi.presenter(device, size);
+    gi.set(&mut p, true);
+    run(&mut p, &mut scene, gi.converge());
     let with_gi = capture(&mut p, &mut scene, &["scene_color"]).remove(0);
-    p.set_gi(None);
+    gi.set(&mut p, false);
     run(&mut p, &mut scene, 1);
     let without = capture(&mut p, &mut scene, &["scene_color"]).remove(0);
     let gi = with_gi
@@ -115,6 +167,15 @@ fn mean(values: &[f32]) -> f32 {
 #[test]
 #[ignore = "GI v2 (R5): v1's probes leak light into the box (3.4 % on WARP)"]
 fn a_sealed_box_with_thin_walls_stays_dark_in_the_sun() {
+    sealed_box(Gi::Probes);
+}
+
+#[test]
+fn a_sealed_box_with_thin_walls_stays_dark_in_the_sun_with_screen_probes() {
+    sealed_box(Gi::ScreenProbes);
+}
+
+fn sealed_box(gi: Gi) {
     let device = Arc::new(device());
     // A box 2 x 2 x 2 m inside, its walls and roof 0.05 m thick (a tenth of the probe spacing),
     // standing in the ground (the ground is its floor).
@@ -149,6 +210,7 @@ fn a_sealed_box_with_thin_walls_stays_dark_in_the_sun() {
             ..Camera::default()
         },
         size,
+        gi,
     );
     // The same ground outside in the sun, away from the box.
     let (_, outside) = gi_light(
@@ -160,10 +222,11 @@ fn a_sealed_box_with_thin_walls_stays_dark_in_the_sun() {
             ..Camera::default()
         },
         size,
+        gi,
     );
     let (dark, lit) = (mean(&inside), mean(&outside));
     eprintln!(
-        "sealed box in the sun: GI inside {dark:.5}, outside {lit:.5} ({:.2} %)",
+        "sealed box in the sun ({gi:?}): GI inside {dark:.5}, outside {lit:.5} ({:.2} %)",
         dark / lit * 100.0
     );
     assert!(lit > 0.3, "the ground outside is sunlit: {lit}");
@@ -178,6 +241,15 @@ fn a_sealed_box_with_thin_walls_stays_dark_in_the_sun() {
 #[test]
 #[ignore = "GI v2 (R5): v1's floor inside gets 1.39 times the reference's light"]
 fn a_floor_that_runs_on_under_the_walls_matches_the_reference_inside() {
+    floor_under_walls(Gi::Probes);
+}
+
+#[test]
+fn a_floor_that_runs_on_under_the_walls_matches_the_reference_inside_with_screen_probes() {
+    floor_under_walls(Gi::ScreenProbes);
+}
+
+fn floor_under_walls(gi: Gi) {
     let device = Arc::new(device());
     // A room 4 x 3 x 4 m inside with 0.2 m walls standing on the ground, which runs on under them
     // as its floor; a door 1.2 x 2.1 m in the south wall (+Z) lets the sun in.
@@ -215,7 +287,7 @@ fn a_floor_that_runs_on_under_the_walls_matches_the_reference_inside() {
         ..Camera::default()
     };
     let size = (48u32, 48u32);
-    let (ours, _) = gi_light(&device, &scene, camera, size);
+    let (ours, _) = gi_light(&device, &scene, camera, size, gi);
 
     // The reference's indirect light: its paths minus their first vertex.
     let reference = |depth: u32| {
@@ -246,16 +318,16 @@ fn a_floor_that_runs_on_under_the_walls_matches_the_reference_inside() {
             l(*a) - l(*d)
         })
         .collect();
-    let (gi, reference) = (mean(&ours), mean(&truth));
+    let (light, reference) = (mean(&ours), mean(&truth));
     eprintln!(
-        "floor under the walls: GI's light inside {gi:.5}, the reference's {reference:.5} (ratio {:.3})",
-        gi / reference
+        "floor under the walls ({gi:?}): GI's light inside {light:.5}, the reference's {reference:.5} (ratio {:.3})",
+        light / reference
     );
     assert!(reference > 0.0, "the reference sees bounce light inside");
     assert!(
-        (gi / reference - 1.0).abs() < 0.1,
+        (light / reference - 1.0).abs() < 0.1,
         "GI's light inside is {:.3} of the reference's (limit 1 ± 0.1)",
-        gi / reference
+        light / reference
     );
     assert_clean(&device);
 }

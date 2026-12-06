@@ -39,8 +39,11 @@ use crate::scene_gpu::SceneRenderer;
 /// Longest wait for a frame slot or a readback before a hardware GPU counts as hung.
 const GPU_TIMEOUT_MS: u32 = 10_000;
 /// The same for WARP, which renders on the CPU: one frame of a large test scene (the 80,000
-/// instance path-parity field) can take longer than 10 s on a slower or busy CPU.
-const WARP_TIMEOUT_MS: u32 = 120_000;
+/// instance path-parity field) can take longer than 10 s on a slower or busy CPU, and the first
+/// frame that runs the ray-traced GI passes compiles their shaders (about 100 KB of DXIL each,
+/// hit shading inlined): 14 s alone, and over 120 s when `fe ci` runs eight test binaries at
+/// once, each test on its own device compiling them again.
+const WARP_TIMEOUT_MS: u32 = 300_000;
 
 /// The hang timeout for `device`'s adapter.
 fn gpu_timeout(device: &Device) -> u32 {
@@ -607,6 +610,17 @@ impl GpuPresenter {
     pub fn set_radiance_cache(&mut self, settings: Option<crate::radiance_cache::CacheSettings>) {
         if let Some(scene) = &mut self.scene {
             scene.set_radiance_cache(settings);
+        }
+    }
+
+    /// The screen probes' settings (GI v2 step 2), or `None` for off (see
+    /// [`crate::scene_gpu::SceneRenderer::set_screen_probes`]).
+    pub fn set_screen_probes(
+        &mut self,
+        settings: Option<crate::screen_probes::ScreenProbeSettings>,
+    ) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_screen_probes(settings);
         }
     }
 

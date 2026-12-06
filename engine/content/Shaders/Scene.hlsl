@@ -1843,3 +1843,450 @@ void cache_warm(uint3 id : SV_DispatchThreadID)
         cache_light(s.position, s.geometric, s.geometric, s.geometric);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Screen probes (GI v2 step 2, ScreenProbes.hlsli): history, rays, blend and irradiance
+
+// Last frame's probes the reprojection tried (the 3 x 3 tiles around the reprojected position;
+// ~0: none fit) and the best one's score (distance in cell sizes as a half float, high bits; the
+// candidate, low bits).
+groupshared uint screen_candidates[9];
+groupshared uint screen_best;
+// The old probe's cells re-aimed from this probe: radiance and distance from this probe, and the
+// cell each lands in (SCREEN_CELLS: behind this probe's hemisphere).
+groupshared float4 screen_old[SCREEN_CELLS];
+groupshared float3 screen_old_direction[SCREEN_CELLS];
+groupshared uint screen_old_cell[SCREEN_CELLS];
+// Re-aimed cells in all, and the world cache's radiance for a probe with no history.
+groupshared uint screen_old_count;
+groupshared float3 screen_prior;
+// The guide: each cell's share of the rays, and their running sum (the last one 2: past any u).
+groupshared float screen_guide[SCREEN_CELLS];
+groupshared float screen_guide_sum[SCREEN_CELLS];
+// This frame's rays: radiance and distance, direction times luminance, and cell.
+groupshared float4 screen_ray[SCREEN_CELLS];
+groupshared float3 screen_ray_direction[SCREEN_CELLS];
+groupshared uint screen_ray_cell[SCREEN_CELLS];
+// The share of a probe's rays its history's light guides (the rest are spread evenly).
+static const float SCREEN_GUIDE = 0.5;
+// This frame's cells (radiance, relative solid angle), their light's mean directions and their
+// centres' directions, for the irradiance (the filter).
+groupshared float4 screen_cell_light[SCREEN_CELLS];
+groupshared float3 screen_cell_direction[SCREEN_CELLS];
+groupshared float3 screen_cell_centre[SCREEN_CELLS];
+
+// A group of 64 threads per probe, a thread per cell:
+// 1. Last frame's probes in the 3 x 3 tiles around this probe's reprojected position are tried
+//    (GI-1.0): plane distance under the cell size, normals within about 18° (dot > 0.95); the
+//    nearest wins.
+// 2. Its cells are re-aimed at their hit points from this probe (GI-1.0's parallax correction),
+//    each along its light's mean direction: each cell's history is the mean of the old cells that
+//    land in it, cells none land in take the mean of all (at a frame's weight). No old probe fits: the world cache's irradiance / π
+//    in every direction, counting as `gi_screen_params.z` frames.
+// 3. Each cell traces a ray, jittered in the cell by the probe's own sequence (R2 over frames),
+//    shaded with direct light and the world cache at the hit (allocating entries there); misses
+//    take the sky, back faces give nothing.
+// 4. A running mean of up to `gi_screen_params.y` frames (id Tech 8's frame counter). GI-1.0's
+//    hysteresis (holding back samples much brighter than the history) was tried and dropped: our
+//    rays find emitters themselves, and it left the Cornell box 18 % dark.
+// The spatial filter and the irradiance follow in `screen_probe_filter`.
+[numthreads(64, 1, 1)]
+void screen_probe_trace(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    cache_inserts = true;
+    uint2 tiles = screen_tiles();
+    uint index = group.x;
+    if (index >= tiles.x * tiles.y)
+    {
+        return;
+    }
+    RWStructuredBuffer<GpuScreenProbe> probes = screen_probes();
+    GpuScreenProbe p = probes[index];
+    if (p.depth <= 0.0)
+    {
+        return;
+    }
+    float3 n = cache_unpack_normal(p.normal);
+    float3 t;
+    float3 b;
+    screen_basis(n, t, b);
+    float cell = screen_cell_size(p.position);
+    if (lane == 0)
+    {
+        screen_best = ~0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // 1. The old probe.
+    if (lane < 9)
+    {
+        screen_candidates[lane] = ~0u;
+        float4 c = mul(frame.prev_view_projection, float4(p.position, 1.0));
+        if (screen_probes_history() && c.w > 0.0)
+        {
+            float2 ndc = c.xy / c.w;
+            float2 pixel = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * frame.viewport.xy;
+            int2 tile = int2(floor(pixel / float(SCREEN_TILE))) + int2(int(lane % 3) - 1, int(lane / 3) - 1);
+            if (all(tile >= 0) && all(tile < int2(tiles)))
+            {
+                uint qi = uint(tile.y) * tiles.x + uint(tile.x);
+                GpuScreenProbe q = screen_previous_probes()[qi];
+                if (q.depth > 0.0
+                    && abs(dot(q.position - p.position, n)) < cell
+                    && dot(n, cache_unpack_normal(q.normal)) > 0.95)
+                {
+                    screen_candidates[lane] = qi;
+                    float score = min(distance(q.position, p.position) / cell, 60000.0);
+                    InterlockedMin(screen_best, (f32tof16(score) << 16) | lane);
+                }
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // 2. Its cells re-aimed from here.
+    bool found = screen_best != ~0u;
+    uint qi = found ? screen_candidates[screen_best & 0xF] : 0;
+    GpuScreenProbe q = (GpuScreenProbe)0;
+    float3 qn = n;
+    float3 qt = t;
+    float3 qb = b;
+    screen_old_cell[lane] = SCREEN_CELLS;
+    if (found)
+    {
+        q = screen_previous_probes()[qi];
+        qn = cache_unpack_normal(q.normal);
+        screen_basis(qn, qt, qb);
+        uint old_cell = qi * SCREEN_CELLS + lane;
+        float3 dir = cache_unpack_normal(screen_previous_directions()[old_cell]);
+        float4 old = screen_previous_cells()[old_cell];
+        // The cell lands by its centre's hit point (unmoved, it lands on itself: by its light's
+        // mean direction, which may lie outside the cell, cells traded history every frame under
+        // TAA's jitter); its mean direction is re-aimed alongside.
+        float3 qc = screen_hemi_direction(screen_cell_uv(lane));
+        float3 centre_hit = q.position + (qt * qc.x + qb * qc.y + qn * qc.z) * old.w - p.position;
+        float centre_len = length(centre_hit);
+        float3 land = centre_len > 0.0 ? centre_hit / centre_len : qn;
+        float3 to = q.position + dir * old.w - p.position;
+        float len = length(to);
+        to = len > 0.0 ? to / len : dir;
+        float z = dot(land, n);
+        if (z > 0.0)
+        {
+            screen_old_cell[lane] = screen_cell(screen_hemi_uv(float3(dot(land, t), dot(land, b), z)));
+            screen_old[lane] = float4(old.rgb, centre_len);
+            screen_old_direction[lane] = to;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (lane == 0)
+    {
+        uint count = 0;
+        for (uint i = 0; i < SCREEN_CELLS; i++)
+        {
+            count += screen_old_cell[i] < SCREEN_CELLS ? 1 : 0;
+        }
+        screen_old_count = count;
+        if (count == 0)
+        {
+            screen_prior = cache_light(p.position, n, n, n).diffuse / PI;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    float2 centre = screen_cell_uv(lane);
+    float3 c = screen_hemi_direction(centre);
+    float3 centre_direction = t * c.x + b * c.y + n * c.z;
+    float4 history;
+    float3 history_direction = centre_direction;
+    float frames;
+    uint max_history = uint(frame.gi_screen_params.y);
+    if (screen_old_count > 0)
+    {
+        float4 mine = 0.0;
+        float3 mine_direction = 0.0;
+        float mine_count = 0.0;
+        float4 all = 0.0;
+        for (uint i = 0; i < SCREEN_CELLS; i++)
+        {
+            uint c = screen_old_cell[i];
+            if (c < SCREEN_CELLS)
+            {
+                float4 o = screen_old[i];
+                all += o;
+                if (c == lane)
+                {
+                    mine += o;
+                    mine_direction += screen_old_direction[i] * (dot(o.rgb, float3(0.2126, 0.7152, 0.0722)) + 1e-6);
+                    mine_count += 1.0;
+                }
+            }
+        }
+        uint old_frames = min(q.history, max_history);
+        if (mine_count > 0.0)
+        {
+            history = mine / mine_count;
+            history_direction = normalize(mine_direction);
+            frames = float(old_frames);
+        }
+        else
+        {
+            // No re-aimed cell landed here (the old cells' rays crowd into neighbours, as a
+            // small move does near a close wall): the old probe's cell facing the same way,
+            // without the parallax, at half its weight (a frame's weight lost all of a still
+            // probe's history wherever a pick moved by a pixel).
+            uint same = screen_cell(screen_hemi_uv(float3(dot(centre_direction, qt), dot(centre_direction, qb), dot(centre_direction, qn))));
+            if (dot(centre_direction, qn) > 0.0)
+            {
+                history = screen_previous_cells()[qi * SCREEN_CELLS + same];
+                frames = float(old_frames) * 0.5;
+            }
+            else
+            {
+                history = all / float(screen_old_count);
+                frames = min(float(old_frames), 1.0);
+            }
+        }
+    }
+    else
+    {
+        history = float4(screen_prior, SCREEN_SKY);
+        frames = frame.gi_screen_params.z;
+    }
+
+    // 3. This frame's rays, guided: cell i gets 64 p_i of them (the floor or the ceiling, by
+    // systematic sampling over the cells' running sum), p_i = (1 - g) / 64 + g L_i w_i / sum(L w)
+    // from its history's luminance L_i and solid angle w_i (GI-1.0's and Lumen's guiding: a small
+    // bright source's cells get many rays, every cell keeps some). Each cell still averages
+    // uniform samples within itself, so the guide changes the noise, not the mean.
+    float centre_weight = screen_cell_weight(centre);
+    screen_guide[lane] = dot(history.rgb, float3(0.2126, 0.7152, 0.0722)) * centre_weight;
+    GroupMemoryBarrierWithGroupSync();
+    if (lane == 0)
+    {
+        float total = 0.0;
+        for (uint i = 0; i < SCREEN_CELLS; i++)
+        {
+            total += screen_guide[i];
+        }
+        float guided = total > 1e-12 ? SCREEN_GUIDE : 0.0;
+        float sum = 0.0;
+        for (uint j = 0; j < SCREEN_CELLS; j++)
+        {
+            float pdf = (1.0 - guided) / float(SCREEN_CELLS) + guided * screen_guide[j] / max(total, 1e-12);
+            screen_guide[j] = pdf;
+            sum += pdf;
+            screen_guide_sum[j] = sum;
+        }
+        screen_guide_sum[SCREEN_CELLS - 1] = 2.0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint seq = screen_probes_frame();
+    float u = (float(lane) + float(cache_mix(index ^ (seq * 0x9e3779b9u)) >> 8) / 16777216.0) / float(SCREEN_CELLS);
+    uint ray_cell = 0;
+    for (uint step = 32; step > 0; step >>= 1)
+    {
+        ray_cell += screen_guide_sum[ray_cell + step - 1] <= u ? step : 0;
+    }
+    // This ray's place among its cell's rays (they are consecutive lanes).
+    uint first = ray_cell == 0 ? 0 : uint(ceil(screen_guide_sum[ray_cell - 1] * float(SCREEN_CELLS) - (u * float(SCREEN_CELLS) - float(lane))));
+    uint nth = lane - min(first, lane);
+    uint h = cache_mix(index * SCREEN_CELLS + ray_cell + 0x51f15e5u);
+    uint sample_index = seq * 64u + nth;
+    uint2 r2 = uint2(sample_index * 3242174889u + h, sample_index * 2447445413u + cache_mix(h));
+    float2 jitter = float2(r2 >> 8) / 16777216.0;
+    float3 l = screen_hemi_direction((float2(ray_cell % 8, ray_cell / 8) + jitter) / 8.0);
+    float3 dir = normalize(t * l.x + b * l.y + n * l.z);
+    float3 radiance = rt_sky_radiance(dir);
+    float dist = SCREEN_SKY;
+    if (rt_on())
+    {
+        float spread = sqrt(2.0 * PI / float(SCREEN_CELLS));
+        RtHit hit = rt_trace(rt_offset(p.position, n), dir, 1e30, 0.0, spread);
+        if (hit.hit)
+        {
+            dist = min(hit.t, SCREEN_SKY);
+            RtTriangle tri = rt_triangle(hit.slot, hit.geometry, hit.primitive);
+            RtSurface s = rt_surface(tri, hit.barycentrics, dir, hit.t * spread, 0.0);
+            radiance = 0.0;
+            if (s.front)
+            {
+                RtRng rng = rt_rng(uint2(lane, index), seq, 0x53505242u);
+                RtShaded o = rt_shade_surface(s, dir, frame.rt.w & 0xFF, true, rt_light_random(rng));
+                radiance = o.lit + o.emissive;
+            }
+        }
+    }
+
+    // 4. The blend: the radiance, the distance and the light's mean direction (weighted by
+    // luminance). This cell's k rays count as k / (64 p) frames, so the history's weight in
+    // frames, and with it how fast the cell follows a change, is the guide's no matter how
+    // many rays it got; a cell with none this frame keeps its history.
+    screen_ray[lane] = float4(radiance, dist);
+    screen_ray_direction[lane] = dir * dot(radiance, float3(0.2126, 0.7152, 0.0722));
+    screen_ray_cell[lane] = ray_cell;
+    GroupMemoryBarrierWithGroupSync();
+    // The rays' cells rise with the lanes (u rises, the running sum too): this cell's rays are
+    // the lanes from the first whose cell is not below it to the first whose cell is above it.
+    uint begin = 0;
+    uint end = 0;
+    for (uint step = 32; step > 0; step >>= 1)
+    {
+        begin += screen_ray_cell[begin + step - 1] < lane ? step : 0;
+        end += screen_ray_cell[end + step - 1] <= lane ? step : 0;
+    }
+    begin += screen_ray_cell[begin] < lane ? 1 : 0;
+    end += screen_ray_cell[end] <= lane ? 1 : 0;
+    float4 rays = 0.0;
+    float3 ray_toward = 0.0;
+    for (uint i = begin; i < end; i++)
+    {
+        rays += screen_ray[i];
+        ray_toward += screen_ray_direction[i];
+    }
+    float k = float(end - begin);
+    float alpha = k > 0.0 ? k / (frames * float(SCREEN_CELLS) * screen_guide[lane] + k) : 0.0;
+    float4 value = lerp(history, rays / max(k, 1.0), alpha);
+    float3 toward = history_direction * ((1.0 - alpha) * dot(history.rgb, float3(0.2126, 0.7152, 0.0722)))
+        + ray_toward * (alpha / max(k, 1.0));
+    float3 mean_direction = dot(toward, toward) > 1e-20 ? normalize(toward) : centre_direction;
+    screen_cells()[index * SCREEN_CELLS + lane] = value;
+    screen_directions()[index * SCREEN_CELLS + lane] = cache_pack_normal(mean_direction);
+    if (lane == 0)
+    {
+        uint started = uint(frame.gi_screen_params.z) + 1;
+        probes[index].history = screen_old_count > 0 ? min(q.history + 1, max_history) : started;
+    }
+}
+
+// The spatial filter's neighbours: last pass's probes in the 3 x 3 tiles around this one that
+// share its plane (~0: none, or the probe itself).
+groupshared uint screen_neighbours[9];
+
+// How far a neighbour's sample may be from this probe's view of its hit point: Lumen's 10°.
+static const float SCREEN_FILTER_ANGLE = 0.985;
+// Neighbours' normals within about 25° of the probe's.
+static const float SCREEN_FILTER_NORMAL = 0.9;
+// Whether the filter runs (else each probe's irradiance comes from its own cells).
+static const bool SCREEN_FILTER_ON = true;
+
+// The screen probes' spatial filter (GI v2 step 2, after GI-1.0's probe filter and Lumen's
+// angle test) and their irradiance, a group of 64 threads per probe, a thread per cell, after
+// every probe is traced:
+// 1. The probes of the 3 x 3 tiles around it whose plane is within the cell size of its and
+//    whose normal is within about 25°.
+// 2. Each cell averages its own value with each neighbour's cell facing the same way, where
+//    that neighbour's sample, seen from here (its hit point along its light's mean direction),
+//    is within 10° of the neighbour's own direction (no parallax across a close wall or a
+//    contact shadow). The temporal history stays unfiltered.
+// 3. The cells, weighted by solid angle, convolved with the cosine at each texel of the 6 x 6
+//    irradiance map along their light's mean directions, not their centres: a small bright
+//    source low in a cell near the horizon would otherwise count at the centre's larger cosine
+//    (several times too much where an emitter lights a wall at a grazing angle). Each texel
+//    holds the cosine-weighted mean radiance (normalized by the same sum over the centres), so
+//    light from every direction alike gives the exact irradiance at any direction.
+[numthreads(64, 1, 1)]
+void screen_probe_filter(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    uint2 tiles = screen_tiles();
+    uint index = group.x;
+    if (index >= tiles.x * tiles.y)
+    {
+        return;
+    }
+    RWStructuredBuffer<GpuScreenProbe> probes = screen_probes();
+    RWStructuredBuffer<float4> cells = screen_cells();
+    RWStructuredBuffer<uint> directions = screen_directions();
+    RWStructuredBuffer<float4> irradiance = screen_irradiance();
+    GpuScreenProbe p = probes[index];
+    if (p.depth <= 0.0)
+    {
+        if (lane < SCREEN_TEXELS)
+        {
+            irradiance[index * SCREEN_TEXELS + lane] = 0.0;
+        }
+        return;
+    }
+    float3 n = cache_unpack_normal(p.normal);
+    float3 t;
+    float3 b;
+    screen_basis(n, t, b);
+    float cell = screen_cell_size(p.position);
+
+    // 1. The neighbours.
+    if (lane < 9)
+    {
+        screen_neighbours[lane] = ~0u;
+        int2 tile = int2(index % tiles.x, index / tiles.x) + int2(int(lane % 3) - 1, int(lane / 3) - 1);
+        if (SCREEN_FILTER_ON && lane != 4 && all(tile >= 0) && all(tile < int2(tiles)))
+        {
+            uint qi = uint(tile.y) * tiles.x + uint(tile.x);
+            GpuScreenProbe q = probes[qi];
+            if (q.depth > 0.0
+                && abs(dot(q.position - p.position, n)) < cell
+                && dot(n, cache_unpack_normal(q.normal)) > SCREEN_FILTER_NORMAL)
+            {
+                screen_neighbours[lane] = qi;
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // 2. The filter.
+    float2 centre = screen_cell_uv(lane);
+    float3 c = screen_hemi_direction(centre);
+    float3 centre_direction = t * c.x + b * c.y + n * c.z;
+    float4 own = cells[index * SCREEN_CELLS + lane];
+    float3 own_direction = cache_unpack_normal(directions[index * SCREEN_CELLS + lane]);
+    float3 sum = own.rgb;
+    float count = 1.0;
+    for (uint k = 0; k < 9; k++)
+    {
+        uint qi = screen_neighbours[k];
+        if (qi == ~0u)
+        {
+            continue;
+        }
+        GpuScreenProbe q = probes[qi];
+        float3 qn = cache_unpack_normal(q.normal);
+        float3 qt;
+        float3 qb;
+        screen_basis(qn, qt, qb);
+        float z = dot(centre_direction, qn);
+        if (z <= 0.0)
+        {
+            continue;
+        }
+        uint qc = qi * SCREEN_CELLS + screen_cell(screen_hemi_uv(float3(dot(centre_direction, qt), dot(centre_direction, qb), z)));
+        float4 o = cells[qc];
+        float3 od = cache_unpack_normal(directions[qc]);
+        float3 to = q.position + od * o.w - p.position;
+        float len = length(to);
+        to = len > 0.0 ? to / len : od;
+        if (dot(to, od) < SCREEN_FILTER_ANGLE || dot(to, n) <= 0.0)
+        {
+            continue;
+        }
+        sum += o.rgb;
+        count += 1.0;
+    }
+
+    // 3. The irradiance.
+    screen_cell_light[lane] = float4(sum / count, screen_cell_weight(centre));
+    screen_cell_direction[lane] = own_direction;
+    screen_cell_centre[lane] = centre_direction;
+    GroupMemoryBarrierWithGroupSync();
+    if (lane < SCREEN_TEXELS)
+    {
+        float3 e = screen_texel_direction(lane);
+        float3 facing = t * e.x + b * e.y + n * e.z;
+        float3 sum = 0.0;
+        float cosines = 0.0;
+        for (uint i = 0; i < SCREEN_CELLS; i++)
+        {
+            float4 cl = screen_cell_light[i];
+            sum += cl.rgb * (cl.w * max(dot(facing, screen_cell_direction[i]), 0.0));
+            cosines += cl.w * max(dot(facing, screen_cell_centre[i]), 0.0);
+        }
+        irradiance[index * SCREEN_TEXELS + lane] = float4(sum / max(cosines, 1e-12), 0.0);
+    }
+}

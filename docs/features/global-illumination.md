@@ -345,7 +345,7 @@ _Started 2026-12-06 ([gi-v2-design.md](../research/gi-v2-design.md), step 1 with
 - **Lookups** (`cache_light`, called by `gi_light` when `GI_CACHE` is set): the two levels around the point's distance blended by the fraction (the next coarser where they are not trusted yet), each trilinear over the 8 cells around the point offset half a cell along the normal, the axes blended by the squared normal (an ambient cube). Neighbours are weighted by how near their surface point lies to the shaded surface's plane. Trust comes from an entry's updates (4 for full trust); what is not trusted falls back to the sky. The gather (`vis_gi_gather`) allocates the entries it misses and marks those it reads.
 - **Passes** (`cache_clear`, `cache_reset`, `cache_maintain`, `cache_update`, `cache_warm` in `Scene.hlsl`): the sweep (entries unused for 120 frames become tombstones) and the update list (young entries, then old ones at a rate from the budget, 32 K entries a frame); each listed entry traces 8 cosine rays from its surface point, hit-shaded with the cache (a bounce a frame), back faces left out, into a running mean of up to 256 updates; 16 K warm rays a frame from the camera over the sphere allocate entries at their hits. Update rays allocate secondary entries at their hits; a secondary entry's rays only read.
 - **Tests** (`tools/gpu_tests/tests/gi_cache.rs`, WARP, visibility path): the emissive furnace converges to Le / (1 − ρ) within 0.7 %; walls 30 m and 450 m away lit only by the sunlit ground in front of them both get the infinite plane's light (0.117 and 0.116 for 0.119: R1, light at 500 m, where v1 stopped at about 60 m); the Cornell box's ceiling light through the cache against the reference (mean ratio 0.92, median block error 0.10, 90th percentile 0.32).
-- **Along the R3 paths** (RTX 5060 Ti, `fe gi-stability run --gi-cache`; moving mean, ratio to GI off, v1's ratio; still):
+- **Along the R3 paths** (RTX 5060 Ti, `fe gi-stability run --gi-mode cache`; moving mean, ratio to GI off, v1's ratio; still):
 
   | Path | Moving | Ratio | v1 | Still (v1) |
   |---|---|---|---|---|
@@ -364,9 +364,38 @@ _Started 2026-12-06 ([gi-v2-design.md](../research/gi-v2-design.md), step 1 with
   | `gicornell/flicks` | 0.031 | 10.2x | 21.2x | 0.042 (0.116) |
 
   Five paths are within R3 (v1: none), and every still view is calmer. `GICornell`'s ratios stay large because GI off leaves almost nothing there (the open question on R3's floor in the design).
-- **What the numbers miss:** read directly per pixel, the cache is blotchy where a few of a cell's rays find a small bright patch (`GIInterior`'s sun patches): each 0.25 m cell's noise shows and stays, so the frame-to-frame metric does not see it. Step 2's screen probes, with the cache at their rays' ends, are meant to fix it.
-- **`fe gi-stability video DEMO/PATH`**: renders one path with the probes and with the cache (`--capture-frames`) and writes them side by side (probes left, cache right; the HUD cropped) to `test-results/gi-video/<demo>-<path>.mp4` with ffmpeg. `--gi-cache` on `fe gi-stability run` and `fe gi-reference run` measures the cache (results in `test-results/gi-stability-cache/` and `gi-reference-cache/`).
+- **What the numbers miss:** read directly per pixel, the cache is blotchy where a few of a cell's rays find a small bright patch (`GIInterior`'s sun patches): each 0.25 m cell's noise shows and stays, so the frame-to-frame metric does not see it. Step 2's screen probes, with the cache at their rays' ends, fix it.
+- **`fe gi-stability video DEMO/PATH --modes probes,cache,screen`**: renders one path in two or three GI modes (`--capture-frames`) and writes them side by side (in the order given; the HUD cropped) to `test-results/gi-video/<demo>-<path>-<modes>.mp4` with ffmpeg; the default is v1's probes next to the screen probes. `--gi-mode cache` (or `screen`) on `fe gi-stability run` and `fe gi-reference run` measures the cache (or the screen probes on it; results in `test-results/gi-stability-<mode>/` and `gi-reference-<mode>/`).
 - **Not yet:** the debug view, entries that split where their samples disagree, a better fallback than the sky, a fast response to light changes (R4), the leak tests and `fe gi-reference` on the cache, and its cost in `fe perf`.
+
+## Implemented (GI v2 step 2: screen probes)
+_2026-12-06 ([gi-v2-design.md](../research/gi-v2-design.md), step 2 with its plan against AMD's GI-1.0 and id Tech 8, and its "as built" notes). Off by default; `--gi-screen-probes on` (the game and the editor) puts them on top of the world cache, which it turns on._
+- **Placement** (`vis_screen_probe_place`, `fe_render::screen_probes`): one probe per 16 x 16 pixel tile, a `GpuScreenProbe` (position, geometric normal, depth). Last frame's probe that lands in a tile and is still what its pixel shows keeps its exact position (GI-1.0's reprojection), so probes never move while the camera holds; a tile with none picks the pixel nearest the centre of the lowest-hashed power-of-two cell its pixels show.
+- **Trace** (`screen_probe_trace`, a 64-thread group per probe): the best of last frame's probes around the reprojected position (plane distance under the cell size of about 8 pixels, normals within 18°), its cells re-aimed at their hit points from the new position (GI-1.0's parallax correction). Then 64 rays over an 8 x 8 octahedral hemisphere, half spread evenly and half guided by each cell's light (GI-1.0's and Lumen's guiding), jittered within their cells, hit-shaded with direct light and the world cache (allocating entries), misses taking the sky. The cells keep a running mean of up to 48 frames (id Tech 8's frame counter), their mean hit distance and their light's mean direction; a probe with no history starts from the cache at two frames' weight.
+- **Filter and irradiance** (`screen_probe_filter`): each cell averaged with the same direction's cells of the neighbouring tiles' probes on its plane, where they see the hit point within 10° of their own direction (Lumen's test), then convolved into a 6 x 6 octahedral irradiance map per probe along the cells' light directions (L2 spherical harmonics made walls lit at grazing angles up to 1.6 times too bright).
+- **Gather** (`vis_gi_gather`, `screen_probe_light`): the four probes around each half-resolution pixel, bilinear times GI-1.0's weights (depth similarity times normal agreement to the 8th, nothing past the cell size from the pixel's plane); where they fit poorly the ring of 12 around them; where those too fit poorly, the world cache.
+- **Tests** (`tools/gpu_tests/tests/gi_screen_probes.rs`, WARP): the emissive furnace within 0.7 % after 240 frames; the Cornell box's ceiling light against the reference (mean ratio 1.06, median block error 0.16, 90th percentile 0.32); a still view's frame-to-frame change 0.5 % of its light; a half of the box revealed when a black panel goes, lit on its first frame at 0.98 of its converged light (R9). `gi_leaks.rs` runs its two scenes with screen probes (no longer ignored): the sealed box lets in 0.00 % (v1 3.4 %, limit 0.5 %), the floor under the walls gets 0.98 of the reference's light (v1 1.39, limit within 10 %; the cache with a 32-update history so the bounces converge within the run).
+- **Along the R3 paths** (RTX 5060 Ti, `fe gi-stability run --gi-mode screen`; moving mean, ratio to GI off, the cache alone's ratio; still, the cache alone's):
+
+  | Path | Moving | Ratio | Cache | Still (cache) |
+  |---|---|---|---|---|
+  | `gioutdoor/walk` | 0.103 | 1.87x | 1.47x | 0.015 (0.013) |
+  | `gioutdoor/strafe` | 0.369 | 1.48x | 1.41x | 0.008 (0.008) |
+  | `gioutdoor/flight` | 0.193 | 1.35x | 1.27x | 0.004 (0.004) |
+  | `gioutdoor/turn` | 0.072 | 3.92x | 1.26x | 0.007 (0.008) |
+  | `gioutdoor/quick-turn` | 0.104 | 5.12x | 1.37x | 0.016 (0.012) |
+  | `gioutdoor/flicks` | 0.045 | 2.68x | 1.15x | 0.014 (0.013) |
+  | `giinterior/walk` | 0.293 | 2.57x | 1.32x | 0.049 (0.048) |
+  | `giinterior/strafe` | 0.772 | 1.43x | 1.14x | 0.050 (0.055) |
+  | `giinterior/turn` | 0.170 | 2.90x | 0.90x | 0.040 (0.044) |
+  | `giinterior/quick-turn` | 0.491 | 4.13x | 0.91x | 0.040 (0.044) |
+  | `giinterior/flicks` | 0.304 | 4.46x | 1.00x | 0.049 (0.047) |
+  | `gicornell/strafe` | 0.292 | 48.8x | 20.9x | 0.030 (0.041) |
+  | `gicornell/flicks` | 0.169 | 56.4x | 10.2x | 0.038 (0.042) |
+
+  R2 holds (every still view at or under 0.05, the `GIInterior` room at the limit), and the cache's blotches are gone. Under motion the screen probes are noisier than the cache alone: each new probe starts from the cache at two frames' weight, and turns and flicks turn tiles over fast. That, R3, is step 3's (ray redistribution to new probes, the full filter).
+- **How the still views got there** (`GIInterior`'s flicks path, still view; `GICornell`'s): one ray a cell and a 24-frame mean, 0.219 and 0.355; with the 3 x 3 filter 0.148 and 0.220; with guided rays 0.122 and 0.123; a 48-frame mean 0.100 and 0.075; probes kept rather than picked again 0.049 and 0.038. Holding the probes still (no traces) left 0.019: the gather and the cache add almost nothing.
+- **Not yet:** R3 and R4, the full 7 x 7 filter, ray redistribution to new probes, the screen-space step at ray ends, adaptive probes for thin features (where the gather falls back to the cache), the cost in `fe perf`.
 
 ## Key technical challenges
 | Challenge | Plan |

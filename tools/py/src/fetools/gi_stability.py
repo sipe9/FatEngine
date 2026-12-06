@@ -22,9 +22,9 @@ over the last second still before them.
 Not part of `fe ci`: it needs a GPU with ray tracing. Results go to `test-results/gi-stability/`
 (each run's report and `results.json`).
 
-`fe gi-stability video DEMO/PATH` renders one path with the probes and with the world radiance
-cache, saves each frame (`--capture-frames`) and puts the motion side by side in an MP4 (probes
-left, cache right; ffmpeg on the PATH), from half a second before it to half a second after.
+`fe gi-stability video DEMO/PATH` renders one path in each of two or three GI modes (default:
+v1's probes and the screen probes), saves each frame (`--capture-frames`) and puts the motion side
+by side in an MP4 (ffmpeg on the PATH), from half a second before it to half a second after.
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ from typing import Any, cast
 
 from fetools import runner
 from fetools.errors import FeError
+from fetools.gi_reference import GI_MODES
 
 SPEC_FILE = Path("Tests") / "stability" / "stability.toml"
 SIZE = (1280, 720)
@@ -160,10 +161,9 @@ def camera_keys(path: CameraPath, start: int) -> list[dict[str, Any]]:
 
 
 def game_args(
-    demo: Demo, frames: int, path_file: Path, report: Path, *, gi: bool, cache: bool = False
+    demo: Demo, frames: int, path_file: Path, report: Path, *, gi: bool, mode: str = "probes"
 ) -> list[str]:
-    """The game's flags for one run: GI on (the probes, or the world radiance cache with
-    `cache`) or off."""
+    """The game's flags for one run: GI on (as `mode` says, a key of `GI_MODES`) or off."""
     args = [
         "--map",
         demo.map,
@@ -187,7 +187,7 @@ def game_args(
         args += ["--hold-at", str(demo.hold_at)]
     if not gi:
         return args + GI_OFF
-    return [*args, "--gi-cache", "on"] if cache else args
+    return args + GI_MODES[mode]
 
 
 @dataclass(frozen=True)
@@ -210,7 +210,7 @@ def window(frames: list[dict[str, Any]], first: int, last: int) -> Window:
 
 
 def measure(
-    exe: Path, cwd: Path, demo: Demo, path: CameraPath, out: Path, *, gi: bool, cache: bool = False
+    exe: Path, cwd: Path, demo: Demo, path: CameraPath, out: Path, *, gi: bool, mode: str = "probes"
 ) -> tuple[Window, Window]:
     """Runs one path; (moving, still) windows."""
     start = (demo.hold_at or 0) + demo.settle
@@ -223,7 +223,7 @@ def measure(
     path_file.write_text(json.dumps({"keys": keys}) + "\n", encoding="utf-8", newline="\n")
     report = out / "stability.json"
     report.unlink(missing_ok=True)
-    args = game_args(demo, frames, path_file, report, gi=gi, cache=cache)
+    args = game_args(demo, frames, path_file, report, gi=gi, mode=mode)
     result = runner.run_game(exe, args, cwd=cwd, timeout=3600)
     found = runner.clean_exit_problems(result, ticks=frames, expect_logs=True)
     found += runner.gpu_problems(result.output)
@@ -241,10 +241,10 @@ def ratio(on: float, off: float) -> float:
 
 
 def run(
-    exe: Path, cwd: Path, project_dir: Path, out: Path, only: str | None, *, cache: bool = False
+    exe: Path, cwd: Path, project_dir: Path, out: Path, only: str | None, *, mode: str = "probes"
 ) -> bool:
-    """Runs the demos' paths (or only demo or `demo/path` `only`) with GI on (the world radiance
-    cache with `cache`, else the probes) and off, prints each and writes `results.json` to `out`.
+    """Runs the demos' paths (or only demo or `demo/path` `only`) with GI on (as `mode` says, a
+    key of `GI_MODES`) and off, prints each and writes `results.json` to `out`.
     Returns whether every path is within its limit."""
     demos = load_specs(project_dir)
     if not demos:
@@ -258,7 +258,7 @@ def run(
                 continue
             ran += 1
             base = out / demo.name / path.name
-            on_moving, on_still = measure(exe, cwd, demo, path, base / "gi", gi=True, cache=cache)
+            on_moving, on_still = measure(exe, cwd, demo, path, base / "gi", gi=True, mode=mode)
             off_moving, off_still = measure(exe, cwd, demo, path, base / "gi-off", gi=False)
             r = ratio(on_moving.mean, off_moving.mean)
             over = path.ratio_limit is not None and not r <= path.ratio_limit
@@ -303,9 +303,9 @@ def find_path(demos: list[Demo], name: str) -> tuple[Demo, CameraPath]:
 
 
 def capture_frames(
-    exe: Path, cwd: Path, demo: Demo, path: CameraPath, out: Path, *, cache: bool
+    exe: Path, cwd: Path, demo: Demo, path: CameraPath, out: Path, *, mode: str
 ) -> tuple[Path, int]:
-    """Runs `path` with the probes or the cache, saving every frame to `out/frames`. Returns the
+    """Runs `path` in GI `mode`, saving every frame to `out/frames`. Returns the
     frames' folder and the first moving tick."""
     start = (demo.hold_at or 0) + demo.settle
     frames = start + motion_ticks(path) + VIDEO_MARGIN
@@ -317,7 +317,7 @@ def capture_frames(
     keys = camera_keys(path, start)
     path_file.write_text(json.dumps({"keys": keys}) + "\n", encoding="utf-8", newline="\n")
     args = [
-        *game_args(demo, frames, path_file, out / "stability.json", gi=True, cache=cache),
+        *game_args(demo, frames, path_file, out / "stability.json", gi=True, mode=mode),
         "--capture-frames",
         str(frame_dir),
     ]
@@ -329,21 +329,27 @@ def capture_frames(
     return frame_dir, start
 
 
-def video(exe: Path, cwd: Path, project_dir: Path, out: Path, name: str) -> Path:
-    """Renders path `name` (`demo/path`) with the probes and with the cache and writes them side
-    by side to `out/<demo>-<path>.mp4`. Returns the video's path."""
+def video(
+    exe: Path, cwd: Path, project_dir: Path, out: Path, name: str, *, modes: list[str]
+) -> Path:
+    """Renders path `name` (`demo/path`) in each GI mode of `modes` (two or three keys of
+    `GI_MODES`) and writes them side by side, in that order from the left, to
+    `out/<demo>-<path>-<modes>.mp4`. Returns the video's path."""
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         raise FeError("ffmpeg is not on the PATH")
+    unknown = [m for m in modes if m not in GI_MODES]
+    if unknown or not 2 <= len(modes) <= 3:
+        raise FeError(f"--modes: two or three of {', '.join(GI_MODES)}, not {','.join(modes)}")
     demo, path = find_path(load_specs(project_dir), name)
     base = out / demo.name / path.name
-    probes, start = capture_frames(exe, cwd, demo, path, base / "probes", cache=False)
-    cache, _ = capture_frames(exe, cwd, demo, path, base / "cache", cache=True)
+    captured = [capture_frames(exe, cwd, demo, path, base / m, mode=m) for m in modes]
+    start = captured[0][1]
     first = max(start - VIDEO_MARGIN, 0)
     count = motion_ticks(path) + 2 * VIDEO_MARGIN
-    target = out / f"{demo.name}-{path.name}.mp4"
+    target = out / f"{demo.name}-{path.name}-{'-'.join(modes)}.mp4"
     inputs: list[str] = []
-    for frames in (probes, cache):
+    for frames, _ in captured:
         inputs += [
             "-framerate",
             str(TICK_RATE),
@@ -353,6 +359,9 @@ def video(exe: Path, cwd: Path, project_dir: Path, out: Path, name: str) -> Path
             str(frames / "frame_%05d.png"),
         ]
     crop = f"crop=iw:ih-{HUD_LINES}:0:{HUD_LINES}"
+    labels = "abc"[: len(modes)]
+    crops = "".join(f"[{i}]{crop}[{label}];" for i, label in enumerate(labels))
+    stack = "".join(f"[{label}]" for label in labels) + f"hstack=inputs={len(modes)}"
     command = [
         ffmpeg,
         "-y",
@@ -360,7 +369,7 @@ def video(exe: Path, cwd: Path, project_dir: Path, out: Path, name: str) -> Path
         "error",
         *inputs,
         "-filter_complex",
-        f"[0]{crop}[a];[1]{crop}[b];[a][b]hstack=inputs=2",
+        crops + stack,
         "-frames:v",
         str(count),
         "-c:v",

@@ -1531,7 +1531,8 @@ fn map_scene(scene: &mut Scene, map: &MapAsset) {
 
 /// The 3D scene's settings for `map` under `args`: the game's and the editor's views share them.
 /// Probe GI (M7.3) is `--gi`, else on with `--gi-debug` or when the map has GI settings (M7.9);
-/// `--gi-cache on` lights shading from the world radiance cache instead (GI v2 step 1);
+/// `--gi-cache on` lights shading from the world radiance cache instead (GI v2 step 1), and
+/// `--gi-screen-probes on` from screen probes on top of it (GI v2 step 2; turns the cache on);
 /// reflections, GTAO and volumetric fog follow it unless their own flags say otherwise, at the
 /// quality tier's settings (`--gi-quality`, M7.9).
 #[cfg(windows)]
@@ -1543,7 +1544,8 @@ fn scene_options<'a>(
 ) -> present::SceneOptions<'a> {
     let map_gi = map.settings.lighting.gi;
     let quality = args.gi_quality.unwrap_or_default();
-    let cache_on = args.gi_cache.unwrap_or(false);
+    let screen_probes_on = args.gi_screen_probes.unwrap_or(false);
+    let cache_on = screen_probes_on || args.gi_cache.unwrap_or(false);
     let gi_on = cache_on
         || args
             .gi
@@ -1597,6 +1599,9 @@ fn scene_options<'a>(
         }),
         // The world radiance cache (GI v2 step 1): `--gi-cache on`, in place of the probes.
         radiance_cache: cache_on.then(fe_render::radiance_cache::CacheSettings::default),
+        // The screen probes (GI v2 step 2): `--gi-screen-probes on`, on top of the cache.
+        screen_probes: screen_probes_on
+            .then(fe_render::screen_probes::ScreenProbeSettings::default),
     }
 }
 

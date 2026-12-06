@@ -804,6 +804,24 @@ pub struct SceneFrame {
     /// Warm rays from the camera this frame, the longest running mean an entry keeps (updates),
     /// the frames an unused entry lives; w unused.
     pub gi_cache_work: [u32; 4],
+    /// Screen probes (GI v2 step 2, [`crate::screen_probes`]; with the cache, visibility path):
+    /// UAVs of this frame's probes ([`GpuScreenProbe`], one per 16 x 16 tile, row by row), of
+    /// last frame's, of this frame's cells (`float4` per probe x 64: radiance arriving from the
+    /// cell's direction, lux / sr unexposed, and the distance to what it came from) and of last
+    /// frame's.
+    pub gi_screen: [u32; 4],
+    /// Tiles across and down, the UAV of the probes' irradiance (`float4` per probe x 36: a 6 x 6
+    /// octahedral hemisphere about the probe's normal of the cosine-weighted mean radiance, lux /
+    /// sr unexposed, rgb), flags ([`SCREEN_PROBES_ON`],
+    /// [`SCREEN_PROBES_HISTORY`]) with the probes' frame number from bit 8.
+    pub gi_screen_grid: [u32; 4],
+    /// UAVs of the cells' light's mean directions (`uint` per probe x 64: world, octahedral, 16
+    /// bits an axis; luminance-weighted), this frame's and last frame's; z, w unused.
+    pub gi_screen_directions: [u32; 4],
+    /// The cell size's factor (metres per metre of view distance: about 8 pixels' footprint),
+    /// the longest running mean a cell keeps (frames), the weight of the world cache's light in a
+    /// new probe (frames); w unused.
+    pub gi_screen_params: [f32; 4],
     /// Ground-truth ambient occlusion (M7.6, [`crate::gtao`]; visibility path): the SRV of the
     /// blurred half-resolution result shading reads, the UAVs of the raw result and of the
     /// blurred one, flags ([`GTAO_ON`]) with the frame number its noise advances by from bit 8
@@ -899,6 +917,21 @@ pub struct GpuCacheEntry {
     pub flags: u32,
 }
 
+/// A screen probe (GI v2 step 2, `Scene.hlsl` `screen_probe_trace`): the surface point it sits
+/// on, its geometric normal (octahedral, 16 bits an axis; facing the camera), its view depth (0:
+/// the tile shows no surface, no probe), its pixel (x | y << 16) and the frames its cells' running
+/// mean has (0: it started this frame).
+#[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
+#[repr(C)]
+pub struct GpuScreenProbe {
+    pub position: [f32; 3],
+    pub normal: u32,
+    pub depth: f32,
+    pub pixel: u32,
+    pub history: u32,
+    pub reserved: u32,
+}
+
 /// `GpuProbe::flags`: updated this frame; inside geometry (its rays see back faces: shading skips
 /// it, and it is updated less often).
 pub const GI_PROBE_SCHEDULED: u32 = 1;
@@ -914,6 +947,12 @@ pub const GI_HISTORY: u32 = 4;
 pub const GI_RESTART: u32 = 8;
 /// GI from the world radiance cache (GI v2 step 1) in place of the probes.
 pub const GI_CACHE: u32 = 16;
+
+/// `SceneFrame::gi_screen_grid` flags (GI v2 step 2): the screen probes light the view this
+/// frame (placed and traced, the gather reads them); last frame's probes are this view's (else
+/// every probe starts over).
+pub const SCREEN_PROBES_ON: u32 = 1;
+pub const SCREEN_PROBES_HISTORY: u32 = 2;
 
 /// `SceneFrame::ao` flags (M7.6): GTAO computed this frame (shading reads it).
 pub const GTAO_ON: u32 = 1;
@@ -1245,6 +1284,7 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<GpuGiCascade>(),
         info::<GpuProbe>(),
         info::<GpuCacheEntry>(),
+        info::<GpuScreenProbe>(),
         info::<ShadowParams>(),
         info::<LayoutProbe>(),
         info::<RefPass>(),

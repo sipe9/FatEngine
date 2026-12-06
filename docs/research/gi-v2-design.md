@@ -277,8 +277,8 @@ Each step lands with its tests, `fe ci --quick` and a commit; v1 keeps working u
    - **Read directly, the cache is blotchy:** each 0.25 m cell's light comes from its own 8 rays
      an update, and where a few rays find a small bright patch (`GIInterior`'s sun patches) every
      cell's noise shows as a blotch that stays. The frame-to-frame metric does not see it (the
-     blotches are still). Step 2's screen probes are meant to fix it, with the cache only at
-     their rays' ends, as GI-1.0 hides its cells behind its screen cache.
+     blotches are still). Step 2's screen probes fix it, with the cache only at their rays'
+     ends, as GI-1.0 hides its cells behind its screen cache.
      `fe gi-stability video DEMO/PATH` shows it next to v1.
    - **Not yet:** the debug view, splitting entries whose samples disagree, the sky fallback
      past the coarsest level (still the unoccluded sky), and a cost check in `fe perf`.
@@ -286,7 +286,7 @@ Each step lands with its tests, `fe ci --quick` and a commit; v1 keeps working u
    **Prior work checked (AMD GI-1.0, its SIGGRAPH Asia 2023 glossy reflections, GI-1.2):** the
    same two-level structure and hash scheme. Worth taking later:
    - from GI-1.0: a bit in the key for "the ray was shorter than the cell" (a leak test at hits),
-     and redistributing a frame's rays to disoccluded tiles (step 2);
+     and redistributing a frame's rays to disoccluded tiles (step 3);
    - from GI-1.2: separate direct and indirect estimators per entry, so direct light can respond
      fast while the indirect light keeps a long history (R4);
    - from SA2023: reuse last frame's pixel where a reflection hit was on screen, dual-source
@@ -314,6 +314,77 @@ Each step lands with its tests, `fe ci --quick` and a commit; v1 keeps working u
      v2 moves away from. The talk says nothing on leaks or on stability under motion.
 2. **Screen probes, basic.** Placement on tiles, uniform rays with the cache at their ends, the
    temporal filter, irradiance and the gather. Done when R2, R5 and R9 hold in the three demos.
+   **Plan, against GI-1.0 and id Tech 8** (2026-12-06, after reading GI-1.0's code in
+   Capsaicin, `gi1.comp` and `screen_probes.hlsl`, MIT, and the id Tech 8 talk's notes):
+
+   | Part | GI-1.0 (Capsaicin) | id Tech 8 | Step 2 |
+   |---|---|---|---|
+   | Probes | an 8 × 8 octahedral hemisphere on the geometric normal, one per 8 × 8 tile; at quarter rate a quarter of the tiles get a new probe a frame, the rest are reprojected | none: one ray a pixel at ½ or ¼ resolution, each pixel an L1 irradiance probe | GI-1.0's probe, one per 16 × 16 tile, all traced every frame (64 rays: 0.25 a pixel, GI-1.0's quarter rate) |
+   | Placement | a Halton-jittered pixel in each spawn tile, or the reprojected one | n/a | the tile's pixel picked by a hash of its world position, quantized to a power-of-two footprint: the same surface point while the camera moves, the same pixel while it holds |
+   | Rays and hits | one ray a cell, jittered in it (or guided); hits lit directly (ReSTIR) plus the world cache | rays shade nothing: last frame's image if the hit is on screen, else the cache, else volumes | one ray a cell with the probe's own jitter sequence; hits shaded with direct light and shadow rays plus the world cache (ours holds irradiance, not a point's outgoing light), and they allocate entries |
+   | Temporal | the best old probe of the reprojected tile (plane distance under the cell size, normals over 0.95), its cells re-aimed at their hit points from the new probe (parallax), cells nobody reached take the mean of the others; blend: a luminance hysteresis only, holding history back from brighter samples (shadows kept, fireflies damped), so little history is kept and a denoiser follows | a running mean by a frame counter, C = (n·C + new) / (n + 1), n capped | GI-1.0's reprojection over the 3 × 3 old tiles around the reprojected position, done as a gather in group memory (no atomics, the same order every frame); id Tech 8's counter mean, n capped at 24, with GI-1.0's hysteresis as a bias on top; a probe with no history starts from the world cache's irradiance (n = 2) |
+   | Cell size | the view distance × tan(fov × 8 / height): about 8 pixels' footprint, for every test | n/a | the same |
+   | Irradiance | L2 spherical harmonics per probe | L1 per pixel, then a bilateral blur and a frame-counter mean | L2 per probe, each cell weighted by its solid angle, cosine-convolved |
+   | Gather | the 4 nearest probes from a mip chain of the probe mask; weight 0 past the cell size from the pixel's plane, else (depth similarity × normal agreement)^8; all-zero falls back to equal weights (relaxed, leaks); position jittered by blue noise for the denoiser | bilateral upsample, 4 Poisson taps by normal and depth | the 4 tiles' probes around the pixel, bilinear times GI-1.0's weights, the plane cut kept; where they fit poorly, the world cache (id Tech 8's cascade); no jitter |
+
+   **As built** (2026-12-06; `--gi-screen-probes on`, which implies the cache;
+   `ScreenProbes.hlsli`, `fe_render::screen_probes`). Where it departs from the plan:
+   - **Probes are kept, not picked again** (GI-1.0's reprojection). Last frame's probe whose
+     surface point lands in a tile, and is still what that pixel shows, keeps its exact
+     position. New picks happen only where none lands. Picked afresh every frame, about 8 % of
+     a still view's probes jumped up to a tile: wherever TAA's jitter moved a cell boundary
+     across a tile's edge, the lowest hash changed. Each jump re-aimed all of the probe's
+     cells from elsewhere, and the result was blotches that flickered. Keeping probes halved
+     the still views' change (`GIInterior` 0.097 to 0.049), more than the next three changes
+     together.
+   - **Rays are guided** (brought forward from step 3). Half of a probe's 64 rays are spread
+     evenly over the cells, half by each cell's light in its history (weighted by solid angle),
+     shared out systematically. Each cell still averages uniform samples within itself, so the
+     guide changes the noise, not the mean. A cell's k rays count as k / (64 p) frames, so its
+     response time is the frame counter's. This was the biggest single gain in the Cornell box,
+     whose only light is a small emitter the rays must find (no light sampling for emissive
+     surfaces): still view 0.355 to 0.133.
+   - **A spatial filter** (brought forward from step 3: GI-1.0's probe filter, but 3 × 3, with
+     Lumen's angle test). Each cell is averaged with the same direction's cell of each
+     neighbouring tile's probe that shares its plane (within the cell size, normals within
+     about 25°), where that probe's hit point seen from here is within 10° of its own
+     direction. The history stays unfiltered. It cost some detail: the Cornell box's median
+     block error went from 0.10 to 0.16.
+   - **Irradiance is a 6 × 6 octahedral map, not L2 spherical harmonics.** L2's cosine lobe is
+     12 % too strong at 80° and 9 % of its peak at the horizon, and walls lit at grazing angles
+     by a small emitter were up to 1.6 times too bright. The cells are convolved along their
+     light's mean direction (luminance-weighted, kept per cell), not their centres, and
+     normalized by the same sum over the centres, so uniform light gives exact irradiance.
+   - **No hysteresis.** GI-1.0's luminance hysteresis held back the samples that found the
+     emitter and left the Cornell box 18 % dark. GI-1.0 lights emitters directly (ReSTIR); our
+     rays find them. The counter mean runs to 48 frames (24 left `GIInterior`'s still view at
+     0.10 even with the other changes).
+   - **The gather** tries the ring of 12 tiles around the four bilinear ones where those fit
+     poorly (silhouettes, small features), before falling back to the world cache.
+   - **Re-aiming** lands each old cell by its centre's hit point, not its mean direction's.
+     Unmoved, a cell lands on itself. Its mean direction is re-aimed alongside. A cell that
+     nothing lands in takes the old same-direction cell at half weight.
+
+   **Results** (RTX 5060 Ti for the paths, WARP for the tests):
+   - **R2 holds:** still views from 0.004 to 0.016 in `GIOutdoor` and 0.040 to 0.050 in the
+     `GIInterior` room (limit 0.05), against the cache alone's 0.044 to 0.055 there.
+   - **R5 holds:** the sealed box at 0.00 % (v1: 3.4 %); the floor under the walls at 0.98 of
+     the reference (v1: 1.39).
+   - **R9 holds:** a revealed half of the Cornell box gets 0.98 of its converged light on its
+     first frame (median block error 0.041). In that scene the cache already has the hidden
+     side's light from other probes' rays.
+   - **The furnace:** 0.7 % off after 240 frames.
+   - **The Cornell box vs the reference:** mean ratio 1.06, median block error 0.16.
+   - **Under motion, not yet:** the R3 ratios (1.35x to 5.1x GI off, apart from
+     `GICornell`'s) are mostly worse than the cache alone's. Each new probe starts from the
+     cache at two frames' weight, and tiles turn over fast in turns and flicks. That is step
+     3's.
+
+   Left for step 3:
+   - from GI-1.0: ray redistribution to disoccluded tiles, the full 7 × 7 sparse filter, and
+     the LRU side cache for thin geometry;
+   - from id Tech 8: the screen-space step at ray ends;
+   - the depth march in the gather: the plane cut catches the leaks it was meant for.
 3. **Screen probes, quality.** Adaptive placement, importance sampling, the spatial filter. Done
    when R3 and R4 hold and the `gi-reference` demos pass at their limits.
 4. **Everything on the new caches.** Reflections, fog, translucency and the debug view move

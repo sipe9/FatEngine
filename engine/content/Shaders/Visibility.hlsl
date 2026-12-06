@@ -1284,10 +1284,169 @@ void vis_gi_gather(uint3 id : SV_DispatchThreadID)
     float3 world = t.p[0] * w.x + t.p[1] * w.y + t.p[2] * w.z;
     float3 normal = normalize(mul((float3x3)t.inst.transform, t.n[0] * w.x + t.n[1] * w.y + t.n[2] * w.z));
     float3 v = normalize(frame.camera.xyz - world);
-    GiLight g = gi_light(world, normal, normal, v, reflect(-v, normal));
+    float3 r = reflect(-v, normal);
+    GiLight g;
+    if (screen_probes_on())
+    {
+        // The screen probes (GI v2 step 2), and the world cache where they fit poorly (id Tech
+        // 8's order: the screen's cache, then the world's).
+        float3 geometric = normalize(cross(t.p[1] - t.p[0], t.p[2] - t.p[0]));
+        geometric = dot(geometric, v) < 0.0 ? -geometric : geometric;
+        float fit;
+        g = screen_probe_light(world, geometric, normal, r, float2(px) + 0.5, view_depth(world), fit);
+        float trust = saturate(fit / SCREEN_FIT);
+        if (trust < 1.0)
+        {
+            GiLight c = gi_light(world, normal, normal, v, r);
+            g.diffuse = lerp(c.diffuse, g.diffuse, trust);
+            g.specular = lerp(c.specular, g.specular, trust);
+            g.coverage = lerp(c.coverage, 1.0, trust);
+        }
+    }
+    else
+    {
+        g = gi_light(world, normal, normal, v, r);
+    }
     diffuse[id.xy] = float4(g.diffuse * GI_STORE_SCALE, g.coverage);
     specular[id.xy] = float4(g.specular * GI_STORE_SCALE, max(view_depth(world), 1e-6));
     normals[id.xy] = gi_pack_normal(normal);
+}
+
+// The tile's pick: the lowest hash of a surface point's quantized position (~0 while no pixel
+// shows a surface), then among that cell's pixels the one nearest its centre (the distance in
+// 1/256ths of the cell, bits 8 to 31; its pixel in the tile, bits 0 to 7).
+groupshared uint screen_pick_hash;
+groupshared uint screen_pick;
+// Last frame's probes of the 3 x 3 tiles around this one: the pixel of this tile each lands on
+// now (~0: elsewhere), and the one kept (its rank, the tile itself first, bits 8 and up; its
+// candidate, bits 0 to 7; ~0: none).
+groupshared uint screen_keep_pixel[9];
+groupshared uint screen_keep;
+
+// Screen probe placement (GI v2 step 2, ScreenProbes.hlsli): a group per 16 x 16 tile.
+// 1. Last frame's probes are reprojected (GI-1.0): one of the 3 x 3 tiles' probes around this
+//    tile that lands in it and whose surface point is still what its pixel shows (within a
+//    quarter of the cell size of its plane, normals within about 18°) keeps its exact position,
+//    this tile's own first. A probe then never moves while the camera holds still, not even by
+//    TAA's jitter (picked afresh, it jumped wherever jitter moved a cell boundary across the
+//    tile's edge, and its cells were re-aimed from elsewhere: blotches that flickered).
+// 2. Else a new pick on one of its visible pixels: of the power-of-two cells about the tile's
+//    footprint that its pixels show, the one whose position hashes lowest, and the pixel nearest
+//    that cell's centre.
+// A tile showing only background gets no probe (depth 0).
+[numthreads(16, 16, 1)]
+void vis_screen_probe_place(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index : SV_GroupIndex)
+{
+    uint2 tiles = screen_tiles();
+    if (index == 0)
+    {
+        screen_pick_hash = ~0u;
+        screen_pick = ~0u;
+        screen_keep = ~0u;
+    }
+    if (index < 9)
+    {
+        screen_keep_pixel[index] = ~0u;
+        int2 old_tile = int2(group.xy) + int2(int(index % 3) - 1, int(index / 3) - 1);
+        if (screen_probes_history() && all(old_tile >= 0) && all(old_tile < int2(tiles)))
+        {
+            GpuScreenProbe q = screen_previous_probes()[uint(old_tile.y) * tiles.x + uint(old_tile.x)];
+            float4 c = mul(frame.view_projection, float4(q.position, 1.0));
+            if (q.depth > 0.0 && c.w > 0.0)
+            {
+                float2 ndc = c.xy / c.w;
+                int2 at = int2(floor(float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * frame.viewport.xy));
+                int2 in_tile = at - int2(group.xy * SCREEN_TILE);
+                if (all(in_tile >= 0) && all(in_tile < int(SCREEN_TILE)))
+                {
+                    screen_keep_pixel[index] = uint(in_tile.y) * SCREEN_TILE + uint(in_tile.x);
+                }
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    Texture2D<uint2> vis = ResourceDescriptorHeap[params.vis];
+    int2 px = int2(group.xy * SCREEN_TILE + local.xy);
+    uint2 value = all(px < int2(frame.viewport.xy)) ? vis.Load(int3(px, 0)) : uint2(0, 0);
+    float3 world = 0.0;
+    float3 geometric = float3(0.0, 0.0, 1.0);
+    uint h = ~0u;
+    float centre_distance = 0.0;
+    if (value.y != 0)
+    {
+        VisTriangle t = vis_triangle(value.x);
+        float2 b = barycentrics(frame.camera.xyz, pixel_ray(float2(px) + 0.5), t.p[0], t.p[1], t.p[2]);
+        world = t.p[0] * (1.0 - b.x - b.y) + t.p[1] * b.x + t.p[2] * b.y;
+        geometric = normalize(cross(t.p[1] - t.p[0], t.p[2] - t.p[0]));
+        geometric = dot(geometric, frame.camera.xyz - world) < 0.0 ? -geometric : geometric;
+        // The tile is 16 pixels across: twice the 8-pixel cell size.
+        float footprint = 2.0 * screen_cell_size(world);
+        int level = int(ceil(log2(max(footprint, 1e-4))));
+        float size = exp2(float(level));
+        int3 cell = int3(floor(world / size));
+        h = cache_hashes(cell, uint(level + 64), 0).x >> 1;
+        centre_distance = distance(world, (float3(cell) + 0.5) * size) / size;
+        InterlockedMin(screen_pick_hash, h);
+        for (uint k = 0; k < 9; k++)
+        {
+            if (screen_keep_pixel[k] == index)
+            {
+                GpuScreenProbe q = screen_previous_probes()[uint(int(group.y) + int(k / 3) - 1) * tiles.x + uint(int(group.x) + int(k % 3) - 1)];
+                float3 qn = cache_unpack_normal(q.normal);
+                float cell = screen_cell_size(q.position);
+                if (abs(dot(world - q.position, qn)) < 0.25 * cell
+                    && distance(world, q.position) < cell
+                    && dot(geometric, qn) > 0.95)
+                {
+                    InterlockedMin(screen_keep, ((k == 4 ? 0u : k + 1) << 8) | k);
+                }
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (value.y != 0 && h == screen_pick_hash)
+    {
+        uint d = uint(min(centre_distance * 256.0, 16777215.0));
+        InterlockedMin(screen_pick, (d << 8) | index);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint pick = screen_pick;
+    if (any(group.xy >= tiles))
+    {
+        return;
+    }
+    uint tile = group.y * tiles.x + group.x;
+    if (screen_keep != ~0u)
+    {
+        uint k = screen_keep & 0xFF;
+        if (screen_keep_pixel[k] == index)
+        {
+            GpuScreenProbe q = screen_previous_probes()[uint(int(group.y) + int(k / 3) - 1) * tiles.x + uint(int(group.x) + int(k % 3) - 1)];
+            q.depth = max(view_depth(q.position), 1e-6);
+            q.pixel = uint(px.x) | (uint(px.y) << 16);
+            q.history = 0;
+            q.reserved = 0;
+            screen_probes()[tile] = q;
+        }
+    }
+    else if (pick == ~0u)
+    {
+        if (index == 0)
+        {
+            screen_probes()[tile] = (GpuScreenProbe)0;
+        }
+    }
+    else if ((pick & 0xFF) == index)
+    {
+        GpuScreenProbe p;
+        p.position = world;
+        p.normal = cache_pack_normal(geometric);
+        p.depth = max(view_depth(world), 1e-6);
+        p.pixel = uint(px.x) | (uint(px.y) << 16);
+        p.history = 0;
+        p.reserved = 0;
+        screen_probes()[tile] = p;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

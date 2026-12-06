@@ -98,6 +98,10 @@ Options:
   --gi-cache <on|off>   GI from the world radiance cache (GI v2 step 1, in progress): a sparse
                         hash table of irradiance with no range limit, in place of the probes
                         (default off; turns GI and ray tracing on).
+  --gi-screen-probes <on|off>
+                        Screen probes (GI v2 step 2, in progress) on top of the world radiance
+                        cache: a probe per 16 x 16 pixel tile lights the view (default off; turns
+                        the cache on).
   --gi-debug <VIEW>     Probe GI debug view: irradiance (the probes' light on white diffuse
                         surfaces); turns probe GI on.
   --ao <on|off>         Ground-truth ambient occlusion (GTAO) of the ambient light, on the
@@ -230,6 +234,8 @@ pub struct LaunchArgs {
     pub gi_debug: Option<String>,
     /// `--gi-cache`; `None` = off.
     pub gi_cache: Option<bool>,
+    /// `--gi-screen-probes`; `None` = off.
+    pub gi_screen_probes: Option<bool>,
     /// `--atmosphere`, `--fog`; `None` = the map's.
     pub atmosphere: Option<bool>,
     pub fog: Option<bool>,
@@ -319,6 +325,7 @@ impl Default for LaunchArgs {
             gi_quality: None,
             gi_debug: None,
             gi_cache: None,
+            gi_screen_probes: None,
             atmosphere: None,
             fog: None,
             time_of_day: None,
@@ -889,6 +896,19 @@ where
                     }
                 });
             }
+            "--gi-screen-probes" => {
+                let value = value_for("--gi-screen-probes")?;
+                parsed.gi_screen_probes = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--gi-screen-probes".to_owned(),
+                            value,
+                        });
+                    }
+                });
+            }
             "--gi-debug" => {
                 let value = value_for("--gi-debug")?;
                 if value != "irradiance" {
@@ -1081,6 +1101,8 @@ mod tests {
             "irradiance",
             "--gi-cache",
             "on",
+            "--gi-screen-probes",
+            "on",
             "--ao",
             "off",
             "--reflections",
@@ -1105,6 +1127,8 @@ mod tests {
         assert_eq!(args.gi_cascades, Some(5));
         assert_eq!(args.gi_cache, Some(true));
         assert!(parse_strs(&["--gi-cache", "maybe"]).is_err());
+        assert_eq!(args.gi_screen_probes, Some(true));
+        assert!(parse_strs(&["--gi-screen-probes", "maybe"]).is_err());
         assert_eq!(args.gi_quality, Some(fe_render::gi::GiQuality::Low));
         assert_eq!(args.hold_at, Some(300));
         assert_eq!(args.camera_path, Some(PathBuf::from("path.json")));

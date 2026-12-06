@@ -71,12 +71,20 @@ impl std::fmt::Debug for ViewEngine {
     }
 }
 
+/// Which GI the views use in place of the map's probe GI (GI v2, in progress): the world
+/// radiance cache (step 1), screen probes on it (step 2; turns the cache on).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ViewGi {
+    pub cache: bool,
+    pub screen_probes: bool,
+}
+
 impl ViewEngine {
     /// Opens the project in `project_dir` (its `Content` folder, cooked on the fly) and a GPU
     /// (`gpu`: auto, WARP or an adapter index). Compiling the shader libraries can take a while
-    /// the first time (later ones come from the DDC): call it off the UI thread. `gi_cache`:
-    /// the views' GI from the world radiance cache (GI v2 step 1) in place of the probes.
-    pub fn open(project_dir: &Path, gpu: GpuArg, gi_cache: bool) -> Result<ViewEngine, RunError> {
+    /// the first time (later ones come from the DDC): call it off the UI thread. `gi`: GI v2 in
+    /// place of the map's probe GI.
+    pub fn open(project_dir: &Path, gpu: GpuArg, gi: ViewGi) -> Result<ViewEngine, RunError> {
         let roots = DataRoots {
             config_dir: project_dir.join("Config"),
             content_dir: project_dir.join("Content"),
@@ -89,7 +97,8 @@ impl ViewEngine {
             fe_io::AssetLoader::new(Arc::clone(&content) as Arc<dyn fe_io::AssetSource>, jobs);
         let defaults = LaunchArgs {
             gpu: Some(gpu),
-            gi_cache: Some(gi_cache),
+            gi_cache: Some(gi.cache),
+            gi_screen_probes: Some(gi.screen_probes),
             ..LaunchArgs::default()
         };
         let plan = gpu::plan(&defaults, |_| None)

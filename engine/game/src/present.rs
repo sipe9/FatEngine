@@ -60,6 +60,9 @@ pub(crate) struct SceneOptions<'a> {
     /// `--gi-cache` (GI v2 step 1): the world radiance cache's settings, lighting shading in
     /// place of the probes (off by default).
     pub radiance_cache: Option<fe_render::radiance_cache::CacheSettings>,
+    /// `--gi-screen-probes` (GI v2 step 2): the screen probes' settings, on top of the cache
+    /// (off by default).
+    pub screen_probes: Option<fe_render::screen_probes::ScreenProbeSettings>,
     /// `--ao` (M7.6): GTAO's settings (on with probe GI by default).
     pub ao: Option<fe_render::gtao::GtaoSettings>,
     /// `--reflections` (M7.7): RT reflections' settings (on with probe GI by default).
@@ -226,6 +229,7 @@ impl Presenter {
             ray_tracing,
             gi,
             radiance_cache,
+            screen_probes,
             ao,
             reflections,
             volumetric_fog,
@@ -289,6 +293,10 @@ impl Presenter {
                     near = settings.near,
                     "world radiance cache"
                 );
+            }
+            p.set_screen_probes(screen_probes);
+            if screen_probes.is_some() {
+                tracing::info!("screen probes");
             }
             p.set_gtao(ao);
             p.set_reflections(reflections);

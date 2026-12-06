@@ -322,6 +322,7 @@ GiLight gi_cascade_light(uint k, float3 p, float3 geometric, float3 n, float3 v,
 }
 
 #include <Engine/Shaders/RadianceCache.hlsli>
+#include <Engine/Shaders/ScreenProbes.hlsli>
 
 // The clipmap's light at a point: the finest cascade that covers it, blended into the next one
 // over its edge cell (and past the coarsest one's edge into the caller's sky). With the world
