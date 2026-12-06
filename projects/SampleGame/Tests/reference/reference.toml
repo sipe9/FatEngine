@@ -2,7 +2,9 @@
 # Each demo renders `frames` ticks with probe GI and `reference_frames` ticks under
 # `--rt-debug reference` (one sample per pixel a tick), at 640 x 360 on the machine's GPU.
 # Limits: |mean ratio - 1|, the median and the 90th percentile of the 16 x 16 pixel blocks'
-# relative error (lit blocks only). See tools/py/src/fetools/gi_reference.py.
+# relative error (lit blocks only). Every demo also reports the same in shade (surface blocks under
+# a quarter of the brightest); `shade_median_block` and `shade_p90_block` make those limits. See
+# tools/py/src/fetools/gi_reference.py.
 
 [[demo]]
 name = "gicornell"
@@ -103,3 +105,20 @@ reference_frames = 17824
 mean_ratio = 0.05
 median_block = 0.08
 p90_block = 0.25
+
+# GIOutdoor at 18:00 (tick 2469), the sun 16 degrees up in the west-north-west: the hall and
+# the portico are in shade, lit by bounces and the sky, where v1's probes leak (blotchy light on
+# the hall's back wall under the roof). The limits in shade are GI v2's (R5 in
+# docs/research/gi-v2-design.md): surface blocks under a quarter of the brightest, median 5 %,
+# 90th percentile 12 %.
+[[demo]]
+name = "gioutdoor-sunset"
+map = "Maps/GIOutdoor"
+hold_at = 2469
+frames = 3069
+reference_frames = 18853
+mean_ratio = 0.05
+median_block = 0.08
+p90_block = 0.25
+shade_median_block = 0.05
+shade_p90_block = 0.12

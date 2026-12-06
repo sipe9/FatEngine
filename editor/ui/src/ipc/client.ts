@@ -13,6 +13,7 @@ import type {
   Reply,
   Request,
   ServerMessage,
+  ViewportStats,
 } from "../../../schema/ipc";
 import { MirrorError, receive, type State } from "./mirror.ts";
 
@@ -48,6 +49,9 @@ export class Client {
   readonly #errorListeners = new Set<(error: Error) => void>();
   readonly #noticeListeners = new Set<(text: string, error: boolean) => void>();
   readonly #filesListeners = new Set<() => void>();
+  readonly #pickedListeners = new Set<(doc: number) => void>();
+  readonly #statsListeners = new Set<(viewport: string, stats: ViewportStats) => void>();
+  readonly #closeListeners = new Set<(files: string[]) => void>();
 
   constructor(send: (text: string) => void) {
     this.#send = send;
@@ -86,6 +90,25 @@ export class Client {
     return () => this.#filesListeners.delete(listener);
   }
 
+  /** Calls `listener` with the document a viewport click changed the selection of. */
+  onPicked(listener: (doc: number) => void): () => void {
+    this.#pickedListeners.add(listener);
+    return () => this.#pickedListeners.delete(listener);
+  }
+
+  /** Calls `listener` with a viewport's stats (sent for viewports that ask for them). */
+  onViewportStats(listener: (viewport: string, stats: ViewportStats) => void): () => void {
+    this.#statsListeners.add(listener);
+    return () => this.#statsListeners.delete(listener);
+  }
+
+  /** Calls `listener` with the unsaved files when the window is closing: the UI asks, then
+   *  calls `quit` (or nothing, to stay open). */
+  onConfirmClose(listener: (files: string[]) => void): () => void {
+    this.#closeListeners.add(listener);
+    return () => this.#closeListeners.delete(listener);
+  }
+
   /** Takes in a text the core sent. */
   receive(text: string): void {
     const message = JSON.parse(text) as ServerMessage;
@@ -94,6 +117,12 @@ export class Client {
       for (const listener of this.#noticeListeners) listener(message.text, message.error);
     } else if (message.type === "files_changed") {
       for (const listener of this.#filesListeners) listener();
+    } else if (message.type === "picked") {
+      for (const listener of this.#pickedListeners) listener(message.doc);
+    } else if (message.type === "viewport_stats") {
+      for (const listener of this.#statsListeners) listener(message.viewport, message.stats);
+    } else if (message.type === "confirm_close") {
+      for (const listener of this.#closeListeners) listener(message.files);
     } else if (message.type === "reply") {
       this.#settle(message.id)?.resolve(message.reply);
     } else if (message.type === "error") {
@@ -149,6 +178,16 @@ export class Client {
     return expect(await this.request({ type: "open", file }), "doc").doc;
   }
 
+  /** Closes the window as its close button does (asking about unsaved changes first). */
+  async closeWindow(): Promise<void> {
+    expect(await this.request({ type: "close_window" }), "done");
+  }
+
+  /** Closes the editor, saving every dirty document first when `save`. */
+  async quit(save: boolean): Promise<void> {
+    expect(await this.request({ type: "quit", save }), "done");
+  }
+
   async close(doc: number): Promise<void> {
     expect(await this.request({ type: "close", doc }), "done");
   }
@@ -181,10 +220,47 @@ export class Client {
     expect(await this.request({ type: "keep_changes", doc }), "done");
   }
 
-  /** The files `open` can open, under the project's content folder. */
-  async files(): Promise<{ root: string | null; files: FileEntry[] }> {
+  /** The files `open` can open, under the project's content folder, and every folder there. */
+  async files(): Promise<{ root: string | null; files: FileEntry[]; folders: string[] }> {
     const reply = expect(await this.request({ type: "files" }), "files");
-    return { root: reply.root ?? null, files: reply.files };
+    return { root: reply.root ?? null, files: reply.files, folders: reply.folders ?? [] };
+  }
+
+  // The content browser's file operations. Names are relative to the content folder, with
+  // `/` separators.
+
+  async createFolder(name: string): Promise<void> {
+    expect(await this.request({ type: "create_folder", name }), "done");
+  }
+
+  /** Writes a new asset from a starter document; resolves with its name. */
+  async newAsset(name: string, root: JsonValue): Promise<string> {
+    return only(expect(await this.request({ type: "new_asset", name, root }), "names").names);
+  }
+
+  /** Renames a file or folder to the whole name `to`; resolves with it. */
+  async rename(name: string, to: string): Promise<string> {
+    return only(expect(await this.request({ type: "rename", name, to }), "names").names);
+  }
+
+  /** Moves files and folders into `folder`; resolves with their new names. */
+  async move(names: string[], folder: string): Promise<string[]> {
+    return expect(await this.request({ type: "move", names, folder }), "names").names;
+  }
+
+  /** Copies a file with a fresh GUID; resolves with the copy's name. */
+  async duplicate(name: string): Promise<string> {
+    return only(expect(await this.request({ type: "duplicate", name }), "names").names);
+  }
+
+  /** The files that reference these files (or what these folders hold). */
+  async references(names: string[]): Promise<string[]> {
+    return expect(await this.request({ type: "references", names }), "names").names;
+  }
+
+  /** Deletes files and folders (to the recycle bin). */
+  async deleteFiles(names: string[]): Promise<void> {
+    expect(await this.request({ type: "delete", names }), "done");
   }
 
   #mirror(message: ServerMessage): void {
@@ -228,4 +304,10 @@ function expect<K extends Reply["kind"]>(reply: Reply, kind: K): Extract<Reply, 
     throw new IpcRequestError("bad_message", `expected a '${kind}' reply, got '${reply.kind}'`, null, null);
   }
   return reply as Extract<Reply, { kind: K }>;
+}
+
+function only(names: string[]): string {
+  const name = names[0];
+  if (name === undefined) throw new Error("the core named nothing");
+  return name;
 }

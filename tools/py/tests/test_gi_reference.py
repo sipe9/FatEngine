@@ -66,3 +66,61 @@ def test_the_sample_project_lists_its_demos() -> None:
     for d in demos:
         assert d.reference_frames > d.frames > 0
         assert (ROOT / "projects" / "SampleGame" / "Content" / f"{d.map}.fmap").is_file()
+
+
+def test_the_surface_mask_comes_from_the_half_resolution_depth() -> None:
+    depth = np.zeros((4, 6), np.float32)
+    depth[2:, :] = 0.01
+    mask = gi_reference.surface_mask(depth, (8, 11))
+    assert mask.shape == (8, 11)
+    assert not mask[:4].any()
+    assert mask[4:].all()
+    with pytest.raises(FeError):
+        gi_reference.surface_mask(depth, (9, 12))
+
+
+def test_shade_is_the_dim_surface_blocks_and_leaves_the_sky_out() -> None:
+    # 2 x 4 blocks: a bright sunlit block, dim shaded blocks, and a top row of sky.
+    reference = np.full((32, 64, 3), 0.1, np.float32)
+    reference[16:, :16] = 4.0
+    surface = np.zeros((32, 64), bool)
+    surface[16:] = True
+    gi = reference.copy()
+    gi[:16] = 9.0  # the sky is off, but it is not measured
+    shade = gi_reference.measure_shade(gi, reference, surface)
+    assert shade is not None
+    assert shade.blocks == 3
+    assert shade.median_block == pytest.approx(0.0)
+    # A leak lights one shaded block.
+    gi[16:, 48:] *= 1.5
+    shade = gi_reference.measure_shade(gi, reference, surface)
+    assert shade is not None
+    assert shade.p90_block == pytest.approx(0.5, abs=0.11)
+    assert shade.ratio == pytest.approx(1.5 / 3 + 2 / 3)
+    assert gi_reference.measure_shade(gi, reference, np.zeros_like(surface)) is None
+
+
+def test_shade_limits_apply_only_where_set() -> None:
+    m = gi_reference.Measure(1.0, 0.0, 0.0, 10)
+    leaky = gi_reference.Shade(1.2, 0.1, 0.3, 5)
+    plain = gi_reference.Demo("d", "M", 1, 1, mean_ratio=0.1, median_block=0.1, p90_block=0.2)
+    assert gi_reference.problems(plain, m, leaky) == []
+    strict = gi_reference.Demo(
+        "d",
+        "M",
+        1,
+        1,
+        mean_ratio=0.1,
+        median_block=0.1,
+        p90_block=0.2,
+        shade_median_block=0.05,
+        shade_p90_block=0.12,
+    )
+    assert len(gi_reference.problems(strict, m, leaky)) == 2
+    assert gi_reference.problems(strict, m, None) == ["no surface blocks in shade"]
+    sunset = [
+        d
+        for d in gi_reference.load_specs(ROOT / "projects" / "SampleGame")
+        if d.name == "gioutdoor-sunset"
+    ]
+    assert sunset[0].shade_p90_block == 0.12

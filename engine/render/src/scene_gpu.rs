@@ -53,13 +53,16 @@ use crate::graph::{BufferUse, RenderGraph, ResourceId, TextureUse};
 use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
-    ATMOSPHERE_FOG, ATMOSPHERE_ON, CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE, DrawArgs,
-    GI_DEBUG, GI_HISTORY, GI_ON, GI_RESTART, GpuBvhNode, GpuChunk, GpuDraw, GpuGiCascade,
-    GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuMotion, GpuProbe, GpuShadowView, GpuVCluster,
-    GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, MAX_HZB_LEVELS,
-    MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED,
-    RT_REFERENCE_PIXEL_CENTER, SHADOW_VIEW_RESET, SceneFrame, SceneParams, SceneVertex,
-    ShadowParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster, VisParams,
+    ATMOSPHERE_FOG, ATMOSPHERE_ON, AtmosphereParams, CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE,
+    ClearParams, CompositeParams, CullParams, DrawArgs, DrawParams, ExposureParams, GI_CACHE,
+    GI_DEBUG, GI_HISTORY, GI_ON, GI_RESTART, GpuBvhNode, GpuCacheEntry, GpuChunk, GpuDraw,
+    GpuGiCascade, GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuMotion, GpuProbe, GpuScreenProbe,
+    GpuShadowView, GpuVCluster, GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION,
+    LightCullParams, MAX_HZB_LEVELS, MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE,
+    RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED, RT_REFERENCE_PIXEL_CENTER, ResolveParams, RtParams,
+    SCREEN_PROBES_HISTORY, SCREEN_PROBES_ON, SHADOW_VIEW_RESET, ScatterParams, SceneFrame,
+    SceneVertex, SelectParams, ShadowParams, StabilityParams, TaaParams, VSM_LEVELS, VSM_PAGE,
+    VSM_PAGES, VT_TEXTURE_FLAG, VisCluster, VisParams,
 };
 
 /// Shader library of the GPU scene.
@@ -68,6 +71,17 @@ pub const SCENE_LIBRARY: &str = "Engine/Shaders/Scene";
 pub const VISIBILITY_LIBRARY: &str = "Engine/Shaders/Visibility";
 /// The shader library of virtual shadow maps (M6.4).
 pub const SHADOWS_LIBRARY: &str = "Engine/Shaders/Shadows";
+/// The shader library of tools' selection: picking and outlines (editor viewports).
+pub const SELECT_LIBRARY: &str = "Engine/Shaders/Select";
+/// The selection outline's colour (sRGB, the editor's accent) and width in pixels.
+const OUTLINE_COLOR: [f32; 4] = [1.0, 0.769, 0.0, 1.0];
+const OUTLINE_WIDTH: f32 = 2.0;
+/// How much of the outline's colour tints hovered surfaces (selected ones get only the outline).
+const OUTLINE_FILL: f32 = 0.12;
+/// The outline's alpha scale around hovered instances.
+const OUTLINE_HOVER: f32 = 0.5;
+/// Picks answered per frame (more wait for the next).
+pub const MAX_PICKS: usize = 4;
 /// Physical pages of the sun's shadow atlas by default (64 MiB of depth).
 pub const DEFAULT_SHADOW_POOL: u32 = 1024;
 
@@ -170,6 +184,12 @@ pub enum DebugView {
     /// geometry, no direct light). Turns probe GI on (with the default settings if none are
     /// set).
     Gi,
+    /// Screen probes (GI v2 step 2; with `--gi-screen-probes on`): each probe a dot by its
+    /// history (red: started this frame, orange: under 8 frames, yellow: under 24, green:
+    /// older), and each pixel by the light its gather found: gray where the four probes around
+    /// it fit, magenta where the ring around them was needed, blue where the world cache fills
+    /// in.
+    ScreenProbes,
 }
 
 impl DebugView {
@@ -235,10 +255,11 @@ impl std::str::FromStr for DebugView {
             "rt-shading" => Ok(DebugView::RtShading),
             "reference" => Ok(DebugView::Reference),
             "gi" => Ok(DebugView::Gi),
+            "screen-probes" => Ok(DebugView::ScreenProbes),
             other => Err(format!(
                 "debug view is off, clusters, levels, triangles, raster, vt-mip, \
-                 vt-residency, light-count, shadow-levels, rt, rt-shading, reference or gi, \
-                 not '{other}'"
+                 vt-residency, light-count, shadow-levels, rt, rt-shading, reference, gi or \
+                 screen-probes, not '{other}'"
             )),
         }
     }
@@ -306,6 +327,48 @@ fn entry<'a>(library: &'a ShaderLibrary, name: &str, stage: ShaderStage) -> Resu
         )));
     }
     Ok(&e.bytecode)
+}
+
+/// Tools' selection (`Engine/Shaders/Select`): the pick and the outline over the frame.
+#[derive(Debug)]
+struct SelectPipelines {
+    pick: ComputePipeline,
+    outline: GraphicsPipeline,
+    digest: [u8; 32],
+}
+
+impl SelectPipelines {
+    fn build(device: &Device, library: &ShaderLibrary, format: Format) -> Result<SelectPipelines> {
+        Ok(SelectPipelines {
+            pick: device.create_compute_pipeline(
+                &format!("{SELECT_LIBRARY}:pick"),
+                entry(library, "pick", ShaderStage::Compute)?,
+            )?,
+            outline: device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                name: "Engine/Shaders/Select:outline",
+                shaders: GraphicsShaders::Vertex {
+                    vertex: entry(library, "outline_vs", ShaderStage::Vertex)?,
+                    pixel: entry(library, "outline_ps", ShaderStage::Pixel)?,
+                },
+                color_formats: &[format],
+                blend: fe_rhi::BlendMode::Alpha,
+                cull: CullMode::None,
+                depth: None,
+            })?,
+            digest: library.digest,
+        })
+    }
+}
+
+/// What a pick ([`SceneRenderer::request_pick`]) found.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Picked {
+    /// The request's tag.
+    pub tag: u32,
+    /// The instance under the pixel (its key), if any.
+    pub key: Option<u64>,
+    /// Its reversed depth (1 at the near plane, towards 0 far away; 0: nothing).
+    pub depth: f32,
 }
 
 /// Virtual shadow maps' pipelines (`Engine/Shaders/Shadows`, M6.4–M6.5).
@@ -474,6 +537,8 @@ struct VisPipelines {
     shade: ComputePipeline,
     /// The probes' light at each pixel before shading (M7.9).
     gi_gather: ComputePipeline,
+    /// Screen probe placement (GI v2 step 2).
+    screen_probe_place: ComputePipeline,
     /// GTAO (M7.6): the half-resolution horizons and their blur.
     gtao_depth: ComputePipeline,
     gtao: ComputePipeline,
@@ -522,6 +587,7 @@ impl VisPipelines {
             software: compute("vis_sw")?,
             shade: compute("vis_shade")?,
             gi_gather: compute("vis_gi_gather")?,
+            screen_probe_place: compute("vis_screen_probe_place")?,
             gtao_depth: compute("vis_gtao_depth")?,
             gtao: compute("vis_gtao")?,
             gtao_blur: compute("vis_gtao_blur")?,
@@ -546,6 +612,8 @@ struct Pipelines {
     light_cull: ComputePipeline,
     /// Temporal antialiasing (M6.8).
     taa_resolve: ComputePipeline,
+    /// The temporal instability metric (GI v2 step 0).
+    stability_measure: ComputePipeline,
     /// The RT debug view (M7.1), hit shading's view and the reference on the scene (M7.2).
     rt_debug: ComputePipeline,
     rt_shading: ComputePipeline,
@@ -555,6 +623,20 @@ struct Pipelines {
     gi_trace: ComputePipeline,
     gi_irradiance: ComputePipeline,
     gi_visibility: ComputePipeline,
+    /// The world radiance cache (GI v2 step 1): clearing the table, emptying the update list,
+    /// sweeping, placing and listing, updating the listed entries and committing the updates,
+    /// the warm rays.
+    cache_clear: ComputePipeline,
+    cache_reset: ComputePipeline,
+    cache_maintain: ComputePipeline,
+    cache_cut: ComputePipeline,
+    cache_relist: ComputePipeline,
+    cache_update: ComputePipeline,
+    cache_commit: ComputePipeline,
+    cache_warm: ComputePipeline,
+    /// Screen probes (GI v2 step 2): history, rays, blend and irradiance.
+    screen_probe_trace: ComputePipeline,
+    screen_probe_filter: ComputePipeline,
     /// RT reflections (M7.7): the rays, the temporal and spatial denoisers, the composite.
     rt_reflect: ComputePipeline,
     reflect_temporal: ComputePipeline,
@@ -654,6 +736,7 @@ impl Pipelines {
             light_cull_reset: compute("light_cull_reset")?,
             light_cull: compute("light_cull")?,
             taa_resolve: compute("taa_resolve")?,
+            stability_measure: compute("stability_measure")?,
             rt_debug: compute("rt_debug")?,
             rt_shading: compute("rt_shading")?,
             rt_reference: compute("rt_reference")?,
@@ -661,6 +744,16 @@ impl Pipelines {
             gi_trace: compute("gi_trace")?,
             gi_irradiance: compute("gi_irradiance")?,
             gi_visibility: compute("gi_visibility")?,
+            cache_clear: compute("cache_clear")?,
+            cache_reset: compute("cache_reset")?,
+            cache_maintain: compute("cache_maintain")?,
+            cache_cut: compute("cache_cut")?,
+            cache_relist: compute("cache_relist")?,
+            cache_update: compute("cache_update")?,
+            cache_commit: compute("cache_commit")?,
+            cache_warm: compute("cache_warm")?,
+            screen_probe_trace: compute("screen_probe_trace")?,
+            screen_probe_filter: compute("screen_probe_filter")?,
             rt_reflect: compute("rt_reflect")?,
             reflect_temporal: compute("reflect_temporal")?,
             reflect_spatial: compute("reflect_spatial")?,
@@ -751,6 +844,32 @@ fn halton(mut i: u32, base: u32) -> f32 {
 
 /// Sub-pixel jitter offsets per frame (Halton 2, 3).
 const TAA_SAMPLES: u32 = 8;
+
+/// One frame of the temporal instability metric (see [`SceneRenderer::set_stability_metric`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StabilitySample {
+    /// The renderer frame it measured (its frame index).
+    pub frame: u32,
+    /// The mean change of the measured pixels from the previous frame reprojected, on a
+    /// display-like scale (the pre-exposed luminance `l` as `l / (1 + l)`) times 255.
+    pub change: f64,
+    /// The share of the output's pixels measured (the rest had no previous position on the
+    /// screen).
+    pub measured: f64,
+}
+
+/// Pixels a group of the instability metric covers along each axis.
+const STABILITY_GROUP: u32 = 16;
+
+/// A frame slot's readback of the instability metric: the per-group sums of the frame that
+/// wrote it (`frame`), and how many groups and output pixels it had.
+#[derive(Debug, Default)]
+struct StabilityReadback {
+    buffer: Option<Buffer>,
+    frame: Option<u32>,
+    groups: u32,
+    pixels: u64,
+}
 
 /// Temporal antialiasing state (M6.8): the velocity texture (render size), two history textures
 /// (output size; one read, the other written, alternating), and what the history holds.
@@ -888,7 +1007,9 @@ impl GtaoTextures {
 
 /// The probes' light gathered for shading (M7.9, `vis_gi_gather`): the diffuse lobe's irradiance
 /// with the clipmap's coverage, the specular lobe's with the view depth it was gathered at, and
-/// the normal it was gathered at, at half the render size; their views and layouts.
+/// the normal it was gathered at, at half the render size; their views and layouts. With screen
+/// probes the diffuse light also keeps a per-pixel history (light, frames, normal, depth): two
+/// textures, one read and the other written, alternating.
 #[derive(Debug)]
 struct GiGatherTextures {
     size: (u32, u32),
@@ -903,6 +1024,14 @@ struct GiGatherTextures {
     normal_uav: Descriptor,
     /// Diffuse, specular, normal.
     layouts: [TextureLayout; 3],
+    history: [Texture; 2],
+    history_srv: [Descriptor; 2],
+    history_uav: [Descriptor; 2],
+    history_layouts: [TextureLayout; 2],
+    /// The history this frame writes (the other is last frame's).
+    history_write: usize,
+    /// Whether the other history holds last frame's (not before the first frame).
+    history_valid: bool,
 }
 
 impl GiGatherTextures {
@@ -933,7 +1062,35 @@ impl GiGatherTextures {
             usage,
             "fe.scene.gi_gather_normal",
         )?;
+        let history = [
+            device.create_texture(
+                size.0,
+                size.1,
+                Format::Rgba32Uint,
+                usage,
+                "fe.scene.gi_gather_history0",
+            )?,
+            device.create_texture(
+                size.0,
+                size.1,
+                Format::Rgba32Uint,
+                usage,
+                "fe.scene.gi_gather_history1",
+            )?,
+        ];
         Ok(GiGatherTextures {
+            history_srv: [
+                device.create_texture_srv(&history[0])?,
+                device.create_texture_srv(&history[1])?,
+            ],
+            history_uav: [
+                device.create_texture_uav(&history[0])?,
+                device.create_texture_uav(&history[1])?,
+            ],
+            history,
+            history_layouts: [TextureLayout::Undefined; 2],
+            history_write: 0,
+            history_valid: false,
             size,
             diffuse_srv: device.create_texture_srv(&diffuse)?,
             specular_srv: device.create_texture_srv(&specular)?,
@@ -1704,16 +1861,27 @@ pub struct SceneFrameData {
     output: (u32, u32),
     /// Ray tracing this frame (M7.1): the scene's acceleration structures are updated.
     ray_tracing: bool,
-    /// Probe GI this frame (M7.3): the probes are traced and updated, and shading reads them.
+    /// Probe GI this frame (M7.3): shading reads the probes.
     gi: bool,
+    /// The probes are traced and updated this frame (not while held, see
+    /// [`SceneRenderer::hold_gi`]).
+    gi_update: bool,
     /// The probes' light gathered for shading this frame (M7.9; visibility path with GI).
     gi_gather: bool,
+    /// The world radiance cache this frame (GI v2 step 1, in place of the probes): cleared,
+    /// maintained and updated (not while held), and its update list's capacity.
+    cache: Option<CacheFrame>,
+    /// The screen probes this frame (GI v2 step 2; with the cache, visibility path).
+    screen: Option<ScreenFrame>,
     /// GTAO this frame (M7.6; visibility path).
     gtao: bool,
     /// RT reflections this frame (M7.7; visibility path, ray tracing).
     reflections: bool,
     /// Volumetric fog this frame (M7.8; visibility path): froxels across, down, slices.
     fog: Option<(u32, u32, u32)>,
+    /// Instances marked selected or hovered: the outline draws (visibility path, select
+    /// pipelines).
+    outline: bool,
 }
 
 /// Draws a [`Scene`] through the render graph.
@@ -1825,6 +1993,18 @@ pub struct SceneRenderer {
     /// adapted exposure (none before the first measurement); this frame's exposure.
     exposure_readback: Vec<(Buffer, bool)>,
     adapted_exposure: Option<f32>,
+    /// The temporal instability metric (GI v2 step 0): on or off, per frame slot its readback,
+    /// and the frames measured and not yet taken.
+    stability: bool,
+    stability_readback: Vec<StabilityReadback>,
+    stability_samples: Vec<StabilitySample>,
+    /// Tools' selection (`Engine/Shaders/Select`), once enabled: its pipelines; the pixels
+    /// asked for (output pixels) with their tags, not drawn yet; per frame slot, the picks'
+    /// readback and the tags a frame wrote there; the picks read and not yet taken.
+    select: Option<SelectPipelines>,
+    pick_requests: Vec<((u32, u32), u32)>,
+    pick_readback: Vec<(Buffer, Vec<u32>)>,
+    picked: Vec<Picked>,
     exposure: f32,
     /// Temporal antialiasing (M6.8): on/off, the render scale it upscales from, its state; the
     /// instances' previous transforms.
@@ -1848,9 +2028,19 @@ pub struct SceneRenderer {
     /// rotation and random numbers).
     gi_settings: Option<crate::gi::GiSettings>,
     gi: Option<ProbeVolume>,
+    /// The world radiance cache (GI v2 step 1): its settings (none: off; on, in place of the
+    /// probes) and its table on the GPU.
+    cache_settings: Option<crate::radiance_cache::CacheSettings>,
+    cache: Option<CacheTable>,
+    /// The screen probes (GI v2 step 2): their settings (none: off; on with the cache, on the
+    /// visibility path) and their buffers on the GPU.
+    screen_settings: Option<crate::screen_probes::ScreenProbeSettings>,
+    screen: Option<ScreenProbeBuffers>,
     gi_state: crate::gi::GiState,
     gi_sampler: Descriptor,
     gi_updates: u32,
+    /// The probes keep their light rather than update (see [`SceneRenderer::hold_gi`]).
+    gi_held: bool,
     /// The upload ring viewed as cascade records (M7.5).
     gi_cascades_srv: Descriptor,
     /// The probes' light gathered for shading (M7.9; visibility path with probe GI).
@@ -1879,6 +2069,189 @@ struct GiConstants {
     rotation: [[f32; 4]; 3],
     history: [u32; 4],
     cascades: [u32; 4],
+}
+
+/// The world radiance cache's frame constants (GI v2 step 1; `SceneFrame::gi_cache*`), all zero
+/// with it off.
+#[derive(Debug, Clone, Copy, Default)]
+struct CacheConstants {
+    cache: [u32; 4],
+    grid: [f32; 4],
+    table: [u32; 4],
+    work: [u32; 4],
+}
+
+/// The world radiance cache's frame (GI v2 step 1): whether the table is cleared first and
+/// maintained and updated (not while held), and the dispatch sizes.
+#[derive(Debug, Clone, Copy)]
+struct CacheFrame {
+    clear: bool,
+    update: bool,
+    slots: u32,
+    update_budget: u32,
+    warm_rays: u32,
+}
+
+/// The world radiance cache's table on the GPU (GI v2 step 1, `RadianceCache.hlsli`): the slots'
+/// key fingerprints, their entries ([`GpuCacheEntry`]) and claims (64-bit, for placing new
+/// entries deterministically), the update list and the updates' results, with their UAVs and
+/// access; the cache's frame number.
+#[derive(Debug)]
+struct CacheTable {
+    settings: crate::radiance_cache::CacheSettings,
+    keys: Buffer,
+    entries: Buffer,
+    list: Buffer,
+    claims: Buffer,
+    results: Buffer,
+    keys_uav: Descriptor,
+    entries_uav: Descriptor,
+    list_uav: Descriptor,
+    claims_uav: Descriptor,
+    results_uav: Descriptor,
+    /// Keys, entries, list, claims, results.
+    access: [BufferAccess; 5],
+    /// The table has been cleared (it starts uninitialised).
+    cleared: bool,
+    frame: u32,
+}
+
+impl CacheTable {
+    fn new(device: &Device, settings: crate::radiance_cache::CacheSettings) -> Result<CacheTable> {
+        let slots = u64::from(settings.slots());
+        let keys = device.create_buffer(slots * 4, MemoryKind::Gpu, "fe.scene.gi_cache_keys")?;
+        let entries = device.create_buffer(
+            slots * GpuCacheEntry::SIZE as u64,
+            MemoryKind::Gpu,
+            "fe.scene.gi_cache_entries",
+        )?;
+        let list = device.create_buffer(
+            (u64::from(settings.update_budget) + CACHE_LIST_HEADER) * 4,
+            MemoryKind::Gpu,
+            "fe.scene.gi_cache_list",
+        )?;
+        let claims =
+            device.create_buffer(slots * 8, MemoryKind::Gpu, "fe.scene.gi_cache_claims")?;
+        let results = device.create_buffer(
+            u64::from(settings.update_budget.max(1)) * 16,
+            MemoryKind::Gpu,
+            "fe.scene.gi_cache_results",
+        )?;
+        Ok(CacheTable {
+            settings,
+            keys_uav: device.create_buffer_uav(&keys, U32)?,
+            entries_uav: device.create_buffer_uav(&entries, CACHE_ENTRY)?,
+            list_uav: device.create_buffer_uav(&list, U32)?,
+            claims_uav: device.create_buffer_uav(&claims, U64)?,
+            results_uav: device.create_buffer_uav(&results, F32X4)?,
+            keys,
+            entries,
+            list,
+            claims,
+            results,
+            access: [BufferAccess::None; 5],
+            cleared: false,
+            frame: 0,
+        })
+    }
+}
+
+/// The screen probes' frame constants (GI v2 step 2; `SceneFrame::gi_screen*`), all zero with
+/// them off.
+#[derive(Debug, Clone, Copy, Default)]
+struct ScreenConstants {
+    screen: [u32; 4],
+    grid: [u32; 4],
+    directions: [u32; 4],
+    params: [f32; 4],
+}
+
+/// The screen probes' frame (GI v2 step 2): the tiles, whether they are placed and traced (not
+/// while held: the gather reads the last ones) and which of the buffer pairs is this frame's.
+#[derive(Debug, Clone, Copy)]
+struct ScreenFrame {
+    tiles: (u32, u32),
+    trace: bool,
+    current: usize,
+}
+
+/// The screen probes on the GPU (GI v2 step 2, `ScreenProbes.hlsli`): two of each of the probes
+/// ([`GpuScreenProbe`] per tile), their cells (`float4` per probe x 64) and the cells' mean
+/// directions (`uint` per probe x 64), this frame's and last frame's in turn, and the irradiance
+/// (`float4` per probe x 36), with their UAVs and access.
+#[derive(Debug)]
+struct ScreenProbeBuffers {
+    tiles: (u32, u32),
+    probes: [Buffer; 2],
+    cells: [Buffer; 2],
+    directions: [Buffer; 2],
+    irradiance: Buffer,
+    probes_uav: [Descriptor; 2],
+    cells_uav: [Descriptor; 2],
+    directions_uav: [Descriptor; 2],
+    irradiance_uav: Descriptor,
+    /// Probes 0 and 1, cells 0 and 1, directions 0 and 1, the irradiance.
+    access: [BufferAccess; 7],
+    /// The pair the last traced frame wrote.
+    current: usize,
+    /// A frame has traced them (the pair holds probes).
+    traced: bool,
+    /// Traced frames, for the rays' sequence.
+    frame: u32,
+}
+
+impl ScreenProbeBuffers {
+    fn new(device: &Device, tiles: (u32, u32)) -> Result<ScreenProbeBuffers> {
+        use crate::screen_probes::{CELLS, IRRADIANCE_TEXELS};
+        let count = u64::from(tiles.0) * u64::from(tiles.1);
+        let probe =
+            |name| device.create_buffer(count * GpuScreenProbe::SIZE as u64, MemoryKind::Gpu, name);
+        let cell =
+            |name| device.create_buffer(count * u64::from(CELLS) * 16, MemoryKind::Gpu, name);
+        let probes = [
+            probe("fe.scene.gi_screen_probes_0")?,
+            probe("fe.scene.gi_screen_probes_1")?,
+        ];
+        let cells = [
+            cell("fe.scene.gi_screen_cells_0")?,
+            cell("fe.scene.gi_screen_cells_1")?,
+        ];
+        let direction =
+            |name| device.create_buffer(count * u64::from(CELLS) * 4, MemoryKind::Gpu, name);
+        let directions = [
+            direction("fe.scene.gi_screen_directions_0")?,
+            direction("fe.scene.gi_screen_directions_1")?,
+        ];
+        let irradiance = device.create_buffer(
+            count * u64::from(IRRADIANCE_TEXELS) * 16,
+            MemoryKind::Gpu,
+            "fe.scene.gi_screen_irradiance",
+        )?;
+        Ok(ScreenProbeBuffers {
+            tiles,
+            probes_uav: [
+                device.create_buffer_uav(&probes[0], SCREEN_PROBE)?,
+                device.create_buffer_uav(&probes[1], SCREEN_PROBE)?,
+            ],
+            cells_uav: [
+                device.create_buffer_uav(&cells[0], F32X4)?,
+                device.create_buffer_uav(&cells[1], F32X4)?,
+            ],
+            directions_uav: [
+                device.create_buffer_uav(&directions[0], U32)?,
+                device.create_buffer_uav(&directions[1], U32)?,
+            ],
+            irradiance_uav: device.create_buffer_uav(&irradiance, F32X4)?,
+            probes,
+            cells,
+            directions,
+            irradiance,
+            access: [BufferAccess::None; 7],
+            current: 0,
+            traced: false,
+            frame: 0,
+        })
+    }
 }
 
 /// The probes of probe GI on the GPU (M7.3, `fe_render::gi`): the irradiance and visibility
@@ -2084,7 +2457,7 @@ impl SceneRenderer {
     ) -> Result<SceneRenderer> {
         let pipelines = Pipelines::build(device, library, format)?;
         let signature = device.create_draw_indexed_signature(
-            (std::mem::offset_of!(SceneParams, draw) / 4) as u32,
+            (std::mem::offset_of!(DrawParams, draw) / 4) as u32,
             "fe.scene.draw_signature",
         )?;
         let ring = UploadRing::new(device, RING_BYTES, "fe.scene.upload")?;
@@ -2227,6 +2600,15 @@ impl SceneRenderer {
                 })
                 .collect::<Result<Vec<_>>>()?,
             adapted_exposure: None,
+            stability: false,
+            stability_readback: (0..frames_in_flight.max(1))
+                .map(|_| StabilityReadback::default())
+                .collect(),
+            stability_samples: Vec::new(),
+            select: None,
+            pick_requests: Vec::new(),
+            pick_readback: Vec::new(),
+            picked: Vec::new(),
             exposure: crate::lighting::default_exposure(),
             taa_enabled: false,
             render_scale: 1.0,
@@ -2240,9 +2622,14 @@ impl SceneRenderer {
             reference: None,
             gi_settings: None,
             gi: None,
+            cache_settings: None,
+            cache: None,
+            screen_settings: None,
+            screen: None,
             gi_state: crate::gi::GiState::default(),
             gi_sampler: device.create_sampler(Filter::Linear, AddressMode::Clamp)?,
             gi_updates: 0,
+            gi_held: false,
             gi_cascades_srv,
             gi_gather: None,
             distant_light: None,
@@ -2356,6 +2743,88 @@ impl SceneRenderer {
         Ok(true)
     }
 
+    /// Adds tools' selection (`Engine/Shaders/Select`): [`SceneRenderer::request_pick`] and the
+    /// outline of instances marked selected or hovered ([`Scene::set_selected`],
+    /// [`Scene::set_hovered`]), in the visibility path.
+    /// Rebuilds it from a reloaded library; `Ok(false)` if unchanged.
+    pub fn enable_selection(&mut self, device: &Device, library: &ShaderLibrary) -> Result<bool> {
+        if self
+            .select
+            .as_ref()
+            .is_some_and(|p| p.digest == library.digest)
+        {
+            return Ok(false);
+        }
+        self.select = Some(SelectPipelines::build(device, library, self.format)?);
+        if self.pick_readback.is_empty() {
+            self.pick_readback = (0..self.exposure_readback.len())
+                .map(|_| {
+                    Ok((
+                        device.create_buffer(
+                            MAX_PICKS as u64 * 8,
+                            MemoryKind::Readback,
+                            "fe.scene.pick",
+                        )?,
+                        Vec::new(),
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+        }
+        Ok(true)
+    }
+
+    /// Asks what is at `pixel` (output pixels, from the top left) in the next frame drawn; the
+    /// answer, with `tag`, comes from [`SceneRenderer::take_picks`] once that frame's slot comes
+    /// around again. A frame answers up to [`MAX_PICKS`]; the rest wait. Without selection
+    /// enabled, or outside the visibility path, nothing is found (answered at once).
+    pub fn request_pick(&mut self, pixel: (u32, u32), tag: u32) {
+        if self.select.is_some() && self.path == ScenePath::Visibility {
+            self.pick_requests.push((pixel, tag));
+        } else {
+            self.picked.push(Picked {
+                tag,
+                key: None,
+                depth: 0.0,
+            });
+        }
+    }
+
+    /// The answers that came in since the last call, in the order asked.
+    pub fn take_picks(&mut self) -> Vec<Picked> {
+        std::mem::take(&mut self.picked)
+    }
+
+    /// Whether a pick was asked for and not answered yet.
+    pub fn pick_pending(&self) -> bool {
+        !self.pick_requests.is_empty() || self.pick_readback.iter().any(|r| !r.1.is_empty())
+    }
+
+    /// The pick frame slot `slot` read back, now that its frame finished.
+    fn read_pick(&mut self, scene: &Scene, slot: usize) {
+        let Some(readback) = self
+            .pick_readback
+            .get_mut(slot % self.exposure_readback.len())
+        else {
+            return;
+        };
+        let tags = std::mem::take(&mut readback.1);
+        if tags.is_empty() {
+            return;
+        }
+        let bytes = readback.0.readback();
+        let word = |i: usize| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().expect("4"));
+        for (i, tag) in tags.into_iter().enumerate() {
+            let (instance, depth) = (word(i * 2), word(i * 2 + 1));
+            self.picked.push(Picked {
+                tag,
+                key: (instance != u32::MAX)
+                    .then(|| scene.key_at(instance))
+                    .flatten(),
+                depth: f32::from_bits(depth),
+            });
+        }
+    }
+
     /// Sun shadows (on by default, once [`SceneRenderer::enable_shadows`] added them).
     pub fn set_shadows(&mut self, enabled: bool) {
         self.shadows = enabled;
@@ -2396,6 +2865,68 @@ impl SceneRenderer {
     /// The exposure multiplier the last prepared frame used (the scene's, or auto exposure's).
     pub fn exposure(&self) -> f32 {
         self.exposure
+    }
+
+    /// Measures the temporal instability metric each frame (GI v2 step 0,
+    /// `docs/research/gi-v2-design.md`): how much the picture changes by itself, each frame
+    /// against the previous one reprojected through the motion vectors. Needs TAA (its velocity
+    /// and history); frames without them are not measured. Off by default.
+    pub fn set_stability_metric(&mut self, on: bool) {
+        self.stability = on;
+        if !on {
+            self.stability_samples.clear();
+        }
+    }
+
+    /// The frames measured since the last call, oldest first (they arrive a few frames late,
+    /// when their frame slot comes around again).
+    pub fn take_stability(&mut self) -> Vec<StabilitySample> {
+        std::mem::take(&mut self.stability_samples)
+    }
+
+    /// The number of the frame last prepared (wraps); [`StabilitySample::frame`] names frames
+    /// by it.
+    pub fn frame_index(&self) -> u32 {
+        self.frame_index
+    }
+
+    /// Frame slot `slot`'s instability sums, read back now that its frame finished; and its
+    /// readback made big enough for an output of `output` pixels.
+    fn read_stability(&mut self, device: &Device, output: (u32, u32), slot: usize) -> Result<()> {
+        let count = self.stability_readback.len();
+        let readback = &mut self.stability_readback[slot % count];
+        if let (Some(frame), Some(buffer)) = (readback.frame.take(), readback.buffer.as_ref()) {
+            let bytes = buffer.readback();
+            let (mut change, mut measured) = (0.0f64, 0.0f64);
+            for group in bytes
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .take(readback.groups as usize)
+            {
+                change += f64::from(f32::from_le_bytes([group[0], group[1], group[2], group[3]]));
+                measured += f64::from(f32::from_le_bytes([group[4], group[5], group[6], group[7]]));
+            }
+            if measured > 0.0 {
+                self.stability_samples.push(StabilitySample {
+                    frame,
+                    change: change / measured * 255.0,
+                    measured: measured / readback.pixels.max(1) as f64,
+                });
+            }
+        }
+        if self.stability {
+            let groups = output.0.div_ceil(STABILITY_GROUP) * output.1.div_ceil(STABILITY_GROUP);
+            let bytes = u64::from(groups) * 16;
+            if readback.buffer.as_ref().is_none_or(|b| b.size() < bytes) {
+                readback.buffer = Some(device.create_buffer(
+                    bytes,
+                    MemoryKind::Readback,
+                    "fe.scene.stability",
+                )?);
+            }
+        }
+        Ok(())
     }
 
     /// The frame's exposure: the scene's, or with auto exposure, adapted towards what frame slot
@@ -2500,6 +3031,44 @@ impl SceneRenderer {
         }
     }
 
+    /// The world radiance cache (GI v2 step 1, [`crate::radiance_cache`]): its settings, or
+    /// `None` to turn it off (the default). On, it lights shading in place of probe GI (whose
+    /// settings are kept for when it goes off). New settings start it over. Turns ray tracing
+    /// on.
+    pub fn set_radiance_cache(&mut self, settings: Option<crate::radiance_cache::CacheSettings>) {
+        self.cache_settings = settings.map(crate::radiance_cache::CacheSettings::validated);
+    }
+
+    /// The world radiance cache's settings, if on.
+    pub fn radiance_cache(&self) -> Option<crate::radiance_cache::CacheSettings> {
+        self.cache_settings
+    }
+
+    /// The screen probes (GI v2 step 2, [`crate::screen_probes`]): their settings, or `None` to
+    /// turn them off (the default). They light the visibility path's gather on top of the world
+    /// radiance cache, so they need it on ([`Self::set_radiance_cache`]); without it, or on the
+    /// forward path, they wait.
+    pub fn set_screen_probes(
+        &mut self,
+        settings: Option<crate::screen_probes::ScreenProbeSettings>,
+    ) {
+        self.screen_settings = settings.map(crate::screen_probes::ScreenProbeSettings::validated);
+    }
+
+    /// The screen probes' settings, if on.
+    pub fn screen_probes(&self) -> Option<crate::screen_probes::ScreenProbeSettings> {
+        self.screen_settings
+    }
+
+    /// Holds the probes' light as it is (`true`) rather than update it every frame: a still
+    /// view with nothing changing shows the same light each frame instead of the updates'
+    /// noise (the editor's viewports, redrawn for an outline). The probes still update while
+    /// they have had no update yet, when the camera takes their grid elsewhere and when the
+    /// distant light jumps; the caller lets go when anything else changes.
+    pub fn hold_gi(&mut self, hold: bool) {
+        self.gi_held = hold;
+    }
+
     /// Ground-truth ambient occlusion (M7.6, [`crate::gtao`]; the visibility path): its
     /// settings, or `None` to turn it off (the default). It occludes the ambient light, the sky's
     /// or the probes'.
@@ -2549,6 +3118,9 @@ impl SceneRenderer {
 
     /// Probe GI's settings this frame: the set ones, or the defaults under the GI debug view.
     fn gi_active(&self) -> Option<crate::gi::GiSettings> {
+        if self.cache_settings.is_some() {
+            return None;
+        }
         self.gi_settings
             .or_else(|| (self.debug_view == DebugView::Gi).then(crate::gi::GiSettings::default))
     }
@@ -2566,6 +3138,7 @@ impl SceneRenderer {
         self.ray_tracing
             || self.debug_view.ray_traced()
             || self.gi_active().is_some()
+            || self.cache_settings.is_some()
             || self.reflection_settings.is_some()
     }
 
@@ -2984,6 +3557,8 @@ impl SceneRenderer {
         };
 
         let auto_exposure = self.update_exposure(scene, slot);
+        self.read_pick(scene, slot);
+        self.read_stability(device, output, slot)?;
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         // TAA (M6.8): a sub-pixel jitter of the projection each frame.
         let taa_on = self.taa_enabled && !self.debug_view.ray_traced();
@@ -3210,6 +3785,7 @@ impl SceneRenderer {
         // read them (M7.4: a bounce more each frame).
         let gi_settings = self.gi_active();
         let gi_on = gi_settings.is_some();
+        let mut gi_update = gi_on;
         let mut gi_constants = GiConstants::default();
         if let Some(settings) = gi_settings {
             let volume = match self.gi.take() {
@@ -3221,6 +3797,7 @@ impl SceneRenderer {
             };
             let volume = self.gi.insert(volume);
             // The cascades around the camera (the grids scroll: the probes keep their slots).
+            let origins = self.gi_state.origins.clone();
             let records: Vec<GpuGiCascade> = self
                 .gi_state
                 .place(scene.camera.position, &settings)
@@ -3245,6 +3822,10 @@ impl SceneRenderer {
             );
             let first_cascade =
                 self.ring_elements(device, bytes_of(&records), GpuGiCascade::SIZE)?;
+            gi_update = !(self.gi_held
+                && self.gi_state.updates > 0
+                && !light_jumped
+                && origins == self.gi_state.origins);
             let rotation = crate::gi::ray_rotation(self.gi_updates);
             let row = |i: usize| {
                 let r = rotation.row(i);
@@ -3296,11 +3877,127 @@ impl SceneRenderer {
                     probes_srv,
                 ],
             };
-            self.gi_state.updates = self.gi_state.updates.saturating_add(1);
-            self.gi_updates = self.gi_updates.wrapping_add(1);
+            if gi_update {
+                self.gi_state.updates = self.gi_state.updates.saturating_add(1);
+                self.gi_updates = self.gi_updates.wrapping_add(1);
+            }
         } else {
             self.gi = None;
         }
+        // The world radiance cache (GI v2 step 1): in place of the probes. A new table (new
+        // settings) is cleared before its first use, and so is one whose light jumped.
+        let mut cache_constants = CacheConstants::default();
+        let mut cache_frame = None;
+        if let Some(settings) = self.cache_settings {
+            let table = match self.cache.take() {
+                Some(t) if t.settings == settings => t,
+                _ => CacheTable::new(device, settings)?,
+            };
+            let table = self.cache.insert(table);
+            let clear = !table.cleared || light_jumped;
+            table.cleared = true;
+            let update = clear || !self.gi_held;
+            if update {
+                table.frame = table.frame.wrapping_add(1);
+            }
+            let rotation = crate::gi::ray_rotation(table.frame);
+            let row = |i: usize| {
+                let r = rotation.row(i);
+                [r.x, r.y, r.z, 0.0]
+            };
+            gi_constants.gi = [
+                0,
+                0,
+                0,
+                GI_ON
+                    | GI_CACHE
+                    | GI_HISTORY
+                    | if self.debug_view == DebugView::Gi {
+                        GI_DEBUG
+                    } else {
+                        0
+                    },
+            ];
+            gi_constants.rotation = [row(0), row(1), row(2)];
+            cache_constants = CacheConstants {
+                cache: [
+                    table.keys_uav.index(),
+                    table.entries_uav.index(),
+                    table.list_uav.index(),
+                    table.claims_uav.index(),
+                ],
+                grid: [settings.cell, settings.near, 0.0, 0.0],
+                table: [settings.slots() - 1, table.frame, settings.update_budget, 0],
+                work: [
+                    settings.warm_rays,
+                    settings.max_updates,
+                    settings.stale_frames,
+                    table.results_uav.index(),
+                ],
+            };
+            cache_frame = Some(CacheFrame {
+                clear,
+                update,
+                slots: settings.slots(),
+                update_budget: settings.update_budget,
+                warm_rays: settings.warm_rays,
+            });
+        } else {
+            self.cache = None;
+        }
+        // The screen probes (GI v2 step 2): on top of the cache, on the visibility path. Held,
+        // they keep the last traced frame's probes (once there is one) for the gather.
+        let mut screen_constants = ScreenConstants::default();
+        let mut screen_frame = None;
+        match self.screen_settings {
+            Some(settings) if cache_frame.is_some() && self.path == ScenePath::Visibility => {
+                let tiles = crate::screen_probes::tiles(size);
+                let buffers = match self.screen.take() {
+                    Some(b) if b.tiles == tiles => b,
+                    _ => ScreenProbeBuffers::new(device, tiles)?,
+                };
+                let b = self.screen.insert(buffers);
+                let trace = !self.gi_held || !b.traced;
+                let history = trace && b.traced && !light_jumped;
+                if trace {
+                    b.current ^= 1;
+                    b.frame = b.frame.wrapping_add(1);
+                    b.traced = true;
+                }
+                let (c, o) = (b.current, 1 - b.current);
+                let flags = SCREEN_PROBES_ON
+                    | if history { SCREEN_PROBES_HISTORY } else { 0 }
+                    | (b.frame << 8);
+                screen_constants = ScreenConstants {
+                    screen: [
+                        b.probes_uav[c].index(),
+                        b.probes_uav[o].index(),
+                        b.cells_uav[c].index(),
+                        b.cells_uav[o].index(),
+                    ],
+                    grid: [tiles.0, tiles.1, b.irradiance_uav.index(), flags],
+                    directions: [
+                        b.directions_uav[c].index(),
+                        b.directions_uav[o].index(),
+                        0,
+                        0,
+                    ],
+                    params: [
+                        settings.cell_factor(scene.camera.fov_y, size.1),
+                        settings.max_history as f32,
+                        settings.prior,
+                        0.0,
+                    ],
+                };
+                screen_frame = Some(ScreenFrame {
+                    tiles,
+                    trace,
+                    current: c,
+                });
+            }
+            _ => self.screen = None,
+        }
+        let gi_on = gi_on || cache_frame.is_some();
         // The probes' light for shading (M7.9): on the visibility path, gathered at half the
         // render size before shading reads it.
         let (gi_gather, gi_gather_normal) = if gi_on && self.path == ScenePath::Visibility {
@@ -3316,7 +4013,16 @@ impl SceneRenderer {
                     t.diffuse_uav.index(),
                     t.specular_uav.index(),
                 ],
-                [t.normal_srv.index(), t.normal_uav.index(), 0, 0],
+                [
+                    t.normal_srv.index(),
+                    t.normal_uav.index(),
+                    if t.history_valid {
+                        t.history_srv[1 - t.history_write].index()
+                    } else {
+                        u32::MAX
+                    },
+                    t.history_uav[t.history_write].index(),
+                ],
             )
         } else {
             self.gi_gather = None;
@@ -3680,6 +4386,14 @@ impl SceneRenderer {
             gi_cascades: gi_constants.cascades,
             gi_gather,
             gi_gather_normal,
+            gi_cache: cache_constants.cache,
+            gi_cache_grid: cache_constants.grid,
+            gi_cache_table: cache_constants.table,
+            gi_cache_work: cache_constants.work,
+            gi_screen: screen_constants.screen,
+            gi_screen_grid: screen_constants.grid,
+            gi_screen_directions: screen_constants.directions,
+            gi_screen_params: screen_constants.params,
             ao,
             ao_params,
             ao_depth,
@@ -3775,10 +4489,14 @@ impl SceneRenderer {
             output,
             ray_tracing,
             gi: gi_on,
+            gi_update,
             gi_gather: self.gi_gather.is_some(),
+            cache: cache_frame,
+            screen: screen_frame,
             gtao: gtao_settings.is_some(),
             reflections: reflection_settings.is_some(),
             fog: fog_frame,
+            outline: scene.selected_count() + scene.hovered_count() > 0,
         })
     }
 
@@ -4142,26 +4860,13 @@ impl SceneRenderer {
         const ARGS: BufferView = BufferView::Structured {
             stride: DrawArgs::SIZE as u32,
         };
-        const INDEX: BufferView = BufferView::Structured { stride: 4 };
-        const DRAW: BufferView = BufferView::Structured {
-            stride: GpuDraw::SIZE as u32,
-        };
         const MATERIAL: BufferView = BufferView::Structured {
             stride: GpuMaterial::SIZE as u32,
         };
 
         let capacity = self.capacity;
         let pipelines = &self.pipelines;
-        let base = SceneParams {
-            capacity,
-            mesh_count,
-            draw_count,
-            slots: frame.slots,
-            ..SceneParams::default()
-        };
-        let constants = |cmd: &mut fe_rhi_d3d12::CommandList, params: &SceneParams| {
-            cmd.set_constants(params).map_err(|e| invalid(e.0))
-        };
+        let slots = frame.slots;
         let groups = |n: u32| n.div_ceil(GROUP).max(1);
 
         if frame.draws_copy.is_some() || frame.materials_copy.is_some() {
@@ -4195,9 +4900,9 @@ impl SceneRenderer {
                     ctx.cmd.set_compute_pipeline(&pipelines.clear);
                     constants(
                         ctx.cmd,
-                        &SceneParams {
+                        &ClearParams {
                             instances: ctx.res.buffer_uav(instances, INSTANCE),
-                            ..base
+                            capacity,
                         },
                     )?;
                     ctx.cmd.dispatch(groups(capacity), 1, 1);
@@ -4267,7 +4972,7 @@ impl SceneRenderer {
                 ctx.cmd.set_compute_pipeline(&pipelines.scatter);
                 constants(
                     ctx.cmd,
-                    &SceneParams {
+                    &ScatterParams {
                         instances: ctx.res.buffer_uav(instances, INSTANCE),
                         updates,
                         update_first: frame.update_first,
@@ -4275,7 +4980,6 @@ impl SceneRenderer {
                         moved: moved.map_or(0, |m| ctx.res.buffer_uav(m, F32X4)),
                         motion: motion.map_or(0, |m| ctx.res.buffer_uav(m, MOTION)),
                         motion_frame: frame.shadow_frame,
-                        ..base
                     },
                 )?;
                 ctx.cmd.dispatch(groups(frame.update_count), 1, 1);
@@ -4291,10 +4995,11 @@ impl SceneRenderer {
                 ctx.cmd.set_frame_constants(frame.frame_constants);
                 constants(
                     ctx.cmd,
-                    &SceneParams {
+                    &CullParams {
                         draws: ctx.res.buffer_srv(draws, DRAW),
+                        draw_count,
                         args: ctx.res.buffer_uav(args, ARGS),
-                        ..base
+                        ..CullParams::default()
                     },
                 )?;
                 ctx.cmd.dispatch(groups(draw_count), 1, 1);
@@ -4327,12 +5032,11 @@ impl SceneRenderer {
             },
             BufferAccess::UnorderedAccess,
         );
-        let light_params = SceneParams {
-            light_records: clusters.records_uav.index(),
-            light_indices: clusters.indices_uav.index(),
-            light_counter: clusters.counter_uav.index(),
-            light_capacity: clusters.capacity,
-            ..base
+        let light_params = LightCullParams {
+            records: clusters.records_uav.index(),
+            indices: clusters.indices_uav.index(),
+            counter: clusters.counter_uav.index(),
+            capacity: clusters.capacity,
         };
         let light_tiles = clusters.tiles;
         graph
@@ -4366,7 +5070,7 @@ impl SceneRenderer {
                     from,
                     BufferAccess::ShaderRead,
                 );
-                add_atmosphere_passes(graph, pipelines, id, base, frame);
+                add_atmosphere_passes(graph, pipelines, id, frame);
                 Some(id)
             }
             _ => None,
@@ -4454,7 +5158,33 @@ impl SceneRenderer {
                     normal_from,
                     TextureLayout::ShaderResource,
                 );
-                Some((diffuse, specular, normal))
+                let (write, read) = (t.history_write, 1 - t.history_write);
+                let [from0, from1] =
+                    std::mem::replace(&mut t.history_layouts, [TextureLayout::ShaderResource; 2]);
+                let from = [from0, from1];
+                let history_read = graph.import_texture(
+                    "gi gather history (last frame's)",
+                    &t.history[read],
+                    None,
+                    from[read],
+                    TextureLayout::ShaderResource,
+                );
+                let history_write = graph.import_texture(
+                    "gi gather history",
+                    &t.history[write],
+                    None,
+                    from[write],
+                    TextureLayout::ShaderResource,
+                );
+                t.history_write = read;
+                t.history_valid = true;
+                Some(GiGatherIds {
+                    diffuse,
+                    specular,
+                    normal,
+                    history_read,
+                    history_write,
+                })
             }
             _ => None,
         };
@@ -4544,72 +5274,72 @@ impl SceneRenderer {
                 let probes = volume.settings.total_probes();
                 let rays_per_probe = volume.settings.rays;
                 // Which probes update this frame (M7.5): every unscheduled probe's groups return
-                // at once in the passes after.
-                graph
-                    .add_pass("gi-schedule")
-                    .buffer(probe_states, BufferUse::Storage(GI_PROBE))
-                    .execute(move |ctx| {
-                        ctx.cmd.set_compute_pipeline(&pipelines.gi_schedule);
-                        ctx.cmd.set_frame_constants(frame.frame_constants);
-                        constants(ctx.cmd, &base)?;
-                        ctx.cmd.dispatch(probes.div_ceil(64), 1, 1);
-                        Ok(())
-                    });
-                let mut trace = graph
-                    .add_pass("gi-trace")
-                    .texture(rays, TextureUse::Storage)
-                    .buffer(probe_states, BufferUse::ShaderRead(GI_PROBE))
-                    .buffer(instances, BufferUse::ShaderRead(INSTANCE))
-                    .buffer(meshes, BufferUse::ShaderRead(MESH))
-                    .buffer(vertices, BufferUse::ShaderRead(VERTEX))
-                    .buffer(indices, BufferUse::ShaderRead(INDEX))
-                    .buffer(draws, BufferUse::ShaderRead(DRAW))
-                    .buffer(materials, BufferUse::ShaderRead(MATERIAL))
-                    .virtual_textures(vt);
-                if let Some(tlas) = tlas {
-                    trace = trace.buffer(tlas, BufferUse::AccelerationStructure);
-                }
-                if let Some(atmosphere) = atmosphere {
-                    trace = trace.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
-                }
-                trace.execute(move |ctx| {
-                    ctx.cmd.set_compute_pipeline(&pipelines.gi_trace);
-                    ctx.cmd.set_frame_constants(frame.frame_constants);
-                    constants(
-                        ctx.cmd,
-                        &SceneParams {
-                            instances: ctx.res.buffer_srv(instances, INSTANCE),
-                            meshes: ctx.res.buffer_srv(meshes, MESH),
-                            vertices: ctx.res.buffer_srv(vertices, VERTEX),
-                            draws: ctx.res.buffer_srv(draws, DRAW),
-                            materials: ctx.res.buffer_srv(materials, MATERIAL),
-                            ..base
-                        },
-                    )?;
-                    ctx.cmd.dispatch(rays_per_probe.div_ceil(64), probes, 1);
-                    Ok(())
-                });
-                for (name, atlas, pipeline) in [
-                    ("gi-irradiance", irradiance, &pipelines.gi_irradiance),
-                    ("gi-visibility", visibility, &pipelines.gi_visibility),
-                ] {
-                    let mut pass = graph
-                        .add_pass(name)
+                // at once in the passes after. Held, none do: shading reads the probes as they are.
+                if frame.gi_update {
+                    graph
+                        .add_pass("gi-schedule")
+                        .buffer(probe_states, BufferUse::Storage(GI_PROBE))
+                        .execute(move |ctx| {
+                            ctx.cmd.set_compute_pipeline(&pipelines.gi_schedule);
+                            ctx.cmd.set_frame_constants(frame.frame_constants);
+                            ctx.cmd.dispatch(probes.div_ceil(64), 1, 1);
+                            Ok(())
+                        });
+                    let mut trace = graph
+                        .add_pass("gi-trace")
                         .texture(rays, TextureUse::Storage)
-                        .texture(atlas, TextureUse::Storage)
-                        .buffer(probe_states, BufferUse::Storage(GI_PROBE));
-                    if name == "gi-irradiance" {
-                        pass = pass.texture(history, TextureUse::Storage);
+                        .buffer(probe_states, BufferUse::ShaderRead(GI_PROBE))
+                        .buffer(instances, BufferUse::ShaderRead(INSTANCE))
+                        .buffer(meshes, BufferUse::ShaderRead(MESH))
+                        .buffer(vertices, BufferUse::ShaderRead(VERTEX))
+                        .buffer(indices, BufferUse::ShaderRead(INDEX))
+                        .buffer(draws, BufferUse::ShaderRead(DRAW))
+                        .buffer(materials, BufferUse::ShaderRead(MATERIAL))
+                        .virtual_textures(vt);
+                    if let Some(tlas) = tlas {
+                        trace = trace.buffer(tlas, BufferUse::AccelerationStructure);
                     }
-                    pass.execute(move |ctx| {
-                        ctx.cmd.set_compute_pipeline(pipeline);
+                    if let Some(atmosphere) = atmosphere {
+                        trace = trace.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
+                    }
+                    trace.execute(move |ctx| {
+                        ctx.cmd.set_compute_pipeline(&pipelines.gi_trace);
                         ctx.cmd.set_frame_constants(frame.frame_constants);
-                        constants(ctx.cmd, &base)?;
-                        ctx.cmd.dispatch(probes, 1, 1);
+                        constants(
+                            ctx.cmd,
+                            &RtParams {
+                                instances: ctx.res.buffer_srv(instances, INSTANCE),
+                                meshes: ctx.res.buffer_srv(meshes, MESH),
+                                vertices: ctx.res.buffer_srv(vertices, VERTEX),
+                                draws: ctx.res.buffer_srv(draws, DRAW),
+                                materials: ctx.res.buffer_srv(materials, MATERIAL),
+                                output: 0,
+                            },
+                        )?;
+                        ctx.cmd.dispatch(rays_per_probe.div_ceil(64), probes, 1);
                         Ok(())
                     });
+                    for (name, atlas, pipeline) in [
+                        ("gi-irradiance", irradiance, &pipelines.gi_irradiance),
+                        ("gi-visibility", visibility, &pipelines.gi_visibility),
+                    ] {
+                        let mut pass = graph
+                            .add_pass(name)
+                            .texture(rays, TextureUse::Storage)
+                            .texture(atlas, TextureUse::Storage)
+                            .buffer(probe_states, BufferUse::Storage(GI_PROBE));
+                        if name == "gi-irradiance" {
+                            pass = pass.texture(history, TextureUse::Storage);
+                        }
+                        pass.execute(move |ctx| {
+                            ctx.cmd.set_compute_pipeline(pipeline);
+                            ctx.cmd.set_frame_constants(frame.frame_constants);
+                            ctx.cmd.dispatch(probes, 1, 1);
+                            Ok(())
+                        });
+                    }
                 }
-                Some(GiResources {
+                Some(GiResources::Probes {
                     irradiance,
                     visibility,
                     probes: probe_states,
@@ -4617,6 +5347,208 @@ impl SceneRenderer {
             }
             _ => None,
         };
+        // The world radiance cache (GI v2 step 1): cleared when new, then each frame (not while
+        // held) the update list emptied, stale entries swept and entries listed, the listed
+        // entries updated and the warm rays traced, before shading reads it.
+        let gi = match (self.cache.as_mut(), frame.cache) {
+            (Some(table), Some(cf)) => {
+                let [
+                    keys_from,
+                    entries_from,
+                    list_from,
+                    claims_from,
+                    results_from,
+                ] = std::mem::replace(&mut table.access, [BufferAccess::UnorderedAccess; 5]);
+                let keys = graph.import_buffer(
+                    "gi cache keys",
+                    &table.keys,
+                    keys_from,
+                    BufferAccess::UnorderedAccess,
+                );
+                let entries = graph.import_buffer(
+                    "gi cache entries",
+                    &table.entries,
+                    entries_from,
+                    BufferAccess::UnorderedAccess,
+                );
+                let list = graph.import_buffer(
+                    "gi cache list",
+                    &table.list,
+                    list_from,
+                    BufferAccess::UnorderedAccess,
+                );
+                let claims = graph.import_buffer(
+                    "gi cache claims",
+                    &table.claims,
+                    claims_from,
+                    BufferAccess::UnorderedAccess,
+                );
+                let results = graph.import_buffer(
+                    "gi cache results",
+                    &table.results,
+                    results_from,
+                    BufferAccess::UnorderedAccess,
+                );
+                // The passes on the table alone.
+                let mut table_passes = Vec::new();
+                if cf.clear {
+                    table_passes.push((
+                        "gi-cache-clear",
+                        &pipelines.cache_clear,
+                        cf.slots.div_ceil(64),
+                    ));
+                }
+                if cf.update {
+                    table_passes.push(("gi-cache-reset", &pipelines.cache_reset, 1));
+                    table_passes.push((
+                        "gi-cache-maintain",
+                        &pipelines.cache_maintain,
+                        cf.slots.div_ceil(64),
+                    ));
+                    // An overflowed list listed again by bucket (the same set every run).
+                    table_passes.push(("gi-cache-cut", &pipelines.cache_cut, 1));
+                    table_passes.push((
+                        "gi-cache-relist",
+                        &pipelines.cache_relist,
+                        cf.slots.div_ceil(64),
+                    ));
+                }
+                for (name, pipeline, groups) in table_passes {
+                    graph
+                        .add_pass(name)
+                        .buffer(keys, BufferUse::Storage(U32))
+                        .buffer(entries, BufferUse::Storage(CACHE_ENTRY))
+                        .buffer(list, BufferUse::Storage(U32))
+                        .buffer(claims, BufferUse::Storage(U64))
+                        .execute(move |ctx| {
+                            ctx.cmd.set_compute_pipeline(pipeline);
+                            ctx.cmd.set_frame_constants(frame.frame_constants);
+                            ctx.cmd.dispatch(groups, 1, 1);
+                            Ok(())
+                        });
+                }
+                if cf.update {
+                    // A group of 64 threads updates 8 entries (8 rays each); the commit writes
+                    // the updates into the entries before the warm rays read them.
+                    for (name, pipeline, groups, rays) in [
+                        (
+                            "gi-cache-update",
+                            &pipelines.cache_update,
+                            cf.update_budget.div_ceil(8),
+                            true,
+                        ),
+                        (
+                            "gi-cache-commit",
+                            &pipelines.cache_commit,
+                            cf.update_budget.div_ceil(64),
+                            false,
+                        ),
+                        (
+                            "gi-cache-warm",
+                            &pipelines.cache_warm,
+                            cf.warm_rays.div_ceil(64),
+                            true,
+                        ),
+                    ] {
+                        if !rays {
+                            graph
+                                .add_pass(name)
+                                .buffer(entries, BufferUse::Storage(CACHE_ENTRY))
+                                .buffer(list, BufferUse::Storage(U32))
+                                .buffer(results, BufferUse::Storage(F32X4))
+                                .execute(move |ctx| {
+                                    ctx.cmd.set_compute_pipeline(pipeline);
+                                    ctx.cmd.set_frame_constants(frame.frame_constants);
+                                    ctx.cmd.dispatch(groups, 1, 1);
+                                    Ok(())
+                                });
+                            continue;
+                        }
+                        let mut pass = graph
+                            .add_pass(name)
+                            .buffer(keys, BufferUse::Storage(U32))
+                            .buffer(entries, BufferUse::Storage(CACHE_ENTRY))
+                            .buffer(list, BufferUse::Storage(U32))
+                            .buffer(claims, BufferUse::Storage(U64))
+                            .buffer(results, BufferUse::Storage(F32X4))
+                            .buffer(instances, BufferUse::ShaderRead(INSTANCE))
+                            .buffer(meshes, BufferUse::ShaderRead(MESH))
+                            .buffer(vertices, BufferUse::ShaderRead(VERTEX))
+                            .buffer(indices, BufferUse::ShaderRead(INDEX))
+                            .buffer(draws, BufferUse::ShaderRead(DRAW))
+                            .buffer(materials, BufferUse::ShaderRead(MATERIAL))
+                            .virtual_textures(vt);
+                        if let Some(tlas) = tlas {
+                            pass = pass.buffer(tlas, BufferUse::AccelerationStructure);
+                        }
+                        if let Some(atmosphere) = atmosphere {
+                            pass = pass.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
+                        }
+                        pass.execute(move |ctx| {
+                            ctx.cmd.set_compute_pipeline(pipeline);
+                            ctx.cmd.set_frame_constants(frame.frame_constants);
+                            constants(
+                                ctx.cmd,
+                                &RtParams {
+                                    instances: ctx.res.buffer_srv(instances, INSTANCE),
+                                    meshes: ctx.res.buffer_srv(meshes, MESH),
+                                    vertices: ctx.res.buffer_srv(vertices, VERTEX),
+                                    draws: ctx.res.buffer_srv(draws, DRAW),
+                                    materials: ctx.res.buffer_srv(materials, MATERIAL),
+                                    output: 0,
+                                },
+                            )?;
+                            ctx.cmd.dispatch(groups, 1, 1);
+                            Ok(())
+                        });
+                    }
+                }
+                Some(GiResources::Cache {
+                    keys,
+                    entries,
+                    claims,
+                })
+            }
+            _ => gi,
+        };
+        // The screen probes (GI v2 step 2): placed, traced and gathered in the visibility passes.
+        let screen_inputs = match (self.screen.as_mut(), frame.screen) {
+            (Some(b), Some(sf)) => {
+                let from = std::mem::replace(&mut b.access, [BufferAccess::UnorderedAccess; 7]);
+                let import = |graph: &mut RenderGraph<'a>, name, buffer, from| {
+                    graph.import_buffer(name, buffer, from, BufferAccess::UnorderedAccess)
+                };
+                let (c, o) = (sf.current, 1 - sf.current);
+                let probes = [
+                    import(graph, "gi screen probes 0", &b.probes[0], from[0]),
+                    import(graph, "gi screen probes 1", &b.probes[1], from[1]),
+                ];
+                let cells = [
+                    import(graph, "gi screen cells 0", &b.cells[0], from[2]),
+                    import(graph, "gi screen cells 1", &b.cells[1], from[3]),
+                ];
+                let directions = [
+                    import(graph, "gi screen directions 0", &b.directions[0], from[4]),
+                    import(graph, "gi screen directions 1", &b.directions[1], from[5]),
+                ];
+                let irradiance = import(graph, "gi screen irradiance", &b.irradiance, from[6]);
+                Some(ScreenProbeInputs {
+                    trace_pipeline: &pipelines.screen_probe_trace,
+                    filter_pipeline: &pipelines.screen_probe_filter,
+                    probes: [probes[c], probes[o]],
+                    cells: [cells[c], cells[o]],
+                    directions: [directions[c], directions[o]],
+                    irradiance,
+                    tiles: sf.tiles,
+                    trace: sf.trace,
+                    tlas,
+                    draws,
+                })
+            }
+            _ => None,
+        };
+        // The visibility buffer and the visible cluster list, for the selection passes.
+        let mut vis_outputs: Option<VisOutputs> = None;
         if visibility {
             let vis = self.vis.as_ref().expect("set_path checks the pipelines");
             let chunk_buffer = geometry
@@ -4754,7 +5686,7 @@ impl SceneRenderer {
                         BufferAccess::CopyDest,
                     )
                 });
-            let vis_buffer = add_visibility_passes(
+            let outputs = add_visibility_passes(
                 graph,
                 vis,
                 VisInputs {
@@ -4793,7 +5725,10 @@ impl SceneRenderer {
                 size,
                 frame,
                 shadow_inputs,
+                screen_inputs,
             );
+            vis_outputs = Some(outputs);
+            let vis_buffer = outputs.vis;
             // RT reflections (M7.7): rays from the surfaces shading handed over, hit-shaded
             // through the TLAS, denoised, then added to the scene colour.
             if let Some(rr) = reflections {
@@ -4818,23 +5753,20 @@ impl SceneRenderer {
                     trace = trace.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
                 }
                 if let Some(g) = gi {
-                    trace = trace
-                        .texture(g.irradiance, TextureUse::Sampled)
-                        .texture(g.visibility, TextureUse::Sampled)
-                        .buffer(g.probes, BufferUse::ShaderRead(GI_PROBE));
+                    trace = g.declare(trace);
                 }
                 trace.execute(move |ctx| {
                     ctx.cmd.set_compute_pipeline(&pipelines.rt_reflect);
                     ctx.cmd.set_frame_constants(frame.frame_constants);
                     constants(
                         ctx.cmd,
-                        &SceneParams {
+                        &RtParams {
                             instances: ctx.res.buffer_srv(instances, INSTANCE),
                             meshes: ctx.res.buffer_srv(meshes, MESH),
                             vertices: ctx.res.buffer_srv(vertices, VERTEX),
                             draws: ctx.res.buffer_srv(draws, DRAW),
                             materials: ctx.res.buffer_srv(materials, MATERIAL),
-                            ..base
+                            output: 0,
                         },
                     )?;
                     ctx.cmd.dispatch(half_groups.0, half_groups.1, 1);
@@ -4851,7 +5783,6 @@ impl SceneRenderer {
                     .execute(move |ctx| {
                         ctx.cmd.set_compute_pipeline(&pipelines.reflect_temporal);
                         ctx.cmd.set_frame_constants(frame.frame_constants);
-                        constants(ctx.cmd, &base)?;
                         ctx.cmd.dispatch(half_groups.0, half_groups.1, 1);
                         Ok(())
                     });
@@ -4863,7 +5794,6 @@ impl SceneRenderer {
                     .execute(move |ctx| {
                         ctx.cmd.set_compute_pipeline(&pipelines.reflect_spatial);
                         ctx.cmd.set_frame_constants(frame.frame_constants);
-                        constants(ctx.cmd, &base)?;
                         ctx.cmd.dispatch(half_groups.0, half_groups.1, 1);
                         Ok(())
                     });
@@ -4878,9 +5808,8 @@ impl SceneRenderer {
                         ctx.cmd.set_frame_constants(frame.frame_constants);
                         constants(
                             ctx.cmd,
-                            &SceneParams {
-                                rt_output: ctx.res.uav(scene_color),
-                                ..base
+                            &CompositeParams {
+                                scene_color: ctx.res.uav(scene_color),
                             },
                         )?;
                         ctx.cmd.dispatch(size.0.div_ceil(8), size.1.div_ceil(8), 1);
@@ -4924,13 +5853,15 @@ impl SceneRenderer {
                     ctx.cmd.set_frame_constants(frame.frame_constants);
                     constants(
                         ctx.cmd,
-                        &SceneParams {
-                            instances: ctx.res.buffer_srv(instances, INSTANCE),
-                            meshes: ctx.res.buffer_srv(meshes, MESH),
+                        &CullParams {
                             draws: ctx.res.buffer_srv(draws, DRAW),
+                            draw_count,
                             args: ctx.res.buffer_uav(args, ARGS),
+                            instances: ctx.res.buffer_srv(instances, INSTANCE),
+                            slots,
+                            meshes: ctx.res.buffer_srv(meshes, MESH),
+                            mesh_count,
                             visible: ctx.res.buffer_uav(visible, INDEX),
-                            ..base
                         },
                     )?;
                     ctx.cmd.dispatch(groups(frame.slots), 1, 1);
@@ -4942,10 +5873,7 @@ impl SceneRenderer {
                 scene_pass = scene_pass.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
             }
             if let Some(g) = gi {
-                scene_pass = scene_pass
-                    .texture(g.irradiance, TextureUse::Sampled)
-                    .texture(g.visibility, TextureUse::Sampled)
-                    .buffer(g.probes, BufferUse::ShaderRead(GI_PROBE));
+                scene_pass = g.declare(scene_pass);
             }
             // With TAA (M6.12): the velocity as a second render target, from the previous
             // transforms.
@@ -5000,15 +5928,15 @@ impl SceneRenderer {
                     );
                     constants(
                         ctx.cmd,
-                        &SceneParams {
+                        &DrawParams {
                             instances: ctx.res.buffer_srv(instances, INSTANCE),
                             vertices: ctx.res.buffer_srv(vertices, VERTEX),
+                            visible: ctx.res.buffer_srv(visible, INDEX),
                             draws: ctx.res.buffer_srv(draws, DRAW),
                             materials: ctx.res.buffer_srv(materials, MATERIAL),
-                            visible: ctx.res.buffer_srv(visible, INDEX),
                             vt_stamps: ctx.res.buffer_uav(vt_feedback.stamps, U32),
                             vt_requests: ctx.res.buffer_uav(vt_feedback.requests, U32),
-                            ..base
+                            draw: 0,
                         },
                     )?;
                     ctx.cmd
@@ -5084,14 +6012,13 @@ impl SceneRenderer {
                     ctx.cmd.set_frame_constants(frame.frame_constants);
                     constants(
                         ctx.cmd,
-                        &SceneParams {
+                        &RtParams {
                             instances: ctx.res.buffer_srv(instances, INSTANCE),
                             meshes: ctx.res.buffer_srv(meshes, MESH),
                             vertices: ctx.res.buffer_srv(vertices, VERTEX),
                             draws: ctx.res.buffer_srv(draws, DRAW),
                             materials: ctx.res.buffer_srv(materials, MATERIAL),
-                            rt_output: ctx.res.uav(view),
-                            ..base
+                            output: ctx.res.uav(view),
                         },
                     )?;
                     ctx.cmd.dispatch(size.0.div_ceil(8), size.1.div_ceil(8), 1);
@@ -5121,10 +6048,9 @@ impl SceneRenderer {
                 .texture(scene_color, TextureUse::Sampled)
                 .buffer(histogram, BufferUse::Storage(U32))
                 .execute(move |ctx| {
-                    let params = SceneParams {
+                    let params = ExposureParams {
                         scene_color: ctx.res.srv(scene_color),
                         histogram: ctx.res.buffer_uav(histogram, U32),
-                        ..base
                     };
                     ctx.cmd.set_compute_pipeline(&pipelines.exposure_clear);
                     ctx.cmd.set_frame_constants(frame.frame_constants);
@@ -5183,18 +6109,76 @@ impl SceneRenderer {
                         ctx.cmd.set_frame_constants(frame.frame_constants);
                         constants(
                             ctx.cmd,
-                            &SceneParams {
+                            &TaaParams {
                                 scene_color: ctx.res.srv(scene_color),
-                                taa_velocity: ctx.res.srv(velocity),
-                                taa_history: ctx.res.srv(history),
-                                taa_output: ctx.res.uav(next),
-                                ..base
+                                velocity: ctx.res.srv(velocity),
+                                history: ctx.res.srv(history),
+                                output: ctx.res.uav(next),
                             },
                         )?;
                         ctx.cmd
                             .dispatch(output.0.div_ceil(8), output.1.div_ceil(8), 1);
                         Ok(())
                     });
+                // The temporal instability metric (GI v2 step 0): this frame's resolved colour
+                // against the history reprojected, summed per group and read back when this
+                // frame slot comes around again.
+                let readback_slot = slot % self.stability_readback.len();
+                if self.stability && self.stability_readback[readback_slot].buffer.is_some() {
+                    let groups_x = output.0.div_ceil(STABILITY_GROUP);
+                    let groups_y = output.1.div_ceil(STABILITY_GROUP);
+                    let bytes = u64::from(groups_x * groups_y) * 16;
+                    let r = &mut self.stability_readback[readback_slot];
+                    r.frame = Some(self.frame_index);
+                    r.groups = groups_x * groups_y;
+                    r.pixels = u64::from(output.0) * u64::from(output.1);
+                    let buffer = self.stability_readback[readback_slot]
+                        .buffer
+                        .as_ref()
+                        .expect("checked above");
+                    let sums = graph.create_buffer("stability sums", bytes);
+                    let readback = graph.import_buffer(
+                        "stability readback",
+                        buffer,
+                        BufferAccess::CopyDest,
+                        BufferAccess::CopyDest,
+                    );
+                    graph
+                        .add_pass("stability")
+                        .texture(next, TextureUse::Sampled)
+                        .texture(velocity, TextureUse::Sampled)
+                        .texture(history, TextureUse::Sampled)
+                        .buffer(sums, BufferUse::Storage(F32X4))
+                        .execute(move |ctx| {
+                            ctx.cmd.set_compute_pipeline(&pipelines.stability_measure);
+                            ctx.cmd.set_frame_constants(frame.frame_constants);
+                            constants(
+                                ctx.cmd,
+                                &StabilityParams {
+                                    current: ctx.res.srv(next),
+                                    velocity: ctx.res.srv(velocity),
+                                    history: ctx.res.srv(history),
+                                    sums: ctx.res.buffer_uav(sums, F32X4),
+                                },
+                            )?;
+                            ctx.cmd.dispatch(groups_x, groups_y, 1);
+                            Ok(())
+                        });
+                    graph
+                        .add_pass("stability-readback")
+                        .buffer(sums, BufferUse::CopySource)
+                        .buffer(readback, BufferUse::CopyDest)
+                        .execute(move |ctx| {
+                            ctx.cmd.copy_buffer_region(
+                                ctx.res.buffer(readback),
+                                0,
+                                ctx.res.buffer(sums),
+                                0,
+                                bytes,
+                            );
+                            Ok(())
+                        });
+                }
                 next
             }
             _ => scene_color,
@@ -5216,15 +6200,112 @@ impl SceneRenderer {
                 ctx.cmd.set_frame_constants(frame.frame_constants);
                 constants(
                     ctx.cmd,
-                    &SceneParams {
+                    &ResolveParams {
                         scene_color: ctx.res.srv(resolved),
                         tonemap,
-                        ..base
                     },
                 )?;
                 ctx.cmd.draw(3, 1);
                 Ok(())
             });
+        if let (Some(select), Some(outputs)) = (self.select.as_ref(), vis_outputs) {
+            let params = SelectParams {
+                vis_size: [size.0, size.1],
+                target_size: [output.0, output.1],
+                width: OUTLINE_WIDTH,
+                fill: OUTLINE_FILL,
+                color: OUTLINE_COLOR,
+                hover: OUTLINE_HOVER,
+                ..SelectParams::default()
+            };
+            let set = |cmd: &mut fe_rhi_d3d12::CommandList, p: &SelectParams| {
+                cmd.set_constants(p).map_err(|e| invalid(e.0))
+            };
+            if !self.pick_requests.is_empty() {
+                let count = self.pick_requests.len().min(MAX_PICKS);
+                let requests: Vec<((u32, u32), u32)> = self.pick_requests.drain(..count).collect();
+                let pick_slot = slot % self.exposure_readback.len();
+                self.pick_readback[pick_slot].1 = requests.iter().map(|r| r.1).collect();
+                let readback = graph.import_buffer(
+                    "pick readback",
+                    &self.pick_readback[pick_slot].0,
+                    BufferAccess::CopyDest,
+                    BufferAccess::CopyDest,
+                );
+                let bytes = count as u64 * 8;
+                let result = graph.create_buffer("pick", bytes);
+                // Each output pixel's centre in the visibility buffer.
+                let at = |p: u32, from: u32, to: u32| {
+                    ((u64::from(p) * 2 + 1) * u64::from(to) / (u64::from(from.max(1)) * 2))
+                        .min(u64::from(to.max(1) - 1)) as u32
+                };
+                let pixels: Vec<[u32; 2]> = requests
+                    .iter()
+                    .map(|&(p, _)| [at(p.0, output.0, size.0), at(p.1, output.1, size.1)])
+                    .collect();
+                graph
+                    .add_pass("pick")
+                    .texture(outputs.vis, TextureUse::Sampled)
+                    .buffer(outputs.clusters, BufferUse::ShaderRead(CLUSTER))
+                    .buffer(result, BufferUse::Storage(U32))
+                    .execute(move |ctx| {
+                        ctx.cmd.set_compute_pipeline(&select.pick);
+                        // Each pick writes its own two words: no barrier between them.
+                        for (i, &pick_pixel) in pixels.iter().enumerate() {
+                            set(
+                                ctx.cmd,
+                                &SelectParams {
+                                    vis: ctx.res.srv(outputs.vis),
+                                    clusters: ctx.res.buffer_srv(outputs.clusters, CLUSTER),
+                                    pick: ctx.res.buffer_uav(result, U32),
+                                    pick_pixel,
+                                    pick_index: i as u32,
+                                    ..params
+                                },
+                            )?;
+                            ctx.cmd.dispatch(1, 1, 1);
+                        }
+                        Ok(())
+                    });
+                graph
+                    .add_pass("pick-readback")
+                    .buffer(result, BufferUse::CopySource)
+                    .buffer(readback, BufferUse::CopyDest)
+                    .execute(move |ctx| {
+                        ctx.cmd.copy_buffer_region(
+                            ctx.res.buffer(readback),
+                            0,
+                            ctx.res.buffer(result),
+                            0,
+                            bytes,
+                        );
+                        Ok(())
+                    });
+            }
+            if frame.outline {
+                graph
+                    .add_pass("selection-outline")
+                    .texture(outputs.vis, TextureUse::Sampled)
+                    .buffer(outputs.clusters, BufferUse::ShaderRead(CLUSTER))
+                    .buffer(instances, BufferUse::ShaderRead(INSTANCE))
+                    .texture(target, TextureUse::RenderTarget)
+                    .execute(move |ctx| {
+                        ctx.cmd.begin_render(&[ctx.res.rtv(target)], None);
+                        ctx.cmd.set_graphics_pipeline(&select.outline);
+                        set(
+                            ctx.cmd,
+                            &SelectParams {
+                                vis: ctx.res.srv(outputs.vis),
+                                clusters: ctx.res.buffer_srv(outputs.clusters, CLUSTER),
+                                instances: ctx.res.buffer_srv(instances, INSTANCE),
+                                ..params
+                            },
+                        )?;
+                        ctx.cmd.draw(3, 1);
+                        Ok(())
+                    });
+            }
+        }
         graph
             .add_pass("scene-stats")
             .buffer(args, BufferUse::CopySource)
@@ -5255,7 +6336,6 @@ fn add_atmosphere_passes<'a>(
     graph: &mut RenderGraph<'a>,
     pipelines: &'a Pipelines,
     luts: ResourceId,
-    base: SceneParams,
     frame: SceneFrameData,
 ) {
     use crate::atmosphere::{
@@ -5275,9 +6355,8 @@ fn add_atmosphere_passes<'a>(
             .add_pass("sky-luts")
             .buffer(luts, BufferUse::Storage(F32X4))
             .execute(move |ctx| {
-                let params = SceneParams {
-                    atmosphere: ctx.res.buffer_uav(luts, F32X4),
-                    ..base
+                let params = AtmosphereParams {
+                    luts: ctx.res.buffer_uav(luts, F32X4),
                 };
                 let (x, y) = groups(TRANSMITTANCE_SIZE);
                 ctx.cmd
@@ -5299,9 +6378,8 @@ fn add_atmosphere_passes<'a>(
         .add_pass("sky")
         .buffer(luts, BufferUse::Storage(F32X4))
         .execute(move |ctx| {
-            let params = SceneParams {
-                atmosphere: ctx.res.buffer_uav(luts, F32X4),
-                ..base
+            let params = AtmosphereParams {
+                luts: ctx.res.buffer_uav(luts, F32X4),
             };
             let run = |ctx: &mut crate::graph::PassContext<'_>,
                        pipeline: &ComputePipeline,
@@ -5403,15 +6481,27 @@ struct VisInputs {
     motion: Option<(ResourceId, ResourceId)>,
     /// Probe GI (M7.3): the irradiance and visibility atlases shading reads.
     gi: Option<GiResources>,
-    /// The probes' light for shading (M7.9): the diffuse, specular and normal textures the
-    /// gather pass writes and shading reads.
-    gi_gather: Option<(ResourceId, ResourceId, ResourceId)>,
+    /// The probes' light for shading (M7.9): the textures the gather pass writes and shading
+    /// reads, and its history.
+    gi_gather: Option<GiGatherIds>,
     /// GTAO (M7.6): its depth, raw and blurred textures.
     gtao: Option<(ResourceId, ResourceId, ResourceId)>,
     /// RT reflections (M7.7): the surfaces and weights shading writes.
     reflections: Option<(ResourceId, ResourceId)>,
     /// Volumetric fog (M7.8): its froxels and the integrated volume shading reads.
     fog: Option<FogResources>,
+}
+
+/// The gather pass's textures in a frame's graph ([`GiGatherTextures`]).
+#[derive(Debug, Clone, Copy)]
+struct GiGatherIds {
+    diffuse: ResourceId,
+    specular: ResourceId,
+    normal: ResourceId,
+    /// Last frame's history, read.
+    history_read: ResourceId,
+    /// This frame's history, written.
+    history_write: ResourceId,
 }
 
 /// The hierarchical depth buffer and what it holds.
@@ -5473,20 +6563,88 @@ const F32X4: BufferView = BufferView::Structured { stride: 16 };
 const GI_PROBE: BufferView = BufferView::Structured {
     stride: GpuProbe::SIZE as u32,
 };
+/// The update list's header words before its slots (`Scene.hlsl`'s `CACHE_LIST_HEADER`: 8 words
+/// and a histogram of 1024 buckets).
+const CACHE_LIST_HEADER: u64 = 8 + 1024;
+const CACHE_ENTRY: BufferView = BufferView::Structured {
+    stride: GpuCacheEntry::SIZE as u32,
+};
+const SCREEN_PROBE: BufferView = BufferView::Structured {
+    stride: GpuScreenProbe::SIZE as u32,
+};
+const INDEX: BufferView = BufferView::Structured { stride: 4 };
+const DRAW: BufferView = BufferView::Structured {
+    stride: GpuDraw::SIZE as u32,
+};
 
-/// Probe GI's resources in the graph that shading reads (M7.3, M7.5): the atlases and the probe
-/// states (relocated positions, inactive probes).
+/// The screen probes' resources in this frame's graph (GI v2 step 2, imported by `add_passes`)
+/// and what the trace needs beyond the visibility passes' inputs.
 #[derive(Clone, Copy)]
-struct GiResources {
+struct ScreenProbeInputs<'a> {
+    trace_pipeline: &'a ComputePipeline,
+    filter_pipeline: &'a ComputePipeline,
+    /// This frame's and last frame's.
+    probes: [ResourceId; 2],
+    cells: [ResourceId; 2],
+    directions: [ResourceId; 2],
     irradiance: ResourceId,
-    visibility: ResourceId,
-    probes: ResourceId,
+    tiles: (u32, u32),
+    /// Placed and traced this frame (else the gather reads the held ones).
+    trace: bool,
+    tlas: Option<ResourceId>,
+    draws: ResourceId,
+}
+
+/// GI's resources in the graph that shading reads: probe GI's atlases and probe states
+/// (relocated positions, inactive probes; M7.3, M7.5), or the world radiance cache's keys and
+/// entries (GI v2 step 1: read and written as UAVs, the gather allocates entries).
+#[derive(Clone, Copy)]
+enum GiResources {
+    Probes {
+        irradiance: ResourceId,
+        visibility: ResourceId,
+        probes: ResourceId,
+    },
+    Cache {
+        keys: ResourceId,
+        entries: ResourceId,
+        claims: ResourceId,
+    },
+}
+
+impl GiResources {
+    /// Declares what a pass reading GI's light uses.
+    fn declare<'g, 'a>(
+        self,
+        pass: crate::graph::PassBuilder<'g, 'a>,
+    ) -> crate::graph::PassBuilder<'g, 'a> {
+        match self {
+            GiResources::Probes {
+                irradiance,
+                visibility,
+                probes,
+            } => pass
+                .texture(irradiance, TextureUse::Sampled)
+                .texture(visibility, TextureUse::Sampled)
+                .buffer(probes, BufferUse::ShaderRead(GI_PROBE)),
+            GiResources::Cache {
+                keys,
+                entries,
+                claims,
+            } => pass
+                .buffer(keys, BufferUse::Storage(U32))
+                .buffer(entries, BufferUse::Storage(CACHE_ENTRY))
+                .buffer(claims, BufferUse::Storage(U64)),
+        }
+    }
 }
 const MOTION: BufferView = BufferView::Structured {
     stride: GpuMotion::SIZE as u32,
 };
 /// Shadow cache slot records (`uint4`).
 const SLOT_INFO: BufferView = BufferView::Structured { stride: 16 };
+/// 64-bit unsigned integers (the cache's claims, 64-bit atomics).
+const U64: BufferView = BufferView::Structured { stride: 8 };
 const MATERIAL: BufferView = BufferView::Structured {
     stride: GpuMaterial::SIZE as u32,
 };
@@ -5522,6 +6680,14 @@ struct VisLists {
     vis: ResourceId,
 }
 
+/// Sets a scene pass's root constants (`ScatterParams`, `CullParams`, ...: one struct per pass).
+fn constants<T: fe_gpu_types::GpuStruct>(
+    cmd: &mut fe_rhi_d3d12::CommandList,
+    params: &T,
+) -> Result<()> {
+    cmd.set_constants(params).map_err(|e| invalid(e.0))
+}
+
 fn set_vis_constants(cmd: &mut fe_rhi_d3d12::CommandList, params: &VisParams) -> Result<()> {
     cmd.set_constants(params).map_err(|e| invalid(e.0))
 }
@@ -5536,7 +6702,8 @@ fn add_visibility_passes<'a>(
     size: (u32, u32),
     frame: SceneFrameData,
     shadows: Option<ShadowInputs<'a>>,
-) -> ResourceId {
+    screen: Option<ScreenProbeInputs<'a>>,
+) -> VisOutputs {
     let capacity = frame.cluster_capacity;
     let l = VisLists {
         // The hardware region, then the software region from element `capacity`.
@@ -5699,20 +6866,19 @@ fn add_visibility_passes<'a>(
         let groups = (across.div_ceil(8), down.div_ceil(8));
         // With probe GI, the ambient light on the coarse grid first.
         if let Some(g) = r.gi {
-            graph
-                .add_pass("fog-ambient")
-                .texture(f.ambient, TextureUse::Storage)
-                .texture(g.irradiance, TextureUse::Sampled)
-                .texture(g.visibility, TextureUse::Sampled)
-                .buffer(g.probes, BufferUse::ShaderRead(GI_PROBE))
-                .execute(move |ctx| {
-                    ctx.cmd.set_compute_pipeline(&vis.fog_ambient);
-                    ctx.cmd.set_frame_constants(frame.frame_constants);
-                    set_vis_constants(ctx.cmd, &VisParams::default())?;
-                    let (a, b) = (across.div_ceil(2), down.div_ceil(2));
-                    ctx.cmd.dispatch(a.div_ceil(8), b.div_ceil(8), slices / 2);
-                    Ok(())
-                });
+            g.declare(
+                graph
+                    .add_pass("fog-ambient")
+                    .texture(f.ambient, TextureUse::Storage),
+            )
+            .execute(move |ctx| {
+                ctx.cmd.set_compute_pipeline(&vis.fog_ambient);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                set_vis_constants(ctx.cmd, &VisParams::default())?;
+                let (a, b) = (across.div_ceil(2), down.div_ceil(2));
+                ctx.cmd.dispatch(a.div_ceil(8), b.div_ceil(8), slices / 2);
+                Ok(())
+            });
         }
         let mut inject = graph
             .add_pass("fog-inject")
@@ -5755,20 +6921,116 @@ fn add_visibility_passes<'a>(
                 Ok(())
             });
     }
+    // The screen probes (GI v2 step 2): each tile's probe placed on the visibility buffer, then
+    // its history, rays (hit-shaded with the world cache) and blend, then the spatial filter
+    // between neighbours and the irradiance.
+    if let (Some(s), Some(g)) = (screen, r.gi)
+        && s.trace
+    {
+        graph
+            .add_pass("gi-screen-place")
+            .texture(l.vis, TextureUse::Sampled)
+            .buffer(s.probes[0], BufferUse::Storage(SCREEN_PROBE))
+            .buffer(s.probes[1], BufferUse::Storage(SCREEN_PROBE))
+            .buffer(l.clusters, BufferUse::ShaderRead(CLUSTER))
+            .buffer(r.chunks, BufferUse::ShaderRead(CHUNK))
+            .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+            .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
+            .buffer(r.indices, BufferUse::ShaderRead(U32))
+            .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
+            .buffer(r.pages, BufferUse::ShaderRead(RAW))
+            .execute(move |ctx| {
+                ctx.cmd.set_compute_pipeline(&vis.screen_probe_place);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                set_vis_constants(
+                    ctx.cmd,
+                    &VisParams {
+                        vis: ctx.res.srv(l.vis),
+                        clusters: ctx.res.buffer_srv(l.clusters, CLUSTER),
+                        chunks: ctx.res.buffer_srv(r.chunks, CHUNK),
+                        instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                        vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
+                        indices: ctx.res.buffer_srv(r.indices, U32),
+                        vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
+                        pages: ctx.res.buffer_srv(r.pages, RAW),
+                        ..VisParams::default()
+                    },
+                )?;
+                ctx.cmd.dispatch(s.tiles.0, s.tiles.1, 1);
+                Ok(())
+            });
+        let mut trace = g
+            .declare(graph.add_pass("gi-screen-trace"))
+            .buffer(s.probes[0], BufferUse::Storage(SCREEN_PROBE))
+            .buffer(s.probes[1], BufferUse::Storage(SCREEN_PROBE))
+            .buffer(s.cells[0], BufferUse::Storage(F32X4))
+            .buffer(s.cells[1], BufferUse::Storage(F32X4))
+            .buffer(s.directions[0], BufferUse::Storage(U32))
+            .buffer(s.directions[1], BufferUse::Storage(U32))
+            .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+            .buffer(r.meshes, BufferUse::ShaderRead(MESH))
+            .buffer(r.vertices, BufferUse::ShaderRead(VERTEX))
+            .buffer(r.indices, BufferUse::ShaderRead(INDEX))
+            .buffer(s.draws, BufferUse::ShaderRead(DRAW))
+            .buffer(r.materials, BufferUse::ShaderRead(MATERIAL))
+            .virtual_textures(r.vt);
+        if let Some(tlas) = s.tlas {
+            trace = trace.buffer(tlas, BufferUse::AccelerationStructure);
+        }
+        if let Some(atmosphere) = r.atmosphere {
+            trace = trace.buffer(atmosphere, BufferUse::ShaderRead(F32X4));
+        }
+        let probes = s.tiles.0 * s.tiles.1;
+        trace.execute(move |ctx| {
+            ctx.cmd.set_compute_pipeline(s.trace_pipeline);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            constants(
+                ctx.cmd,
+                &RtParams {
+                    instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                    meshes: ctx.res.buffer_srv(r.meshes, MESH),
+                    vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
+                    draws: ctx.res.buffer_srv(s.draws, DRAW),
+                    materials: ctx.res.buffer_srv(r.materials, MATERIAL),
+                    output: 0,
+                },
+            )?;
+            ctx.cmd.dispatch(probes, 1, 1);
+            Ok(())
+        });
+        graph
+            .add_pass("gi-screen-filter")
+            .buffer(s.probes[0], BufferUse::Storage(SCREEN_PROBE))
+            .buffer(s.cells[0], BufferUse::Storage(F32X4))
+            .buffer(s.directions[0], BufferUse::Storage(U32))
+            .buffer(s.irradiance, BufferUse::Storage(F32X4))
+            .execute(move |ctx| {
+                ctx.cmd.set_compute_pipeline(s.filter_pipeline);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                constants(ctx.cmd, &RtParams::default())?;
+                ctx.cmd.dispatch(probes, 1, 1);
+                Ok(())
+            });
+    }
     // The probes' light at half resolution (M7.9): shading upsamples it, so the lookup runs at a
     // quarter of the pixels and not at shading's occupancy.
-    if let (Some(g), Some((diffuse, specular, normal))) = (r.gi, r.gi_gather) {
+    if let (Some(g), Some(ids)) = (r.gi, r.gi_gather) {
         let half = crate::gtao::half_size(size);
         let half_tiles = (half.0.div_ceil(8), half.1.div_ceil(8));
-        graph
+        let mut gather = graph
             .add_pass("gi-gather")
             .texture(l.vis, TextureUse::Sampled)
-            .texture(diffuse, TextureUse::Storage)
-            .texture(specular, TextureUse::Storage)
-            .texture(normal, TextureUse::Storage)
-            .texture(g.irradiance, TextureUse::Sampled)
-            .texture(g.visibility, TextureUse::Sampled)
-            .buffer(g.probes, BufferUse::ShaderRead(GI_PROBE))
+            .texture(ids.diffuse, TextureUse::Storage)
+            .texture(ids.specular, TextureUse::Storage)
+            .texture(ids.normal, TextureUse::Storage)
+            .texture(ids.history_read, TextureUse::Sampled)
+            .texture(ids.history_write, TextureUse::Storage);
+        if let Some(s) = screen {
+            gather = gather
+                .buffer(s.probes[0], BufferUse::Storage(SCREEN_PROBE))
+                .buffer(s.irradiance, BufferUse::Storage(F32X4));
+        }
+        g.declare(gather)
             .buffer(l.clusters, BufferUse::ShaderRead(CLUSTER))
             .buffer(r.chunks, BufferUse::ShaderRead(CHUNK))
             .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
@@ -5828,11 +7090,11 @@ fn add_visibility_passes<'a>(
             .buffer(motion, BufferUse::ShaderRead(MOTION))
             .texture(velocity, TextureUse::Storage);
     }
-    if let Some((diffuse, specular, normal)) = r.gi_gather {
+    if let Some(ids) = r.gi_gather {
         shade = shade
-            .texture(diffuse, TextureUse::Sampled)
-            .texture(specular, TextureUse::Sampled)
-            .texture(normal, TextureUse::Sampled);
+            .texture(ids.diffuse, TextureUse::Sampled)
+            .texture(ids.specular, TextureUse::Sampled)
+            .texture(ids.normal, TextureUse::Sampled);
     }
     if let Some((_, _, blurred)) = r.gtao {
         shade = shade.texture(blurred, TextureUse::Sampled);
@@ -5900,7 +7162,18 @@ fn add_visibility_passes<'a>(
                 Ok(())
             });
     }
-    l.vis
+    VisOutputs {
+        vis: l.vis,
+        clusters: l.clusters,
+    }
+}
+
+/// What the visibility passes leave for later passes: the visibility buffer and the visible
+/// cluster list its payloads index.
+#[derive(Debug, Clone, Copy)]
+struct VisOutputs {
+    vis: ResourceId,
+    clusters: ResourceId,
 }
 
 const ITEM: BufferView = BufferView::Structured { stride: 16 };

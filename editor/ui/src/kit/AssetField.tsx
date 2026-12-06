@@ -101,7 +101,7 @@ export function AssetField({ value, kind, choices, onEdit, onOpen, onBrowse, rea
         />
       )}
       {open && (
-        <div className="fe-asset-popup">
+        <div className="fe-asset-popup" data-fe-overlay>
           <input
             className="fe-text"
             type="search"

@@ -95,8 +95,16 @@ Options:
   --gi-quality <low|medium>
                         Probe GI's quality tier: low (64 rays, probes updated a third as often,
                         one GTAO slice, no ray traced reflections) or medium (default).
-  --gi-debug <VIEW>     Probe GI debug view: irradiance (the probes' light on white diffuse
-                        surfaces); turns probe GI on.
+  --gi-cache <on|off>   GI from the world radiance cache alone (GI v2 step 1): a sparse hash
+                        table of irradiance with no range limit, in place of the screen probes
+                        (default: under the screen probes; on turns GI and ray tracing on).
+  --gi-screen-probes <on|off>
+                        Screen probes (GI v2 step 2) on top of the world radiance cache: a probe
+                        per 16 x 16 pixel tile lights the view (default: on wherever GI is, except
+                        with --gi-cache on or --gi-debug irradiance; off gives v1's probes).
+  --gi-debug <VIEW>     GI debug view: irradiance (the probes' light on white diffuse surfaces;
+                        turns probe GI on) or screen-probes (the screen probes by age and where
+                        each pixel's light comes from; turns them on).
   --ao <on|off>         Ground-truth ambient occlusion (GTAO) of the ambient light, on the
                         visibility path (default: on with probe GI).
   --reflections <on|off>
@@ -144,6 +152,12 @@ Options:
                         checkpoints; exit code 8 on divergence (dev/automation builds only).
   --perf-report <FILE>  Write CPU frame times and per-pass GPU timings (after a warm-up) as
                         JSON at exit (dev/automation builds; used by `fe perf`).
+  --camera-path <FILE>  Move the camera along a path of keys (JSON: tick, position, yaw and
+                        pitch in degrees) instead of the game's camera (dev/automation builds;
+                        used by `fe gi-stability`).
+  --stability-report <FILE>
+                        Measure the temporal instability metric each frame (needs TAA) and
+                        write it as JSON at exit (dev/automation builds; `fe gi-stability`).
   --crash-dir <DIR>     Crash report directory (default: %LOCALAPPDATA%/FatEngine/<project>/Crashes).
   --crash-test <KIND>   Crash on purpose after the first frame: panic, access-violation or
                         stack-overflow (dev/automation builds only; tests the crash handler).
@@ -219,6 +233,10 @@ pub struct LaunchArgs {
     /// `--gi-quality`; `None` = medium.
     pub gi_quality: Option<fe_render::gi::GiQuality>,
     pub gi_debug: Option<String>,
+    /// `--gi-cache`; `None` = under the screen probes only.
+    pub gi_cache: Option<bool>,
+    /// `--gi-screen-probes`; `None` = on wherever GI is (see `scene_options`).
+    pub gi_screen_probes: Option<bool>,
     /// `--atmosphere`, `--fog`; `None` = the map's.
     pub atmosphere: Option<bool>,
     pub fog: Option<bool>,
@@ -256,6 +274,10 @@ pub struct LaunchArgs {
     pub agent_tier: String,
     pub crash_dir: Option<PathBuf>,
     pub perf_report: Option<PathBuf>,
+    /// `--camera-path`: a camera path file replacing the game's camera.
+    pub camera_path: Option<PathBuf>,
+    /// `--stability-report`: where to write the temporal instability metric.
+    pub stability_report: Option<PathBuf>,
     /// `--map`: overrides the project's startup map.
     pub map: Option<String>,
     pub crash_test: Option<CrashTest>,
@@ -303,6 +325,8 @@ impl Default for LaunchArgs {
             gi_rays: None,
             gi_quality: None,
             gi_debug: None,
+            gi_cache: None,
+            gi_screen_probes: None,
             atmosphere: None,
             fog: None,
             time_of_day: None,
@@ -326,6 +350,8 @@ impl Default for LaunchArgs {
             agent_tier: "interact".to_owned(),
             crash_dir: None,
             perf_report: None,
+            camera_path: None,
+            stability_report: None,
             map: None,
             crash_test: None,
             record: None,
@@ -858,9 +884,35 @@ where
                         })?,
                 );
             }
+            "--gi-cache" => {
+                let value = value_for("--gi-cache")?;
+                parsed.gi_cache = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--gi-cache".to_owned(),
+                            value,
+                        });
+                    }
+                });
+            }
+            "--gi-screen-probes" => {
+                let value = value_for("--gi-screen-probes")?;
+                parsed.gi_screen_probes = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--gi-screen-probes".to_owned(),
+                            value,
+                        });
+                    }
+                });
+            }
             "--gi-debug" => {
                 let value = value_for("--gi-debug")?;
-                if value != "irradiance" {
+                if value != "irradiance" && value != "screen-probes" {
                     return Err(ArgError::InvalidValue {
                         flag: "--gi-debug".to_owned(),
                         value,
@@ -882,6 +934,12 @@ where
             }
             "--perf-report" => {
                 parsed.perf_report = Some(PathBuf::from(value_for("--perf-report")?));
+            }
+            "--camera-path" => {
+                parsed.camera_path = Some(PathBuf::from(value_for("--camera-path")?));
+            }
+            "--stability-report" => {
+                parsed.stability_report = Some(PathBuf::from(value_for("--stability-report")?));
             }
             "--crash-test" => {
                 let value = value_for("--crash-test")?;
@@ -1036,8 +1094,16 @@ mod tests {
             "low",
             "--hold-at",
             "300",
+            "--camera-path",
+            "path.json",
+            "--stability-report",
+            "stability.json",
             "--gi-debug",
             "irradiance",
+            "--gi-cache",
+            "on",
+            "--gi-screen-probes",
+            "on",
             "--ao",
             "off",
             "--reflections",
@@ -1060,8 +1126,14 @@ mod tests {
             (Some(true), Some(1.5), Some(192), Some("irradiance"))
         );
         assert_eq!(args.gi_cascades, Some(5));
+        assert_eq!(args.gi_cache, Some(true));
+        assert!(parse_strs(&["--gi-cache", "maybe"]).is_err());
+        assert_eq!(args.gi_screen_probes, Some(true));
+        assert!(parse_strs(&["--gi-screen-probes", "maybe"]).is_err());
         assert_eq!(args.gi_quality, Some(fe_render::gi::GiQuality::Low));
         assert_eq!(args.hold_at, Some(300));
+        assert_eq!(args.camera_path, Some(PathBuf::from("path.json")));
+        assert_eq!(args.stability_report, Some(PathBuf::from("stability.json")));
         assert!(parse_strs(&["--gi-quality", "epic"]).is_err());
         assert_eq!(args.ao, Some(false));
         assert_eq!(args.reflections, Some(true));

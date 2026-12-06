@@ -1,0 +1,97 @@
+// Where the viewports are, for the core (`viewports` requests): the host renders each one in
+// a composition visual under the page, so the page leaves a transparent hole and tells the
+// host where it is. Panels register their hole's element; every animation frame the places
+// are measured, and when anything moved (a dock drag, a resize, a tab switch) the whole list
+// goes to the core. So do the places of what the page shows over viewports (popups marked
+// `data-fe-overlay`, floating dock panels): the host routes input there to the page.
+
+import type { PageRect, ViewportRect } from "../../schema/ipc";
+import type { Client } from "./ipc/client.ts";
+
+/** How a viewport renders, as the UI chose it (see `ViewportRect`). */
+export interface ViewOptions {
+  debug_view: string;
+  realtime: boolean;
+  stats: boolean;
+}
+
+export const DEFAULT_VIEW: ViewOptions = { debug_view: "", realtime: false, stats: false };
+
+interface Entry {
+  element: HTMLElement;
+  doc: number | null;
+  view: ViewOptions;
+}
+
+const entries = new Map<string, Entry>();
+let client: Client | null = null;
+let sent = "";
+let frame = 0;
+
+/** The client the layout goes to (set once the core has said welcome). */
+export function setViewportClient(c: Client | null) {
+  client = c;
+  sent = "";
+  schedule();
+}
+
+/** Shows a viewport over `element`'s box, showing map document `doc` as `view` says. */
+export function registerViewport(id: string, element: HTMLElement, doc: number | null, view: ViewOptions = DEFAULT_VIEW) {
+  entries.set(id, { element, doc, view });
+  schedule();
+}
+
+export function unregisterViewport(id: string) {
+  entries.delete(id);
+  schedule();
+}
+
+/** The places as the core takes them; a hidden element (no box) has width and height 0. */
+export function measure(list: ReadonlyMap<string, Entry>): ViewportRect[] {
+  return [...list].map(([id, { element, doc, view }]) => {
+    const r = element.getBoundingClientRect();
+    const shown = element.isConnected && r.width > 0 && r.height > 0;
+    return {
+      id,
+      doc,
+      x: shown ? r.left : 0,
+      y: shown ? r.top : 0,
+      width: shown ? r.width : 0,
+      height: shown ? r.height : 0,
+      ...view,
+    };
+  });
+}
+
+/** What the page shows over viewports: marked popups and dockview's floating groups. */
+const OVERLAYS = "[data-fe-overlay], .dv-resize-container";
+
+export function measureOccluders(root: ParentNode): PageRect[] {
+  return [...root.querySelectorAll(OVERLAYS)].flatMap((e) => {
+    const r = e.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 ? [{ x: r.left, y: r.top, width: r.width, height: r.height }] : [];
+  });
+}
+
+function schedule() {
+  if (frame === 0) frame = requestAnimationFrame(tick);
+}
+
+function tick() {
+  frame = 0;
+  if (client !== null) {
+    const viewports = measure(entries);
+    const occluders = measureOccluders(document);
+    const dpr = window.devicePixelRatio;
+    const text = JSON.stringify({ dpr, viewports, occluders });
+    if (text !== sent) {
+      sent = text;
+      client.request({ type: "viewports", dpr, viewports, occluders }).catch(() => {
+        // The core reports refused requests through the client's error listener.
+        sent = "";
+      });
+    }
+  }
+  // Keep measuring while any viewport is mounted: layout changes move holes without events.
+  if (entries.size > 0) schedule();
+}

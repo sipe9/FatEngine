@@ -1,0 +1,218 @@
+/* Outliner: one row per part of each open map, indented by depth. */
+
+.outliner {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 0 var(--s1);
+}
+
+.outliner-empty {
+  margin: 0;
+  padding: var(--s3);
+  color: var(--text-dim);
+}
+
+.outliner-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  height: 24px;
+  padding-right: var(--s2);
+  white-space: nowrap;
+  cursor: default;
+  outline: none;
+}
+
+.outliner-row:hover {
+  background: var(--hover);
+}
+
+.outliner-row.selected {
+  background: var(--accent-soft);
+}
+
+/* A folder (or the map's row) a dragged row would move into. */
+.outliner-row.drop {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.outliner-row.level > .outliner-label {
+  font-weight: 600;
+}
+
+/* Other open maps than the level: dimmed, so the level stands out. */
+.outliner-row.other-map {
+  color: var(--text-dim);
+}
+
+/* Hidden in the viewports: the name dimmed. */
+.outliner-row.hidden-entity > .outliner-label,
+.outliner-row.hidden-entity > .outliner-icon {
+  color: var(--text-off);
+}
+
+/* The toolbar: Add, the search box, Filter. */
+.outliner-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s1);
+  padding: var(--s1);
+  border-bottom: 1px solid var(--line);
+}
+
+.outliner-search {
+  flex: 1 1 0;
+  padding: 0 var(--s2);
+}
+
+/* The columns' header: show, lock, Name. */
+.outliner-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s1);
+  height: 22px;
+  color: var(--text-dim);
+  font-size: var(--size-small);
+  border-bottom: 1px solid var(--line);
+}
+
+.outliner-name-head {
+  padding-left: var(--s1);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.outliner-col {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 100%;
+}
+
+.outliner-indent {
+  flex: none;
+}
+
+/* The eye and the lock. An eye that is on is quiet until hovered; one that is off stands out.
+   The lock is the reverse: shown when locked, faint when not. */
+.outliner-toggle {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-dim);
+}
+
+.outliner-toggle:hover:not(:disabled) {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.outliner-toggle:disabled {
+  color: var(--text-off);
+}
+
+.outliner-toggle.off:not(.quiet) {
+  color: var(--text-off);
+}
+
+.outliner-toggle.quiet.off {
+  opacity: 0;
+}
+
+.outliner-row:hover .outliner-toggle.quiet.off {
+  opacity: 1;
+  color: var(--text-off);
+}
+
+.outliner-toggle.quiet.on {
+  color: var(--accent);
+}
+
+.outliner-toggle.mixed {
+  opacity: 1;
+  color: var(--text-dim);
+  background: repeating-linear-gradient(135deg, transparent 0 3px, rgb(255 255 255 / 6%) 3px 5px);
+}
+
+.outliner-twist {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-dim);
+}
+
+.outliner-icon {
+  flex: none;
+  color: var(--text-dim);
+}
+
+/* Folders: a muted ochre, so they read apart from what they hold. */
+.outliner-icon.kind-folder,
+.outliner-icon.kind-system {
+  color: #b39250;
+}
+
+.outliner-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.outliner-rename {
+  flex: 1 1 0;
+  height: 20px;
+  padding: 0 var(--s1);
+}
+
+.outliner-note {
+  color: var(--text-dim);
+}
+
+.outliner-note.warn {
+  color: var(--accent);
+}
+
+.outliner-close {
+  margin-left: auto;
+  visibility: hidden;
+}
+
+.outliner-row:hover > .outliner-close,
+.outliner-row.level > .outliner-close {
+  visibility: visible;
+}
+
+/* Details' header for a file chosen in Content: its name and the button that opens it. */
+.details-file {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2);
+  border-bottom: 1px solid var(--line);
+}
+
+.details-file-name {
+  flex: 1 1 0;
+  min-width: 0;
+  font-family: var(--mono);
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -34,6 +34,7 @@ fn boot_map() -> String {
         guid: Guid::from_u128(2),
         name: "Boot".to_owned(),
         notes: None,
+        editor: None,
         settings: map_source::MapSettingsSource {
             clear_color: [0.0, 0.0, 0.0],
             instance_field: None,

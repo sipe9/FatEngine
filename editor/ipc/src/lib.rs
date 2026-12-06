@@ -25,6 +25,7 @@
 //! assert_eq!(out, [r#"{"type":"reply","id":2,"reply":{"kind":"label","label":null}}"#]);
 //! ```
 
+pub mod content;
 mod mirror;
 pub mod protocol;
 mod session;
@@ -33,6 +34,7 @@ pub mod typescript;
 pub use mirror::Mirror;
 pub use protocol::{
     ClientMessage, DiskConflict, DocumentState, ErrorCode, FileEntry, IpcError, PROTOCOL_VERSION,
-    RecoveryEntry, Reply, Request, ServerMessage, Snapshot,
+    PageRect, RecoveryEntry, RendererState, Reply, Request, ServerMessage, Snapshot, ViewportRect,
+    ViewportStats,
 };
-pub use session::{Session, ipc_error, snapshot};
+pub use session::{Session, ViewportLayout, WindowRequest, ipc_error, snapshot};

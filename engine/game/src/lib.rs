@@ -18,6 +18,7 @@
 //! tick rate: paced in real time with a window, unpaced when headless.
 
 mod args;
+mod camera_path;
 mod config;
 mod content;
 mod data;
@@ -30,6 +31,9 @@ mod present;
 pub mod replay;
 mod run_mode;
 mod shaders;
+mod stability;
+#[cfg(all(windows, feature = "editor"))]
+pub mod view;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -363,6 +367,8 @@ pub fn run<G: Game>(game: G, project: ProjectInfo) -> ExitCode {
         (args.replay.is_some(), "--replay"),
         (args.gpu_debug.is_some(), "--gpu-debug"),
         (args.perf_report.is_some(), "--perf-report"),
+        (args.camera_path.is_some(), "--camera-path"),
+        (args.stability_report.is_some(), "--stability-report"),
     ] {
         if requested && !(BUILD.dev_tools || BUILD.automation) {
             eprintln!(
@@ -688,6 +694,10 @@ struct Services<'a> {
     pipelines: Option<fe_render::PipelineCache>,
     /// `--perf-report` samples.
     perf: Option<perf::PerfRecorder>,
+    /// `--camera-path`: the camera follows it instead of the game.
+    camera_path: Option<camera_path::CameraPath>,
+    /// `--stability-report` measurements.
+    stability: Option<stability::StabilityRecorder>,
 }
 
 impl Services<'_> {
@@ -912,23 +922,8 @@ pub fn run_in_mode<G: Game>(
     )?;
     drop(overlay);
     let mut scene = Scene::new();
-    scene.background = map.settings.clear_color;
-    apply_lighting(&mut scene, &map.settings.lighting);
+    map_scene(&mut scene, &map);
     apply_sky_args(&mut scene, &map.settings.lighting, args);
-    if let Some(field) = map.settings.instance_field {
-        let started = std::time::Instant::now();
-        InstanceField {
-            count: field.count,
-            seed: field.seed,
-            spacing: field.spacing,
-        }
-        .populate(&mut scene);
-        tracing::info!(
-            instances = scene.len(),
-            ms = started.elapsed().as_secs_f64() * 1000.0,
-            "scene populated"
-        );
-    }
     let mut placed_bounds = None;
     // How long placing the map's scenes took (perf reports).
     let mut scenes_load_ms = None;
@@ -958,14 +953,6 @@ pub fn run_in_mode<G: Game>(
         asset_reload = hot_reload::AssetReload::new(&content, placement);
     }
     let mut presenter = presenter;
-    // Probe GI (M7.3): `--gi`, else on with `--gi-debug` or when the map has GI settings (M7.9);
-    // reflections, GTAO and volumetric fog follow it unless their own flags say otherwise, at the
-    // quality tier's settings (`--gi-quality`, M7.9).
-    let map_gi = map.settings.lighting.gi;
-    let quality = args.gi_quality.unwrap_or_default();
-    let gi_on = args
-        .gi
-        .unwrap_or(args.gi_debug.is_some() || map_gi.is_some());
     presenter.enable_scene(
         shaders.get(fe_render::scene_gpu::SCENE_LIBRARY),
         scene.is_active(),
@@ -998,59 +985,21 @@ pub fn run_in_mode<G: Game>(
                 .to_owned()
             })
         })
-        // `--gi-debug irradiance` is `gi`.
-        .or_else(|| args.gi_debug.as_ref().map(|_| "gi".to_owned()));
+        // `--gi-debug irradiance` is `gi`, `screen-probes` `screen-probes`.
+        .or_else(|| {
+            args.gi_debug
+                .as_deref()
+                .map(|view| if view == "screen-probes" { view } else { "gi" }.to_owned())
+        });
     #[cfg(windows)]
     presenter.configure_scene(
         shaders.get(fe_render::scene_gpu::VISIBILITY_LIBRARY),
-        present::SceneOptions {
-            path: args.scene_path.as_deref(),
-            debug_view: vt_debug_view.as_deref().or(args.vgeo_debug.as_deref()),
-            occlusion: args.occlusion,
-            software_raster: args.software_raster,
-            lod_threshold: args.lod_threshold,
-            page_pool_mib: args.page_pool_mib,
-            shadow_pool_mib: args.shadow_pool_mib,
-            vt_cache_mib: args.vt_cache_mib,
-            shadows_library: shaders.get(fe_render::scene_gpu::SHADOWS_LIBRARY),
-            shadows: args.shadows,
-            shadow_cache: args.shadow_cache,
-            soft_shadows: args.soft_shadows,
-            contact_shadows: args.contact_shadows,
-            tonemap: args.tonemap.as_deref(),
-            taa: args.taa,
-            render_scale: args.render_scale,
-            ray_tracing: args.ray_tracing,
-            // RT reflections (M7.7): on with probe GI at Medium unless `--reflections` says
-            // otherwise.
-            reflections: args
-                .reflections
-                .unwrap_or(gi_on && quality.reflections())
-                .then(fe_render::reflections::ReflectionSettings::default),
-            // Volumetric fog (M7.8): on with probe GI unless `--volumetric-fog` says otherwise
-            // (it needs the map's height fog, or `--fog on`).
-            volumetric_fog: args
-                .volumetric_fog
-                .unwrap_or(gi_on)
-                .then(fe_render::fog::VolumetricFogSettings::default),
-            // GTAO (M7.6): on with probe GI unless `--ao` says otherwise.
-            ao: args.ao.unwrap_or(gi_on).then(|| quality.gtao()),
-            gi: gi_on.then(|| {
-                let defaults = quality.gi();
-                fe_render::gi::GiSettings {
-                    spacing: args
-                        .gi_spacing
-                        .or(map_gi.map(|g| g.spacing))
-                        .unwrap_or(defaults.spacing),
-                    cascades: args
-                        .gi_cascades
-                        .or(map_gi.map(|g| g.cascades))
-                        .unwrap_or(defaults.cascades),
-                    rays: args.gi_rays.unwrap_or(defaults.rays),
-                    ..defaults
-                }
-            }),
-        },
+        scene_options(
+            args,
+            &map,
+            &shaders,
+            vt_debug_view.as_deref().or(args.vgeo_debug.as_deref()),
+        ),
     )?;
     let mut services = Services {
         presenter,
@@ -1065,6 +1014,16 @@ pub fn run_in_mode<G: Game>(
             .perf_report
             .as_ref()
             .map(|_| perf::PerfRecorder::default()),
+        camera_path: args
+            .camera_path
+            .as_deref()
+            .map(camera_path::CameraPath::load)
+            .transpose()
+            .map_err(RunError::Environment)?,
+        stability: args
+            .stability_report
+            .as_ref()
+            .map(|_| stability::StabilityRecorder::default()),
     };
     if services.perf.is_some() {
         services.presenter.record_gpu_samples();
@@ -1184,6 +1143,23 @@ pub fn run_in_mode<G: Game>(
         perf::write(path, &report)
             .map_err(|e| RunError::Environment(format!("cannot write {}: {e}", path.display())))?;
         tracing::info!(path = %path.display(), "perf report written");
+    }
+    if let (Some(path), Some(recorder)) = (&args.stability_report, &services.stability) {
+        let (width, height) = surface.client_size();
+        let context = serde_json::json!({
+            "engine": env!("CARGO_PKG_VERSION"),
+            "project": project.name,
+            "build": BUILD.to_string(),
+            "map": map_name,
+            "presenter": services.presenter.name(),
+            "width": width,
+            "height": height,
+            "ticks": summary.ticks,
+            "camera_path": args.camera_path.as_ref().map(|p| p.display().to_string()),
+        });
+        perf::write(path, &recorder.report(context))
+            .map_err(|e| RunError::Environment(format!("cannot write {}: {e}", path.display())))?;
+        tracing::info!(path = %path.display(), "stability report written");
     }
     drop(services); // the presenter waits for its frames before the GPU shuts down
     if let Some(gpu) = gpu {
@@ -1456,9 +1432,21 @@ fn main_loop<G: Game>(
                         scene: &mut services.scene,
                     },
                 );
+                if let Some(path) = &services.camera_path {
+                    services.scene.camera = path.camera(tick.0, &services.scene.camera);
+                }
+                if services.stability.is_some() {
+                    services.presenter.set_stability_metric(true);
+                }
                 services
                     .presenter
                     .present(surface, draw, &mut services.scene)?;
+                if let Some(recorder) = &mut services.stability {
+                    if let Some(frame) = services.presenter.scene_frame() {
+                        recorder.presented(frame, tick.0);
+                    }
+                    recorder.measured(services.presenter.take_stability());
+                }
                 if let Some(dir) = &args.capture_frames {
                     save_frame(&mut services.presenter, surface, dir, tick.0)?;
                 }
@@ -1524,6 +1512,107 @@ fn executable_dir() -> Result<PathBuf, RunError> {
 
 /// A map's lighting on the scene (M6.3): sun, sky and exposure where set, its lights and its
 /// light field.
+/// The parts of `map`'s scene that need no assets: background, lighting and the procedural
+/// instance field (placed scenes are [`placement::Placement::place`]'s).
+fn map_scene(scene: &mut Scene, map: &MapAsset) {
+    scene.background = map.settings.clear_color;
+    apply_lighting(scene, &map.settings.lighting);
+    if let Some(field) = map.settings.instance_field {
+        let started = std::time::Instant::now();
+        InstanceField {
+            count: field.count,
+            seed: field.seed,
+            spacing: field.spacing,
+        }
+        .populate(scene);
+        tracing::info!(
+            instances = scene.len(),
+            ms = started.elapsed().as_secs_f64() * 1000.0,
+            "scene populated"
+        );
+    }
+}
+
+/// The 3D scene's settings for `map` under `args`: the game's and the editor's views share them.
+/// GI is `--gi`, else on with `--gi-debug` or when the map has GI settings (M7.9). Where it is
+/// on, GI v2's screen probes on the world radiance cache light it by default (step 2; the cache
+/// turns v1's probe clipmap off); `--gi-screen-probes off` gives v1's probes, `--gi-cache on`
+/// the cache alone (step 1), and `--gi-debug irradiance` v1's probes' view;
+/// reflections, GTAO and volumetric fog follow it unless their own flags say otherwise, at the
+/// quality tier's settings (`--gi-quality`, M7.9).
+#[cfg(windows)]
+fn scene_options<'a>(
+    args: &'a LaunchArgs,
+    map: &MapAsset,
+    shaders: &'a shaders::Shaders,
+    debug_view: Option<&'a str>,
+) -> present::SceneOptions<'a> {
+    let map_gi = map.settings.lighting.gi;
+    let quality = args.gi_quality.unwrap_or_default();
+    let map_gi_on = args
+        .gi
+        .unwrap_or(args.gi_debug.is_some() || map_gi.is_some());
+    let screen_probes_on = args.gi_screen_probes.unwrap_or(
+        map_gi_on && args.gi_cache != Some(true) && args.gi_debug.as_deref() != Some("irradiance"),
+    );
+    let cache_on = screen_probes_on || args.gi_cache.unwrap_or(false);
+    let gi_on = cache_on || map_gi_on;
+    present::SceneOptions {
+        path: args.scene_path.as_deref(),
+        debug_view,
+        occlusion: args.occlusion,
+        software_raster: args.software_raster,
+        lod_threshold: args.lod_threshold,
+        page_pool_mib: args.page_pool_mib,
+        shadow_pool_mib: args.shadow_pool_mib,
+        vt_cache_mib: args.vt_cache_mib,
+        shadows_library: shaders.get(fe_render::scene_gpu::SHADOWS_LIBRARY),
+        shadows: args.shadows,
+        shadow_cache: args.shadow_cache,
+        soft_shadows: args.soft_shadows,
+        contact_shadows: args.contact_shadows,
+        tonemap: args.tonemap.as_deref(),
+        taa: args.taa,
+        render_scale: args.render_scale,
+        ray_tracing: args.ray_tracing,
+        // RT reflections (M7.7): on with probe GI at Medium unless `--reflections` says
+        // otherwise.
+        reflections: args
+            .reflections
+            .unwrap_or(gi_on && quality.reflections())
+            .then(fe_render::reflections::ReflectionSettings::default),
+        // Volumetric fog (M7.8): on with probe GI unless `--volumetric-fog` says otherwise (it
+        // needs the map's height fog, or `--fog on`).
+        volumetric_fog: args
+            .volumetric_fog
+            .unwrap_or(gi_on)
+            .then(fe_render::fog::VolumetricFogSettings::default),
+        // GTAO (M7.6): on with probe GI unless `--ao` says otherwise.
+        ao: args.ao.unwrap_or(gi_on).then(|| quality.gtao()),
+        gi: gi_on.then(|| {
+            let defaults = quality.gi();
+            fe_render::gi::GiSettings {
+                spacing: args
+                    .gi_spacing
+                    .or(map_gi.map(|g| g.spacing))
+                    .unwrap_or(defaults.spacing),
+                cascades: args
+                    .gi_cascades
+                    .or(map_gi.map(|g| g.cascades))
+                    .unwrap_or(defaults.cascades),
+                rays: args.gi_rays.unwrap_or(defaults.rays),
+                ..defaults
+            }
+        }),
+        // The world radiance cache (GI v2 step 1), in place of the probes: under the screen
+        // probes, or alone with `--gi-cache on`.
+        radiance_cache: cache_on.then(fe_render::radiance_cache::CacheSettings::default),
+        // The screen probes (GI v2 step 2), on top of the cache: the default GI.
+        screen_probes: screen_probes_on
+            .then(fe_render::screen_probes::ScreenProbeSettings::default),
+    }
+}
+
 fn apply_lighting(scene: &mut Scene, lighting: &fe_asset::map::MapLighting) {
     use fe_render::lighting::{LightField, LightShape, LocalLight, exposure_from_ev100};
     if let Some(d) = lighting.sun_direction {

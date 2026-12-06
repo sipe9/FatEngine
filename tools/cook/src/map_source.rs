@@ -30,6 +30,38 @@ pub struct MapSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
     pub settings: MapSettingsSource,
+    /// The editor's own state for the map (the Outliner's folders); the cooker ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor: Option<MapEditorSource>,
+}
+
+/// The editor's state for a map: the Outliner's folders, kept even when empty. The cooker
+/// reads it and ignores it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+pub struct MapEditorSource {
+    /// Folder paths, `/` between levels ("Props/Chairs").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+}
+
+/// The editor's state for a placement or a light, set in the Outliner. The cooker reads it
+/// and ignores it: the game has every placement and light, hidden or not.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+pub struct EditorEntitySource {
+    /// Shown in the Outliner instead of the scene's name or the light's kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The Outliner folder holding it ("Props/Chairs"); none: the map's top level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// Not drawn in the editor's viewports.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Not picked in the editor's viewports.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 /// Intermediate map settings.
@@ -204,7 +236,7 @@ pub struct FogSource {
 }
 
 /// A point light (a spot light with `spot`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct LightSource {
     #[reflect(unit = "m")]
@@ -229,6 +261,9 @@ pub struct LightSource {
     #[serde(default, skip_serializing_if = "is_zero")]
     #[reflect(min = 0.0, max = 10.0, unit = "m")]
     pub radius: f32,
+    /// The editor's state (name, folder, hidden, locked); the cooker ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor: Option<EditorEntitySource>,
 }
 
 fn is_zero(v: &f32) -> bool {
@@ -488,7 +523,7 @@ impl LightingSource {
 }
 
 /// A scene asset placed in a map: its GUID and a transform (uniform scale).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 pub struct ScenePlacementSource {
     pub scene: AssetRef<Scene>,
@@ -503,6 +538,9 @@ pub struct ScenePlacementSource {
     pub rotation: [f32; 3],
     #[serde(default = "one")]
     pub scale: f32,
+    /// The editor's state (name, folder, hidden, locked); the cooker ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor: Option<EditorEntitySource>,
 }
 
 fn one() -> f32 {
@@ -697,6 +735,7 @@ mod tests {
             guid: Guid::from_u128(5),
             name: "Boot".to_owned(),
             notes: None,
+            editor: None,
             settings: MapSettingsSource {
                 clear_color: [0.05, 0.07, 0.1],
                 instance_field: None,
@@ -772,7 +811,7 @@ mod tests {
             "\"scenes\": [{\"scene\": \"00000000-0000-0000-0000-000000000009\"}],\n    \"clear_color\"",
         );
         let parsed = MapSource::parse(&with, path).expect("defaults fill the transform");
-        let p = parsed.settings.scenes[0];
+        let p = parsed.settings.scenes[0].clone();
         assert_eq!(
             (p.translation, p.rotation, p.scale),
             ([0.0; 3], [0.0; 3], 1.0)
@@ -787,22 +826,25 @@ mod tests {
             canonical
         );
         for broken in [
-            ScenePlacementSource { scale: 0.0, ..p },
+            ScenePlacementSource {
+                scale: 0.0,
+                ..p.clone()
+            },
             ScenePlacementSource {
                 rotation: [0.0, f32::INFINITY, 0.0],
-                ..p
+                ..p.clone()
             },
             ScenePlacementSource {
                 scene: AssetRef::new(Guid::NIL),
-                ..p
+                ..p.clone()
             },
             ScenePlacementSource {
                 translation: [f32::NAN, 0.0, 0.0],
-                ..p
+                ..p.clone()
             },
         ] {
             let mut bad = parsed.clone();
-            bad.settings.scenes = vec![broken];
+            bad.settings.scenes = vec![broken.clone()];
             assert!(bad.to_asset(path).is_err(), "{broken:?}");
         }
     }
@@ -819,6 +861,7 @@ mod tests {
                 translation: [0.0; 3],
                 rotation,
                 scale: 1.0,
+                editor: None,
             })
             .collect();
         let text = map.to_canonical_json();

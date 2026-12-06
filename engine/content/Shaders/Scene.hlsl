@@ -1,13 +1,29 @@
 // The GPU scene (fe_render::scene_gpu): delta upload, frustum culling into per-draw indexed
 // indirect draws, and the instanced draw with simple material shading. Everything is
-// bindless; `params` are root constants, `frame` the per-frame constants (root CBV b1).
+// bindless; each pass's root constants are its own struct (below), `frame` the per-frame
+// constants (root CBV b1).
 //
 // Draws: every submesh of every mesh is a draw (`GpuDraw`). Culling appends each visible instance to every draw of its mesh, at
 // the draw's `visible_offset`, and counts it in that draw's `DrawArgs.instance_count`.
 #include <Engine/Shaders/Generated/GpuTypes.hlsl>
 
-ConstantBuffer<SceneParams> params : register(b0);
 ConstantBuffer<SceneFrame> frame : register(b1);
+
+// Root constants (b0): one struct per pass, so a pass carries exactly what it reads
+// (fe_render::types). DXC refuses an entry that reads two of them. The probe updates, the
+// reflection filters and the background read only `frame`.
+ConstantBuffer<ScatterParams> scatter_params : register(b0);
+ConstantBuffer<ClearParams> clear_params : register(b0);
+ConstantBuffer<CullParams> cull_params : register(b0); // cull_reset, cull
+ConstantBuffer<DrawParams> draw_params : register(b0); // vs, ps, ps_motion
+ConstantBuffer<ResolveParams> resolve_params : register(b0);
+ConstantBuffer<TaaParams> taa_params : register(b0);
+ConstantBuffer<StabilityParams> stability_params : register(b0);
+ConstantBuffer<ExposureParams> exposure_params : register(b0); // exposure_clear, exposure_histogram
+ConstantBuffer<LightCullParams> light_cull_params : register(b0); // light_cull_reset, light_cull
+ConstantBuffer<AtmosphereParams> atmosphere_params : register(b0); // AtmosphereLuts.hlsli
+ConstantBuffer<RtParams> rt_params : register(b0); // RtHit.hlsli: rt_*, gi_trace, rt_reflect
+ConstantBuffer<CompositeParams> composite_params : register(b0); // reflect_composite
 
 #include <Engine/Shaders/SceneShading.hlsli>
 #include <Engine/Shaders/AtmosphereLuts.hlsli>
@@ -19,13 +35,13 @@ static const uint INSTANCE_ALIVE = 1;
 [numthreads(64, 1, 1)]
 void scatter(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= params.update_count)
+    if (id.x >= scatter_params.update_count)
     {
         return;
     }
-    StructuredBuffer<InstanceUpdate> updates = ResourceDescriptorHeap[params.updates];
-    RWStructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
-    InstanceUpdate u = updates[params.update_first + id.x];
+    StructuredBuffer<InstanceUpdate> updates = ResourceDescriptorHeap[scatter_params.updates];
+    RWStructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[scatter_params.instances];
+    InstanceUpdate u = updates[scatter_params.update_first + id.x];
     GpuInstance i;
     i.transform = u.transform;
     i.color = u.color;
@@ -33,22 +49,22 @@ void scatter(uint3 id : SV_DispatchThreadID)
     i.mesh = u.mesh;
     i.flags = u.flags;
     i.reserved = uint2(0, 0);
-    if (params.motion != 0)
+    if (scatter_params.motion != 0)
     {
         // Motion vectors: the transform it had, for this frame's velocities.
         GpuInstance old = instances[u.index];
         if ((old.flags & INSTANCE_ALIVE) != 0 && (i.flags & INSTANCE_ALIVE) != 0
             && any(old.transform != i.transform))
         {
-            RWStructuredBuffer<GpuMotion> motion = ResourceDescriptorHeap[params.motion];
+            RWStructuredBuffer<GpuMotion> motion = ResourceDescriptorHeap[scatter_params.motion];
             GpuMotion m;
             m.transform = old.transform;
-            m.frame = params.motion_frame;
+            m.frame = scatter_params.motion_frame;
             m.reserved = uint3(0, 0, 0);
             motion[u.index] = m;
         }
     }
-    if (params.moved != 0)
+    if (scatter_params.moved != 0)
     {
         // Shadow caching: the old and new bounds of what changed (radius < 0: nothing there).
         GpuInstance before = instances[u.index];
@@ -56,7 +72,7 @@ void scatter(uint3 id : SV_DispatchThreadID)
         bool is = (i.flags & INSTANCE_ALIVE) != 0;
         // The transform, not the bounds: a mesh spinning in place keeps its bounding sphere.
         bool same = was && is && all(before.transform == i.transform) && before.mesh == i.mesh;
-        RWStructuredBuffer<float4> moved = ResourceDescriptorHeap[params.moved];
+        RWStructuredBuffer<float4> moved = ResourceDescriptorHeap[scatter_params.moved];
         moved[id.x * 2] = was && !same ? before.bounds : float4(0, 0, 0, -1);
         moved[id.x * 2 + 1] = is && !same ? i.bounds : float4(0, 0, 0, -1);
     }
@@ -67,18 +83,18 @@ void scatter(uint3 id : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void clear(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= params.capacity)
+    if (id.x >= clear_params.capacity)
     {
         return;
     }
-    RWStructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
+    RWStructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[clear_params.instances];
     GpuInstance zero = (GpuInstance)0;
     instances[id.x] = zero;
 }
 
-GpuDraw load_draw(uint draw)
+GpuDraw load_draw(uint draws_index, uint draw)
 {
-    StructuredBuffer<GpuDraw> draws = ResourceDescriptorHeap[params.draws];
+    StructuredBuffer<GpuDraw> draws = ResourceDescriptorHeap[draws_index];
     return draws[draw];
 }
 
@@ -87,12 +103,12 @@ GpuDraw load_draw(uint draw)
 [numthreads(64, 1, 1)]
 void cull_reset(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= params.draw_count)
+    if (id.x >= cull_params.draw_count)
     {
         return;
     }
-    GpuDraw d = load_draw(id.x);
-    RWStructuredBuffer<DrawArgs> args = ResourceDescriptorHeap[params.args];
+    GpuDraw d = load_draw(cull_params.draws, id.x);
+    RWStructuredBuffer<DrawArgs> args = ResourceDescriptorHeap[cull_params.args];
     DrawArgs a;
     a.draw = id.x;
     a.index_count = d.index_count;
@@ -122,26 +138,26 @@ bool sphere_visible(float4 s)
 [numthreads(64, 1, 1)]
 void cull(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= params.slots)
+    if (id.x >= cull_params.slots)
     {
         return;
     }
-    StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
+    StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[cull_params.instances];
     GpuInstance i = instances[id.x];
-    if ((i.flags & INSTANCE_ALIVE) == 0 || i.mesh >= params.mesh_count || !sphere_visible(i.bounds))
+    if ((i.flags & INSTANCE_ALIVE) == 0 || i.mesh >= cull_params.mesh_count || !sphere_visible(i.bounds))
     {
         return;
     }
-    StructuredBuffer<GpuMesh> meshes = ResourceDescriptorHeap[params.meshes];
-    RWStructuredBuffer<DrawArgs> args = ResourceDescriptorHeap[params.args];
-    RWStructuredBuffer<uint> visible = ResourceDescriptorHeap[params.visible];
+    StructuredBuffer<GpuMesh> meshes = ResourceDescriptorHeap[cull_params.meshes];
+    RWStructuredBuffer<DrawArgs> args = ResourceDescriptorHeap[cull_params.args];
+    RWStructuredBuffer<uint> visible = ResourceDescriptorHeap[cull_params.visible];
     GpuMesh m = meshes[i.mesh];
     for (uint k = 0; k < m.draw_count; k++)
     {
         uint draw = m.first_draw + k;
         uint slot;
         InterlockedAdd(args[draw].instance_count, 1, slot);
-        visible[load_draw(draw).visible_offset + slot] = id.x;
+        visible[load_draw(cull_params.draws, draw).visible_offset + slot] = id.x;
     }
 }
 
@@ -161,10 +177,10 @@ struct VsOut
 
 VsOut vs(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
 {
-    StructuredBuffer<SceneVertex> vertices = ResourceDescriptorHeap[params.vertices];
-    StructuredBuffer<uint> visible = ResourceDescriptorHeap[params.visible];
-    StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
-    GpuDraw d = load_draw(params.draw);
+    StructuredBuffer<SceneVertex> vertices = ResourceDescriptorHeap[draw_params.vertices];
+    StructuredBuffer<uint> visible = ResourceDescriptorHeap[draw_params.visible];
+    StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[draw_params.instances];
+    GpuDraw d = load_draw(draw_params.draws, draw_params.draw);
     uint slot = visible[d.visible_offset + instance];
     GpuInstance inst = instances[slot];
     SceneVertex v = vertices[d.base_vertex + vertex];
@@ -202,13 +218,13 @@ float3 linear_to_srgb(float3 c)
 // The forward path's material shading (SceneShading.hlsli, implicit derivatives).
 float4 forward_shade(VsOut input)
 {
-    StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[params.materials];
+    StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[draw_params.materials];
     GpuMaterial m = materials[input.material];
     SurfaceUv uv = { input.uv, ddx(input.uv), ddy(input.uv) };
     // The geometric normal's derivatives (specular antialiasing), before any discard.
     float variance = normal_variance(ddx(input.normal), ddy(input.normal));
     // Virtual texture feedback for this pixel, if it is on this frame's pattern.
-    vt_feedback_begin(uint2(input.position.xy), frame.vt.z, params.vt_stamps, params.vt_requests);
+    vt_feedback_begin(uint2(input.position.xy), frame.vt.z, draw_params.vt_stamps, draw_params.vt_requests);
     float4 base = material_base<false>(m, input.color, uv);
     if (m.alpha_cutoff > 0.0 && base.a < m.alpha_cutoff)
     {
@@ -262,7 +278,7 @@ MotionOut background_motion_ps(float4 position : SV_Position)
     return o;
 }
 
-// Tonemappers (M6.8; fe_render::exposure::tonemap is the CPU reference): `params.tonemap` 0
+// Tonemappers (M6.8; fe_render::exposure::tonemap is the CPU reference): `resolve_params.tonemap` 0
 // clamps, 1 AgX, 2 ACES. In: pre-exposed linear Rec. 709; out: linear display values in [0, 1].
 float3 tonemap_agx(float3 c)
 {
@@ -321,7 +337,7 @@ float3 display_nits(float3 c)
 
 float4 resolve_ps(float4 position : SV_Position) : SV_Target
 {
-    Texture2D<float4> scene_color = ResourceDescriptorHeap[params.scene_color];
+    Texture2D<float4> scene_color = ResourceDescriptorHeap[resolve_params.scene_color];
     float3 c = scene_color.Load(int3(position.xy, 0)).rgb;
     if (frame.display.x > 0.0)
     {
@@ -330,11 +346,11 @@ float4 resolve_ps(float4 position : SV_Position) : SV_Target
         // fe_render::exposure::hdr_tonemap); without one, the display mapping.
         float peak = max(frame.display.z, frame.display.y);
         float3 nits;
-        if (params.tonemap == 1)
+        if (resolve_params.tonemap == 1)
         {
             nits = tonemap_agx(c / frame.display.w) * peak;
         }
-        else if (params.tonemap == 2)
+        else if (resolve_params.tonemap == 2)
         {
             nits = tonemap_aces(c / frame.display.w) * peak;
         }
@@ -344,11 +360,11 @@ float4 resolve_ps(float4 position : SV_Position) : SV_Target
         }
         return float4(nits / 80.0, 1.0);
     }
-    if (params.tonemap == 1)
+    if (resolve_params.tonemap == 1)
     {
         c = tonemap_agx(c);
     }
-    else if (params.tonemap == 2)
+    else if (resolve_params.tonemap == 2)
     {
         c = tonemap_aces(c);
     }
@@ -402,9 +418,9 @@ void taa_resolve(uint3 id : SV_DispatchThreadID)
     {
         return;
     }
-    Texture2D<float4> current = ResourceDescriptorHeap[params.scene_color];
-    Texture2D<float4> velocity = ResourceDescriptorHeap[params.taa_velocity];
-    RWTexture2D<float4> output = ResourceDescriptorHeap[params.taa_output];
+    Texture2D<float4> current = ResourceDescriptorHeap[taa_params.scene_color];
+    Texture2D<float4> velocity = ResourceDescriptorHeap[taa_params.velocity];
+    RWTexture2D<float4> output = ResourceDescriptorHeap[taa_params.output];
     int2 render = int2(frame.viewport.xy);
     float2 uv = (float2(id.xy) + 0.5) / float2(out_size);
     // Where the output pixel's centre falls among the render pixels; sample k shows the point
@@ -443,7 +459,7 @@ void taa_resolve(uint3 id : SV_DispatchThreadID)
     float2 previous = uv - v;
     if (frame.taa.z > 0.0 && all(previous >= 0.0) && all(previous <= 1.0))
     {
-        Texture2D<float4> history_texture = ResourceDescriptorHeap[params.taa_history];
+        Texture2D<float4> history_texture = ResourceDescriptorHeap[taa_params.history];
         float3 history = taa_bilinear(history_texture, previous * float2(out_size), out_size) * frame.taa.w;
         // Clip the history to the neighbourhood's colour box (variance clipping, YCoCg).
         float3 mean = m1 / 9.0;
@@ -467,6 +483,57 @@ void taa_resolve(uint3 id : SV_DispatchThreadID)
 }
 
 // ---------------------------------------------------------------------------------------------
+// The temporal instability metric (GI v2 step 0, docs/research/gi-v2-design.md): how much the
+// picture changes by itself from one frame to the next. Each output pixel compares this frame's
+// resolved colour with last frame's (TAA's history) reprojected through the velocity, as TAA
+// reads it, on a display-like scale (the pre-exposed luminance l as l / (1 + l)), so motion
+// cancels and what is left is noise, shimmer and popping. Pixels whose previous position is off
+// the screen are skipped. A group per 16 x 16 pixels writes its sums (change, pixels measured)
+// to `stability_params.sums` (`RWStructuredBuffer<float4>`, one element per group, row-major).
+
+groupshared float2 stability_sums[256];
+
+[numthreads(16, 16, 1)]
+void stability_measure(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex)
+{
+    int2 out_size = int2(frame.taa.xy);
+    float2 sums = 0.0;
+    if (all(int2(id.xy) < out_size) && frame.taa.z > 0.0)
+    {
+        Texture2D<float4> current = ResourceDescriptorHeap[stability_params.current];
+        Texture2D<float4> velocity = ResourceDescriptorHeap[stability_params.velocity];
+        Texture2D<float4> history = ResourceDescriptorHeap[stability_params.history];
+        int2 render = int2(frame.viewport.xy);
+        float2 uv = (float2(id.xy) + 0.5) / float2(out_size);
+        float2 r = uv * frame.viewport.xy;
+        float2 v = velocity.Load(int3(clamp(int2(r), 0, render - 1), 0)).xy;
+        float2 previous = uv - v;
+        if (all(previous >= 0.0) && all(previous <= 1.0))
+        {
+            float now = taa_luma(max(current.Load(int3(id.xy, 0)).rgb, 0.0));
+            float before = taa_luma(max(taa_bilinear(history, previous * float2(out_size), out_size) * frame.taa.w, 0.0));
+            sums = float2(abs(now / (1.0 + now) - before / (1.0 + before)), 1.0);
+        }
+    }
+    stability_sums[index] = sums;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint stride = 128; stride > 0; stride >>= 1)
+    {
+        if (index < stride)
+        {
+            stability_sums[index] += stability_sums[index + stride];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (index == 0)
+    {
+        RWStructuredBuffer<float4> sums_out = ResourceDescriptorHeap[stability_params.sums];
+        uint groups_x = (uint(out_size.x) + 15) / 16;
+        sums_out[group.y * groups_x + group.x] = float4(stability_sums[0], 0.0, 0.0);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Auto exposure (M6.8; fe_render::exposure): a histogram of the scene color's luminance (divided
 // by the exposure it was written with) in log2 nits, with each bin's sum of in-bin positions.
 
@@ -482,7 +549,7 @@ groupshared uint gs_exposure_sum[EXPOSURE_BINS];
 [numthreads(256, 1, 1)]
 void exposure_clear(uint3 id : SV_DispatchThreadID)
 {
-    RWStructuredBuffer<uint> histogram = ResourceDescriptorHeap[params.histogram];
+    RWStructuredBuffer<uint> histogram = ResourceDescriptorHeap[exposure_params.histogram];
     if (id.x < 2 * EXPOSURE_BINS)
     {
         histogram[id.x] = 0;
@@ -500,7 +567,7 @@ void exposure_histogram(uint3 id : SV_DispatchThreadID, uint index : SV_GroupInd
     GroupMemoryBarrierWithGroupSync();
     if (id.x < (uint)frame.viewport.x && id.y < (uint)frame.viewport.y)
     {
-        Texture2D<float4> scene_color = ResourceDescriptorHeap[params.scene_color];
+        Texture2D<float4> scene_color = ResourceDescriptorHeap[exposure_params.scene_color];
         float3 c = scene_color.Load(int3(id.xy, 0)).rgb;
         float l = dot(c, float3(0.2126, 0.7152, 0.0722)) / max(frame.sun_direction.w, 1e-30);
         float t = (log2(max(l, 1e-30)) - EXPOSURE_MIN_LOG2) / (EXPOSURE_MAX_LOG2 - EXPOSURE_MIN_LOG2) * float(EXPOSURE_BINS);
@@ -512,7 +579,7 @@ void exposure_histogram(uint3 id : SV_DispatchThreadID, uint index : SV_GroupInd
     GroupMemoryBarrierWithGroupSync();
     if (index < EXPOSURE_BINS && gs_exposure_count[index] > 0)
     {
-        RWStructuredBuffer<uint> histogram = ResourceDescriptorHeap[params.histogram];
+        RWStructuredBuffer<uint> histogram = ResourceDescriptorHeap[exposure_params.histogram];
         InterlockedAdd(histogram[index], gs_exposure_count[index]);
         InterlockedAdd(histogram[EXPOSURE_BINS + index], gs_exposure_sum[index]);
     }
@@ -521,8 +588,8 @@ void exposure_histogram(uint3 id : SV_DispatchThreadID, uint index : SV_GroupInd
 // ---------------------------------------------------------------------------------------------
 // Light culling (M6.3, SceneShading.hlsli): every frame, the local lights of each froxel.
 
-// Lights a tile can hold after its frustum test (the rest are dropped: counted by
-// `params.light_overflow`).
+// Lights a tile can hold after its frustum test (the rest are dropped: counted in the counter's
+// second word, `light_cull_params.counter`).
 static const uint TILE_LIGHTS = 1024;
 
 groupshared float4 g_tile_spheres[TILE_LIGHTS];
@@ -533,7 +600,7 @@ groupshared uint g_tile_count;
 [numthreads(1, 1, 1)]
 void light_cull_reset(uint3 id : SV_DispatchThreadID)
 {
-    RWStructuredBuffer<uint> counter = ResourceDescriptorHeap[params.light_counter];
+    RWStructuredBuffer<uint> counter = ResourceDescriptorHeap[light_cull_params.counter];
     counter[0] = 0;
     counter[1] = 0;
 }
@@ -598,7 +665,7 @@ void light_cull(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     }
     GroupMemoryBarrierWithGroupSync();
     uint tile_lights = min(g_tile_count, TILE_LIGHTS);
-    RWStructuredBuffer<uint> counter = ResourceDescriptorHeap[params.light_counter];
+    RWStructuredBuffer<uint> counter = ResourceDescriptorHeap[light_cull_params.counter];
     if (thread == 0 && g_tile_count > TILE_LIGHTS)
     {
         InterlockedAdd(counter[1], g_tile_count - TILE_LIGHTS);
@@ -621,9 +688,9 @@ void light_cull(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     {
         InterlockedAdd(counter[0], found, offset);
     }
-    uint capacity = params.light_capacity;
+    uint capacity = light_cull_params.capacity;
     uint written = 0;
-    RWStructuredBuffer<uint> list = ResourceDescriptorHeap[params.light_indices];
+    RWStructuredBuffer<uint> list = ResourceDescriptorHeap[light_cull_params.indices];
     for (uint k2 = 0; k2 < tile_lights && written < found; k2++)
     {
         float4 s = g_tile_spheres[k2];
@@ -642,7 +709,7 @@ void light_cull(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
         InterlockedAdd(counter[1], found - kept);
     }
     uint2 tiles = frame.clusters.zw;
-    RWStructuredBuffer<uint2> records = ResourceDescriptorHeap[params.light_records];
+    RWStructuredBuffer<uint2> records = ResourceDescriptorHeap[light_cull_params.records];
     records[(slice * tiles.y + group.y) * tiles.x + group.x] = uint2(offset, kept);
 }
 
@@ -654,7 +721,7 @@ void rt_debug(uint3 id : SV_DispatchThreadID)
 {
     if (any(id.xy >= (uint2)frame.viewport.xy))
         return;
-    RWTexture2D<float4> output = ResourceDescriptorHeap[params.rt_output];
+    RWTexture2D<float4> output = ResourceDescriptorHeap[rt_params.output];
     if (frame.rt.x == 0xFFFFFFFFu)
     {
         output[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
@@ -684,7 +751,7 @@ void rt_shading(uint3 id : SV_DispatchThreadID)
 {
     if (any(id.xy >= (uint2)frame.viewport.xy))
         return;
-    RWTexture2D<float4> output = ResourceDescriptorHeap[params.rt_output];
+    RWTexture2D<float4> output = ResourceDescriptorHeap[rt_params.output];
     float2 at = float2(id.xy) + 0.5;
     if (!rt_on())
     {
@@ -715,7 +782,7 @@ void rt_reference(uint3 id : SV_DispatchThreadID)
         return;
     RWTexture2D<float4> mean = ResourceDescriptorHeap[frame.rt_reference.x];
     RWTexture2D<float4> m2 = ResourceDescriptorHeap[frame.rt_reference.y];
-    RWTexture2D<float4> output = ResourceDescriptorHeap[params.rt_output];
+    RWTexture2D<float4> output = ResourceDescriptorHeap[rt_params.output];
     bool restart = frame.rt_reference.z == 0;
     float4 m = restart ? float4(0.0, 0.0, 0.0, 0.0) : mean[id.xy];
     float4 q = restart ? float4(0.0, 0.0, 0.0, 0.0) : m2[id.xy];
@@ -1477,7 +1544,7 @@ void reflect_spatial(uint3 id : SV_DispatchThreadID)
 
 // One thread per full-resolution pixel: the denoised reflection upsampled (bilinear, weighted by
 // depth and normal against this pixel's surface) times the weight shading left, added to the
-// scene colour (`params.rt_output`).
+// scene colour (`composite_params.scene_color`).
 [numthreads(8, 8, 1)]
 void reflect_composite(uint3 id : SV_DispatchThreadID)
 {
@@ -1491,7 +1558,7 @@ void reflect_composite(uint3 id : SV_DispatchThreadID)
     RWTexture2D<float4> weights = ResourceDescriptorHeap[frame.reflect.y];
     RWTexture2D<float4> denoised = ResourceDescriptorHeap[frame.reflect_output.x];
     RWTexture2D<float4> moments = ResourceDescriptorHeap[frame.reflect_history.w];
-    RWTexture2D<float4> scene_color = ResourceDescriptorHeap[params.rt_output];
+    RWTexture2D<float4> scene_color = ResourceDescriptorHeap[composite_params.scene_color];
     float3 weight = weights[id.xy].rgb;
     float depth = reflect_depth(p);
     float2 f = (float2(id.xy) + 0.5 - 0.5) * 0.5;
@@ -1530,4 +1597,840 @@ void reflect_composite(uint3 id : SV_DispatchThreadID)
     }
     float3 reflection = total > 1e-3 ? sum / total : nearest;
     scene_color[id.xy] += float4(weight * reflection, 0.0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The world radiance cache (GI v2 step 1, RadianceCache.hlsli; fe_render::radiance_cache): its
+// own passes. Each frame `cache_reset` empties the update list, `cache_maintain` sweeps entries
+// unused for a while and lists the ones to update, `cache_update` traces their rays and
+// `cache_warm` sends rays from the camera in every direction so what a turn reveals is in the
+// table already. The update list (`frame.gi_cache.z`): a header (CACHE_LIST_*), then slots.
+
+// Rays an entry traces at each update (a group of 64 threads updates 8 entries).
+static const uint CACHE_RAYS = 8;
+// Entries with fewer updates are listed every frame (new ones converge first).
+static const uint CACHE_YOUNG_UPDATES = 8;
+// The update list's header: entries listed this frame (also past its capacity), old entries
+// last frame and counted this frame, young entries last frame and counted this frame, the
+// bucket cut-off when the list overflowed (~0: it did not); then the listed entries' count by
+// bucket (CACHE_LIST_BUCKETS of them); the slots follow (from CACHE_LIST_HEADER).
+static const uint CACHE_LIST_COUNT = 0;
+static const uint CACHE_LIST_OLD_LAST = 1;
+static const uint CACHE_LIST_OLD = 2;
+static const uint CACHE_LIST_YOUNG_LAST = 3;
+static const uint CACHE_LIST_YOUNG = 4;
+static const uint CACHE_LIST_CUTOFF = 5;
+static const uint CACHE_LIST_HISTOGRAM = 8;
+static const uint CACHE_LIST_BUCKETS = 1024;
+static const uint CACHE_LIST_HEADER = CACHE_LIST_HISTOGRAM + CACHE_LIST_BUCKETS;
+
+RWStructuredBuffer<uint> cache_list()
+{
+    return ResourceDescriptorHeap[frame.gi_cache.z];
+}
+
+// The update results (`cache_update` writes, `cache_commit` reads): a listed entry's irradiance
+// and its estimates' variance, by its place in the list.
+RWStructuredBuffer<float4> cache_results()
+{
+    return ResourceDescriptorHeap[frame.gi_cache_work.w];
+}
+
+// A thread per slot: every slot empty, every entry zeroed (a new table).
+[numthreads(64, 1, 1)]
+void cache_clear(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x > frame.gi_cache_table.x)
+    {
+        return;
+    }
+    cache_keys()[id.x] = CACHE_EMPTY;
+    cache_entries()[id.x] = (GpuCacheEntry)0;
+    cache_claims()[id.x] = 0;
+    if (id.x < CACHE_LIST_HEADER)
+    {
+        cache_list()[id.x] = 0;
+    }
+}
+
+// Whether the entry in `slot` (key fingerprint `key`) is listed for an update this frame, and its
+// bucket: young entries (under CACHE_YOUNG_UPDATES) in the lower half, each by a hash of its key.
+// The rates come from last frame's counts, so `cache_maintain` and `cache_relist` agree.
+bool cache_listing(uint key, GpuCacheEntry e, RWStructuredBuffer<uint> list, out uint bucket)
+{
+    float capacity = float(frame.gi_cache_table.z);
+    float young_last = float(list[CACHE_LIST_YOUNG_LAST]);
+    float young_rate = saturate(0.75 * capacity / max(young_last, 1.0));
+    bool young = e.updates < CACHE_YOUNG_UPDATES;
+    float rate = young_rate;
+    if (!young)
+    {
+        float room = max(capacity - young_last * young_rate, 0.25 * capacity);
+        rate = saturate(room / max(float(list[CACHE_LIST_OLD_LAST]), 1.0));
+    }
+    bucket = (young ? 0 : CACHE_LIST_BUCKETS / 2) + (cache_mix(key ^ 0x1b873593u) >> 23);
+    float phase = float(cache_mix(key ^ 0x2545f491u) >> 8) / 16777216.0;
+    float frame_now = float(cache_frame() & 0xFFFFF);
+    return rate >= 1.0 || floor(frame_now * rate + phase) != floor((frame_now - 1.0) * rate + phase);
+}
+
+// Empties the update list, keeping last frame's counts.
+[numthreads(1, 1, 1)]
+void cache_reset(uint3 id : SV_DispatchThreadID)
+{
+    RWStructuredBuffer<uint> list = cache_list();
+    list[CACHE_LIST_OLD_LAST] = list[CACHE_LIST_OLD];
+    list[CACHE_LIST_YOUNG_LAST] = list[CACHE_LIST_YOUNG];
+    list[CACHE_LIST_OLD] = 0;
+    list[CACHE_LIST_YOUNG] = 0;
+    list[CACHE_LIST_COUNT] = 0;
+    list[CACHE_LIST_CUTOFF] = ~0u;
+    for (uint i = 0; i < CACHE_LIST_BUCKETS; i++)
+    {
+        list[CACHE_LIST_HISTOGRAM + i] = 0;
+    }
+}
+
+// A thread per slot. An entry no lookup has used for `frame.gi_cache_work.z` frames is swept (a
+// tombstone, its entry zeroed for the next tenant). Young entries take up to three quarters of
+// the list's capacity and old ones what young ones left (at least a quarter), each at a rate from
+// last frame's count of its kind: an entry is listed at evenly spaced frames (its phase from its
+// slot), every frame when its kind fits. The cost stays the budget's however many entries there
+// are, and none starves (a list filled past its capacity drops entries in about the same order
+// every frame).
+[numthreads(64, 1, 1)]
+void cache_maintain(uint3 id : SV_DispatchThreadID)
+{
+    uint slot = id.x;
+    if (slot > frame.gi_cache_table.x)
+    {
+        return;
+    }
+    RWStructuredBuffer<uint> keys = cache_keys();
+    uint key = keys[slot];
+    if (key < 2)
+    {
+        return;
+    }
+    RWStructuredBuffer<GpuCacheEntry> entries = cache_entries();
+    RWStructuredBuffer<uint64_t> claims = cache_claims();
+    GpuCacheEntry e = entries[slot];
+    if (cache_frame() - e.last_used > frame.gi_cache_work.z)
+    {
+        keys[slot] = CACHE_TOMBSTONE;
+        entries[slot] = (GpuCacheEntry)0;
+        claims[slot] = 0;
+        return;
+    }
+    // Placed from its best claim (RadianceCache.hlsli): where its rays leave from, its normal,
+    // and whether it is secondary.
+    if ((e.flags & CACHE_PLACED) == 0)
+    {
+        uint64_t claim = claims[slot];
+        if (claim == 0)
+        {
+            return;
+        }
+        float3 offset;
+        float3 geometric;
+        cache_claim_unpack(~claim, cache_cell_size((e.flags >> CACHE_LEVEL_SHIFT) & 15), offset, geometric);
+        e.position += offset;
+        e.normal = cache_pack_normal(geometric);
+        e.flags = (e.flags & ~(CACHE_PRIMARY_SEEN | CACHE_SECONDARY)) | CACHE_PLACED | ((e.flags & CACHE_PRIMARY_SEEN) != 0 ? 0 : CACHE_SECONDARY);
+        entries[slot].position = e.position;
+        entries[slot].normal = e.normal;
+        entries[slot].flags = e.flags;
+        claims[slot] = 0;
+    }
+    RWStructuredBuffer<uint> list = cache_list();
+    InterlockedAdd(list[e.updates < CACHE_YOUNG_UPDATES ? CACHE_LIST_YOUNG : CACHE_LIST_OLD], 1);
+    uint bucket;
+    if (cache_listing(key, e, list, bucket))
+    {
+        InterlockedAdd(list[CACHE_LIST_HISTOGRAM + bucket], 1);
+        uint index;
+        InterlockedAdd(list[CACHE_LIST_COUNT], 1, index);
+        if (index < frame.gi_cache_table.z)
+        {
+            list[CACHE_LIST_HEADER + index] = slot;
+        }
+    }
+}
+
+// When more entries were listed than the list holds, which ones made it depended on the order
+// threads ran in. Then this finds the bucket cut-off that fits (the buckets below it hold at most
+// the capacity; young entries' buckets first) and empties the list for `cache_relist`, which
+// lists the entries below the cut-off: the same set every run, whatever the order.
+[numthreads(1, 1, 1)]
+void cache_cut(uint3 id : SV_DispatchThreadID)
+{
+    RWStructuredBuffer<uint> list = cache_list();
+    uint capacity = frame.gi_cache_table.z;
+    if (list[CACHE_LIST_COUNT] <= capacity)
+    {
+        return;
+    }
+    uint sum = 0;
+    uint cutoff = 0;
+    for (; cutoff < CACHE_LIST_BUCKETS; cutoff++)
+    {
+        uint n = list[CACHE_LIST_HISTOGRAM + cutoff];
+        if (sum + n > capacity)
+        {
+            break;
+        }
+        sum += n;
+    }
+    list[CACHE_LIST_CUTOFF] = cutoff;
+    list[CACHE_LIST_COUNT] = 0;
+}
+
+// A thread per slot, after `cache_cut` found the list overflowed: the listed entries in the
+// buckets below its cut-off, listed again.
+[numthreads(64, 1, 1)]
+void cache_relist(uint3 id : SV_DispatchThreadID)
+{
+    RWStructuredBuffer<uint> list = cache_list();
+    uint cutoff = list[CACHE_LIST_CUTOFF];
+    uint slot = id.x;
+    if (cutoff == ~0u || slot > frame.gi_cache_table.x)
+    {
+        return;
+    }
+    uint key = cache_keys()[slot];
+    if (key < 2)
+    {
+        return;
+    }
+    GpuCacheEntry e = cache_entries()[slot];
+    uint bucket;
+    if ((e.flags & CACHE_PLACED) == 0 || !cache_listing(key, e, list, bucket) || bucket >= cutoff)
+    {
+        return;
+    }
+    uint index;
+    InterlockedAdd(list[CACHE_LIST_COUNT], 1, index);
+    list[CACHE_LIST_HEADER + index] = slot;
+}
+
+groupshared float4 cache_shared_rays[64];
+
+// A thread per (ray, listed entry): cosine-distributed rays over the hemisphere of the entry's
+// axis direction from its surface point, each entry's own low-discrepancy set turned by its key
+// and update count. Hits are shaded with the cache's light at them (a bounce
+// a frame), back faces give no light (inside geometry), misses the sky. The irradiance estimate
+// (π times the mean radiance) is blended into the entry by its running mean over at most
+// `frame.gi_cache_work.y` updates, written to the update results (`frame.gi_cache_work.w`) for
+// `cache_commit`: rays that hit an entry being updated read its light from before the pass,
+// whichever group runs first. The entry also keeps the variance of its estimates'
+// luminance, for a change detector to come: halving the history on any estimate past 3σ made
+// still views far noisier (rays that find a small emitter make the estimates heavy-tailed).
+//
+// A primary entry's lookups at its hits allocate secondary entries and keep what they read
+// alive, so a bounce off a surface nothing else asked for reads that surface's light rather than
+// the sky. A secondary entry's lookups only read (allocating there too kept a churn of young
+// entries that took the update budget from the ones the view reads, which then showed blotches as
+// a turn brought them into view).
+[numthreads(64, 1, 1)]
+void cache_update(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
+{
+    uint ray = index % CACHE_RAYS;
+    uint listed = group.x * (64 / CACHE_RAYS) + index / CACHE_RAYS;
+    RWStructuredBuffer<uint> list = cache_list();
+    uint count = min(list[CACHE_LIST_COUNT], frame.gi_cache_table.z);
+    float3 radiance = 0.0;
+    // 0 for a ray that hit a back face (it left from inside geometry): left out of the mean.
+    float valid = 1.0;
+    uint slot = ~0u;
+    GpuCacheEntry e = (GpuCacheEntry)0;
+    if (listed < count)
+    {
+        slot = list[CACHE_LIST_HEADER + listed];
+        e = cache_entries()[slot];
+        // The axis: the key's direction (keys hash it; entries keep it in `flags`).
+        uint axis = e.flags & 7;
+        cache_inserts = (e.flags & CACHE_SECONDARY) == 0;
+        cache_insert_flags = CACHE_SECONDARY;
+        float3 normal = cache_axis_direction(axis);
+        float3 t;
+        float3 b;
+        rt_basis(normal, t, b);
+        uint key = cache_keys()[slot];
+        uint seed = cache_mix(key * 0x9e3779b9u ^ e.updates * 0x85ebca6bu);
+        float u0 = frac((float(ray) + 0.5) / float(CACHE_RAYS) + float(seed & 0xFFFF) / 65536.0);
+        float u1 = frac(float(ray) * 0.618034 + float(seed >> 16) / 65536.0);
+        float radius = sqrt(u0);
+        float phi = 2.0 * PI * u1;
+        float3 direction = normalize(t * (radius * cos(phi)) + b * (radius * sin(phi)) + normal * sqrt(max(0.0, 1.0 - u0)));
+        float3 geometric = cache_unpack_normal(e.normal);
+        float3 origin = rt_offset(e.position, geometric);
+        radiance = rt_sky_radiance(direction);
+        if (rt_on())
+        {
+            float spread = sqrt(2.0 * PI / float(CACHE_RAYS));
+            RtHit h = rt_trace(origin, direction, 1e30, 0.0, spread);
+            if (h.hit)
+            {
+                RtTriangle tri = rt_triangle(h.slot, h.geometry, h.primitive);
+                RtSurface s = rt_surface(tri, h.barycentrics, direction, h.t * spread, 0.0);
+                if (s.front)
+                {
+                    RtRng rng = rt_rng(uint2(ray, key), cache_frame(), 0x43414348u);
+                    RtShaded o = rt_shade_surface(s, direction, frame.rt.w & 0xFF, true, rt_light_random(rng));
+                    radiance = o.lit + o.emissive;
+                }
+                else
+                {
+                    radiance = 0.0;
+                    valid = 0.0;
+                }
+            }
+        }
+    }
+    cache_shared_rays[index] = float4(radiance, valid);
+    GroupMemoryBarrierWithGroupSync();
+    if (slot != ~0u && ray == 0)
+    {
+        float4 sum = 0.0;
+        [unroll]
+        for (uint i = 0; i < CACHE_RAYS; i++)
+        {
+            sum += cache_shared_rays[index + i];
+        }
+        // Back faces seen by most rays: the point is inside geometry, no light; else the mean over
+        // the rays that left into the open.
+        float3 irradiance = sum.w > float(CACHE_RAYS) * 0.5 ? sum.rgb * (PI / sum.w) : 0.0;
+        float l = dot(irradiance, float3(0.2126, 0.7152, 0.0722));
+        float mean = dot(e.irradiance, float3(0.2126, 0.7152, 0.0722));
+        float d = l - mean;
+        uint updates = min(e.updates + 1, frame.gi_cache_work.y);
+        float weight = 1.0 / float(updates);
+        // The estimates' variance over the last 32 updates or so (the first sets it).
+        float luma_m2 = e.updates == 0 ? 0.0 : lerp(e.luma_m2, d * d, 1.0 / float(min(updates, 32u)));
+        cache_results()[listed] = float4(lerp(e.irradiance, irradiance, weight), luma_m2);
+    }
+}
+
+// A thread per listed entry: its update from `cache_update` written into it.
+[numthreads(64, 1, 1)]
+void cache_commit(uint3 id : SV_DispatchThreadID)
+{
+    RWStructuredBuffer<uint> list = cache_list();
+    uint count = min(list[CACHE_LIST_COUNT], frame.gi_cache_table.z);
+    if (id.x >= count)
+    {
+        return;
+    }
+    uint slot = list[CACHE_LIST_HEADER + id.x];
+    RWStructuredBuffer<GpuCacheEntry> entries = cache_entries();
+    float4 r = cache_results()[id.x];
+    entries[slot].irradiance = r.rgb;
+    entries[slot].luma_m2 = r.a;
+    entries[slot].updates = min(entries[slot].updates + 1, frame.gi_cache_work.y);
+    entries[slot].last_updated = cache_frame();
+}
+
+// A thread per ray from the camera, `frame.gi_cache_work.x` of them over the sphere (a Fibonacci
+// set turned each frame by `frame.gi_rotation*`): the entries at each hit are allocated (or
+// marked used), so surfaces behind the camera and beside the view converge before a turn shows
+// them.
+[numthreads(64, 1, 1)]
+void cache_warm(uint3 id : SV_DispatchThreadID)
+{
+    cache_inserts = true;
+    uint n = frame.gi_cache_work.x;
+    if (id.x >= n || !rt_on())
+    {
+        return;
+    }
+    float z = 1.0 - (2.0 * float(id.x) + 1.0) / float(n);
+    float radius = sqrt(max(0.0, 1.0 - z * z));
+    float phi = float(id.x) * 2.399963;
+    float3 d = float3(radius * cos(phi), z, radius * sin(phi));
+    float3 direction = normalize(float3(
+        dot(frame.gi_rotation0.xyz, d),
+        dot(frame.gi_rotation1.xyz, d),
+        dot(frame.gi_rotation2.xyz, d)));
+    float spread = sqrt(4.0 * PI / float(n));
+    RtHit h = rt_trace(frame.camera.xyz, direction, 1e30, 0.0, spread);
+    if (!h.hit)
+    {
+        return;
+    }
+    RtTriangle tri = rt_triangle(h.slot, h.geometry, h.primitive);
+    RtSurface s = rt_surface(tri, h.barycentrics, direction, h.t * spread, 0.0);
+    if (s.front)
+    {
+        cache_light(s.position, s.geometric, s.geometric, s.geometric);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Screen probes (GI v2 step 2, ScreenProbes.hlsli): history, rays, blend and irradiance
+
+// Last frame's probes the reprojection tried (the 3 x 3 tiles around the reprojected position;
+// ~0: none fit) and the best one's score (distance in cell sizes as a half float, high bits; the
+// candidate, low bits).
+groupshared uint screen_candidates[9];
+groupshared uint screen_best;
+// The old probe's cells re-aimed from this probe: radiance and distance from this probe, and the
+// cell each lands in (SCREEN_CELLS: behind this probe's hemisphere).
+groupshared float4 screen_old[SCREEN_CELLS];
+groupshared float3 screen_old_direction[SCREEN_CELLS];
+groupshared uint screen_old_cell[SCREEN_CELLS];
+// Re-aimed cells in all, and the world cache's radiance for a probe with no history.
+groupshared uint screen_old_count;
+groupshared float3 screen_prior;
+// The guide: each cell's share of the rays, and their running sum (the last one 2: past any u).
+groupshared float screen_guide[SCREEN_CELLS];
+groupshared float screen_guide_sum[SCREEN_CELLS];
+// This frame's rays: radiance and distance, direction times luminance, and cell.
+groupshared float4 screen_ray[SCREEN_CELLS];
+groupshared float3 screen_ray_direction[SCREEN_CELLS];
+groupshared uint screen_ray_cell[SCREEN_CELLS];
+// The share of a probe's rays its history's light guides (the rest are spread evenly).
+static const float SCREEN_GUIDE = 0.5;
+// This frame's cells (radiance, relative solid angle), their light's mean directions and their
+// centres' directions, for the irradiance (the filter).
+groupshared float4 screen_cell_light[SCREEN_CELLS];
+groupshared float3 screen_cell_direction[SCREEN_CELLS];
+groupshared float3 screen_cell_centre[SCREEN_CELLS];
+
+// A group of 64 threads per probe, a thread per cell:
+// 1. Last frame's probes in the 3 x 3 tiles around this probe's reprojected position are tried
+//    (GI-1.0): plane distance under the cell size, normals within about 18° (dot > 0.95); the
+//    nearest wins.
+// 2. Its cells are re-aimed at their hit points from this probe (GI-1.0's parallax correction),
+//    each along its light's mean direction: each cell's history is the mean of the old cells that
+//    land in it, cells none land in take the mean of all (at a frame's weight). No old probe fits: the world cache's irradiance / π
+//    in every direction, counting as `gi_screen_params.z` frames.
+// 3. Each cell traces a ray, jittered in the cell by the probe's own sequence (R2 over frames),
+//    shaded with direct light and the world cache at the hit (allocating entries there); misses
+//    take the sky, back faces give nothing.
+// 4. A running mean of up to `gi_screen_params.y` frames (id Tech 8's frame counter). GI-1.0's
+//    hysteresis (holding back samples much brighter than the history) was tried and dropped: our
+//    rays find emitters themselves, and it left the Cornell box 18 % dark.
+// The spatial filter and the irradiance follow in `screen_probe_filter`.
+[numthreads(64, 1, 1)]
+void screen_probe_trace(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    cache_inserts = true;
+    uint2 tiles = screen_tiles();
+    uint index = group.x;
+    if (index >= tiles.x * tiles.y)
+    {
+        return;
+    }
+    RWStructuredBuffer<GpuScreenProbe> probes = screen_probes();
+    GpuScreenProbe p = probes[index];
+    if (p.depth <= 0.0)
+    {
+        return;
+    }
+    float3 n = cache_unpack_normal(p.normal);
+    float3 t;
+    float3 b;
+    screen_basis(n, t, b);
+    float cell = screen_cell_size(p.position);
+    if (lane == 0)
+    {
+        screen_best = ~0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // 1. The old probe.
+    if (lane < 9)
+    {
+        screen_candidates[lane] = ~0u;
+        float4 c = mul(frame.prev_view_projection, float4(p.position, 1.0));
+        if (screen_probes_history() && c.w > 0.0)
+        {
+            float2 ndc = c.xy / c.w;
+            float2 pixel = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * frame.viewport.xy;
+            int2 tile = int2(floor(pixel / float(SCREEN_TILE))) + int2(int(lane % 3) - 1, int(lane / 3) - 1);
+            if (all(tile >= 0) && all(tile < int2(tiles)))
+            {
+                uint qi = uint(tile.y) * tiles.x + uint(tile.x);
+                GpuScreenProbe q = screen_previous_probes()[qi];
+                if (q.depth > 0.0
+                    && abs(dot(q.position - p.position, n)) < cell
+                    && dot(n, cache_unpack_normal(q.normal)) > 0.95)
+                {
+                    screen_candidates[lane] = qi;
+                    float score = min(distance(q.position, p.position) / cell, 60000.0);
+                    InterlockedMin(screen_best, (f32tof16(score) << 16) | lane);
+                }
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // 2. Its cells re-aimed from here.
+    bool found = screen_best != ~0u;
+    uint qi = found ? screen_candidates[screen_best & 0xF] : 0;
+    GpuScreenProbe q = (GpuScreenProbe)0;
+    float3 qn = n;
+    float3 qt = t;
+    float3 qb = b;
+    screen_old_cell[lane] = SCREEN_CELLS;
+    if (found)
+    {
+        q = screen_previous_probes()[qi];
+        qn = cache_unpack_normal(q.normal);
+        screen_basis(qn, qt, qb);
+        uint old_cell = qi * SCREEN_CELLS + lane;
+        float3 dir = cache_unpack_normal(screen_previous_directions()[old_cell]);
+        float4 old = screen_previous_cells()[old_cell];
+        // The cell lands by its centre's hit point (unmoved, it lands on itself: by its light's
+        // mean direction, which may lie outside the cell, cells traded history every frame under
+        // TAA's jitter); its mean direction is re-aimed alongside.
+        float3 qc = screen_hemi_direction(screen_cell_uv(lane));
+        float3 centre_hit = q.position + (qt * qc.x + qb * qc.y + qn * qc.z) * old.w - p.position;
+        float centre_len = length(centre_hit);
+        float3 land = centre_len > 0.0 ? centre_hit / centre_len : qn;
+        float3 to = q.position + dir * old.w - p.position;
+        float len = length(to);
+        to = len > 0.0 ? to / len : dir;
+        float z = dot(land, n);
+        if (z > 0.0)
+        {
+            screen_old_cell[lane] = screen_cell(screen_hemi_uv(float3(dot(land, t), dot(land, b), z)));
+            screen_old[lane] = float4(old.rgb, centre_len);
+            screen_old_direction[lane] = to;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (lane == 0)
+    {
+        uint count = 0;
+        for (uint i = 0; i < SCREEN_CELLS; i++)
+        {
+            count += screen_old_cell[i] < SCREEN_CELLS ? 1 : 0;
+        }
+        screen_old_count = count;
+        if (count == 0)
+        {
+            cache_claim_view = true;
+            screen_prior = cache_light(p.position, n, n, n).diffuse / PI;
+            cache_claim_view = false;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    float2 centre = screen_cell_uv(lane);
+    float3 c = screen_hemi_direction(centre);
+    float3 centre_direction = t * c.x + b * c.y + n * c.z;
+    float4 history;
+    float3 history_direction = centre_direction;
+    float frames;
+    uint max_history = uint(frame.gi_screen_params.y);
+    if (screen_old_count > 0)
+    {
+        float4 mine = 0.0;
+        float3 mine_direction = 0.0;
+        float mine_count = 0.0;
+        float4 all = 0.0;
+        for (uint i = 0; i < SCREEN_CELLS; i++)
+        {
+            uint c = screen_old_cell[i];
+            if (c < SCREEN_CELLS)
+            {
+                float4 o = screen_old[i];
+                all += o;
+                if (c == lane)
+                {
+                    mine += o;
+                    mine_direction += screen_old_direction[i] * (dot(o.rgb, float3(0.2126, 0.7152, 0.0722)) + 1e-6);
+                    mine_count += 1.0;
+                }
+            }
+        }
+        uint old_frames = min(q.history, max_history);
+        if (mine_count > 0.0)
+        {
+            history = mine / mine_count;
+            history_direction = normalize(mine_direction);
+            frames = float(old_frames);
+        }
+        else
+        {
+            // No re-aimed cell landed here (the old cells' rays crowd into neighbours, as a
+            // small move does near a close wall): the old probe's cell facing the same way,
+            // without the parallax, at half its weight (a frame's weight lost all of a still
+            // probe's history wherever a pick moved by a pixel).
+            uint same = screen_cell(screen_hemi_uv(float3(dot(centre_direction, qt), dot(centre_direction, qb), dot(centre_direction, qn))));
+            if (dot(centre_direction, qn) > 0.0)
+            {
+                history = screen_previous_cells()[qi * SCREEN_CELLS + same];
+                frames = float(old_frames) * 0.5;
+            }
+            else
+            {
+                history = all / float(screen_old_count);
+                frames = min(float(old_frames), 1.0);
+            }
+        }
+    }
+    else
+    {
+        history = float4(screen_prior, SCREEN_SKY);
+        frames = frame.gi_screen_params.z;
+    }
+
+    // 3. This frame's rays, guided: cell i gets 64 p_i of them (the floor or the ceiling, by
+    // systematic sampling over the cells' running sum), p_i = (1 - g) / 64 + g L_i w_i / sum(L w)
+    // from its history's luminance L_i and solid angle w_i (GI-1.0's and Lumen's guiding: a small
+    // bright source's cells get many rays, every cell keeps some). Each cell still averages
+    // uniform samples within itself, so the guide changes the noise, not the mean.
+    float centre_weight = screen_cell_weight(centre);
+    screen_guide[lane] = dot(history.rgb, float3(0.2126, 0.7152, 0.0722)) * centre_weight;
+    GroupMemoryBarrierWithGroupSync();
+    if (lane == 0)
+    {
+        float total = 0.0;
+        for (uint i = 0; i < SCREEN_CELLS; i++)
+        {
+            total += screen_guide[i];
+        }
+        float guided = total > 1e-12 ? SCREEN_GUIDE : 0.0;
+        float sum = 0.0;
+        for (uint j = 0; j < SCREEN_CELLS; j++)
+        {
+            float pdf = (1.0 - guided) / float(SCREEN_CELLS) + guided * screen_guide[j] / max(total, 1e-12);
+            screen_guide[j] = pdf;
+            sum += pdf;
+            screen_guide_sum[j] = sum;
+        }
+        screen_guide_sum[SCREEN_CELLS - 1] = 2.0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    // A young probe traces more rounds of 64 (GI-1.0 gives new probes more of the frame's
+    // rays): 4 with no history of its own, 2 under 8 frames. Rotating, a third of the view's
+    // probes were under 24 frames old and their noise showed as blotches and shimmer.
+    uint seq = screen_probes_frame();
+    uint age = screen_old_count > 0 ? q.history : 0;
+    uint rounds = age < 3 ? 4 : age < 8 ? 2 : 1;
+    float4 rays = 0.0;
+    float3 ray_toward = 0.0;
+    float k = 0.0;
+    for (uint round = 0; round < rounds; round++)
+    {
+        uint seq_r = seq * 4u + round;
+        float u = (float(lane) + float(cache_mix(index ^ (seq_r * 0x9e3779b9u)) >> 8) / 16777216.0) / float(SCREEN_CELLS);
+        uint ray_cell = 0;
+        for (uint step = 32; step > 0; step >>= 1)
+        {
+            ray_cell += screen_guide_sum[ray_cell + step - 1] <= u ? step : 0;
+        }
+        // This ray's place among its cell's rays (they are consecutive lanes).
+        uint first = ray_cell == 0 ? 0 : uint(ceil(screen_guide_sum[ray_cell - 1] * float(SCREEN_CELLS) - (u * float(SCREEN_CELLS) - float(lane))));
+        uint nth = lane - min(first, lane);
+        uint h = cache_mix(index * SCREEN_CELLS + ray_cell + 0x51f15e5u);
+        uint sample_index = seq_r * 64u + nth;
+        uint2 r2 = uint2(sample_index * 3242174889u + h, sample_index * 2447445413u + cache_mix(h));
+        float2 jitter = float2(r2 >> 8) / 16777216.0;
+        float3 l = screen_hemi_direction((float2(ray_cell % 8, ray_cell / 8) + jitter) / 8.0);
+        float3 dir = normalize(t * l.x + b * l.y + n * l.z);
+        float3 radiance = rt_sky_radiance(dir);
+        float dist = SCREEN_SKY;
+        if (rt_on())
+        {
+            float spread = sqrt(2.0 * PI / float(SCREEN_CELLS));
+            RtHit hit = rt_trace(rt_offset(p.position, n), dir, 1e30, 0.0, spread);
+            if (hit.hit)
+            {
+                dist = min(hit.t, SCREEN_SKY);
+                RtTriangle tri = rt_triangle(hit.slot, hit.geometry, hit.primitive);
+                RtSurface s = rt_surface(tri, hit.barycentrics, dir, hit.t * spread, 0.0);
+                radiance = 0.0;
+                if (s.front)
+                {
+                    RtRng rng = rt_rng(uint2(lane, index), seq_r, 0x53505242u);
+                    RtShaded o = rt_shade_surface(s, dir, frame.rt.w & 0xFF, true, rt_light_random(rng));
+                    radiance = o.lit + o.emissive;
+                }
+            }
+        }
+
+        // The round's rays, summed per cell. The rays' cells rise with the lanes (u rises, the
+        // running sum too): this cell's rays are the lanes from the first whose cell is not
+        // below it to the first whose cell is above it.
+        GroupMemoryBarrierWithGroupSync();
+        screen_ray[lane] = float4(radiance, dist);
+        screen_ray_direction[lane] = dir * dot(radiance, float3(0.2126, 0.7152, 0.0722));
+        screen_ray_cell[lane] = ray_cell;
+        GroupMemoryBarrierWithGroupSync();
+        uint begin = 0;
+        uint end = 0;
+        for (uint step2 = 32; step2 > 0; step2 >>= 1)
+        {
+            begin += screen_ray_cell[begin + step2 - 1] < lane ? step2 : 0;
+            end += screen_ray_cell[end + step2 - 1] <= lane ? step2 : 0;
+        }
+        begin += screen_ray_cell[begin] < lane ? 1 : 0;
+        end += screen_ray_cell[end] <= lane ? 1 : 0;
+        for (uint i = begin; i < end; i++)
+        {
+            rays += screen_ray[i];
+            ray_toward += screen_ray_direction[i];
+        }
+        k += float(end - begin);
+    }
+    // 4. The blend: the radiance, the distance and the light's mean direction (weighted by
+    // luminance). This cell's k rays count as k / (64 p) frames, so the history's weight in
+    // frames, and with it how fast the cell follows a change, is the guide's no matter how
+    // many rays it got (a young probe's extra rounds count as extra frames); a cell with none
+    // this frame keeps its history.
+    float alpha = k > 0.0 ? k / (frames * float(SCREEN_CELLS) * screen_guide[lane] + k) : 0.0;
+    float4 value = lerp(history, rays / max(k, 1.0), alpha);
+    float3 toward = history_direction * ((1.0 - alpha) * dot(history.rgb, float3(0.2126, 0.7152, 0.0722)))
+        + ray_toward * (alpha / max(k, 1.0));
+    float3 mean_direction = dot(toward, toward) > 1e-20 ? normalize(toward) : centre_direction;
+    screen_cells()[index * SCREEN_CELLS + lane] = value;
+    screen_directions()[index * SCREEN_CELLS + lane] = cache_pack_normal(mean_direction);
+    if (lane == 0)
+    {
+        // The history counts frames' worth of rays: a young probe's extra rounds count.
+        uint started = uint(frame.gi_screen_params.z) + rounds;
+        probes[index].history = screen_old_count > 0 ? min(q.history + rounds, max_history) : started;
+    }
+}
+
+// The spatial filter's neighbours: the probes in the 5 x 5 tiles around this one that share its
+// plane (~0: none, the probe itself, or past the filter's radius).
+groupshared uint screen_neighbours[25];
+
+// How far a neighbour's sample may be from this probe's view of its hit point: Lumen's 10°.
+static const float SCREEN_FILTER_ANGLE = 0.985;
+// Neighbours' normals within about 25° of the probe's.
+static const float SCREEN_FILTER_NORMAL = 0.9;
+// Whether the filter runs (else each probe's irradiance comes from its own cells).
+static const bool SCREEN_FILTER_ON = true;
+
+// The screen probes' spatial filter (GI v2 step 2, after GI-1.0's probe filter and Lumen's
+// angle test) and their irradiance, a group of 64 threads per probe, a thread per cell, after
+// every probe is traced:
+// 1. The probes of the 3 x 3 tiles around it (5 x 5 for a probe under 12 frames old, as SVGF
+//    and ReBLUR widen their filters where the history is short) whose plane is within the cell
+//    size of its and whose normal is within about 25°.
+// 2. Each cell averages its own value with each neighbour's cell facing the same way, where
+//    that neighbour's sample, seen from here (its hit point along its light's mean direction),
+//    is within 10° of the neighbour's own direction (no parallax across a close wall or a
+//    contact shadow). Each probe weighs by its history (frames' worth of rays): a new probe
+//    leans on its older neighbours rather than on its own few rays. The temporal history
+//    stays unfiltered.
+// 3. The cells, weighted by solid angle, convolved with the cosine at each texel of the 6 x 6
+//    irradiance map along their light's mean directions, not their centres: a small bright
+//    source low in a cell near the horizon would otherwise count at the centre's larger cosine
+//    (several times too much where an emitter lights a wall at a grazing angle). Each texel
+//    holds the cosine-weighted mean radiance (normalized by the same sum over the centres), so
+//    light from every direction alike gives the exact irradiance at any direction.
+[numthreads(64, 1, 1)]
+void screen_probe_filter(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    uint2 tiles = screen_tiles();
+    uint index = group.x;
+    if (index >= tiles.x * tiles.y)
+    {
+        return;
+    }
+    RWStructuredBuffer<GpuScreenProbe> probes = screen_probes();
+    RWStructuredBuffer<float4> cells = screen_cells();
+    RWStructuredBuffer<uint> directions = screen_directions();
+    RWStructuredBuffer<float4> irradiance = screen_irradiance();
+    GpuScreenProbe p = probes[index];
+    if (p.depth <= 0.0)
+    {
+        if (lane < SCREEN_TEXELS)
+        {
+            irradiance[index * SCREEN_TEXELS + lane] = 0.0;
+        }
+        return;
+    }
+    float3 n = cache_unpack_normal(p.normal);
+    float3 t;
+    float3 b;
+    screen_basis(n, t, b);
+    float cell = screen_cell_size(p.position);
+
+    // 1. The neighbours.
+    int radius = p.history < 12 ? 2 : 1;
+    if (lane < 25)
+    {
+        screen_neighbours[lane] = ~0u;
+        int2 offset = int2(int(lane % 5) - 2, int(lane / 5) - 2);
+        int2 tile = int2(index % tiles.x, index / tiles.x) + offset;
+        if (SCREEN_FILTER_ON && lane != 12 && all(abs(offset) <= radius) && all(tile >= 0) && all(tile < int2(tiles)))
+        {
+            uint qi = uint(tile.y) * tiles.x + uint(tile.x);
+            GpuScreenProbe q = probes[qi];
+            if (q.depth > 0.0
+                && abs(dot(q.position - p.position, n)) < cell
+                && dot(n, cache_unpack_normal(q.normal)) > SCREEN_FILTER_NORMAL)
+            {
+                screen_neighbours[lane] = qi;
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // 2. The filter.
+    float2 centre = screen_cell_uv(lane);
+    float3 c = screen_hemi_direction(centre);
+    float3 centre_direction = t * c.x + b * c.y + n * c.z;
+    float4 own = cells[index * SCREEN_CELLS + lane];
+    float3 own_direction = cache_unpack_normal(directions[index * SCREEN_CELLS + lane]);
+    float own_weight = float(max(p.history, 1u));
+    float3 sum = own.rgb * own_weight;
+    float count = own_weight;
+    for (uint k = 0; k < 25; k++)
+    {
+        uint qi = screen_neighbours[k];
+        if (qi == ~0u)
+        {
+            continue;
+        }
+        GpuScreenProbe q = probes[qi];
+        float3 qn = cache_unpack_normal(q.normal);
+        float3 qt;
+        float3 qb;
+        screen_basis(qn, qt, qb);
+        float z = dot(centre_direction, qn);
+        if (z <= 0.0)
+        {
+            continue;
+        }
+        uint qc = qi * SCREEN_CELLS + screen_cell(screen_hemi_uv(float3(dot(centre_direction, qt), dot(centre_direction, qb), z)));
+        float4 o = cells[qc];
+        float3 od = cache_unpack_normal(directions[qc]);
+        float3 to = q.position + od * o.w - p.position;
+        float len = length(to);
+        to = len > 0.0 ? to / len : od;
+        if (dot(to, od) < SCREEN_FILTER_ANGLE || dot(to, n) <= 0.0)
+        {
+            continue;
+        }
+        float weight = float(max(q.history, 1u));
+        sum += o.rgb * weight;
+        count += weight;
+    }
+
+    // 3. The irradiance.
+    screen_cell_light[lane] = float4(sum / count, screen_cell_weight(centre));
+    screen_cell_direction[lane] = own_direction;
+    screen_cell_centre[lane] = centre_direction;
+    GroupMemoryBarrierWithGroupSync();
+    if (lane < SCREEN_TEXELS)
+    {
+        float3 e = screen_texel_direction(lane);
+        float3 facing = t * e.x + b * e.y + n * e.z;
+        float3 sum = 0.0;
+        float cosines = 0.0;
+        for (uint i = 0; i < SCREEN_CELLS; i++)
+        {
+            float4 cl = screen_cell_light[i];
+            sum += cl.rgb * (cl.w * max(dot(facing, screen_cell_direction[i]), 0.0));
+            cosines += cl.w * max(dot(facing, screen_cell_centre[i]), 0.0);
+        }
+        irradiance[index * SCREEN_TEXELS + lane] = float4(sum / max(cosines, 1e-12), 0.0);
+    }
 }

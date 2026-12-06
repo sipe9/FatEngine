@@ -1,5 +1,9 @@
+// The window's top bar: the mark, the menu bar, and buttons for the commands used most (undo,
+// redo, save); the last edit on the right.
+
 import type { State } from "./ipc/mirror.ts";
 import { Button } from "./kit/index.ts";
+import { MenuBar, type MenuBarMenu } from "./MenuBar.tsx";
 
 interface Props {
   state: State;
@@ -9,14 +13,14 @@ interface Props {
   onRedo: () => void;
   onSave: () => void;
   onSaveAll: () => void;
-  onResetLayout: () => void;
+  menus: MenuBarMenu[];
 }
 
-export function Toolbar({ state, canSave, dirty, onUndo, onRedo, onSave, onSaveAll, onResetLayout }: Props) {
+export function Toolbar({ state, canSave, dirty, onUndo, onRedo, onSave, onSaveAll, menus }: Props) {
   return (
     <header className="toolbar">
-      <img className="mark" src="./fatengine-icon.svg" alt="" width={22} height={22} />
-      <span className="product">FatEngine Editor</span>
+      <img className="mark" src="./fatengine-icon.svg" alt="FatEngine Editor" width={22} height={22} />
+      <MenuBar menus={menus} />
       <div className="tool-group">
         <Button
           id="toolbar:undo"
@@ -51,9 +55,6 @@ export function Toolbar({ state, canSave, dirty, onUndo, onRedo, onSave, onSaveA
       <span className="history" data-fe-id="toolbar:history">
         {state.undo === null ? "" : `Last edit: ${state.undo}`}
       </span>
-      <Button variant="quiet" id="toolbar:reset-layout" title="Put the panels back where they started" onClick={onResetLayout}>
-        Reset layout
-      </Button>
     </header>
   );
 }

@@ -57,6 +57,12 @@ pub(crate) struct SceneOptions<'a> {
     pub ray_tracing: Option<bool>,
     /// `--gi` with `--gi-spacing` and `--gi-rays` (M7.3; off by default).
     pub gi: Option<fe_render::gi::GiSettings>,
+    /// `--gi-cache` (GI v2 step 1): the world radiance cache's settings, lighting shading in
+    /// place of the probes (off by default).
+    pub radiance_cache: Option<fe_render::radiance_cache::CacheSettings>,
+    /// `--gi-screen-probes` (GI v2 step 2): the screen probes' settings, on top of the cache
+    /// (off by default).
+    pub screen_probes: Option<fe_render::screen_probes::ScreenProbeSettings>,
     /// `--ao` (M7.6): GTAO's settings (on with probe GI by default).
     pub ao: Option<fe_render::gtao::GtaoSettings>,
     /// `--reflections` (M7.7): RT reflections' settings (on with probe GI by default).
@@ -222,6 +228,8 @@ impl Presenter {
             render_scale,
             ray_tracing,
             gi,
+            radiance_cache,
+            screen_probes,
             ao,
             reflections,
             volumetric_fog,
@@ -276,6 +284,19 @@ impl Presenter {
                     rays = settings.rays,
                     "probe gi"
                 );
+            }
+            p.set_radiance_cache(radiance_cache);
+            if let Some(settings) = radiance_cache {
+                tracing::info!(
+                    slots = settings.slots(),
+                    cell = settings.cell,
+                    near = settings.near,
+                    "world radiance cache"
+                );
+            }
+            p.set_screen_probes(screen_probes);
+            if screen_probes.is_some() {
+                tracing::info!("screen probes");
             }
             p.set_gtao(ao);
             p.set_reflections(reflections);
@@ -475,6 +496,42 @@ impl Presenter {
             Presenter::Software => None,
             #[cfg(windows)]
             Presenter::Gpu(p) => p.scene_renderer().map(|s| s.virtual_textures().stats()),
+        }
+    }
+
+    /// The temporal instability metric on or off (`--stability-report`; GPU scene renderer
+    /// only, see `fe_render::scene_gpu::SceneRenderer::set_stability_metric`).
+    pub(crate) fn set_stability_metric(&mut self, on: bool) {
+        match self {
+            Presenter::Software => {}
+            #[cfg(windows)]
+            Presenter::Gpu(p) => p.set_stability_metric(on),
+        }
+    }
+
+    /// The scene renderer's number for the frame last presented; `None` without one.
+    pub(crate) fn scene_frame(&self) -> Option<u32> {
+        match self {
+            Presenter::Software => None,
+            #[cfg(windows)]
+            Presenter::Gpu(p) => p.scene_renderer().map(|s| s.frame_index()),
+        }
+    }
+
+    /// The frames the instability metric measured since the last call, oldest first.
+    pub(crate) fn take_stability(&mut self) -> Vec<crate::stability::Sample> {
+        match self {
+            Presenter::Software => Vec::new(),
+            #[cfg(windows)]
+            Presenter::Gpu(p) => p
+                .take_stability()
+                .into_iter()
+                .map(|s| crate::stability::Sample {
+                    frame: s.frame,
+                    change: s.change,
+                    measured: s.measured,
+                })
+                .collect(),
         }
     }
 

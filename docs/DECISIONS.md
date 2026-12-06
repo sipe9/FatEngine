@@ -219,6 +219,7 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
 
 ## D-009: GI strategy — **Proposed**
 - Hardware-RT-first. v1: an RT-updated irradiance probe clipmap (DDGI-style) plus RT reflections. v2: a screen-space probe final gather with ReSTIR GI, using the probe clipmap as the far field / cache.
+- **Revision proposed (2026-12-05):** v2 is brought forward and replaces the probe clipmap altogether: screen probes on the visible surfaces for the near and far field, and a sparse world-space radiance cache (a hash grid whose cells grow with distance from the camera, allocated where rays and pixels ask) for the far end of rays, multiple bounces, reflections and volumes. The uniform clipmap spends most of its probes in air and inside geometry and ends at a fixed distance from the camera. See [global-illumination.md](features/global-illumination.md#v2-brought-forward-from-m11-proposed-2026-12-05-screen-probes-and-a-sparse-world-radiance-cache).
 - Low tier: probe GI at reduced update rate and SSAO, with no RT reflections.
 - No software SDF tracing in v1. It can be reconsidered if a target platform lacks HW RT.
 

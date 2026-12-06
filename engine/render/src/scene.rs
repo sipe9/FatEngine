@@ -16,7 +16,9 @@ use crate::mesh::{
     BuiltinMesh, MaterialData, MaterialId, MeshData, MeshId, PageSourceRef, TextureData, TextureId,
     builtin_meshes,
 };
-use crate::types::{GpuInstance, INSTANCE_ALIVE, InstanceUpdate};
+use crate::types::{
+    GpuInstance, INSTANCE_ALIVE, INSTANCE_HOVERED, INSTANCE_SELECTED, InstanceUpdate,
+};
 
 /// One instance.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -33,6 +35,11 @@ pub struct Scene {
     /// GPU layout of every slot (empty slots are zeroed).
     slots: Vec<GpuInstance>,
     keys: HashMap<u64, u32>,
+    /// The key of each slot (meaningless for free slots).
+    slot_keys: Vec<u64>,
+    /// Instances with [`INSTANCE_SELECTED`], and with [`INSTANCE_HOVERED`].
+    selected: u32,
+    hovered: u32,
     free: Vec<u32>,
     /// Dirty slots in the order they changed (deduplicated by `dirty_mark`).
     dirty: Vec<u32>,
@@ -43,6 +50,8 @@ pub struct Scene {
     mesh_instances: Vec<u32>,
     /// Draws (submeshes) per mesh.
     mesh_draws: Vec<u32>,
+    /// Triangles of each mesh at full detail (a virtual mesh's source triangles).
+    mesh_triangles: Vec<u64>,
     /// Meshes and textures added but not yet taken by the GPU scene.
     new_meshes: Vec<MeshData>,
     new_textures: Vec<TextureData>,
@@ -101,6 +110,9 @@ impl Scene {
         let mut scene = Scene {
             slots: Vec::new(),
             keys: HashMap::new(),
+            slot_keys: Vec::new(),
+            selected: 0,
+            hovered: 0,
             free: Vec::new(),
             dirty: Vec::new(),
             dirty_next: 0,
@@ -108,6 +120,7 @@ impl Scene {
             mesh_bounds: Vec::new(),
             mesh_instances: Vec::new(),
             mesh_draws: Vec::new(),
+            mesh_triangles: Vec::new(),
             new_meshes: Vec::new(),
             new_textures: Vec::new(),
             texture_count: 0,
@@ -139,6 +152,11 @@ impl Scene {
         self.mesh_bounds.push(mesh.bounds);
         self.mesh_instances.push(0);
         self.mesh_draws.push(mesh.submeshes.len() as u32);
+        self.mesh_triangles.push(
+            mesh.virtual_geometry
+                .as_ref()
+                .map_or(mesh.indices.len() as u64 / 3, |v| v.source_triangles),
+        );
         self.new_meshes.push(mesh);
         id
     }
@@ -238,6 +256,12 @@ impl Scene {
         self.mesh_bounds.get(mesh.0 as usize).copied()
     }
 
+    /// Triangles of each mesh at full detail (a virtual mesh's source triangles), in
+    /// [`MeshId`] order.
+    pub fn mesh_triangles(&self) -> &[u64] {
+        &self.mesh_triangles
+    }
+
     /// Draws (submeshes) of each mesh, in [`MeshId`] order.
     pub fn mesh_draws(&self) -> &[u32] {
         &self.mesh_draws
@@ -290,6 +314,63 @@ impl Scene {
         self.keys.get(&key).copied()
     }
 
+    /// The key of the instance in `slot`, if the slot holds one.
+    pub fn key_at(&self, slot: u32) -> Option<u64> {
+        let gpu = self.slots.get(slot as usize)?;
+        (gpu.flags & INSTANCE_ALIVE != 0).then(|| self.slot_keys[slot as usize])
+    }
+
+    /// Marks instance `key` selected or not (tools outline selected instances); `false` if
+    /// there is no such instance. Setting the instance again keeps the mark.
+    pub fn set_selected(&mut self, key: u64, selected: bool) -> bool {
+        self.set_mark(key, INSTANCE_SELECTED, selected)
+    }
+
+    /// Marks instance `key` hovered or not (under a tool's cursor); as
+    /// [`Scene::set_selected`].
+    pub fn set_hovered(&mut self, key: u64, hovered: bool) -> bool {
+        self.set_mark(key, INSTANCE_HOVERED, hovered)
+    }
+
+    fn set_mark(&mut self, key: u64, flag: u32, on: bool) -> bool {
+        let Some(&slot) = self.keys.get(&key) else {
+            return false;
+        };
+        let flags = &mut self.slots[slot as usize].flags;
+        if (*flags & flag != 0) != on {
+            *flags ^= flag;
+            let count = if flag == INSTANCE_SELECTED {
+                &mut self.selected
+            } else {
+                &mut self.hovered
+            };
+            if on {
+                *count += 1;
+            } else {
+                *count -= 1;
+            }
+            self.mark(slot);
+        }
+        true
+    }
+
+    /// Whether instance `key` is selected.
+    pub fn is_selected(&self, key: u64) -> bool {
+        self.keys
+            .get(&key)
+            .is_some_and(|&slot| self.slots[slot as usize].flags & INSTANCE_SELECTED != 0)
+    }
+
+    /// Instances marked selected.
+    pub fn selected_count(&self) -> u32 {
+        self.selected
+    }
+
+    /// Instances marked hovered.
+    pub fn hovered_count(&self) -> u32 {
+        self.hovered
+    }
+
     fn mark(&mut self, slot: u32) {
         if !self.dirty_mark[slot as usize] {
             self.dirty_mark[slot as usize] = true;
@@ -314,12 +395,15 @@ impl Scene {
             .copied()
             .unwrap_or_default()
             .transformed(&desc.transform);
+        let selected = self.keys.get(&key).map_or(0, |&slot| {
+            self.slots[slot as usize].flags & (INSTANCE_SELECTED | INSTANCE_HOVERED)
+        });
         let gpu = GpuInstance {
             transform: rows(&desc.transform),
             color: [desc.color[0], desc.color[1], desc.color[2], 1.0],
             bounds: bounds.to_array(),
             mesh: desc.mesh.0,
-            flags: INSTANCE_ALIVE,
+            flags: INSTANCE_ALIVE | selected,
             reserved: [0; 2],
         };
         let slot = match self.keys.get(&key) {
@@ -337,10 +421,12 @@ impl Scene {
                 self.mesh_instances[desc.mesh.0 as usize] += 1;
                 let slot = self.free.pop().unwrap_or_else(|| {
                     self.slots.push(GpuInstance::default());
+                    self.slot_keys.push(0);
                     self.dirty_mark.push(false);
                     (self.slots.len() - 1) as u32
                 });
                 self.keys.insert(key, slot);
+                self.slot_keys[slot as usize] = key;
                 slot
             }
         };
@@ -353,7 +439,14 @@ impl Scene {
         let Some(slot) = self.keys.remove(&key) else {
             return false;
         };
-        self.mesh_instances[self.slots[slot as usize].mesh as usize] -= 1;
+        let old = &self.slots[slot as usize];
+        self.mesh_instances[old.mesh as usize] -= 1;
+        if old.flags & INSTANCE_SELECTED != 0 {
+            self.selected -= 1;
+        }
+        if old.flags & INSTANCE_HOVERED != 0 {
+            self.hovered -= 1;
+        }
         self.slots[slot as usize] = GpuInstance::default();
         self.free.push(slot);
         self.mark(slot);
@@ -507,6 +600,51 @@ mod tests {
         assert_eq!(scene.slot_of(99), Some(1), "the freed slot is reused");
         assert_eq!(scene.slot_count(), 4);
         assert_eq!(scene.len(), 4);
+    }
+
+    #[test]
+    fn selection_marks_survive_sets_and_slots_know_their_keys() {
+        let mut scene = Scene::new();
+        scene.set(7, &desc(1.0));
+        scene.set(9, &desc(2.0));
+        drain(&mut scene);
+        assert_eq!(scene.key_at(scene.slot_of(9).unwrap()), Some(9));
+        assert_eq!(scene.key_at(100), None);
+        assert!(scene.set_selected(9, true));
+        assert!(!scene.set_selected(42, true), "no such instance");
+        assert_eq!(scene.selected_count(), 1);
+        let updates = drain(&mut scene);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].flags, INSTANCE_ALIVE | INSTANCE_SELECTED);
+        // Selecting again changes nothing; moving it keeps the mark.
+        scene.set_selected(9, true);
+        assert_eq!(scene.pending_updates(), 0);
+        scene.set(9, &desc(5.0));
+        assert!(scene.is_selected(9));
+        assert_eq!(
+            drain(&mut scene)[0].flags,
+            INSTANCE_ALIVE | INSTANCE_SELECTED
+        );
+        // Removing it drops the mark with it; its slot is free.
+        let slot = scene.slot_of(9).unwrap();
+        scene.remove(9);
+        assert_eq!(scene.selected_count(), 0);
+        assert_eq!(scene.key_at(slot), None);
+        scene.set(11, &desc(3.0));
+        assert!(!scene.is_selected(11), "a reused slot starts unselected");
+        assert_eq!(scene.key_at(slot), Some(11));
+        // Hovering is a mark of its own, counted apart and kept by sets too.
+        scene.set_selected(11, true);
+        scene.set_hovered(11, true);
+        scene.set(11, &desc(4.0));
+        assert_eq!((scene.selected_count(), scene.hovered_count()), (1, 1));
+        let flags = drain(&mut scene).last().unwrap().flags;
+        assert_eq!(flags, INSTANCE_ALIVE | INSTANCE_SELECTED | INSTANCE_HOVERED);
+        scene.set_hovered(11, false);
+        assert_eq!((scene.selected_count(), scene.hovered_count()), (1, 0));
+        scene.set_hovered(11, true);
+        scene.remove(11);
+        assert_eq!((scene.selected_count(), scene.hovered_count()), (0, 0));
     }
 
     #[test]

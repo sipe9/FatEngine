@@ -13,6 +13,11 @@
       "stage": "compute"
     },
     {
+      "name": "stability_measure",
+      "function": "stability_measure",
+      "stage": "compute"
+    },
+    {
       "name": "rt_debug",
       "function": "rt_debug",
       "stage": "compute"
@@ -65,6 +70,56 @@
     {
       "name": "gi_visibility",
       "function": "gi_visibility",
+      "stage": "compute"
+    },
+    {
+      "name": "cache_clear",
+      "function": "cache_clear",
+      "stage": "compute"
+    },
+    {
+      "name": "cache_reset",
+      "function": "cache_reset",
+      "stage": "compute"
+    },
+    {
+      "name": "cache_maintain",
+      "function": "cache_maintain",
+      "stage": "compute"
+    },
+    {
+      "name": "cache_cut",
+      "function": "cache_cut",
+      "stage": "compute"
+    },
+    {
+      "name": "cache_relist",
+      "function": "cache_relist",
+      "stage": "compute"
+    },
+    {
+      "name": "cache_update",
+      "function": "cache_update",
+      "stage": "compute"
+    },
+    {
+      "name": "cache_commit",
+      "function": "cache_commit",
+      "stage": "compute"
+    },
+    {
+      "name": "cache_warm",
+      "function": "cache_warm",
+      "stage": "compute"
+    },
+    {
+      "name": "screen_probe_trace",
+      "function": "screen_probe_trace",
+      "stage": "compute"
+    },
+    {
+      "name": "screen_probe_filter",
+      "function": "screen_probe_filter",
       "stage": "compute"
     },
     {

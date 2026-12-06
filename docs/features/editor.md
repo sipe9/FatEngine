@@ -86,7 +86,7 @@
 0. ✅ **UI host spike (D-018), M2.9:** WebView2 composition prototyped and measured, CEF assessed; recommendation (a) with host-routed viewport input ([spikes/d018-ui-host.md](../spikes/d018-ui-host.md))
 1. App shell: UI host, docking layout, panels, settings, theming, command palette. Docking done ([third slice](#implemented-third-slice-docking)). ✅ First slice ([below](#implemented-first-slice-the-app-shell)): `fe-editor` hosts the React UI in WebView2 composition mode and carries the IPC; a file list, document tabs, an inspector that edits values, undo, redo and save; an automated run that drives the real UI in `fe ci`. Second slice ([below](#implemented-second-slice-the-ui-kit-and-the-schema-driven-inspector)): the shared UI kit and the tokens. Docking, settings, theming and the command palette are next
 2. Editor model: documents, commands, transactions, undo/redo (heavily tested) + IPC + TS codegen. ✅ The model (`fe_editor_model`): documents, transactions, undo, selection, autosave and recovery, and reload of files changed on disk. The IPC layer (`fe_editor_ipc`): the messages, a session serving them from the model, their generated TypeScript, and the UI's client and state mirror (`editor/ui/src/ipc`). The app shell (1) carries it over WebView2 messages
-3. Viewport with the runtime renderer + compositing + camera + selection + gizmos
+3. Viewport with the runtime renderer + compositing + camera + selection + gizmos. 🟨 The renderer under the UI ([tenth slice](#implemented-tenth-slice-the-viewport)), camera controls ([twelfth](#implemented-twelfth-slice-camera-controls)), selection of placements ([thirteenth](#implemented-thirteenth-slice-selection)) and hover ([fourteenth](#implemented-fourteenth-slice-hover)); lights in the viewport and gizmos are next
 4. Asset browser + import/reimport + thumbnails
 5. Inspector (reflection-driven). 🟨 Laid out from the reflected schemas with the kit's controls ([second slice](#implemented-second-slice-the-ui-kit-and-the-schema-driven-inspector)), with asset pickers, rotation and direction fields, and multi-object editing (slices four to eight); multi-object editing across documents waits for the viewport's selection
 6. World editing + outliner + partition minimap + partial loading
@@ -259,11 +259,252 @@ The window's body is one dockview workspace (`dockview-react`, MIT; `editor/ui/s
 - **Checked through the real UI:** before the editor starts, `fe-editor --auto` edits `Meshes.fmap` and autosaves it as a crashed session would. The scenario recovers it from the banner and undoes the recovery, checks that autosave keeps Boot.fmap's unsaved tint, rewrites a clean open map on disk (it reloads by itself) and a dirty one (its panel asks; reload), and adds a map (the file list shows it) (85 steps).
 - **A click that moved the list:** under CI load, pressing a list entry's header at the inspector's top edge sometimes scrolled the list by the press, so the release landed on another row. The recorder (the page's log of mouse events, now with focus moves, inspector scrolls, pointer captures and the inspector's scroll position) showed the browser's scroll-on-focus of the pressed button. Section header buttons now focus without scrolling (`focus({preventScroll: true})` on press); a user clicking a header at the edge would have seen the same jump. The automated click also waits for its target to hold still for a poll before pressing.
 
+## Implemented (tenth slice): the viewport
+The runtime renderer draws the open map into a Viewport dock panel, under the web UI (D-018). This is the first slice of the viewport work (work breakdown 3); camera controls, selection, the menu bar and more views follow.
+- **A hole in the page:** the page is transparent (WebView2's default background has alpha 0). Every area paints its own background, and the Viewport panel paints none once it has a picture. The panel registers its element (`viewports.ts`). Each animation frame the UI measures every registered viewport, and when anything moved it sends a `viewports` request: the device pixel ratio and, per viewport, an id the UI chooses, its rectangle in CSS pixels and the map document it shows. A hidden viewport (a tab behind another) sends a size of 0; the panel stays mounted (`renderer: "always"`), so it keeps its camera.
+- **The host** keeps a DirectComposition visual per viewport, in the root visual below the web UI's. It sets each visual's offset in physical pixels, and moves a hidden one off-screen. The visual's content is the view's swapchain (`PresentTarget::Composition`), which follows the panel's size.
+- **The game's own path** (`fe_game::view`): a `ViewEngine` opens the project's content as editor-standalone does (cooked on the fly), a GPU and the shader libraries. Opening it takes seconds the first time, so it runs on a thread while the UI says "Starting the renderer...". A `MapWorld` is the map's scene built as the game builds it, from the document's current text (`MapSource::to_asset`), so an unsaved edit shows at once: a change to background or lighting updates the scene in place, any other change rebuilds it (since the content browser slice, placements update in place too; see Fix rounds). A `MapView` renders with the game's settings for that map (GI, reflections, GTAO and fog when the map has GI settings), from a camera that frames the map's bounds. The game now builds its scene and settings through the same functions (`map_scene`, `scene_options`).
+- **Which map:** the viewport shows the map document made active last, or the last open map once that one closes.
+- **Rendering on demand:** a viewport renders after a change (a new or edited map, a new size, being shown again) for 3 seconds, so temporal effects and GI settle, and then stops; a still scene costs nothing. A frame slower than 8 ms puts the next one off by as long, so input and IPC keep at least half of the UI thread.
+- **The GPU:** `--gpu auto|warp|N|none`, or `FE_GPU` (CI sets `warp`). With `none` the viewport says it is turned off.
+- **IPC:** the `viewports` request, and a `renderer` message (idle, starting, ready with the adapter's name, or unavailable with the reason) that is also in the snapshot.
+- **Layout:** the default puts Content on the left, the Viewport in the centre, documents on its right and the Output Log underneath. The saved layout's key is now `fe:dock-layout:v2`, so an older saved layout is replaced by the new default.
+- **Checked:** a session test (the host takes the latest layout once, a malformed one is refused, the renderer's state reaches the mirror once and is in a reloaded UI's snapshot). `fe-editor --auto` checks the viewport shows ImportedScene.fmap, reads back the frame it rendered (saved next to the report as `*-viewport.png`) and checks it is a picture, then checks the panel became a hole (88 steps; it passes on a GPU and on WARP). A capture of the window from the screen showed the picture sitting in the hole.
+- **Known limits:**
+  - Each viewport has a world of its own: the renderer's GPU scene takes each change from one CPU scene, so two views of one map would hold two copies until views can share one.
+  - Rendering and world builds run on the UI thread. A change to what a map places loads the placed scenes there; choosing a scene in the picker holds the UI for one to three seconds. A render thread, with world builds off the UI thread, is planned.
+
+## Implemented (eleventh slice): the Outliner and Details
+The window is laid out around the level: the Viewport on the left, the Outliner over Details on the right (half and half), Content and the Output Log tabbed along the bottom. The left edge is kept for a Tools panel later.
+- **Maps are the level, not tabs:** opening a map makes it the level that the Viewport, Outliner and Details work on. The level is the map opened or chosen last (from Content, a recovery, or a click in the Outliner) while it stays open. Other documents (meshes, materials, scenes) open as tabs beside the Viewport, with their inspector as before.
+- **The Outliner** (`outliner/outline.ts`, pure and Node-tested; `Outliner.tsx` draws it) shows every open map as a tree. The level is in bold and other maps start collapsed. Each map's row carries its unsaved mark, a "changed on disk" note and a close button.
+  - **Environment:** Sun, Sky, Exposure and Global illumination ("off" when the map has none) stand for those categories of the map's lighting; the instance field shows when there is one.
+  - **Scenes:** each placement, named by its scene asset.
+  - **Lights:** each light, numbered by kind (Spot light 1, Point light 1), and the light field.
+- **Selection:** clicking a placement or a light selects it in the document (Ctrl adds, Shift selects a run). This is the model's selection, so the inspector, multi-edit and, later, the viewports share it. Clicking the map, an environment row or a field only chooses what Details shows, and clears the selection.
+- **Details** shows the level's properties for the Outliner's choice. The inspector takes a `scope`:
+  - the whole map (the map's row, or nothing chosen: everything as before, including multi-edit from list headers);
+  - one category of the lighting, with a button that adds lighting when the map has none;
+  - one entry's fields;
+  - for several selected entries, the block that edits them together.
+  A choice that no longer applies (the selection emptied, the entry was removed) falls back to the whole map. The question about a map changed on disk shows at the top of Details.
+- **Layout:** saved under `fe:dock-layout:v3` (older layouts are replaced by the new default). The right column takes at most 40 % of the dock (420 px), the bottom row at most 35 % (260 px).
+- **Checked:** Node tests for the tree. `fe-editor --auto` (97 steps, on a GPU and on WARP) now finds maps' unsaved marks in the Outliner, opens the Output Log's tab before reading it, checks the reset layout has all five panels, clicks a spot light in the Outliner (it alone is selected; Details shows its fields only), clicks Sun (the selection clears; Details shows the Sun fields), and clicks the map (everything again). A screen capture of the window showed the layout and a selected light.
+- **Known limits:** placed scenes do not expand into their nodes yet; the Outliner has no keyboard navigation, search or filter yet; a resized window scales the default columns proportionally instead of keeping the right column's width.
+
+## Implemented (twelfth slice): camera controls
+Each viewport's camera follows the mouse and keys, routed by the host (D-018: through the web UI costs a frame).
+- **Controls** (`editor/app/src/camera.rs`, unit-tested):
+  - Right button: look around where the camera stands. While it is held, W A S D fly, Q goes down and E up, Shift is four times as fast, and the wheel changes the flying speed.
+  - Middle button: pan; the point at the target's depth follows the mouse.
+  - Alt with the left button: orbit around the target. Alt with the right button: dolly by dragging.
+  - Wheel: dolly towards the target. Close in, it keeps going and pushes the target ahead.
+  - F: frame the whole map again.
+  - Speeds follow the map's size (its bounds' radius). The left button is kept for selection.
+- **Routing** (`viewport_input.rs`), in the window procedure, before anything reaches WebView2:
+  - A press or wheel turn inside a visible viewport belongs to that viewport until every button is up. Popups and floating panels over it are excluded: the UI reports them with the viewports, as `occluders` (elements marked `data-fe-overlay`, dockview's floating groups).
+  - A gesture that starts in the page stays the page's, even across a viewport. Moves with no button down go to the page, so its hover states stay right.
+  - Drags hide the cursor and put it back where the press was after each move, so they never run out of screen.
+  - The viewport that takes a press takes the keyboard focus, so W A S D and F act there rather than typing into a field. The next press in the page gives the focus back. Ctrl shortcuts pressed while the viewport has the focus (undo, redo, save) go on to the page's handler as a `keydown`.
+  - A viewport renders while its camera moves and while a fly key is held, then settles as before.
+- **IPC:** the `viewports` request carries `occluders`.
+- **Checked:** unit tests for the camera:
+  - looking keeps the position and orbiting keeps the target;
+  - right and up match the view matrix;
+  - a pan of a full view height moves the target by the view's height at its distance;
+  - the dolly pushes the target at the closest distance;
+  - flying follows the view and the speed.
+
+  `fe-editor --auto` (117 steps, on a GPU, on WARP and with `--gpu none`) right-drags in the viewport (the camera turns in place), presses F (framed again), turns the wheel (closer, same target), middle-drags (camera and target move together), and holds W while looking (it flies forward, still looking the same way). Its mouse messages go through the same routing as real input, but the real cursor's hiding and return to the press point are not covered by it.
+
+  Tried by hand afterwards (looking, flying, orbit, pan, dolly): the controls feel right.
+- **Known limits:** the page does not show which viewport has the keyboard focus; F frames the whole map, not the selection (that comes with selection); orthographic views come with quad view.
+
+## Implemented (thirteenth slice): selection
+A left click in a viewport selects the placement under the cursor. The selection is the document's, shared with the Outliner and Details, and every view of the map outlines it.
+- **Clicks** (`viewport_input.rs`, `pick.rs`): a left press and release that moves at most 4 pixels is a click (Alt + left still orbits). The click follows the Outliner's rules (`nextSelection`, here on JSON pointers, unit-tested):
+  - A plain click selects what is under the cursor alone; a click on nothing clears the selection.
+  - Ctrl adds it or takes it out.
+  - Shift selects the run from the last selected placement.
+- **Picking on the GPU** (`Engine/Shaders/Select`, a new library, loaded only by views; the scene library's root constants were full):
+  - `SceneRenderer::request_pick(pixel)` adds a one-thread compute pass to the next frame. It reads the visibility buffer at that pixel, follows the payload to the visible cluster and its instance slot, and writes the slot and depth.
+  - A per-frame-slot readback brings them back when that slot comes round again, two frames later. `Scene::key_at(slot)` turns the slot into the instance's key; `take_pick` returns it.
+  - `MapWorld` keeps the instance keys each placement made, so the key becomes a placement index, `/settings/scenes/i`. Nothing placed under the cursor (the background, the instance field) counts as nothing.
+- **Applying it:** the viewport hands the new selection to the host. The host sets it in the model, forwards the selection events, then sends a new `picked` message. The UI switches Details to the selection on `picked` only: clicking a field in Details selects that field too, and following every selection change would rebuild Details under the field being typed into.
+- **The outline** (`selection-outline`, after the scene resolve, alpha blended over the frame):
+  - `Scene::set_selected(key, bool)` sets a new instance flag, `INSTANCE_SELECTED`. It survives `Scene::set` and goes when the instance is removed.
+  - Each frame the viewport gives its world the placements the document has selected, however they were selected (a click, the Outliner, Details, undo). A new world after an edit gets them again.
+  - The pass reads the visibility buffer and the instance flags. Pixels within 2 pixels of a selected instance's draw in the editor's accent (`#ffc400`). The instance itself is not tinted (changed after a hand test: the outline alone reads better). It runs only while something is selected.
+- **F** frames the selection (the bounding sphere of its instances) from the current direction, or the whole map when nothing is selected.
+- **Checked:**
+  - Unit tests: the click rules, `Scene`'s selection flag and slot keys, framing a sphere.
+  - A GPU test (`tools/gpu_tests/tests/select.rs`, WARP): a pick at a quad finds its key and a pick on the background finds nothing; once the quad is selected the frame has an outline and no tint, and no outline once it is not; the forward path answers a pick with nothing at once.
+  - `fe-editor --auto` (133 steps, on a GPU and on WARP): presses F, clicks the helmet where the camera projects it (the helmet's placement alone is selected, its Outliner row is highlighted and Details shows it), Ctrl+clicks the suit (both selected) and the helmet (the suit alone), presses F (the camera moves close to the suit, looking the same way), and saves the frame with the suit outlined.
+- **Known limits:**
+  - Picking and the outline need the visibility buffer path (the editor's default). In the forward path a click finds nothing.
+  - The outline follows what is seen: the parts of a selected placement hidden behind something else are not outlined.
+  - A placed scene is selected as a whole; its nodes are not selectable on their own.
+  - Lights are not drawn in the viewport, so they cannot be clicked yet.
+
+  Tried by hand afterwards: works as it should.
+
+## Implemented (fourteenth slice): hover
+The placement under the cursor is outlined more faintly than the selection, so you can see what a click would select.
+- **Where the cursor is** (`viewport_input.rs`): a move with no button down still goes to the page (its hover states), and the router also notes the viewport under it and the position. The hover ends:
+  - on a press;
+  - when the cursor leaves the viewport or goes over a popup (also checked when the layout changes under a still cursor);
+  - when it leaves the window. The host now asks Windows for `WM_MOUSELEAVE` (`TrackMouseEvent`); the page hears it too, which clears its own hover states.
+- **Picks** carry a tag, and a frame answers up to four (`MAX_PICKS`, each its own dispatch writing its own slot), so a hover pick and a click never stand in for each other. The viewport asks for a hover pick when the cursor has moved and the last one has been answered. One is waiting at most.
+- **Rendering:** a viewport renders while any pick waits. After the hovered placement changes it renders for 250 ms, not the 3 s a scene change takes: only the outline changed. A view built again after an edit forgets the picks asked of the old one.
+- **The look:** `INSTANCE_HOVERED`, a third instance flag, kept by `Scene::set` like the selected one. The outline pass draws a hovered instance's outline at half the selection's alpha, and a 12% tint of the accent on the instance itself (the only tint: a selection is outlined only). A selected instance keeps the selection's look when hovered.
+- **Checked:**
+  - Unit test: the hovered flag's count and its survival across sets and removal.
+  - GPU test: three picks in one frame come back in order with their tags. A hovered quad gets the faint outline and the tint, not the selection's outline; selected as well, the selection's look wins (no tint).
+  - `fe-editor --auto` (138 steps, on a GPU and on WARP): moves the mouse over the helmet (its placement is hovered, nothing selected), then leaves the window (nothing hovered).
+- **Known limits:** a hover pick takes two frames to answer, so the outline lags a fast-moving cursor slightly.
+
+## Implemented (fifteenth slice): Details for the level's root and for Content
+Fixes from hand tests of the level layout.
+- **The selection look:** a selection gets only its outline; the light tint marks the hovered placement alone (see the fourteenth slice).
+- **The map's row** in the Outliner reads "Map", the map's name dim beside it.
+- **Details for the map's row** (`MAP_FOCUS`, also what shows when nothing is chosen) has the map's own settings: its placements and lights are not listed there.
+  - The inspector's `all` scope takes `summarized` lists: each shows as a row with a count ("3 items, chosen in the Outliner") and an add button. Their entries have rows in the Outliner.
+  - A field clicked inside an entry's Details selects the field, as before. Details keeps showing the entry that holds it, not "nothing to show".
+- **Content: choosing is not opening.**
+  - **A click chooses a file**, and Details shows it until the Outliner or a viewport chooses something.
+    - An asset opens in the core without a tab, and Details shows its properties. It closes again when the choice moves on, unless it has changes.
+    - A map does not open: Details shows its name and "Open as the level", so a stray click no longer swaps the level.
+  - **A double-click opens a file**, as does the button in Details: an asset in a tab of its own, a map as the level.
+  - **Double-clicks:** the host's window class now asks Windows for them (`CS_DBLCLKS`). The second press goes to the page as WebView2's double-click and counts as a press for the viewports.
+- **Checked:**
+  - Node tests for the root row and `MAP_FOCUS`.
+  - The GPU test: a selected quad has no tint; a hovered one does.
+  - `fe-editor --auto` (150 steps, on a GPU), which now:
+    - chooses LocalShadows.fmap (not opened; Details offers to open it);
+    - double-clicks Boot.fmap and later maps to open them;
+    - checks the map's Details counts placements and lights and lists none of their fields;
+    - chooses Helmet.fscene (open in the model, shown in Details, no tab), clicks the map (Details shows the level; the scene closed again), and opens the scene from a placement's field (now with a tab);
+    - picks scenes and edits lights through the Outliner.
+  - Viewport steps (hover, a look drag) each timed out once on a busy machine and passed on the next run.
+
+## Implemented (sixteenth slice): the menu bar, menus and dialogs
+- **Kit: menus** (`kit/menu.tsx`): one `Menu` behind a `MenuButton`, the menu bar and context menus (`useContextMenu`).
+  - Entries: items (a shortcut shown; disabled; dangerous ones in red), checkboxes that keep the menu open (for filters), submenus, headings and separators.
+  - Menus render in a portal marked `data-fe-overlay`, so over a viewport the host gives the mouse to the page.
+  - Keys: Up and Down move, Right opens a submenu, Left goes back, Enter or Space chooses, Escape closes. A press outside closes the menu.
+- **Kit: dialogs** (`kit/dialog.tsx`): `ask` puts a question in the page, not the system's box; `DialogHost` shows one at a time.
+  - The backdrop dims the window and takes its input, viewports included.
+  - Escape answers cancel and Enter the primary button. A red button loses something, so the dialog focuses the safe button first.
+- **The menu bar:**
+  - File: open a map (a submenu of the project's maps), save, save all, close the document shown, exit.
+  - Edit: undo and redo, named after the step.
+  - Select: select all the level's placements and lights, deselect all.
+  - Window: bring a panel forward, reset the layout (it left the toolbar).
+  - Help: keyboard shortcuts, about.
+  - The toolbar keeps undo, redo, save and save all as buttons.
+- **No more system dialogs:**
+  - Closing a map or asset with unsaved changes asks: Cancel, Close without saving, Save and close.
+  - Discarding a crashed session's changes asks, with a red Discard.
+- **Closing the window:**
+  - With unsaved changes and a UI connected, the host sends `confirm_close`. The page asks, then sends `quit { save }`, or nothing to stay open. A failed save keeps the editor open.
+  - File, Exit sends `close_window`, the same as the close button.
+  - The system box asks only when no UI has connected.
+- **The Outliner:** maps other than the level are dimmed, and their tooltip says a click makes them the level.
+- **Checked:**
+  - `fe-editor --auto` (161 steps, on a GPU) now:
+    - closes the unsaved Boot.fmap from the Outliner (the dialog offers to save; cancel keeps it);
+    - posts `WM_CLOSE` (the page asks about Boot.fmap; cancel stays open);
+    - resets the layout from the Window menu;
+    - undoes from the Edit menu, which names the step and shows Ctrl+Z.
+  - Screen captures of the dialog and an open menu.
+
+## Implemented (seventeenth slice): the Outliner, polished
+- **The map's editor section** (`map_source.rs`):
+  - Each placement and light may have `editor: { name, folder, hidden, locked }`, and the map `editor: { folders }`.
+  - All of it is optional and left out when empty, so maps without it are unchanged. The cooker reads it and ignores it: the game has every placement and light, hidden or not.
+  - Details leaves these fields out; the Outliner edits them.
+- **The tree** (`outline.ts`):
+  - A System folder holds the environment (Sun, Sky, Exposure, GI, the instance and light fields).
+  - The map's own folders follow, nested by path ("Props/Lamps"), then the placements and lights at the top, in document order.
+  - An entity's label is its editor name, or else the scene's name or "Spot light 2".
+  - A folder's eye and lock show whether everything inside is hidden or locked, nothing is, or some is (mixed).
+- **The panel:**
+  - A toolbar: Add (a placed scene from a submenu of the project's scenes, a point or spot light, a folder), a search box (Escape clears it) and Filter (placed scenes, lights, System; kept between sessions).
+  - Columns: the eye (hidden entities are not drawn in the viewports) and the lock (locked ones are not hovered or picked there). On a folder they apply to everything inside.
+  - Rows are dragged onto a folder, or onto the map's row for the top level. Pointer events, not HTML drag and drop, which composition hosting does not deliver without the host.
+  - Rename in place: double-click, F2 or the context menu. An empty name goes back to the default one.
+  - Context menus:
+    - an entity: rename, duplicate, delete, move to a folder (or a new one), hide, lock;
+    - a folder: add here, rename, hide, lock, delete (what was inside moves to the parent);
+    - the map: add, make it the level, close.
+  - Right-click on an unselected entity selects it first. An action on a selected row applies to the whole selection.
+- **Edits** (`edits.ts`): plain functions from the document's JSON to `doc.apply` ops, so each action is one undo step. Adding creates the lighting or the list when the map has none.
+- **Delete and duplicate:** in the Edit menu, and on Delete and Ctrl+D outside text fields. The host passes Delete (and Ctrl letters, as before) from a focused viewport to the page.
+- **The viewport** keeps a map from document index to world index: hidden placements are left out of the world, and picks and the selection are translated both ways.
+- **Checked:**
+  - Node tests for the tree, the filter and search, and the edits (60 in all).
+  - `fe-editor --auto` (222 steps, on a GPU) now:
+    - locks the helmet (not hovered, a click changes nothing) and unlocks it;
+    - adds a folder from Add and names it, drags the suit and the stage into it, and hides it (the helmet is still hovered, where the suit stood nothing is);
+    - filters out placed scenes, and searches;
+    - renames the helmet by a double-click, duplicates it from the Edit menu, deletes the copy with Delete, and deletes the helmet with Delete in the viewport;
+    - undoes all of it, back to the file as opened.
+  - Screen captures of the Add menu, the Filter menu, a hidden folder and a row's context menu.
+
+## Implemented (eighteenth slice): the content browser
+- **The panel** (`content/ContentBrowser.tsx`, its model in `content/content.ts`):
+  - A toolbar: Add (a new folder; a new map, material or scene), a search box, Filter (a checklist of kinds), the grid and list views, a size slider for the tiles, and Refresh.
+  - The folder tree on the left, the open folder's path as crumbs, then its folders and files: tiles (the kind's icon over a bar of its colour) or rows. A search looks in every folder and notes where each match is.
+  - Open files are in bold, unsaved ones have the dirty mark, and files an import made have a small corner mark.
+  - A click chooses a file for Details (Ctrl adds, Shift runs). A double-click opens a file or enters a folder.
+  - Keys while the panel has the focus: Delete, F2, Ctrl+D, Ctrl+A, Enter and Backspace (up a folder). They do not reach the level's Delete and Ctrl+D. After a rename ended by Enter or Escape the panel takes the keyboard back.
+  - Files and folders are dragged onto a folder in the tree, a folder item or a crumb, with a label by the pointer. Pointer events, as in the Outliner.
+  - Context menus: on a file, open, rename, duplicate, delete and copy path; on a folder, open, new folder, create, rename and delete; on the empty space, new folder and create.
+  - The folder, view, size and filter are kept between sessions (`localStorage`, `fe:content`).
+- **The file operations** (`fe_editor_ipc::content`, requests `create_folder`, `new_asset`, `rename`, `move`, `duplicate`, `references`, `delete`):
+  - Names are relative to the content folder with `/`, and checked: no `..`, no root, nothing outside.
+  - A new asset gets a fresh GUID and a `name` equal to its file stem, written through the model, so it is checked as when saved.
+  - Rename keeps the extension and refuses a name that is taken (a change of case alone is allowed). Rename and move carry bulk sidecars named after the file (`<file>.<rest>`) with it, and update `name` where it was the file stem (maps, fonts and shaders require that).
+  - Open documents follow their files (`EditorModel::relocate`, event `moved`): a clean document re-reads the file at its new path without an undo step. A document with unsaved changes is refused, and so is a file open as another document.
+  - Duplicate makes `<stem> 2.ext` (the next free number) with a new GUID, and copies its sidecars.
+  - References are GUIDs, so moves keep them. Before a delete the UI asks which files mention the GUID (a text scan of every file the editor can open) and lists them in the dialog.
+  - Delete closes open documents and moves the files and their sidecars to the recycle bin (`SHFileOperationW` with undo allowed). The automated run deletes for good.
+  - Files an import made (listed in a `.fimport`'s `assets`) cannot be renamed, moved or deleted: reimporting would bring them back. The listing names the `.fimport`, and the menu shows it on the disabled items. They can be duplicated.
+- **Checked:**
+  - Node tests for kinds, a folder's items, search and the filter, fresh names, renames, moves and paths that follow moves (65 UI tests in all).
+  - A session test: a new folder and asset, rename with a sidecar and the open document following, move, duplicate, references, delete, and refusals (an import's file, a taken name, a name outside the content folder, unsaved changes, a folder moved into itself).
+  - `fe-editor --auto` (265 steps, on a GPU) now:
+    - adds a folder and renames it, creates a material and renames it, and checks the file and Details;
+    - drags the material into the folder and enters it;
+    - duplicates it from the context menu, renames the copy with F2, and deletes it with Delete through the dialog;
+    - writes a material that uses the first one, then checks that deleting the first lists that user in the dialog, and cancels;
+    - shows tiles, then searches for an import's material and checks that rename and delete are disabled and name the `.fimport`.
+  - The automated run's copy of the content now includes the `.fimport` files. Its viewport selection checks wait for a click's pick to answer, so a late answer no longer moves Details back to the level (this failed about one run in three).
+  - Screen captures of the list, the tiles and a tile's context menu.
+
+## Implemented (nineteenth slice): on-screen stats and view modes
+- **Over the viewport** (`dock/ViewportPanel.tsx`, `dock/viewportView.ts`): a toolbar at the top right and the stats at the bottom right, drawn by the page over the hole. The toolbar and its menu are overlays (the host gives the mouse to the page there); the stats let the mouse through to the viewport. The choices are kept between sessions (`fe:viewport`).
+  - **Stats** (toggle): the selected placements' name (or the map's), their triangles and instances (else the whole map's triangles, instances, meshes and local lights), the size in pixels, the GPU's time for a frame (the median of recent frames, from the GPU profiler's frame scope) and the frames rendered in the last second ("idle" when nothing changed, as viewports render on demand).
+  - **Render every frame** (toggle): keeps the viewport rendering, so the frame rate and GPU time mean something. The path tracer view does so on its own, to keep adding samples.
+  - **View mode** (menu): Lit, Path trace, and the renderer's debug views (`--vgeo-debug`) in groups: triangles, clusters, LOD levels, rasterizer; light count, shadow levels, GI probes; virtual texture mips and residency; ray traced instances and hit shading.
+- **Protocol:** `ViewportRect` carries `debug_view`, `realtime` and `stats`; the host sends `viewport_stats` (at most 4 times a second, only when they changed) to viewports that ask.
+- **Engine:** `Scene::mesh_triangles` (full detail; a virtual mesh's source triangles), `MapWorld::stats`, `MapView::set_debug_view` and `MapView::gpu_ms`.
+- **Checked:** Node tests for the view modes and the stats lines (67 UI tests); `fe-editor --auto` (276 steps) shows the stats and checks they count triangles and instances, switches to the triangles view and checks the host shows it, goes back to lit and hides the stats.
+- **Not yet:** material channel views (albedo, metalness, roughness, AO, emissive, normals), lighting only and wireframe need renderer work; draw calls are not counted (the GPU culls and draws indirectly).
+
+## Fix rounds
+- **Placements update in place** (`Placement::update`, `MapWorld::update`): moving, rotating, scaling, hiding, adding or removing a placement used to rebuild the viewport's world, which loads every placed scene again (about 3 seconds each time, also for each step of a drag in Details). Now a placement of the same scene moves its instances, keeping their keys, and one of another scene is placed again from the scenes kept loaded (every scene placed so far stays loaded, so restoring or showing one does not cook it again). Only a change to the instance field or GI, or a first placement in a map that had none, rebuilds. In `fe-editor --auto`, hiding a folder went from about 5.8 s to 0.2 s.
+- **New assets are written, not opened** (`EditorModel::write_new`): the content browser's Add used to open, save and close a document, and the open and close could reach the UI in separate batches, which once lost the name field of the new asset in `fe-editor --auto`.
+- **Hovering no longer makes the GI flicker** (`SceneRenderer::hold_gi`, `MapView::hold_gi`): probe GI updates its probes every frame with newly rotated rays, and with a still camera that shows as noise on the walls, most in shadow and near openings (in GIOutdoor's hall, a mean change of 0.35 per frame with patches of about 15 levels). Hovering, picking and selecting render a still view, so the noise showed whenever the mouse moved. Now a viewport's probes update only in the 3 seconds after a change of the scene, the camera, the size or the view mode; frames after that, redrawn for outlines, hold the probes' light (in the same view, a mean change of 0.008). The renderer still updates held probes before their first update, when the camera takes their grid elsewhere, and when the distant light jumps. A GPU test (`gi_probes`) checks that held probes and the picture stay the same, that letting go updates them, and that a scrolled grid updates them while held. The noise while the camera moves is the probes' own and is the same in the game.
+
 ## Next steps
 In order; each is a slice with its own `fe ci --quick` and commit.
 
-1. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set; a Window menu to reopen panels.
-2. **The viewport (work breakdown 3):** a dock panel whose area the runtime renderer draws into, as a DirectComposition visual under the UI; input routed by the host (D-018), camera controls and selection.
+1. **Lights in the viewport:** markers for point and spot lights (and the spot's cone when selected), selected by a click like placements.
+2. **Gizmos:** move, rotate and scale the selection in the viewport, as one undo step per drag.
+3. **More views** (and the menu bar's View menu): quad view with orthographic views, views of one map sharing its world (a renderer change), preview panels with worlds of their own (a mesh, a material), and a render thread.
+4. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set.
+5. **The content browser, later:** thumbnails rendered by the runtime renderer, import from the browser, and drag and drop from the system's file manager.
 
 ## Open questions
 - D-018: WebView2 composition mode or CEF off-screen rendering? Decided (M2.9 spike, accepted by the project owner): (a) on Win64 with host-routed viewport input, CEF the fallback for macOS/Linux.

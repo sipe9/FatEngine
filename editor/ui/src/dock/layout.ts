@@ -1,10 +1,14 @@
 // What the dock holds, kept pure so it is tested under Node: the fixed panels, one panel per
-// open document, and how the panels follow the core's list of open documents (the core is the
-// source of truth: a document panel opens when the core opens the document and closes when
-// the core closes it, never the other way round).
+// open document that is not a map (maps show in the Viewport, Outliner and Details), and how
+// the panels follow the core's list of open documents (the core is the source of truth: a
+// document panel opens when the core opens the document and closes when the core closes it,
+// never the other way round).
 
-/** The fixed panels: always present, not closable. */
+/** The fixed panels: always present, not closable; in the order the default layout adds them. */
 export const FIXED_PANELS = [
+  { id: "viewport", title: "Viewport" },
+  { id: "outliner", title: "Outliner" },
+  { id: "details", title: "Details" },
   { id: "content", title: "Content" },
   { id: "log", title: "Output Log" },
 ] as const;
@@ -48,10 +52,16 @@ export function reconcile(panelIds: readonly string[], docs: readonly number[]):
 }
 
 /** Where the saved layout lives (the WebView2 profile keeps it across runs). */
-export const LAYOUT_KEY = "fe:dock-layout:v1";
+export const LAYOUT_KEY = "fe:dock-layout:v3";
 
-/** Sizes of the default layout, in CSS pixels. */
-export const DEFAULT_SIZES = { content: 260, log: 140 } as const;
+/** The default layout's sizes in CSS pixels: the right column's width and the bottom row's
+ *  height, each at most this share of the dock. */
+export const DEFAULT_SIZES = { right: 420, rightShare: 0.4, bottom: 260, bottomShare: 0.35 } as const;
+
+/** A map document: it shows in the Viewport, Outliner and Details rather than a panel. */
+export function isMap(file: string): boolean {
+  return file.toLowerCase().endsWith(".fmap");
+}
 
 /** Reads the saved layout; null when there is none or it does not parse. */
 export function loadLayout(storage: Pick<Storage, "getItem">): unknown {

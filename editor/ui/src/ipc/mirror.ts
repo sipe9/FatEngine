@@ -17,6 +17,7 @@ import type {
   JsonValue,
   Op,
   RecoveryEntry,
+  RendererState,
   ServerMessage,
   Snapshot,
 } from "../../../schema/ipc";
@@ -36,6 +37,8 @@ export interface State {
   readonly recovery: readonly RecoveryEntry[];
   /** Open documents whose files changed on disk, waiting for a decision. */
   readonly disk: readonly DiskConflict[];
+  /** The viewports' renderer. */
+  readonly renderer: RendererState;
 }
 
 /** An event that does not fit the state: the mirror and the core have parted. */
@@ -54,6 +57,7 @@ export function fromSnapshot(snapshot: Snapshot): State {
     commands: snapshot.commands,
     recovery: snapshot.recovery,
     disk: snapshot.disk,
+    renderer: snapshot.renderer,
   };
 }
 
@@ -68,12 +72,14 @@ export function toSnapshot(state: State): Snapshot {
     commands: [...state.commands],
     recovery: [...state.recovery],
     disk: [...state.disk],
+    renderer: state.renderer,
   };
 }
 
 /**
  * Takes in a message: events change the state, a snapshot replaces it, `recovery` and `disk`
- * replace their lists, other replies, errors and notices leave it as it is.
+ * replace their lists, `renderer` its state, other replies, errors and notices leave it as it
+ * is.
  */
 export function receive(state: State | null, message: ServerMessage): State | null {
   switch (message.type) {
@@ -91,9 +97,14 @@ export function receive(state: State | null, message: ServerMessage): State | nu
       return state === null ? null : { ...state, recovery: message.recoverable };
     case "disk":
       return state === null ? null : { ...state, disk: message.changes };
+    case "renderer":
+      return state === null ? null : { ...state, renderer: message.renderer };
     case "error":
     case "notice":
     case "files_changed":
+    case "picked":
+    case "viewport_stats":
+    case "confirm_close":
       return state;
   }
 }
@@ -113,6 +124,8 @@ export function applyEvent(state: State, event: Event): State {
       documents.delete(event.doc);
       return { ...state, documents };
     }
+    case "moved":
+      return withDocument(state, { ...document(state, event.doc), file: event.file });
     case "changed": {
       const doc = document(state, event.doc);
       const root = event.ops.reduce(applyOp, doc.root);

@@ -88,6 +88,120 @@ pub enum Request {
     KeepChanges {
         doc: DocId,
     },
+    /// Closes the editor's window as its close button does (`done`): with unsaved changes the
+    /// core asks the UI first (`confirm_close`).
+    CloseWindow,
+    /// Closes the editor (`done`), after saving every dirty document when `save`. Refused when
+    /// saving fails: the editor stays open.
+    Quit {
+        save: bool,
+    },
+    /// Makes a folder under the content folder, with its parents (`done`). Names here are
+    /// relative to the content folder, with `/` separators (`Maps/Caves`).
+    CreateFolder {
+        name: String,
+    },
+    /// Writes a new asset (`names`: its name): `root` with a fresh `guid` and a `name` from the
+    /// file name, checked by its kind and saved.
+    NewAsset {
+        name: String,
+        root: Node,
+    },
+    /// Renames a file or folder to the whole name `to` (`names`: it). Sidecars, and a `name`
+    /// that follows the file name, go along; an open document follows its file. Refused for an
+    /// importer's outputs and for open documents with unsaved changes.
+    Rename {
+        name: String,
+        to: String,
+    },
+    /// Moves files and folders into `folder` (`""`: the top) (`names`: their new names, in
+    /// order), as `rename` does.
+    Move {
+        names: Vec<String>,
+        folder: String,
+    },
+    /// Copies a file beside itself with a fresh GUID and its own sidecars (`names`: the copy).
+    Duplicate {
+        name: String,
+    },
+    /// The files that reference any of these files (or the files in these folders) by GUID
+    /// (`names`), the named files themselves left out.
+    References {
+        names: Vec<String>,
+    },
+    /// Deletes files (with their sidecars) and folders, to the recycle bin where the host has
+    /// one (`done`). Open documents among them close; refused as `rename` is.
+    Delete {
+        names: Vec<String>,
+    },
+    /// Where the UI shows viewports (`done`): the whole list each time, so a viewport left out
+    /// is gone. The host renders each one under the UI, in the hole the UI leaves for it.
+    Viewports {
+        /// Device pixels per CSS pixel.
+        dpr: f64,
+        viewports: Vec<ViewportRect>,
+        /// What the page shows over viewports (popups, floating panels): input there is the
+        /// page's.
+        occluders: Vec<PageRect>,
+    },
+}
+
+/// A rectangle of the page in CSS pixels from its top left.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+pub struct PageRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// One viewport the UI shows: its place in CSS pixels from the page's top left, and what it
+/// shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+pub struct ViewportRect {
+    /// Chosen by the UI; the same id keeps the same viewport (its camera, its GPU state).
+    pub id: String,
+    /// The open map document it shows; `null` shows nothing.
+    pub doc: Option<DocId>,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// The renderer's debug view shown instead of the lit picture, by its `--vgeo-debug`
+    /// name (`clusters`, `triangles`, `gi`, ...); empty or `off`: lit.
+    #[serde(default)]
+    pub debug_view: String,
+    /// Render every frame, not only after a change (frame rates and GPU times mean
+    /// something, a path tracer keeps adding samples).
+    #[serde(default)]
+    pub realtime: bool,
+    /// Send its `viewport_stats` (a few times a second while they change).
+    #[serde(default)]
+    pub stats: bool,
+}
+
+/// What a viewport shows and how fast, for its on-screen stats.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct ViewportStats {
+    /// Frames rendered in the last second (0 when nothing changed: viewports render on
+    /// demand unless `realtime`).
+    pub fps: f64,
+    /// The GPU's time for a frame, the median of recent frames (`null` before any).
+    pub gpu_ms: Option<f64>,
+    /// In physical pixels.
+    pub width: u32,
+    pub height: u32,
+    pub instances: u64,
+    pub meshes: u64,
+    /// Triangles at full detail (virtual meshes: their source triangles).
+    pub triangles: u64,
+    /// Local lights.
+    pub lights: u64,
+    /// The selected placements' instances and triangles.
+    pub selected_instances: u64,
+    pub selected_triangles: u64,
 }
 
 /// A message from the core.
@@ -117,6 +231,10 @@ pub enum ServerMessage {
     Disk {
         changes: Vec<DiskConflict>,
     },
+    /// The viewports' renderer changed state.
+    Renderer {
+        renderer: RendererState,
+    },
     /// Something to tell the user that no request asked for (a document reloaded because its
     /// file changed, autosave failing).
     Notice {
@@ -125,6 +243,21 @@ pub enum ServerMessage {
     },
     /// Files were added, removed or renamed under the content folder: list them again.
     FilesChanged,
+    /// A click in a viewport changed the selection in document `doc` (the selection itself
+    /// came in events before this): Details shows it.
+    Picked {
+        doc: DocId,
+    },
+    /// A viewport's stats, for viewports that asked (`stats`).
+    ViewportStats {
+        viewport: String,
+        stats: ViewportStats,
+    },
+    /// The window is closing with unsaved changes in these files: the UI asks whether to save
+    /// them, then sends `quit`, or nothing to stay open.
+    ConfirmClose {
+        files: Vec<PathBuf>,
+    },
 }
 
 impl ServerMessage {
@@ -162,10 +295,16 @@ pub enum Reply {
         docs: Vec<DocId>,
     },
     /// To `files`: the content folder (`null` when the session has none) and the files in it,
-    /// sorted by name.
+    /// sorted by name, and every folder in it (empty ones too), by name.
     Files {
         root: Option<PathBuf>,
         files: Vec<FileEntry>,
+        #[serde(default)]
+        folders: Vec<String>,
+    },
+    /// Files or folders, by name relative to the content folder.
+    Names {
+        names: Vec<String>,
     },
 }
 
@@ -182,6 +321,10 @@ pub struct FileEntry {
     /// Its header's `guid`, what references to it hold; `null` without a readable header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guid: Option<Guid>,
+    /// The import that made it (`Imported/Helmet.fimport`): the importer owns it, so it is
+    /// not renamed, moved or deleted here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed: Option<String>,
 }
 
 /// The core's state, as the UI mirrors it.
@@ -201,6 +344,24 @@ pub struct Snapshot {
     pub recovery: Vec<RecoveryEntry>,
     /// Open documents whose files changed on disk, waiting for a decision.
     pub disk: Vec<DiskConflict>,
+    /// The viewports' renderer.
+    pub renderer: RendererState,
+}
+
+/// The renderer behind the viewports.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RendererState {
+    /// Not started: no viewport has shown a map yet.
+    #[default]
+    Idle,
+    /// Opening the GPU and compiling shaders.
+    Starting,
+    /// Rendering, on this GPU.
+    Ready { adapter: String },
+    /// It could not start (no GPU, missing engine content), or it was turned off
+    /// (`--gpu none`).
+    Unavailable { reason: String },
 }
 
 /// A document with autosaved changes to recover.

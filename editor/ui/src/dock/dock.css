@@ -80,8 +80,20 @@
   color: var(--text);
 }
 
+/* Groups are transparent so the viewport panel can be a hole (see styles.css); every other
+   panel, and an empty group, paints the panel colour itself. */
+.dockview-theme-fe .dv-dockview,
+.dockview-theme-fe .dv-groupview {
+  background-color: transparent;
+}
+
+.dockview-theme-fe .dv-watermark {
+  background: var(--panel);
+}
+
 /* A panel's body fills its group and lays its content out in a column. */
 .dock-panel {
+  background: var(--panel);
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -142,4 +154,74 @@
   margin-right: var(--s2);
   color: var(--text-off);
   font-family: var(--mono);
+}
+
+/* Viewport: a hole the host renders into once it has a picture; until then it paints the
+   background and says why. */
+
+.viewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+}
+
+.viewport.live {
+  background: transparent;
+}
+
+.viewport-message {
+  margin: 0;
+  color: var(--text-dim);
+}
+
+/* Over the viewport's picture: the toolbar (top right) and the stats (bottom right). */
+.viewport-bar {
+  position: absolute;
+  top: var(--s2);
+  right: var(--s2);
+  display: flex;
+  gap: var(--s1);
+  align-items: center;
+}
+
+.viewport-bar .fe-button {
+  background: var(--raised);
+}
+
+.viewport-toggle {
+  display: grid;
+  place-items: center;
+  width: var(--control);
+  padding: 0;
+  color: var(--text-dim);
+}
+
+.viewport-toggle:hover {
+  color: var(--text);
+}
+
+.viewport-toggle.on {
+  background: var(--pressed);
+  color: var(--accent);
+}
+
+.viewport-stats {
+  position: absolute;
+  right: var(--s3);
+  bottom: var(--s3);
+  color: var(--text);
+  font-size: var(--size-small);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  text-align: right;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 80%);
+  pointer-events: none;
+}
+
+.viewport-stats-title {
+  color: var(--accent);
+  font-weight: 700;
 }

@@ -14,8 +14,9 @@ body,
   margin: 0;
 }
 
+/* The page is transparent: the viewports render under it (D-018), so every area paints its
+   own background and only a viewport's hole leaves the page see-through. */
 body {
-  background: var(--bg);
   color: var(--text);
   font: var(--size) / 1.4 var(--font);
   overflow: hidden;
@@ -39,7 +40,9 @@ input {
 }
 
 .no-host {
+  height: 100%;
   padding: var(--s4);
+  background: var(--bg);
   color: var(--text-dim);
 }
 
@@ -47,14 +50,16 @@ code {
   font-family: var(--mono);
 }
 
-/* Layout: panels separated by 1 px of --line. */
+/* Layout: panels separated by 1 px of --line (borders: the shell itself is transparent). */
 
 .shell {
   display: grid;
   grid-template-rows: 36px minmax(0, 1fr) 24px;
-  gap: 1px;
   height: 100%;
-  background: var(--line);
+}
+
+.shell > * + * {
+  border-top: 1px solid var(--line);
 }
 
 .shell.with-banner {
@@ -86,7 +91,6 @@ code {
 .workspace {
   min-width: 0;
   min-height: 0;
-  background: var(--bg);
 }
 
 /* Toolbar */
@@ -103,9 +107,36 @@ code {
   display: block;
 }
 
-.product {
-  font-weight: 700;
+/* The menu bar's titles: flat until hovered; the open one in the accent. */
+.menubar {
+  display: flex;
+  align-self: stretch;
+  align-items: center;
   margin-right: var(--s2);
+}
+
+.menubar-title {
+  height: 26px;
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text);
+  font: var(--size) var(--font);
+  cursor: default;
+}
+
+.menubar-title:hover {
+  background: var(--hover);
+}
+
+.menubar-title.open {
+  background: var(--hover);
+  color: var(--accent);
+}
+
+.menubar-title:focus-visible {
+  outline: 1px solid var(--accent);
 }
 
 .tool-group {
@@ -116,78 +147,6 @@ code {
 .history {
   margin-left: auto;
   color: var(--text-dim);
-}
-
-/* Content list */
-
-.files {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-
-.files-bar {
-  display: flex;
-  align-items: center;
-  gap: var(--s1);
-  flex: none;
-  padding: var(--s2) var(--s1) var(--s2) var(--s2);
-}
-
-.filter {
-  flex: 1 1 0;
-}
-
-.file-list {
-  flex: 1 1 0;
-  min-height: 0;
-  margin: 0;
-  padding: 0 0 var(--s2);
-  overflow: auto;
-  list-style: none;
-}
-
-.file-list li.dim {
-  padding: var(--s1) var(--s3);
-  color: var(--text-dim);
-}
-
-.folder {
-  padding: var(--s2) var(--s2) 2px;
-  color: var(--text-off);
-  font: var(--size-small) var(--mono);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.file {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  width: 100%;
-  min-height: var(--row);
-  padding: 0 var(--s2) 0 var(--s4);
-  background: none;
-  border: 0;
-  text-align: left;
-  cursor: pointer;
-}
-
-.file:hover {
-  background: var(--hover);
-}
-
-.file-name {
-  font-family: var(--mono);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.file.open .file-name {
-  font-weight: 700;
 }
 
 .dirty-mark {
@@ -309,4 +268,25 @@ code {
 .status-counts {
   flex: none;
   white-space: nowrap;
+}
+
+/* Help, Keyboard shortcuts. */
+.shortcuts {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.shortcuts td {
+  padding: 2px var(--s2) 2px 0;
+  vertical-align: top;
+}
+
+.shortcut-keys {
+  color: var(--text-dim);
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+
+.fe-dialog-body .dim {
+  color: var(--text-dim);
 }

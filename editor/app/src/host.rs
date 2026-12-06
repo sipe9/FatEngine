@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use fe_editor_ipc::{ServerMessage, Session};
+use fe_editor_ipc::{ServerMessage, Session, WindowRequest};
 use fe_editor_model::{DocId, EditorModel};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_COLOR, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
@@ -37,13 +37,15 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GetClientRect, HTCLIENT, IDC_ARROW, IDNO, IDYES, LoadCursorW, MB_ICONERROR,
-    MB_ICONWARNING, MB_OK, MB_YESNOCANCEL, MSG, MessageBoxW, MsgWaitForMultipleObjects, PM_REMOVE,
-    PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassExW, SM_CXICON, SM_CXSMICON, SW_SHOW,
-    SetCursor, SetForegroundWindow, ShowWindow, TranslateMessage, WM_CLOSE, WM_DESTROY,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WNDCLASSEXW,
+    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
+    DestroyWindow, DispatchMessageW, GetClientRect, HTCLIENT, IDC_ARROW, IDNO, IDYES, LoadCursorW,
+    MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNOCANCEL, MSG, MessageBoxW,
+    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT,
+    RegisterClassExW, SM_CXICON, SM_CXSMICON, SW_SHOW, SetCursor, SetForegroundWindow, ShowWindow,
+    TranslateMessage, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW,
     WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, w};
@@ -51,6 +53,8 @@ use windows::core::{HSTRING, Interface, PCWSTR, w};
 use crate::args::{Args, Ui};
 use crate::auto::Auto;
 use crate::recovery::{self, AUTOSAVE_INTERVAL, Report, Start};
+use crate::viewport::Viewports;
+use crate::viewport_input::{self, KeyRouted, Routed};
 use crate::watch::ContentWatch;
 use crate::{BoxError, EXIT_NO_WEBVIEW2};
 
@@ -81,7 +85,10 @@ pub(crate) struct Host {
     pub(crate) hwnd: HWND,
     dcomp: IDCompositionDesktopDevice,
     _target: IDCompositionTarget,
-    _root: IDCompositionVisual2,
+    root: IDCompositionVisual2,
+    /// The web UI's visual; the viewports' go under it.
+    web_visual: IDCompositionVisual2,
+    pub(crate) viewports: Viewports,
     controller: ICoreWebView2Controller,
     pub(crate) webview: ICoreWebView2,
     /// Messages the UI posted, in order, waiting for [`Host::serve`].
@@ -139,6 +146,18 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
+    let gpu = match args.gpu.clone().or_else(|| std::env::var("FE_GPU").ok()) {
+        None => Some(fe_game::GpuArg::Use(fe_rhi::AdapterSelect::Auto)),
+        Some(text) => match fe_game::GpuArg::parse(&text) {
+            Some(fe_game::GpuArg::Off) => None,
+            Some(gpu) => Some(gpu),
+            None => {
+                return Err(
+                    format!("--gpu: auto, warp, none or an adapter index, not {text}").into(),
+                );
+            }
+        },
+    };
     let title = format!("{name}: FatEngine Editor");
     AUTOMATED.with(|a| a.set(args.auto.is_some()));
     let mut host = Host::create(
@@ -147,8 +166,21 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
         &data_dir,
         model,
         Session::with_content(&content),
+        Viewports::new(
+            &project,
+            gpu,
+            fe_game::view::ViewGi {
+                cache: args.gi_cache,
+                screen_probes: args.gi_screen_probes,
+            },
+        ),
     )?;
     host.webview2_version = version;
+    // Deleted content goes to the recycle bin; an automated run works on a copy of the
+    // project, so it deletes for good rather than filling the bin.
+    if args.auto.is_none() {
+        host.session.set_trash(crate::trash::to_recycle_bin);
+    }
     let mut autosave = match start {
         Start::Owned {
             autosave,
@@ -182,7 +214,15 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
         .map(|report| Auto::new(report.clone(), content.clone()));
 
     'outer: loop {
-        let timeout = if auto.is_some() { 10 } else { 100 };
+        // A rendering viewport paces the loop by presenting (a frame slot per display refresh),
+        // or after a slow frame by waiting as long for input.
+        let timeout = if let Some(wait) = host.viewports.wait() {
+            u32::try_from(wait.as_millis()).unwrap_or(u32::MAX)
+        } else if auto.is_some() {
+            10
+        } else {
+            100
+        };
         let handles = watch.as_ref().map(ContentWatch::handles);
         // SAFETY: waits on this thread's message queue and the watch's own handles.
         unsafe {
@@ -208,6 +248,7 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
             host.fit()?;
         }
         host.serve();
+        host.frame_viewports()?;
         let now = Instant::now();
         if let Some(w) = watch.as_mut() {
             w.track(&host.model);
@@ -227,7 +268,15 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
             };
             host.post_all(&out);
         }
-        if CLOSE_REQUESTED.with(|c| c.replace(false)) && (auto.is_some() || host.confirm_close()) {
+        let quit = match host.session.take_window() {
+            Some(WindowRequest::Close) => {
+                CLOSE_REQUESTED.with(|c| c.set(true));
+                false
+            }
+            Some(WindowRequest::Quit) => true,
+            None => false,
+        };
+        if quit || (CLOSE_REQUESTED.with(|c| c.replace(false)) && host.confirm_close()) {
             // SAFETY: our window; WM_DESTROY posts the quit message.
             unsafe { DestroyWindow(host.hwnd)? };
         }
@@ -296,18 +345,85 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }
         m if (WM_MOUSEMOVE..=WM_MOUSEHWHEEL).contains(&m) || m == WM_MOUSELEAVE => {
             if !AUTOMATED.with(Cell::get) {
-                forward_mouse(hwnd, m, wparam, lparam);
+                route_mouse(hwnd, m, wparam, lparam, false);
             }
             LRESULT(0)
         }
         WM_AUTO_MOUSE => {
             let m = (wparam.0 >> 16) as u32;
-            forward_mouse(hwnd, m, WPARAM(wparam.0 & 0xFFFF), lparam);
+            route_mouse(hwnd, m, WPARAM(wparam.0 & 0xFFFF), lparam, true);
             LRESULT(0)
+        }
+        WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
+            match viewport_input::route_key(msg, wparam) {
+                KeyRouted::Viewport => LRESULT(0),
+                KeyRouted::Shortcut(key, shift) => {
+                    page_key(&key.to_string(), true, shift);
+                    LRESULT(0)
+                }
+                KeyRouted::Delete => {
+                    page_key("Delete", false, false);
+                    LRESULT(0)
+                }
+                // SAFETY: default handling.
+                KeyRouted::Window => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            }
+        }
+        WM_CAPTURECHANGED => {
+            viewport_input::capture_lost();
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            viewport_input::focus_lost();
+            // SAFETY: default handling.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         // SAFETY: default handling.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+/// Routes a window mouse message: to a viewport (viewport_input.rs) or to WebView2.
+fn route_mouse(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, automated: bool) {
+    match viewport_input::route_mouse(hwnd, msg, wparam, lparam, automated) {
+        Routed::Viewport => {}
+        Routed::Page => forward_mouse(hwnd, msg, wparam, lparam),
+        Routed::PageTakesFocus => {
+            COMPOSITION.with(|c| {
+                if let Some(controller) = c
+                    .borrow()
+                    .as_ref()
+                    .and_then(|c| c.cast::<ICoreWebView2Controller>().ok())
+                {
+                    // SAFETY: valid controller on its UI thread.
+                    let _ = unsafe {
+                        controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
+                    };
+                }
+            });
+            forward_mouse(hwnd, msg, wparam, lparam);
+        }
+    }
+}
+
+/// Hands a shortcut pressed in a viewport (a Ctrl letter, Delete) to the page's shortcut
+/// handler (it listens for `keydown` on the window).
+fn page_key(key: &str, ctrl: bool, shift: bool) {
+    let script = format!(
+        "window.dispatchEvent(new KeyboardEvent('keydown', {{key: '{key}', ctrlKey: {ctrl}, shiftKey: {shift}}}))"
+    );
+    COMPOSITION.with(|c| {
+        let webview = c
+            .borrow()
+            .as_ref()
+            .and_then(|c| c.cast::<ICoreWebView2Controller>().ok())
+            // SAFETY: valid controller on its UI thread.
+            .and_then(|controller| unsafe { controller.CoreWebView2() }.ok());
+        if let Some(webview) = webview {
+            // SAFETY: valid webview on its UI thread; the result is not needed.
+            let _ = unsafe { webview.ExecuteScript(&HSTRING::from(script), None) };
+        }
+    });
 }
 
 /// Sends a window mouse message to WebView2 (composition hosting forwards all mouse input).
@@ -324,7 +440,8 @@ fn forward_mouse(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
         data = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32 as u32;
     }
     match msg {
-        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK
+        | WM_MBUTTONDBLCLK => {
             // SAFETY: plain Win32 calls on the UI thread.
             unsafe { SetCapture(hwnd) };
         }
@@ -336,7 +453,8 @@ fn forward_mouse(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
     }
     COMPOSITION.with(|c| {
         if let Some(c) = c.borrow().as_ref() {
-            // SAFETY: valid controller; the mouse kinds equal the window message ids.
+            // SAFETY: valid controller; the mouse kinds equal the window message ids (a
+            // double-click's second press too, which the page counts as one).
             let _ = unsafe {
                 c.SendMouseInput(
                     COREWEBVIEW2_MOUSE_EVENT_KIND(msg as i32),
@@ -363,6 +481,7 @@ impl Host {
         data_dir: &Path,
         model: EditorModel,
         session: Session,
+        viewports: Viewports,
     ) -> Result<Host, BoxError> {
         // Window: no redirection bitmap, so only DirectComposition content shows.
         // SAFETY: standard window class registration and creation on this thread.
@@ -370,7 +489,8 @@ impl Host {
             let instance = GetModuleHandleW(None)?;
             let class = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
-                style: CS_HREDRAW | CS_VREDRAW,
+                // Double-clicks for the page (Content opens a file on one).
+                style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
                 lpfnWndProc: Some(wndproc),
                 hInstance: instance.into(),
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
@@ -508,7 +628,9 @@ impl Host {
             hwnd,
             dcomp,
             _target: target,
-            _root: root,
+            root,
+            web_visual,
+            viewports,
             controller,
             webview,
             inbox,
@@ -524,6 +646,52 @@ impl Host {
         unsafe {
             self.controller.SetBounds(client_rect(self.hwnd))?;
             self.dcomp.Commit()?;
+        }
+        Ok(())
+    }
+
+    /// Places the viewports where the UI last said, renders them, and tells the UI what the
+    /// renderer is doing.
+    fn frame_viewports(&mut self) -> Result<(), BoxError> {
+        let mut commit = false;
+        if let Some(layout) = self.session.take_viewports() {
+            self.viewports
+                .layout(layout, &self.dcomp, &self.root, &self.web_visual)?;
+            commit = true;
+        }
+        let outcome = self.viewports.frame(&self.model);
+        if let Some(state) = outcome.renderer {
+            let out = self.session.set_renderer(state);
+            self.post_all(&out);
+        }
+        for problem in outcome.problems {
+            let out = self.session.notify(problem, true);
+            self.post_all(&out);
+        }
+        for (viewport, stats) in &outcome.stats {
+            let out = self.session.viewport_stats(viewport, *stats);
+            self.post_all(&out);
+        }
+        // A click in a viewport selected something: the UI hears the selection as from any
+        // change, then that a viewport made it (Details shows it).
+        if let Some((doc, pointers)) = outcome.select {
+            match self.model.select(crate::viewport::items(doc, &pointers)) {
+                Ok(()) => {
+                    for events in self.session.pump_text(&mut self.model) {
+                        self.post(&events);
+                    }
+                    let out = self.session.picked(doc);
+                    self.post_all(&out);
+                }
+                Err(e) => {
+                    let out = self.session.notify(format!("Viewport: {e}"), true);
+                    self.post_all(&out);
+                }
+            }
+        }
+        if commit || outcome.commit {
+            // SAFETY: valid device on the UI thread.
+            unsafe { self.dcomp.Commit()? };
         }
         Ok(())
     }
@@ -596,8 +764,9 @@ impl Host {
         slot
     }
 
-    /// Before the window closes: saves, discards or keeps unsaved changes as the user says.
-    /// True when the window may close.
+    /// Before the window closes: true when nothing is unsaved. Otherwise a connected UI asks
+    /// in the page (it answers with `quit`, or nothing to stay open); without one, the system's
+    /// box asks here and saves, discards or keeps the changes as the user says.
     fn confirm_close(&mut self) -> bool {
         let dirty: Vec<PathBuf> = self
             .model
@@ -608,6 +777,11 @@ impl Host {
             .collect();
         if dirty.is_empty() {
             return true;
+        }
+        if self.session.greeted() {
+            let out = self.session.confirm_close(dirty);
+            self.post_all(&out);
+            return false;
         }
         let names: Vec<String> = dirty
             .iter()

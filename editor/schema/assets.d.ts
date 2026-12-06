@@ -100,6 +100,29 @@ export interface BulkRef {
   hash: string;
 }
 
+/**
+ * The editor's state for a placement or a light, set in the Outliner. The cooker reads it
+ * and ignores it: the game has every placement and light, hidden or not.
+ */
+export interface EditorEntitySource {
+  /** Shown in the Outliner instead of the scene's name or the light's kind. */
+  name?: string | null;
+  /** The Outliner folder holding it ("Props/Chairs"); none: the map's top level. */
+  folder?: string | null;
+  /**
+   * Not drawn in the editor's viewports.
+   *
+   * @default false
+   */
+  hidden?: boolean;
+  /**
+   * Not picked in the editor's viewports.
+   *
+   * @default false
+   */
+  locked?: boolean;
+}
+
 /** One entry point of a shader asset. */
 export interface EntrySource {
   name: string;
@@ -323,6 +346,8 @@ export interface LightSource {
    * @default 0.0
    */
   radius?: number;
+  /** The editor's state (name, folder, hidden, locked); the cooker ignores it. */
+  editor?: EditorEntitySource | null;
 }
 
 /** Intermediate map lighting (photometric units); unset fields keep the engine defaults. */
@@ -422,6 +447,19 @@ export interface LightingSource {
   gi?: GiSource | null;
 }
 
+/**
+ * The editor's state for a map: the Outliner's folders, kept even when empty. The cooker
+ * reads it and ignores it.
+ */
+export interface MapEditorSource {
+  /**
+   * Folder paths, `/` between levels ("Props/Chairs").
+   *
+   * @default []
+   */
+  folders?: string[];
+}
+
 /** Intermediate map settings. */
 export interface MapSettingsSource {
   /**
@@ -453,6 +491,8 @@ export interface MapSource {
   name: string;
   notes?: string | null;
   settings: MapSettingsSource;
+  /** The editor's own state for the map (the Outliner's folders); the cooker ignores it. */
+  editor?: MapEditorSource | null;
 }
 
 /**
@@ -576,6 +616,8 @@ export interface ScenePlacementSource {
   rotation?: [number, number, number];
   /** @default 1.0 */
   scale?: number;
+  /** The editor's state (name, folder, hidden, locked); the cooker ignores it. */
+  editor?: EditorEntitySource | null;
 }
 
 /** An intermediate scene: a node hierarchy placing meshes (a mesh may be placed many times). */

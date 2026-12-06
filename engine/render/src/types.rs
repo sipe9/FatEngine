@@ -81,6 +81,10 @@ pub struct OverlayParams {
 
 /// Instance flag: the slot holds a live instance (zeroed slots are empty).
 pub const INSTANCE_ALIVE: u32 = 1;
+/// Instance flag: selected in a tool (the editor's viewports outline it, `Engine/Shaders/Select`).
+pub const INSTANCE_SELECTED: u32 = 2;
+/// Instance flag: under the cursor in a tool (outlined more faintly than selected ones).
+pub const INSTANCE_HOVERED: u32 = 4;
 
 /// One instance of the GPU scene (`Engine/Shaders/Scene`), 96 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
@@ -93,7 +97,7 @@ pub struct GpuInstance {
     /// World-space bounding sphere `[x, y, z, radius]`.
     pub bounds: [f32; 4],
     pub mesh: u32,
-    /// [`INSTANCE_ALIVE`].
+    /// [`INSTANCE_ALIVE`], [`INSTANCE_SELECTED`], [`INSTANCE_HOVERED`].
     pub flags: u32,
     pub reserved: [u32; 2],
 }
@@ -422,67 +426,187 @@ pub struct DrawArgs {
     pub start_instance: u32,
 }
 
-/// Root constants of `Engine/Shaders/Scene` (all entries; 16 dwords, `draw` last because
-/// indirect draws write it per command).
+// Root constants of `Engine/Shaders/Scene`: one struct per pass (or per group of passes that
+// run together), each its own `ConstantBuffer<T> : register(b0)` in the shader, so a pass carries
+// exactly what it reads and none is limited by the others. DXC refuses an entry that reads two of
+// them. Passes that need nothing here (the probe updates, the reflection filters, the
+// background) set no constants: their data is in [`SceneFrame`].
+
+/// `scatter`: the delta upload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
 #[repr(C)]
-pub struct SceneParams {
-    /// `StructuredBuffer<GpuInstance>` (SRV, or UAV for the scatter upload).
+pub struct ScatterParams {
+    /// `RWStructuredBuffer<GpuInstance>`.
     pub instances: u32,
-    pub meshes: u32,
-    pub vertices: u32,
-    /// Visible instance indices: one list per draw (`GpuDraw::visible_offset`).
-    pub visible: u32,
-    /// `DrawArgs` per draw.
-    pub args: u32,
     /// `StructuredBuffer<InstanceUpdate>` and the range of this frame's updates.
     pub updates: u32,
     pub update_first: u32,
     pub update_count: u32,
-    /// Instance slots of the buffer.
-    pub capacity: u32,
-    pub mesh_count: u32,
-    /// Slots in use (culled); `capacity` is the buffer size.
-    pub slots: u32,
-    /// The linear scene color texture (SRV) read by the resolve pass.
-    pub scene_color: u32,
-    /// `StructuredBuffer<GpuDraw>` and `StructuredBuffer<GpuMaterial>`.
-    pub draws: u32,
-    pub materials: u32,
-    pub draw_count: u32,
-    /// Draw index of the current indirect draw.
-    pub draw: u32,
-    /// Virtual texture feedback (M5.4: the forward path reports too): tile stamps and the tile
-    /// request list (see [`VisParams::vt_stamps`]).
-    pub vt_stamps: u32,
-    pub vt_requests: u32,
-    /// Light culling (M6.3): UAVs of the froxel records (`uint2` offset, count), the light
-    /// index list and its counter (`uint[2]`: allocated, dropped), and the list's capacity.
-    pub light_records: u32,
-    pub light_indices: u32,
-    pub light_counter: u32,
-    pub light_capacity: u32,
-    /// Shadow caching (M6.5): if set, `scatter` writes each update's old and new bounding
-    /// spheres here (`float4` pairs; radius < 0: not alive, or unchanged).
+    /// Shadow caching (M6.5): if set, each update's old and new bounding spheres go here
+    /// (`float4` pairs; radius < 0: not alive, or unchanged).
     pub moved: u32,
-    /// The atmosphere's lookup tables (M6.7), `RWStructuredBuffer<float4>` for the passes that
-    /// write them.
-    pub atmosphere: u32,
-    /// The resolve pass's tone curve (M6.8, `Tonemapper::shader_value`).
-    pub tonemap: u32,
-    /// The exposure histogram (M6.8): `RWStructuredBuffer<uint>`, counts then sums.
-    pub histogram: u32,
-    /// Motion (M6.8): if set, `scatter` writes each moved instance's previous transform here
+    /// Motion (M6.8): if set, each moved instance's previous transform goes here
     /// (`RWStructuredBuffer<GpuMotion>`), stamped with `motion_frame`.
     pub motion: u32,
     pub motion_frame: u32,
-    /// TAA (M6.8): the velocity texture and the history (SRVs), the new history (UAV).
-    pub taa_velocity: u32,
-    pub taa_history: u32,
-    pub taa_output: u32,
-    /// The RT debug view's output (M7.1): `RWTexture2D<float4>`, colour and instance slot + 1;
-    /// the scene colour the reflections are composited into (M7.7).
-    pub rt_output: u32,
+}
+
+/// `clear`: every instance slot zeroed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct ClearParams {
+    /// `RWStructuredBuffer<GpuInstance>` and its slots.
+    pub instances: u32,
+    pub capacity: u32,
+}
+
+/// `cull_reset` and `cull`: frustum culling into indirect draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct CullParams {
+    /// `StructuredBuffer<GpuDraw>` and the draws in it.
+    pub draws: u32,
+    pub draw_count: u32,
+    /// `DrawArgs` per draw (UAV).
+    pub args: u32,
+    /// `StructuredBuffer<GpuInstance>`, the slots in use, `StructuredBuffer<GpuMesh>` and the
+    /// meshes in it.
+    pub instances: u32,
+    pub slots: u32,
+    pub meshes: u32,
+    pub mesh_count: u32,
+    /// Visible instance indices (UAV): one list per draw (`GpuDraw::visible_offset`).
+    pub visible: u32,
+}
+
+/// `vs` with `ps` or `ps_motion`: the forward path's indirect draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct DrawParams {
+    /// `StructuredBuffer<GpuInstance>`, `<SceneVertex>`, the visible instance lists, `<GpuDraw>`
+    /// and `<GpuMaterial>`.
+    pub instances: u32,
+    pub vertices: u32,
+    pub visible: u32,
+    pub draws: u32,
+    pub materials: u32,
+    /// Virtual texture feedback (M5.4): tile stamps and the tile request list (see
+    /// [`VisParams::vt_stamps`]).
+    pub vt_stamps: u32,
+    pub vt_requests: u32,
+    /// Draw index of the current indirect draw: last, because each indirect command writes it.
+    pub draw: u32,
+}
+
+/// `light_cull_reset` and `light_cull` (M6.3): UAVs of the froxel records (`uint2` offset,
+/// count), the light index list and its counter (`uint[2]`: allocated, dropped), and the list's
+/// capacity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct LightCullParams {
+    pub records: u32,
+    pub indices: u32,
+    pub counter: u32,
+    pub capacity: u32,
+}
+
+/// The atmosphere's lookup table passes (M6.7): the tables, `RWStructuredBuffer<float4>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct AtmosphereParams {
+    pub luts: u32,
+}
+
+/// The passes that trace the scene (`RtHit.hlsli`): the RT views (`rt_debug`, `rt_shading`,
+/// `rt_reference`), the probe rays (`gi_trace`) and the reflection rays (`rt_reflect`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct RtParams {
+    /// `StructuredBuffer<GpuInstance>`, `<GpuMesh>`, `<SceneVertex>`, `<GpuDraw>` and
+    /// `<GpuMaterial>`.
+    pub instances: u32,
+    pub meshes: u32,
+    pub vertices: u32,
+    pub draws: u32,
+    pub materials: u32,
+    /// The RT views' output (M7.1): `RWTexture2D<float4>`, colour and instance slot + 1.
+    pub output: u32,
+}
+
+/// `reflect_composite` (M7.7): the scene colour the reflections are composited into (UAV).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct CompositeParams {
+    pub scene_color: u32,
+}
+
+/// `exposure_clear` and `exposure_histogram` (M6.8): the linear scene colour (SRV) and the
+/// histogram, `RWStructuredBuffer<uint>` (counts then sums).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct ExposureParams {
+    pub scene_color: u32,
+    pub histogram: u32,
+}
+
+/// `taa_resolve` (M6.8): the linear scene colour, the velocity and the history (SRVs), the new
+/// history (UAV).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct TaaParams {
+    pub scene_color: u32,
+    pub velocity: u32,
+    pub history: u32,
+    pub output: u32,
+}
+
+/// `stability_measure` (GI v2 step 0): this frame's resolved colour, TAA's velocity and history
+/// (SRVs), and the sums per 16 x 16 group (`RWStructuredBuffer<float4>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct StabilityParams {
+    pub current: u32,
+    pub velocity: u32,
+    pub history: u32,
+    pub sums: u32,
+}
+
+/// `resolve_ps`: the colour to show (SRV) and the tone curve
+/// (M6.8, `Tonemapper::shader_value`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct ResolveParams {
+    pub scene_color: u32,
+    pub tonemap: u32,
+}
+
+/// Root constants of `Engine/Shaders/Select`: what a tool's click hits, and the outline of
+/// selected and hovered instances (visibility path).
+#[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
+#[repr(C)]
+pub struct SelectParams {
+    /// The visibility buffer (SRV), the visible cluster list and the instances.
+    pub vis: u32,
+    pub clusters: u32,
+    pub instances: u32,
+    /// The picks' output, `RWStructuredBuffer<uint>`: per pick, the instance slot hit
+    /// (`u32::MAX`: nothing), then the reversed depth's bits; this pick's is `pick_index`.
+    pub pick: u32,
+    /// The pixel picked, in visibility buffer pixels.
+    pub pick_pixel: [u32; 2],
+    /// The visibility buffer's size and the target's, in pixels.
+    pub vis_size: [u32; 2],
+    pub target_size: [u32; 2],
+    /// The outline's width in target pixels.
+    pub width: f32,
+    /// How much of the colour tints hovered surfaces (selected ones get only the outline).
+    pub fill: f32,
+    /// The outline's colour (sRGB-encoded, straight alpha).
+    pub color: [f32; 4],
+    pub pick_index: u32,
+    /// The colour's alpha scale for hovered instances.
+    pub hover: f32,
+    pub reserved: [u32; 2],
 }
 
 /// An instance's transform before this frame's scatter upload moved it (M6.8, motion
@@ -667,6 +791,38 @@ pub struct SceneFrame {
     /// The normals the gather was made at (`R32Uint`: 10 bits an axis, [-1, 1] as 0 to 1022),
     /// which shading's upsampling weighs: SRV, UAV; unused.
     pub gi_gather_normal: [u32; 4],
+    /// The world radiance cache (GI v2 step 1, [`crate::radiance_cache`]; with [`GI_CACHE`]): UAVs
+    /// of the slots' key fingerprints (`uint`: 0 empty, 1 a tombstone), of their entries
+    /// ([`GpuCacheEntry`]), of the update list (a header of 8 words, then slots) and of the slots'
+    /// claims (`uint64_t`, RadianceCache.hlsli).
+    pub gi_cache: [u32; 4],
+    /// The finest level's cell size (metres), the distance the finest level reaches (metres;
+    /// each level after reaches twice as far with cells twice as large); z, w unused.
+    pub gi_cache_grid: [f32; 4],
+    /// The slot mask (slots - 1), the cache's frame number, the update list's capacity; w
+    /// unused.
+    pub gi_cache_table: [u32; 4],
+    /// Warm rays from the camera this frame, the longest running mean an entry keeps (updates),
+    /// the frames an unused entry lives, the UAV of the update results (`float4` a listed entry).
+    pub gi_cache_work: [u32; 4],
+    /// Screen probes (GI v2 step 2, [`crate::screen_probes`]; with the cache, visibility path):
+    /// UAVs of this frame's probes ([`GpuScreenProbe`], one per 16 x 16 tile, row by row), of
+    /// last frame's, of this frame's cells (`float4` per probe x 64: radiance arriving from the
+    /// cell's direction, lux / sr unexposed, and the distance to what it came from) and of last
+    /// frame's.
+    pub gi_screen: [u32; 4],
+    /// Tiles across and down, the UAV of the probes' irradiance (`float4` per probe x 36: a 6 x 6
+    /// octahedral hemisphere about the probe's normal of the cosine-weighted mean radiance, lux /
+    /// sr unexposed, rgb), flags ([`SCREEN_PROBES_ON`],
+    /// [`SCREEN_PROBES_HISTORY`]) with the probes' frame number from bit 8.
+    pub gi_screen_grid: [u32; 4],
+    /// UAVs of the cells' light's mean directions (`uint` per probe x 64: world, octahedral, 16
+    /// bits an axis; luminance-weighted), this frame's and last frame's; z, w unused.
+    pub gi_screen_directions: [u32; 4],
+    /// The cell size's factor (metres per metre of view distance: about 8 pixels' footprint),
+    /// the longest running mean a cell keeps (frames), the weight of the world cache's light in a
+    /// new probe (frames); w unused.
+    pub gi_screen_params: [f32; 4],
     /// Ground-truth ambient occlusion (M7.6, [`crate::gtao`]; visibility path): the SRV of the
     /// blurred half-resolution result shading reads, the UAVs of the raw result and of the
     /// blurred one, flags ([`GTAO_ON`]) with the frame number its noise advances by from bit 8
@@ -742,6 +898,41 @@ pub struct GpuProbe {
     pub reserved: [u32; 3],
 }
 
+/// An entry of the world radiance cache (GI v2 step 1, `RadianceCache.hlsli`): the irradiance
+/// arriving at a surface in its cell facing its axis (lux, unexposed), its updates (its running
+/// mean's length), the surface point that allocated it
+/// with its geometric normal (octahedral,
+/// 16 bits an axis), where its own rays leave from, the cache frame a lookup last used it and the
+/// one it was last updated at, the variance of its updates' luminance estimates, and its axis (0
+/// to 5: +x, -x, +y, -y, +z, -z) with `CACHE_SECONDARY` (allocated by update rays) in `flags`.
+#[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
+#[repr(C)]
+pub struct GpuCacheEntry {
+    pub irradiance: [f32; 3],
+    pub updates: u32,
+    pub position: [f32; 3],
+    pub normal: u32,
+    pub last_used: u32,
+    pub last_updated: u32,
+    pub luma_m2: f32,
+    pub flags: u32,
+}
+
+/// A screen probe (GI v2 step 2, `Scene.hlsl` `screen_probe_trace`): the surface point it sits
+/// on, its geometric normal (octahedral, 16 bits an axis; facing the camera), its view depth (0:
+/// the tile shows no surface, no probe), its pixel (x | y << 16) and the frames its cells' running
+/// mean has (0: it started this frame).
+#[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
+#[repr(C)]
+pub struct GpuScreenProbe {
+    pub position: [f32; 3],
+    pub normal: u32,
+    pub depth: f32,
+    pub pixel: u32,
+    pub history: u32,
+    pub reserved: u32,
+}
+
 /// `GpuProbe::flags`: updated this frame; inside geometry (its rays see back faces: shading skips
 /// it, and it is updated less often).
 pub const GI_PROBE_SCHEDULED: u32 = 1;
@@ -755,6 +946,14 @@ pub const GI_ON: u32 = 1;
 pub const GI_DEBUG: u32 = 2;
 pub const GI_HISTORY: u32 = 4;
 pub const GI_RESTART: u32 = 8;
+/// GI from the world radiance cache (GI v2 step 1) in place of the probes.
+pub const GI_CACHE: u32 = 16;
+
+/// `SceneFrame::gi_screen_grid` flags (GI v2 step 2): the screen probes light the view this
+/// frame (placed and traced, the gather reads them); last frame's probes are this view's (else
+/// every probe starts over).
+pub const SCREEN_PROBES_ON: u32 = 1;
+pub const SCREEN_PROBES_HISTORY: u32 = 2;
 
 /// `SceneFrame::ao` flags (M7.6): GTAO computed this frame (shading reads it).
 pub const GTAO_ON: u32 = 1;
@@ -1066,13 +1265,27 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<GpuMaterial>(),
         info::<GpuVirtualTexture>(),
         info::<DrawArgs>(),
-        info::<SceneParams>(),
+        info::<ScatterParams>(),
+        info::<ClearParams>(),
+        info::<CullParams>(),
+        info::<DrawParams>(),
+        info::<LightCullParams>(),
+        info::<AtmosphereParams>(),
+        info::<RtParams>(),
+        info::<CompositeParams>(),
+        info::<ExposureParams>(),
+        info::<TaaParams>(),
+        info::<StabilityParams>(),
+        info::<ResolveParams>(),
+        info::<SelectParams>(),
         info::<SceneFrame>(),
         info::<GpuLight>(),
         info::<GpuShadowView>(),
         info::<GpuMotion>(),
         info::<GpuGiCascade>(),
         info::<GpuProbe>(),
+        info::<GpuCacheEntry>(),
+        info::<GpuScreenProbe>(),
         info::<ShadowParams>(),
         info::<LayoutProbe>(),
         info::<RefPass>(),

@@ -10,10 +10,13 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use fe_cook::MapSource;
 use fe_editor_model::{DocId, EditorModel};
+use fe_math::{Camera, Vec3};
 use serde_json::{Value, json};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    PostMessageW, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
 use crate::BoxError;
@@ -22,6 +25,8 @@ use crate::host::{Host, Pending, WM_AUTO_MOUSE};
 /// How long one step may wait for what it expects.
 const STEP_TIMEOUT: Duration = Duration::from_secs(20);
 /// Between polls of the page or the model.
+/// How long a viewport step waits: starting the renderer compiles shaders on a cold cache.
+const VIEWPORT_TIMEOUT: Duration = Duration::from_secs(240);
 const POLL: Duration = Duration::from_millis(50);
 
 const BOOT: &str = "Maps/Boot.fmap";
@@ -71,6 +76,13 @@ const RECORDER: &str = r#"(() => {
 /// A check of the model and the content folder.
 type Check = fn(&EditorModel, &Path) -> Result<(), String>;
 
+/// A check of the main viewport's camera: now, as the last camera step left it, and the
+/// camera that frames its map.
+type CameraCheck = fn(&Camera, &Camera, &Camera) -> Result<(), String>;
+
+/// The main viewport's id (`MAIN_VIEWPORT` in the UI).
+const VIEWPORT: &str = "main";
+
 enum Step {
     /// Waits until a page expression is true.
     Page(&'static str, &'static str),
@@ -78,6 +90,8 @@ enum Step {
     Click(&'static str, &'static str),
     /// Clicks it holding modifier keys (`MK_CONTROL`, `MK_SHIFT`).
     ClickWith(&'static str, &'static str, usize),
+    /// Clicks it, then presses again as Windows reports a double-click's second press.
+    DoubleClick(&'static str, &'static str),
     /// Clicks a field, selects its text, types over it and presses Enter.
     Type(&'static str, &'static str, &'static str),
     /// Waits until the model passes the check.
@@ -96,6 +110,48 @@ enum Step {
     Release(&'static str),
     /// Changes files in the content folder, as another tool would.
     Disk(&'static str, Check),
+    /// Waits until the main viewport has rendered the map whose path ends with this, and
+    /// saves its frame next to the report. Passes at once when the viewports are turned off
+    /// (`--gpu none`).
+    Viewport(&'static str, &'static str),
+    /// Posts a mouse message (with its `MK_` keys) at the main viewport's centre moved by
+    /// `dx`, `dy` CSS pixels, through the host's routing.
+    ViewportMouse(&'static str, u32, usize, i32, i32),
+    /// Turns the wheel over the main viewport's centre by this many notches.
+    ViewportWheel(&'static str, i16),
+    /// Posts a key message (`WM_KEYDOWN` or `WM_KEYUP`, a virtual-key code) to the window.
+    WindowKey(&'static str, u32, u16),
+    /// Waits this many milliseconds.
+    Wait(&'static str, u64),
+    /// Waits until the main viewport's camera passes the check, then remembers it. Passes at
+    /// once when the viewports are turned off.
+    Camera(&'static str, CameraCheck),
+    /// Clicks (a left press and release, with these `MK_` keys) where the main viewport shows
+    /// this world point, through the host's routing. Passes at once when the viewports are
+    /// turned off.
+    ViewportClickAt(&'static str, [f32; 3], usize),
+    /// Waits until the selection is exactly these paths (as a viewport click left it). Passes
+    /// at once when the viewports are turned off.
+    ViewportSelected(&'static str, &'static [&'static str]),
+    /// Moves the mouse (no button down) to where the main viewport shows this world point.
+    /// Passes at once when the viewports are turned off.
+    ViewportHoverAt(&'static str, [f32; 3]),
+    /// Waits until the main viewport hovers this placement (`None`: none). Passes at once
+    /// when the viewports are turned off.
+    ViewportHovered(&'static str, Option<usize>),
+    /// Waits until the main viewport shows this debug view (`off`: the lit picture). Passes at
+    /// once when the viewports are turned off.
+    ViewportDebug(&'static str, &'static str),
+    /// Waits until the model passes the check, a check on what viewport input did. Passes at
+    /// once when the viewports are turned off.
+    ViewportModel(&'static str, Check),
+    /// Presses on the first element, moves onto the second (scrolled into view) in four steps
+    /// a poll apart with the button held, and releases there.
+    DragTo(&'static str, &'static str, &'static str),
+    /// Clicks the element only when the viewports are on (undoing what viewport input did).
+    ViewportClick(&'static str, &'static str),
+    /// Presses and releases the right button on the element (a context menu).
+    RightClick(&'static str, &'static str),
 }
 
 impl Step {
@@ -104,6 +160,7 @@ impl Step {
             Step::Page(w, _)
             | Step::Click(w, _)
             | Step::ClickWith(w, _, _)
+            | Step::DoubleClick(w, _)
             | Step::Type(w, _, _)
             | Step::Model(w, _)
             | Step::Reload(w)
@@ -112,7 +169,22 @@ impl Step {
             | Step::Drag(w, _, _)
             | Step::Key(w, _, _)
             | Step::Release(w)
-            | Step::Disk(w, _) => w,
+            | Step::Disk(w, _)
+            | Step::Viewport(w, _)
+            | Step::ViewportMouse(w, ..)
+            | Step::ViewportWheel(w, _)
+            | Step::WindowKey(w, ..)
+            | Step::Wait(w, _)
+            | Step::Camera(w, _)
+            | Step::ViewportClickAt(w, ..)
+            | Step::ViewportSelected(w, _)
+            | Step::ViewportHoverAt(w, _)
+            | Step::ViewportHovered(w, _)
+            | Step::ViewportDebug(w, _)
+            | Step::ViewportModel(w, _)
+            | Step::DragTo(w, ..)
+            | Step::ViewportClick(w, _)
+            | Step::RightClick(w, _) => w,
         }
     }
 }
@@ -122,10 +194,10 @@ fn scenario() -> Vec<Step> {
         Step::OnEveryPage("record mouse events and errors on every page", RECORDER),
         // Chromium drops input that comes before a page's first paint.
         Step::Page(
-            "the UI has painted, said hello and lists the content",
+            "the UI has painted, said hello and lists the content's folders",
             r#"(() => {
                 return performance.getEntriesByType("paint").some((p) => p.name === "first-contentful-paint")
-                    && !!document.querySelector('[data-fe-id="file:Maps/Boot.fmap"]');
+                    && !!document.querySelector('[data-fe-id="folder:Maps"]');
             })()"#,
         ),
         Step::Page(
@@ -165,7 +237,37 @@ fn scenario() -> Vec<Step> {
                 .then_some(())
                 .ok_or_else(|| format!("notes {notes:?} dirty {dirty}"))
         }),
-        Step::Click("open Boot.fmap from the file list", "file:Maps/Boot.fmap"),
+        // Another map than the one double-clicked next: two clicks on one file, however far
+        // apart the steps are, may count as a double-click.
+        Step::Click("open the Maps folder in Content", "folder:Maps"),
+        // Rows fit the short Content panel of the test window; tiles are checked at the end.
+        Step::Click("show Content as a list", "content:view-list"),
+        Step::Page(
+            "Content shows the maps",
+            r#"!!document.querySelector('[data-fe-id="file:Maps/Boot.fmap"]')
+                && (document.querySelector('[data-fe-id="content:path"]')?.textContent ?? "").includes("Maps")"#,
+        ),
+        Step::Click(
+            "choose LocalShadows.fmap in Content",
+            "file:Maps/LocalShadows.fmap",
+        ),
+        Step::Page(
+            "Details offers to open the map",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "file"
+                && document.querySelector('[data-fe-id="details:open"]')?.textContent === "Open as the level""#,
+        ),
+        Step::Model("choosing LocalShadows.fmap did not open it", |m, _| {
+            if is_open(m, "Maps/LocalShadows.fmap") {
+                Err("LocalShadows.fmap is open".into())
+            } else {
+                Ok(())
+            }
+        }),
+        Step::DoubleClick("double-click Boot.fmap to open it", "file:Maps/Boot.fmap"),
+        Step::Page(
+            "Details shows the level, Boot.fmap",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "all""#,
+        ),
         Step::Model("Boot.fmap is open in the model", |m, _| boot(m).map(|_| ())),
         Step::Type(
             "type a new tint into the inspector",
@@ -175,6 +277,34 @@ fn scenario() -> Vec<Step> {
         Step::Model("the edit reached the model", |m, _| {
             expect_tint(m, 0.25, true)
         }),
+        // Dialogs in the page, not the system's: closing an unsaved map asks first.
+        Step::Click(
+            "close Boot.fmap from the Outliner, unsaved",
+            "outliner:Boot.fmap:close",
+        ),
+        Step::Page(
+            "a dialog asks, offering to save",
+            r#"(document.querySelector('[data-fe-id="dialog"]')?.textContent ?? "").includes("Close Boot.fmap")
+                && !!document.querySelector('[data-fe-id="dialog:save"]')
+                && !!document.querySelector('[data-fe-id="dialog:discard"]')"#,
+        ),
+        Step::Click("cancel", "dialog:cancel"),
+        Step::Model("Boot.fmap is still open with its change", |m, _| {
+            expect_tint(m, 0.25, true)
+        }),
+        Step::WindowKey("ask the window to close", WM_CLOSE, 0),
+        Step::Page(
+            "the page asks about the unsaved Boot.fmap before the editor closes",
+            r#"(() => {
+                const d = document.querySelector('[data-fe-id="dialog"]')?.textContent ?? "";
+                return d.includes("Close the editor") && d.includes("Boot.fmap");
+            })()"#,
+        ),
+        Step::Click("stay open", "dialog:cancel"),
+        Step::Page(
+            "the dialog closed",
+            r#"!document.querySelector('[data-fe-id="dialog"]')"#,
+        ),
         Step::Model(
             "autosave keeps the unsaved tint, and nothing for the clean Meshes.fmap",
             |_, content| {
@@ -202,13 +332,13 @@ fn scenario() -> Vec<Step> {
             },
         ),
         Step::Page(
-            "the tab shows unsaved changes",
-            r#"!!document.querySelector('[data-fe-id^="tab:"][data-fe-dirty="true"]')"#,
+            "the map's row in the Outliner shows unsaved changes",
+            r#"!!document.querySelector('[data-fe-id="outliner:Boot.fmap:map"][data-fe-dirty="true"]')"#,
         ),
         Step::Reload("reload the UI"),
         Step::Page(
-            "after the reload the tab still shows unsaved changes",
-            r#"!!document.querySelector('[data-fe-id^="tab:"][data-fe-dirty="true"]')"#,
+            "after the reload the map's row still shows unsaved changes",
+            r#"!!document.querySelector('[data-fe-id="outliner:Boot.fmap:map"][data-fe-dirty="true"]')"#,
         ),
         Step::Page(
             "after the reload the UI shows the edit again",
@@ -290,15 +420,17 @@ fn scenario() -> Vec<Step> {
                 other => Err(format!("schema_version and dirty: {other:?}")),
             }
         }),
+        Step::Click("show the Output Log (a tab beside Content)", "panel:log"),
         Step::Page(
             "the output log has the refusal",
             r#"!!document.querySelector('[data-fe-id="log"] .log-line.error')"#,
         ),
-        Step::Click("reset the layout", "toolbar:reset-layout"),
+        Step::Click("open the Window menu", "menubar:window"),
+        Step::Click("reset the layout from it", "menu:window:reset-layout"),
         Step::Page(
-            "after the reset the document and the fixed panels are docked",
-            r#"(() => ["panel:content", "panel:log"].every((id) => document.querySelector(`[data-fe-id="${id}"]`))
-                && !!document.querySelector('[data-fe-id^="tab:"]')
+            "after the reset the fixed panels are docked and Details shows the map",
+            r#"(() => ["viewport", "outliner", "details", "content", "log"].every((id) => document.querySelector(`[data-fe-id="panel:${id}"]`))
+                && !!document.querySelector('[data-fe-id="outliner:Boot.fmap:map"]')
                 && !!document.querySelector('[data-fe-id="value:/settings/clear_color/0"]'))()"#,
         ),
         Step::Type("search the properties", "inspector:search", "clear"),
@@ -307,13 +439,437 @@ fn scenario() -> Vec<Step> {
             r#"!!document.querySelector('[data-fe-id="value:/settings/clear_color/0"]')
                 && !document.querySelector('[data-fe-id="value:/name"]')"#,
         ),
-        Step::Click(
+        Step::DoubleClick(
             "open ImportedScene.fmap, a map that places scenes",
             "file:Maps/ImportedScene.fmap",
         ),
         Step::Page(
-            "the helmet placement shows its scene by name",
-            r#"(document.querySelector('[data-fe-id="value:/settings/scenes/1/scene"]')?.textContent ?? "").includes("Helmet")"#,
+            "the Outliner names the helmet placement by its scene; Details counts the placements",
+            r#"(document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:/settings/scenes/1"]')?.textContent ?? "").includes("Helmet")
+                && (document.querySelector('[data-fe-id="summary:/settings/scenes"]')?.textContent ?? "").includes("3 items")
+                && !document.querySelector('[data-fe-id="value:/settings/scenes/1/scene"]')"#,
+        ),
+        Step::Page(
+            "the viewport shows ImportedScene.fmap",
+            r#"document.querySelector('[data-fe-id="viewport:main"]')?.dataset.feMap === "ImportedScene.fmap""#,
+        ),
+        Step::Viewport(
+            "the viewport rendered ImportedScene.fmap (a picture, not one colour)",
+            "Maps/ImportedScene.fmap",
+        ),
+        Step::Page(
+            "the viewport is a hole in the page once it has a picture",
+            r#"(() => {
+                const v = document.querySelector('[data-fe-id="viewport:main"]');
+                return v?.dataset.feRenderer !== "ready" || v.classList.contains("live");
+            })()"#,
+        ),
+        // Camera controls, through the host's input routing.
+        Step::Camera("the viewport's camera frames the map", |now, _, framing| {
+            same_camera(now, framing)
+        }),
+        Step::ViewportMouse(
+            "press the right button in the viewport",
+            WM_RBUTTONDOWN,
+            MK_RBUTTON,
+            0,
+            0,
+        ),
+        Step::ViewportMouse("drag 60 px right", WM_MOUSEMOVE, MK_RBUTTON, 60, 0),
+        Step::ViewportMouse("release the right button", WM_RBUTTONUP, 0, 60, 0),
+        Step::Camera(
+            "looking turned the camera where it stands",
+            |now, before, _| {
+                if now.position.distance(before.position) > 1e-3 {
+                    return Err(format!(
+                        "it moved from {} to {}",
+                        before.position, now.position
+                    ));
+                }
+                if now.target.distance(before.target) < 1e-3 {
+                    return Err("it did not turn".into());
+                }
+                Ok(())
+            },
+        ),
+        Step::WindowKey("press F", WM_KEYDOWN, b'F' as u16),
+        Step::WindowKey("release F", WM_KEYUP, b'F' as u16),
+        Step::Camera("F framed the map again", |now, _, framing| {
+            same_camera(now, framing)
+        }),
+        Step::ViewportWheel("turn the wheel two notches towards the scene", 2),
+        Step::Camera("the wheel moved closer to the target", |now, before, _| {
+            let (d0, d1) = (
+                before.position.distance(before.target),
+                now.position.distance(now.target),
+            );
+            if now.target.distance(before.target) > 1e-3 || d1 > d0 * 0.8 {
+                return Err(format!(
+                    "distance {d0} -> {d1}, target {} -> {}",
+                    before.target, now.target
+                ));
+            }
+            Ok(())
+        }),
+        Step::ViewportMouse("press the middle button", WM_MBUTTONDOWN, MK_MBUTTON, 0, 0),
+        Step::ViewportMouse(
+            "drag 40 px left and 30 px down",
+            WM_MOUSEMOVE,
+            MK_MBUTTON,
+            -40,
+            30,
+        ),
+        Step::ViewportMouse("release the middle button", WM_MBUTTONUP, 0, -40, 30),
+        Step::Camera(
+            "panning moved camera and target together",
+            |now, before, _| {
+                let moved = now.target - before.target;
+                if moved.length() < 1e-3 || (now.position - before.position - moved).length() > 1e-3
+                {
+                    return Err(format!(
+                        "target moved {moved}, camera {}",
+                        now.position - before.position
+                    ));
+                }
+                Ok(())
+            },
+        ),
+        Step::ViewportMouse(
+            "press the right button again",
+            WM_RBUTTONDOWN,
+            MK_RBUTTON,
+            0,
+            0,
+        ),
+        Step::WindowKey("hold W", WM_KEYDOWN, b'W' as u16),
+        Step::Wait("fly for a moment", 300),
+        Step::WindowKey("let go of W", WM_KEYUP, b'W' as u16),
+        Step::ViewportMouse("release the right button", WM_RBUTTONUP, 0, 0, 0),
+        Step::Camera("W flew forward, looking the same way", |now, before, _| {
+            let forward = (before.target - before.position).normalize();
+            let moved = now.position - before.position;
+            if moved.dot(forward) <= 1e-3 || (moved - forward * moved.dot(forward)).length() > 1e-3
+            {
+                return Err(format!("moved {moved} looking along {forward}"));
+            }
+            Ok(())
+        }),
+        // Selection: clicks in the viewport pick placements, as clicks in the Outliner do.
+        Step::WindowKey("press F", WM_KEYDOWN, b'F' as u16),
+        Step::WindowKey("release F", WM_KEYUP, b'F' as u16),
+        Step::Camera("F framed the map", |now, _, framing| {
+            same_camera(now, framing)
+        }),
+        Step::ViewportHoverAt("move the mouse over the helmet", HELMET_AT),
+        Step::ViewportHovered("the helmet's placement is hovered", Some(1)),
+        Step::Model("hovering selected no placement", |m, _| {
+            let placements: Vec<String> = m
+                .selection()
+                .iter()
+                .map(|i| i.path.to_string())
+                .filter(|p| p.starts_with("/settings/scenes"))
+                .collect();
+            if placements.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("selected {placements:?}"))
+            }
+        }),
+        Step::ViewportMouse("the mouse leaves the window", WM_MOUSELEAVE, 0, 0, 0),
+        Step::ViewportHovered("nothing is hovered", None),
+        Step::ViewportClickAt("click the helmet in the viewport", HELMET_AT, 0),
+        Step::ViewportSelected("the click selected the helmet's placement", &[SCENE[1]]),
+        Step::Page(
+            "the Outliner and Details show the helmet's placement",
+            r#"(() => {
+                const v = document.querySelector('[data-fe-id="viewport:main"]');
+                if (v?.dataset.feRenderer !== "ready") return true;
+                const row = document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:/settings/scenes/1"]');
+                return row?.getAttribute("aria-selected") === "true"
+                    && document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "selection"
+                    && !!document.querySelector('[data-fe-id="value:/settings/scenes/1/scene"]')
+                    && !document.querySelector('[data-fe-id="value:/settings/scenes/2/scene"]');
+            })()"#,
+        ),
+        Step::ViewportClickAt("Ctrl+click the suit to add it", SUIT_AT, MK_CONTROL),
+        Step::ViewportSelected("helmet and suit are selected", &[SCENE[1], SCENE[2]]),
+        Step::ViewportClickAt(
+            "Ctrl+click the helmet to take it out",
+            HELMET_AT,
+            MK_CONTROL,
+        ),
+        Step::ViewportSelected("the suit alone is selected", &[SCENE[2]]),
+        // The Outliner's columns, folders, rename, filter and search; Delete and Duplicate.
+        // Every edit is undone at the end, and the suit selected again for F.
+        Step::Click(
+            "lock the helmet in the Outliner",
+            "outliner:ImportedScene.fmap:/settings/scenes/1:lock",
+        ),
+        Step::Model("the helmet's placement is locked", |m, _| {
+            expect_json(
+                m,
+                "Maps/ImportedScene.fmap",
+                "/settings/scenes/1/editor",
+                Some(r#"{"locked":true}"#),
+            )
+        }),
+        Step::ViewportHoverAt("move the mouse over the locked helmet", HELMET_AT),
+        Step::ViewportHovered("a locked placement is not hovered", None),
+        Step::ViewportClickAt("click the locked helmet", HELMET_AT, 0),
+        Step::ViewportSelected("the click changed nothing", &[SCENE[2]]),
+        Step::Click(
+            "unlock the helmet",
+            "outliner:ImportedScene.fmap:/settings/scenes/1:lock",
+        ),
+        Step::Model("the helmet's editor section is gone again", |m, _| {
+            expect_json(
+                m,
+                "Maps/ImportedScene.fmap",
+                "/settings/scenes/1/editor",
+                None,
+            )
+        }),
+        Step::Click("open the Outliner's Add menu", "outliner:add"),
+        Step::Page(
+            "it offers the scenes, the lights and a folder",
+            r#"!!document.querySelector('[data-fe-id="outliner:add:menu:scene"]')
+                && !!document.querySelector('[data-fe-id="outliner:add:menu:spot-light"]')
+                && !!document.querySelector('[data-fe-id="outliner:add:menu:folder"]')"#,
+        ),
+        Step::Click("add a folder", "outliner:add:menu:folder"),
+        Step::Type(
+            "name the new folder Set",
+            "outliner:ImportedScene.fmap:folder:New Folder:rename",
+            "Set",
+        ),
+        Step::Model("the map lists the folder Set", |m, _| {
+            expect_json(
+                m,
+                "Maps/ImportedScene.fmap",
+                "/editor",
+                Some(r#"{"folders":["Set"]}"#),
+            )
+        }),
+        Step::DragTo(
+            "drag the suit (selected) onto the folder",
+            "outliner:ImportedScene.fmap:/settings/scenes/2",
+            "outliner:ImportedScene.fmap:folder:Set",
+        ),
+        Step::Model("the suit is in Set", |m, _| {
+            expect_json(
+                m,
+                "Maps/ImportedScene.fmap",
+                "/settings/scenes/2/editor",
+                Some(r#"{"folder":"Set"}"#),
+            )
+        }),
+        Step::DragTo(
+            "drag the stage onto the folder",
+            "outliner:ImportedScene.fmap:/settings/scenes/0",
+            "outliner:ImportedScene.fmap:folder:Set",
+        ),
+        Step::Model("the stage is in Set too", |m, _| {
+            expect_json(
+                m,
+                "Maps/ImportedScene.fmap",
+                "/settings/scenes/0/editor",
+                Some(r#"{"folder":"Set"}"#),
+            )
+        }),
+        Step::Click(
+            "hide the folder Set",
+            "outliner:ImportedScene.fmap:folder:Set:visibility",
+        ),
+        Step::Model("the stage and the suit are hidden", |m, _| {
+            for scene in [SCENE[0], SCENE[2]] {
+                expect_json(
+                    m,
+                    "Maps/ImportedScene.fmap",
+                    &format!("{scene}/editor"),
+                    Some(r#"{"folder":"Set","hidden":true}"#),
+                )?;
+            }
+            Ok(())
+        }),
+        Step::ViewportHoverAt("move the mouse over the helmet", HELMET_AT),
+        Step::ViewportHovered("the helmet is still drawn", Some(1)),
+        Step::ViewportHoverAt("move the mouse to where the suit stood", SUIT_AT),
+        Step::ViewportHovered("hidden, the suit and the stage are not drawn", None),
+        Step::Click("open the Outliner's Filter", "outliner:filter"),
+        Step::Click("leave placed scenes out", "outliner:filter:menu:scenes"),
+        Step::Page(
+            "the Outliner shows no placements, the System folder still",
+            r#"!document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:/settings/scenes/1"]')
+                && !!document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:system"]')
+                && (document.querySelector('[data-fe-id="outliner:filter"]')?.textContent ?? "").includes("Filter (2)")"#,
+        ),
+        Step::Click("put placed scenes back", "outliner:filter:menu:scenes"),
+        Step::Click("close the Filter menu", "outliner:filter"),
+        Step::Type("search the Outliner for helm", "outliner:search", "helm"),
+        Step::Page(
+            "the search keeps the helmet and drops the suit and the System folder",
+            r#"!!document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:/settings/scenes/1"]')
+                && !document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:/settings/scenes/2"]')
+                && !document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:system"]')"#,
+        ),
+        Step::Key("press Escape in the search box", "Escape", 27),
+        Step::Page(
+            "the search is cleared",
+            r#"document.querySelector('[data-fe-id="outliner:search"]')?.value === ""
+                && !!document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:/settings/scenes/2"]')"#,
+        ),
+        Step::DoubleClick(
+            "double-click the helmet in the Outliner",
+            "outliner:ImportedScene.fmap:/settings/scenes/1",
+        ),
+        Step::Type(
+            "rename it Hero",
+            "outliner:ImportedScene.fmap:/settings/scenes/1:rename",
+            "Hero",
+        ),
+        Step::Model("the helmet's placement is named Hero", |m, _| {
+            expect_json(
+                m,
+                "Maps/ImportedScene.fmap",
+                "/settings/scenes/1/editor",
+                Some(r#"{"name":"Hero"}"#),
+            )?;
+            expect_selected(m, &[SCENE[1]])
+        }),
+        Step::Page(
+            "the Outliner shows the name",
+            r#"(document.querySelector('[data-fe-id="outliner:ImportedScene.fmap:/settings/scenes/1"]')?.textContent ?? "").includes("Hero")"#,
+        ),
+        Step::Click("open the Edit menu", "menubar:edit"),
+        Step::Click("duplicate from the Edit menu", "menu:edit:duplicate"),
+        Step::Model("a copy named Hero follows, selected", |m, _| {
+            expect_json(
+                m,
+                "Maps/ImportedScene.fmap",
+                "/settings/scenes/3/editor",
+                Some(r#"{"name":"Hero"}"#),
+            )?;
+            expect_selected(m, &["/settings/scenes/3"])
+        }),
+        Step::Key("press Delete", "Delete", 46),
+        Step::Model(
+            "Delete removed the copy and cleared the selection",
+            |m, _| {
+                expect_json(m, "Maps/ImportedScene.fmap", "/settings/scenes/3", None)?;
+                expect_selected(m, &[])
+            },
+        ),
+        Step::ViewportClickAt("click the helmet in the viewport", HELMET_AT, 0),
+        Step::ViewportSelected("the helmet is selected", &[SCENE[1]]),
+        Step::WindowKey("press Delete in the viewport", WM_KEYDOWN, 0x2E),
+        Step::WindowKey("release Delete", WM_KEYUP, 0x2E),
+        Step::ViewportModel(
+            "the viewport passed Delete on: the helmet's placement is gone",
+            |m, _| {
+                expect_json(
+                    m,
+                    "Maps/ImportedScene.fmap",
+                    "/settings/scenes/1/scene",
+                    Some(&format!("\"{SUIT}\"")),
+                )?;
+                expect_json(m, "Maps/ImportedScene.fmap", "/settings/scenes/2", None)
+            },
+        ),
+        Step::ViewportClick("undo the viewport's Delete", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Click("undo", "toolbar:undo"),
+        Step::Model(
+            "nine undos took back the Outliner's edits but the first",
+            |m, _| {
+                expect_json(
+                    m,
+                    "Maps/ImportedScene.fmap",
+                    "/settings/scenes/1/editor",
+                    Some(r#"{"locked":true}"#),
+                )
+            },
+        ),
+        Step::Click("undo the lock", "toolbar:undo"),
+        Step::Model("ImportedScene.fmap is as it was", |m, _| {
+            expect_imported_clean(m)
+        }),
+        Step::ViewportClickAt("click the suit", SUIT_AT, 0),
+        Step::ViewportSelected("the suit alone is selected again", &[SCENE[2]]),
+        Step::WindowKey("press F", WM_KEYDOWN, b'F' as u16),
+        Step::WindowKey("release F", WM_KEYUP, b'F' as u16),
+        Step::Camera(
+            "F framed the suit, looking the same way",
+            |now, before, _| {
+                let suit = Vec3::from(SUIT_AT);
+                let (d0, d1) = (
+                    before.position.distance(before.target),
+                    now.position.distance(now.target),
+                );
+                let (f0, f1) = (
+                    (before.target - before.position).normalize(),
+                    (now.target - now.position).normalize(),
+                );
+                if now.target.distance(suit) > 1.0 || d1 > d0 * 0.6 || f0.dot(f1) < 0.999 {
+                    return Err(format!(
+                        "looking at {} from {d1} (was {d0}), along {f1} (was {f0})",
+                        now.target
+                    ));
+                }
+                Ok(())
+            },
+        ),
+        Step::Viewport(
+            "the viewport shows the suit outlined",
+            "Maps/ImportedScene.fmap",
+        ),
+        Step::Click("open the Imported folder in Content", "folder:Imported"),
+        Step::Click(
+            "choose Helmet.fscene in Content",
+            "file:Imported/Helmet.fscene",
+        ),
+        Step::Model("choosing Helmet.fscene opened it in the model", |m, _| {
+            is_open(m, "Imported/Helmet.fscene")
+                .then_some(())
+                .ok_or_else(|| "Helmet.fscene is not open".to_owned())
+        }),
+        Step::Page(
+            "Details shows Helmet.fscene's properties, and it has no tab",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "file"
+                && !!document.querySelector('[data-fe-id="details"] [data-fe-id="inspector"]')
+                && document.querySelector('[data-fe-id="details:open"]')?.textContent === "Open in a tab"
+                && ![...document.querySelectorAll('.dock-tab-title')].some((t) => t.textContent === "Helmet.fscene")"#,
+        ),
+        Step::Click(
+            "click the map in the Outliner",
+            "outliner:ImportedScene.fmap:map",
+        ),
+        Step::Model("choosing the map cleared the selection", |m, _| {
+            expect_selected(m, &[])
+        }),
+        Step::Model(
+            "Helmet.fscene, open for Details alone and unchanged, closed again",
+            |m, _| {
+                (!is_open(m, "Imported/Helmet.fscene"))
+                    .then_some(())
+                    .ok_or_else(|| "Helmet.fscene is still open".to_owned())
+            },
+        ),
+        Step::Page(
+            "Details shows the map's settings, not its placements",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "all"
+                && !!document.querySelector('[data-fe-id="summary:/settings/scenes"]')
+                && !document.querySelector('[data-fe-id="value:/settings/scenes/1/scene"]')"#,
+        ),
+        Step::Click(
+            "choose the helmet's placement in the Outliner",
+            "outliner:ImportedScene.fmap:/settings/scenes/1",
         ),
         Step::Click("open the scene picker", PLACED),
         Step::Page(
@@ -337,7 +893,15 @@ fn scenario() -> Vec<Step> {
             r#"(document.querySelector('[data-fe-id="value:/settings/scenes/1/scene"]')?.textContent ?? "").includes("Suit")
                 && !document.querySelector('.fe-asset-popup')"#,
         ),
-        Step::Click("click Undo", "toolbar:undo"),
+        Step::Click("open the Edit menu", "menubar:edit"),
+        Step::Page(
+            "it offers to undo the scene change, with its shortcut",
+            r#"(() => {
+                const undo = document.querySelector('[data-fe-id="menu:edit:undo"]');
+                return !!undo && !undo.disabled && undo.textContent.includes("Ctrl+Z");
+            })()"#,
+        ),
+        Step::Click("undo from the Edit menu", "menu:edit:undo"),
         Step::Model("undo put the helmet back", |m, _| {
             expect_placed(m, HELMET, false)
         }),
@@ -346,18 +910,22 @@ fn scenario() -> Vec<Step> {
             "value:/settings/scenes/1/scene:open",
         ),
         Step::Model("Helmet.fscene is open", |m, _| {
-            m.documents()
-                .into_iter()
-                .any(|d| {
-                    m.file(d)
-                        .is_ok_and(|f| f.ends_with("Imported/Helmet.fscene"))
-                })
+            is_open(m, "Imported/Helmet.fscene")
                 .then_some(())
                 .ok_or_else(|| "Helmet.fscene is not open".to_owned())
         }),
-        Step::Click(
+        Step::Page(
+            "opened on purpose, Helmet.fscene has a tab",
+            r#"[...document.querySelectorAll('.dock-tab-title')].some((t) => t.textContent === "Helmet.fscene")"#,
+        ),
+        Step::Click("back to the Maps folder", "folder:Maps"),
+        Step::DoubleClick(
             "open LocalShadows.fmap, a map with spot lights",
             "file:Maps/LocalShadows.fmap",
+        ),
+        Step::Click(
+            "choose the first spot in the Outliner",
+            "outliner:LocalShadows.fmap:/settings/lighting/lights/0",
         ),
         Step::Page(
             "the spot's direction reads as azimuth 0 and elevation -59.35",
@@ -395,12 +963,12 @@ fn scenario() -> Vec<Step> {
             expect_spot(m, [0.0, -1.0, 0.0], true)
         }),
         Step::Click(
-            "select the first spot from its header",
-            "select:/settings/lighting/lights/0",
+            "choose the first spot in the Outliner again (typing selected its direction)",
+            "outliner:LocalShadows.fmap:/settings/lighting/lights/0",
         ),
         Step::ClickWith(
-            "Ctrl+click the second spot to add it",
-            "select:/settings/lighting/lights/1",
+            "Ctrl+click the second spot in the Outliner to add it",
+            "outliner:LocalShadows.fmap:/settings/lighting/lights/1",
             MK_CONTROL,
         ),
         Step::Model("both spots are selected", |m, _| {
@@ -435,13 +1003,51 @@ fn scenario() -> Vec<Step> {
             expect_lights(m, "lumens", &[Some(3000.0), Some(3000.0), Some(250.0)])
         }),
         Step::ClickWith(
-            "Shift+click the point light: the run from the second spot",
-            "select:/settings/lighting/lights/2",
+            "Shift+click the point light in the Outliner: the run from the second spot",
+            "outliner:LocalShadows.fmap:/settings/lighting/lights/2",
             MK_SHIFT,
         ),
         Step::Model(
             "the second spot and the point light are selected",
             |m, _| expect_selected(m, &[LIGHT[1], LIGHT[2]]),
+        ),
+        Step::Click(
+            "click the first spot light in the Outliner",
+            "outliner:LocalShadows.fmap:/settings/lighting/lights/0",
+        ),
+        Step::Model("the Outliner selected it alone", |m, _| {
+            expect_selected(m, &[LIGHT[0]])
+        }),
+        Step::Page(
+            "Details shows that light's fields and nothing else",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "selection"
+                && !!document.querySelector('[data-fe-id="value:/settings/lighting/lights/0/lumens"]')
+                && !document.querySelector('[data-fe-id="value:/settings/lighting/lights/1/lumens"]')
+                && !document.querySelector('[data-fe-id="value:/settings/clear_color/0"]')"#,
+        ),
+        Step::Click(
+            "click Sun in the Outliner",
+            "outliner:LocalShadows.fmap:sun",
+        ),
+        Step::Model("choosing Sun cleared the selection", |m, _| {
+            expect_selected(m, &[])
+        }),
+        Step::Page(
+            "Details shows the lighting's Sun fields",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "category"
+                && !!document.querySelector('[data-fe-id="value:/settings/lighting/sun_lux"]')
+                && !document.querySelector('[data-fe-id="value:/settings/lighting/sky_nits"]')"#,
+        ),
+        Step::Click(
+            "click the map in the Outliner",
+            "outliner:LocalShadows.fmap:map",
+        ),
+        Step::Page(
+            "Details shows the map's settings again, its lights only counted",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "all"
+                && !!document.querySelector('[data-fe-id="value:/settings/clear_color/0"]')
+                && (document.querySelector('[data-fe-id="summary:/settings/lighting/lights"]')?.textContent ?? "").includes("3 items")
+                && !document.querySelector('[data-fe-id="value:/settings/lighting/lights/0/lumens"]')"#,
         ),
         Step::Disk(
             "another tool rewrites ImportedScene.fmap, open with no unsaved changes",
@@ -506,7 +1112,178 @@ fn scenario() -> Vec<Step> {
             "the file list shows it",
             r#"!!document.querySelector('[data-fe-id="file:Maps/Added.fmap"]')"#,
         ),
+        // The viewport's stats and view modes.
+        Step::Click("show the viewport's stats", "viewport:stats"),
+        Step::Page(
+            "the stats count triangles and instances",
+            r#"(() => {
+                const t = document.querySelector('[data-fe-id="viewport:stats-text"]')?.textContent ?? "";
+                return /\d tris/.test(t) && /\d instances?/.test(t) && /fps|idle/.test(t);
+            })()"#,
+        ),
+        Step::Click("open the view modes", "viewport:mode"),
+        Step::Click("show triangles", "viewport:mode:menu:triangles"),
+        Step::ViewportDebug("the viewport shows triangles", "triangles"),
+        Step::Page(
+            "the button names the mode",
+            r#"document.querySelector('[data-fe-id="viewport:mode"]')?.textContent === "Triangles""#,
+        ),
+        Step::Click("open the view modes again", "viewport:mode"),
+        Step::Click("back to the lit picture", "viewport:mode:menu:lit"),
+        Step::ViewportDebug("the viewport is lit again", "off"),
+        Step::Click("hide the stats", "viewport:stats"),
+        Step::Page(
+            "the stats are gone",
+            r#"!document.querySelector('[data-fe-id="viewport:stats-text"]')"#,
+        ),
+        // The content browser: folders, new assets, moves, copies, renames, deletes.
+        Step::Click("open Content's Add menu", "content:add"),
+        Step::Click("add a folder", "content:add:menu:new-folder"),
+        Step::Type(
+            "name it Caves",
+            "content:folder:Maps/New Folder:rename",
+            "Caves",
+        ),
+        Step::Model("Maps/Caves is a folder", |_, content| {
+            content
+                .join("Maps/Caves")
+                .is_dir()
+                .then_some(())
+                .ok_or_else(|| "no Maps/Caves".to_owned())
+        }),
+        Step::Click("open Content's Add menu", "content:add"),
+        Step::Click("create a material", "content:add:menu:new-material"),
+        Step::Type("name it Rock", "file:Maps/New Material.fmat:rename", "Rock"),
+        Step::Model(
+            "Maps/Rock.fmat is a material named after its file, with a GUID of its own",
+            |_, content| {
+                let rock = read_json(&content.join("Maps/Rock.fmat"))?;
+                if rock["format"] == "fe.material"
+                    && rock["name"] == "Rock"
+                    && rock["guid"].as_str().is_some_and(|g| g.len() == 36)
+                {
+                    Ok(())
+                } else {
+                    Err(format!("{rock}"))
+                }
+            },
+        ),
+        Step::Page(
+            "Details shows the new material",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "file"
+                && !!document.querySelector('[data-fe-id="value:/roughness"]')"#,
+        ),
+        Step::DragTo(
+            "drag Rock.fmat onto the Caves folder in the tree",
+            "file:Maps/Rock.fmat",
+            "folder:Maps/Caves",
+        ),
+        Step::Model("it moved into Caves", |_, content| {
+            (content.join("Maps/Caves/Rock.fmat").is_file()
+                && !content.join("Maps/Rock.fmat").exists())
+            .then_some(())
+            .ok_or_else(|| "Rock.fmat did not move".to_owned())
+        }),
+        Step::DoubleClick("enter Caves", "content:folder:Maps/Caves"),
+        Step::RightClick("right-click Rock.fmat", "file:Maps/Caves/Rock.fmat"),
+        Step::Page(
+            "its menu offers rename, duplicate and delete",
+            r#"!!document.querySelector('[data-fe-id="content:menu:rename"]')
+                && !!document.querySelector('[data-fe-id="content:menu:duplicate"]')
+                && !document.querySelector('[data-fe-id="content:menu:delete"]')?.disabled"#,
+        ),
+        Step::Click("duplicate it", "content:menu:duplicate"),
+        Step::Model("the copy has its own GUID and name", |_, content| {
+            let rock = read_json(&content.join("Maps/Caves/Rock.fmat"))?;
+            let copy = read_json(&content.join("Maps/Caves/Rock 2.fmat"))?;
+            if copy["name"] == "Rock 2" && copy["guid"] != rock["guid"] {
+                Ok(())
+            } else {
+                Err(format!("{copy}"))
+            }
+        }),
+        Step::Click("pick the copy", "file:Maps/Caves/Rock 2.fmat"),
+        Step::Key("press F2", "F2", 113),
+        Step::Type(
+            "rename it Pebble",
+            "file:Maps/Caves/Rock 2.fmat:rename",
+            "Pebble",
+        ),
+        Step::Model("it is Pebble.fmat, named Pebble", |_, content| {
+            let pebble = read_json(&content.join("Maps/Caves/Pebble.fmat"))?;
+            (pebble["name"] == "Pebble" && !content.join("Maps/Caves/Rock 2.fmat").exists())
+                .then_some(())
+                .ok_or_else(|| format!("{pebble}"))
+        }),
+        Step::Key("press Delete", "Delete", 46),
+        Step::Page(
+            "a dialog asks, naming the recycle bin",
+            r#"(document.querySelector('[data-fe-id="dialog"]')?.textContent ?? "").includes("recycle bin")"#,
+        ),
+        Step::Click("delete it", "dialog:confirm"),
+        Step::Model("Pebble.fmat is gone", |_, content| {
+            (!content.join("Maps/Caves/Pebble.fmat").exists())
+                .then_some(())
+                .ok_or_else(|| "Pebble.fmat is still there".to_owned())
+        }),
+        Step::Disk("another file starts using Rock.fmat", |_, content| {
+            let rock = read_json(&content.join("Maps/Caves/Rock.fmat"))?;
+            let mut user = rock.clone();
+            user["guid"] = json!("5b7e2a10-3c4d-4e5f-8a9b-0c1d2e3f4a5b");
+            user["name"] = json!("Uses");
+            user["notes"] = rock["guid"].clone();
+            std::fs::write(
+                content.join("Maps/Caves/Uses.fmat"),
+                serde_json::to_string_pretty(&user).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())
+        }),
+        Step::Page(
+            "Content lists it",
+            r#"!!document.querySelector('[data-fe-id="file:Maps/Caves/Uses.fmat"]')"#,
+        ),
+        Step::RightClick("right-click Rock.fmat", "file:Maps/Caves/Rock.fmat"),
+        Step::Click("delete it", "content:menu:delete"),
+        Step::Page(
+            "the dialog names the file that uses it",
+            r#"(document.querySelector('[data-fe-id="dialog:users"]')?.textContent ?? "").includes("Maps/Caves/Uses.fmat")"#,
+        ),
+        Step::Click("cancel", "dialog:cancel"),
+        Step::Model("Rock.fmat stays", |_, content| {
+            content
+                .join("Maps/Caves/Rock.fmat")
+                .is_file()
+                .then_some(())
+                .ok_or_else(|| "Rock.fmat was deleted".to_owned())
+        }),
+        Step::Click("show Content as tiles", "content:view-grid"),
+        Step::Page(
+            "the items are tiles, sized by the slider",
+            r#"!!document.querySelector('.content-items.grid [data-fe-id="file:Maps/Caves/Rock.fmat"]')
+                && !!document.querySelector('[data-fe-id="content:size"]')"#,
+        ),
+        Step::Click("back to the list", "content:view-list"),
+        Step::Type("search Content for Base", "content:search", "Base"),
+        Step::RightClick(
+            "right-click a material the helmet's import made",
+            "file:Imported/Helmet/Materials/Base.fmat",
+        ),
+        Step::Page(
+            "rename and delete are off: the import owns it",
+            r#"(() => {
+                const del = document.querySelector('[data-fe-id="content:menu:delete"]');
+                return !!del && del.disabled && del.textContent.includes("Imported/Helmet.fimport")
+                    && document.querySelector('[data-fe-id="content:menu:rename"]')?.disabled === true;
+            })()"#,
+        ),
+        Step::Key("close the menu", "Escape", 27),
     ]
+}
+
+/// A file's JSON.
+fn read_json(file: &Path) -> Result<Value, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// The notes the crashed session left in Meshes.fmap, and those another tool writes.
@@ -538,11 +1315,56 @@ fn rewrite_notes(file: &Path) -> Result<(), String> {
 }
 
 /// The open document whose file ends with `name`.
+/// Two cameras in the same place looking at the same point.
+fn same_camera(a: &Camera, b: &Camera) -> Result<(), String> {
+    if a.position.distance(b.position) < 1e-3 && a.target.distance(b.target) < 1e-3 {
+        Ok(())
+    } else {
+        Err(format!(
+            "camera at {} looking at {}, expected {} and {}",
+            a.position, a.target, b.position, b.target
+        ))
+    }
+}
+
 fn open_doc(m: &EditorModel, name: &str) -> Result<DocId, String> {
     m.documents()
         .into_iter()
         .find(|&d| m.file(d).is_ok_and(|f| f.ends_with(name)))
         .ok_or_else(|| format!("{name} is not open"))
+}
+
+/// The value at `path` of the open file ending with `name`, as compact JSON, is `want`
+/// (`None`: there is nothing there).
+fn expect_json(m: &EditorModel, name: &str, path: &str, want: Option<&str>) -> Result<(), String> {
+    let doc = open_doc(m, name)?;
+    let got = m
+        .get(doc, path)
+        .map_err(|e| e.to_string())?
+        .map(|n| n.to_compact_text());
+    if got.as_deref() == want {
+        Ok(())
+    } else {
+        Err(format!("{path} is {got:?}, expected {want:?}"))
+    }
+}
+
+/// ImportedScene.fmap is back as it was opened: no unsaved changes, no editor sections.
+fn expect_imported_clean(m: &EditorModel) -> Result<(), String> {
+    let doc = open_doc(m, "Maps/ImportedScene.fmap")?;
+    if m.is_dirty(doc).map_err(|e| e.to_string())? {
+        return Err("ImportedScene.fmap has unsaved changes".to_owned());
+    }
+    expect_json(m, "Maps/ImportedScene.fmap", "/editor", None)?;
+    for scene in SCENE {
+        expect_json(
+            m,
+            "Maps/ImportedScene.fmap",
+            &format!("{scene}/editor"),
+            None,
+        )?;
+    }
+    expect_json(m, "Maps/ImportedScene.fmap", "/settings/scenes/3", None)
 }
 
 fn text_at(m: &EditorModel, doc: DocId, path: &str) -> Option<String> {
@@ -629,8 +1451,13 @@ fn expect_spot(m: &EditorModel, want: [f64; 3], dirty: bool) -> Result<(), Strin
 /// The placement the picker steps edit, and the scenes they choose between.
 const PLACED: &str = "value:/settings/scenes/1/scene";
 
+/// WM_MOUSELEAVE, which the windows crate files under another feature.
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
 /// Mouse message key flags (`MK_*`), as `WM_AUTO_MOUSE` forwards them.
 const MK_LBUTTON: usize = 0x0001;
+const MK_RBUTTON: usize = 0x0002;
+const MK_MBUTTON: usize = 0x0010;
 const MK_SHIFT: usize = 0x0004;
 const MK_CONTROL: usize = 0x0008;
 
@@ -641,6 +1468,15 @@ const LIGHT: [&str; 3] = [
     "/settings/lighting/lights/2",
 ];
 const HELMET: &str = "084da671-a653-4c51-83c4-0bc9ee3befb7";
+/// ImportedScene.fmap's placements: the stage, the helmet and the suit; where the helmet and
+/// the suit stand (their placements' translations, on the pedestals).
+const SCENE: [&str; 3] = [
+    "/settings/scenes/0",
+    "/settings/scenes/1",
+    "/settings/scenes/2",
+];
+const HELMET_AT: [f32; 3] = [-1.6, 1.51, 0.0];
+const SUIT_AT: [f32; 3] = [1.6, 1.5, 0.0];
 const SUIT: &str = "dcc53c6e-743c-4a2b-87ec-c55fb46ee6f2";
 
 /// ImportedScene.fmap's second placement holds `scene`, and the map is (or is not) dirty.
@@ -674,6 +1510,13 @@ fn boot(m: &EditorModel) -> Result<DocId, String> {
         .ok_or_else(|| "Boot.fmap is not open".to_owned())
 }
 
+/// Whether a document of the file whose path ends with `suffix` is open.
+fn is_open(m: &EditorModel, suffix: &str) -> bool {
+    m.documents()
+        .into_iter()
+        .any(|d| m.file(d).is_ok_and(|f| f.ends_with(suffix)))
+}
+
 /// The tint (an `f32` in the cooker, so compared as one) and whether the map is dirty.
 fn expect_tint(m: &EditorModel, value: f32, dirty: bool) -> Result<(), String> {
     let doc = boot(m)?;
@@ -693,6 +1536,30 @@ fn expect_tint(m: &EditorModel, value: f32, dirty: bool) -> Result<(), String> {
 }
 
 /// Posts a mouse message for the window procedure to forward (see `WM_AUTO_MOUSE`).
+/// Where the main viewport shows world point `point`, in client pixels (`Err(Tick::Done)`
+/// when the viewports are turned off).
+fn projected(host: &Host, point: [f32; 3]) -> Result<(i32, i32), Tick> {
+    if !host.viewports.enabled() {
+        return Err(Tick::Done);
+    }
+    let (Some(camera), Some((x, y, w, h))) = (
+        host.viewports.camera(VIEWPORT),
+        host.viewports.rect(VIEWPORT),
+    ) else {
+        return Err(Tick::Retry("the viewport has no camera yet".into()));
+    };
+    let ndc = camera
+        .view_projection(w as f32 / h.max(1) as f32)
+        .project_point3(Vec3::from(point));
+    if ndc.x.abs() > 0.95 || ndc.y.abs() > 0.95 {
+        return Err(Tick::Fail(format!("{point:?} is outside the view ({ndc})")));
+    }
+    Ok((
+        x + ((ndc.x * 0.5 + 0.5) * w as f32) as i32,
+        y + ((0.5 - ndc.y * 0.5) * h as f32) as i32,
+    ))
+}
+
 fn post_mouse(host: &Host, msg: u32, keys: usize, at: (i32, i32)) {
     let lparam = LPARAM((((at.1 & 0xFFFF) << 16) | (at.0 & 0xFFFF)) as isize);
     let wparam = WPARAM(((msg as usize) << 16) | keys);
@@ -729,6 +1596,9 @@ pub(crate) struct Auto {
     phase: u32,
     /// Where the click in progress is, in window pixels.
     at: (i32, i32),
+    /// A `DragTo`'s start and end, in window pixels.
+    start: (i32, i32),
+    goal: (i32, i32),
     /// Window pixels per CSS pixel, from the last element located.
     dpr: f64,
     /// Releases the page had seen before the click in progress released.
@@ -741,6 +1611,8 @@ pub(crate) struct Auto {
     results: Vec<Value>,
     failed: bool,
     screenshot: Option<PathBuf>,
+    /// The main viewport's camera as the last camera step left it.
+    camera: Option<Camera>,
     /// After a failure: what the page showed (its status bar, the mouse events it got).
     diagnosis: Option<Value>,
 }
@@ -764,6 +1636,8 @@ impl Auto {
             index: 0,
             phase: 0,
             at: (0, 0),
+            start: (0, 0),
+            goal: (0, 0),
             dpr: 1.0,
             ups: Value::Null,
             pending: None,
@@ -773,6 +1647,7 @@ impl Auto {
             results: Vec::new(),
             failed: false,
             screenshot: None,
+            camera: None,
             diagnosis: None,
         }
     }
@@ -794,7 +1669,11 @@ impl Auto {
         match tick {
             Tick::Busy => {}
             Tick::Retry(why) => {
-                if self.step_started.elapsed() > STEP_TIMEOUT {
+                let timeout = match self.steps[self.index] {
+                    Step::Viewport(..) => VIEWPORT_TIMEOUT,
+                    _ => STEP_TIMEOUT,
+                };
+                if self.step_started.elapsed() > timeout {
                     self.fail(what, ms, format!("timed out: {why}"));
                 } else {
                     self.waiting_on = Some(why);
@@ -883,11 +1762,30 @@ impl Auto {
             },
             Step::Click(_, target) => self.click(host, target, 0, 0),
             Step::ClickWith(_, target, keys) => self.click(host, target, 0, keys),
+            Step::DoubleClick(_, target) => self.double_click(host, target),
             Step::Type(_, target, text) => self.type_text(host, target, text),
             Step::Model(_, check) => match check(&host.model, &self.content) {
                 Ok(()) => Tick::Done,
                 Err(why) => Tick::Retry(why),
             },
+            Step::ViewportModel(_, check) => {
+                if !host.viewports.enabled() {
+                    return Tick::Done;
+                }
+                match check(&host.model, &self.content) {
+                    Ok(()) => Tick::Done,
+                    Err(why) => Tick::Retry(why),
+                }
+            }
+            Step::DragTo(_, from, to) => self.drag_to(host, from, to),
+            Step::RightClick(_, target) => self.right_click(host, target),
+            Step::ViewportClick(_, target) => {
+                if host.viewports.enabled() {
+                    self.click(host, target, 0, 0)
+                } else {
+                    Tick::Done
+                }
+            }
             Step::Reload(_) => match self.phase {
                 // Mark the page, reload, and wait for a page without the mark.
                 0 => match self.call(|| host.script("window.feAutoMark = 1; true")) {
@@ -962,6 +1860,104 @@ impl Auto {
             Step::Release(_) => {
                 post_mouse(host, WM_LBUTTONUP, 0, self.at);
                 Tick::Done
+            }
+            Step::Viewport(_, map) => self.viewport(host, map),
+            Step::ViewportMouse(_, msg, keys, dx, dy) => match self.viewport_point(host, dx, dy) {
+                Err(tick) => tick,
+                Ok(at) => {
+                    post_mouse(host, msg, keys, at);
+                    Tick::Done
+                }
+            },
+            Step::ViewportWheel(_, notches) => match self.viewport_point(host, 0, 0) {
+                Err(tick) => tick,
+                Ok(at) => {
+                    let mut p = POINT { x: at.0, y: at.1 };
+                    // SAFETY: our own window and a point.
+                    let _ = unsafe { ClientToScreen(host.hwnd, &mut p) };
+                    let wparam = WPARAM(((notches * 120) as u16 as usize) << 16);
+                    let lparam = LPARAM((((p.y & 0xFFFF) << 16) | (p.x & 0xFFFF)) as isize);
+                    // Wheels carry their delta where posted mouse messages carry the message:
+                    // routed directly (on this thread, as the window procedure would).
+                    crate::viewport_input::route_mouse(host.hwnd, WM_MOUSEWHEEL, wparam, lparam, true);
+                    Tick::Done
+                }
+            },
+            Step::WindowKey(_, msg, vk) => {
+                // SAFETY: our own window.
+                let _ = unsafe { PostMessageW(Some(host.hwnd), msg, WPARAM(usize::from(vk)), LPARAM(0)) };
+                Tick::Done
+            }
+            Step::Wait(_, ms) => {
+                if self.step_started.elapsed() >= Duration::from_millis(ms) {
+                    Tick::Done
+                } else {
+                    Tick::Retry("waiting".into())
+                }
+            }
+            Step::ViewportClickAt(_, point, keys) => match projected(host, point) {
+                Err(tick) => tick,
+                Ok(at) => {
+                    post_mouse(host, WM_LBUTTONDOWN, MK_LBUTTON | keys, at);
+                    post_mouse(host, WM_LBUTTONUP, keys, at);
+                    Tick::Done
+                }
+            },
+            Step::ViewportHoverAt(_, point) => match projected(host, point) {
+                Err(tick) => tick,
+                Ok(at) => {
+                    post_mouse(host, WM_MOUSEMOVE, 0, at);
+                    Tick::Done
+                }
+            },
+            Step::ViewportDebug(_, want) => {
+                if !host.viewports.enabled() {
+                    return Tick::Done;
+                }
+                let want = want.parse::<fe_game::view::DebugView>().ok();
+                match host.viewports.debug_view(VIEWPORT) {
+                    got if got == want => Tick::Done,
+                    got => Tick::Retry(format!("showing {got:?}")),
+                }
+            }
+            Step::ViewportHovered(_, want) => {
+                if !host.viewports.enabled() {
+                    return Tick::Done;
+                }
+                match host.viewports.hovered(VIEWPORT) {
+                    got if got == want => Tick::Done,
+                    got => Tick::Retry(format!("hovering {got:?}")),
+                }
+            }
+            Step::ViewportSelected(_, want) => {
+                if !host.viewports.enabled() {
+                    return Tick::Done;
+                }
+                // The selection may already be the one wanted: the click's answer comes first
+                // (else it lands later and moves Details back to the level).
+                if host.viewports.clicking(VIEWPORT) {
+                    return Tick::Retry("the click waits for its pick".to_owned());
+                }
+                match expect_selected(&host.model, want) {
+                    Ok(()) => Tick::Done,
+                    Err(why) => Tick::Retry(why),
+                }
+            }
+            Step::Camera(_, check) => {
+                if !host.viewports.enabled() {
+                    return Tick::Done;
+                }
+                let (Some(now), Some(framing)) = (host.viewports.camera(VIEWPORT), host.viewports.framing_camera(VIEWPORT)) else {
+                    return Tick::Retry("the viewport has no camera yet".into());
+                };
+                let before = self.camera.unwrap_or(now);
+                match check(&now, &before, &framing) {
+                    Ok(()) => {
+                        self.camera = Some(now);
+                        Tick::Done
+                    }
+                    Err(why) => Tick::Retry(why),
+                }
             }
             Step::Screenshot(_) => {
                 match self.call(|| host.devtools("Page.captureScreenshot", &json!({"format": "png"})))
@@ -1045,6 +2041,102 @@ impl Auto {
         }
     }
 
+    /// Clicks the element, then presses again (`WM_LBUTTONDBLCLK`, which WebView2 counts as a
+    /// double-click) and releases.
+    fn double_click(&mut self, host: &Host, target: &str) -> Tick {
+        match self.phase {
+            0..4 => match self.click(host, target, 0, 0) {
+                Tick::Done => {
+                    self.phase = 4;
+                    Tick::Retry("clicked once".into())
+                }
+                t => t,
+            },
+            4 => {
+                post_mouse(host, WM_LBUTTONDBLCLK, MK_LBUTTON, self.at);
+                self.phase += 1;
+                Tick::Retry("pressed again".into())
+            }
+            5 => {
+                post_mouse(host, WM_LBUTTONUP, 0, self.at);
+                self.phase += 1;
+                Tick::Retry("released again".into())
+            }
+            _ => Tick::Done,
+        }
+    }
+
+    /// Moves onto the element, waits for it to stand still, and presses and releases the right
+    /// button there.
+    fn right_click(&mut self, host: &Host, target: &str) -> Tick {
+        if self.phase >= 2 {
+            post_mouse(host, WM_RBUTTONUP, 0, self.at);
+            return Tick::Done;
+        }
+        let first = self.phase == 0;
+        let found = match self.call(|| host.script(&locate(target, first))) {
+            None => return Tick::Busy,
+            Some(Err(e)) => return Tick::Fail(e),
+            Some(Ok(Value::Null)) => return Tick::Retry(format!("no element {target}")),
+            Some(Ok(at)) => at,
+        };
+        let dpr = found["dpr"].as_f64().unwrap_or(1.0);
+        let at = (
+            (found["x"].as_f64().unwrap_or(0.0) * dpr).round() as i32,
+            (found["y"].as_f64().unwrap_or(0.0) * dpr).round() as i32,
+        );
+        if first || at != self.at {
+            self.at = at;
+            post_mouse(host, WM_MOUSEMOVE, 0, self.at);
+            self.phase = 1;
+            return Tick::Retry(format!("moving onto {target}"));
+        }
+        post_mouse(host, WM_RBUTTONDOWN, MK_RBUTTON, self.at);
+        self.phase = 2;
+        Tick::Retry("pressed".into())
+    }
+
+    /// Presses on `from` (as `click` does), moves onto `to` in four steps a poll apart with the
+    /// button held, and releases there.
+    fn drag_to(&mut self, host: &Host, from: &str, to: &str) -> Tick {
+        const MOVES: u32 = 4;
+        match self.phase {
+            0 | 1 => self.click(host, from, 0, 0),
+            2 => {
+                // Scrolled into view: the press is held, so the source may move away.
+                let found = match self.call(|| host.script(&locate(to, true))) {
+                    None => return Tick::Busy,
+                    Some(Err(e)) => return Tick::Fail(e),
+                    Some(Ok(Value::Null)) => return Tick::Retry(format!("no element {to}")),
+                    Some(Ok(at)) => at,
+                };
+                let dpr = found["dpr"].as_f64().unwrap_or(1.0);
+                self.goal = (
+                    (found["x"].as_f64().unwrap_or(0.0) * dpr).round() as i32,
+                    (found["y"].as_f64().unwrap_or(0.0) * dpr).round() as i32,
+                );
+                self.start = self.at;
+                self.phase += 1;
+                Tick::Retry("found the target".into())
+            }
+            n if n < 3 + MOVES => {
+                let step = (n - 2) as i32;
+                let moves = MOVES as i32;
+                self.at = (
+                    self.start.0 + (self.goal.0 - self.start.0) * step / moves,
+                    self.start.1 + (self.goal.1 - self.start.1) * step / moves,
+                );
+                post_mouse(host, WM_MOUSEMOVE, MK_LBUTTON, self.at);
+                self.phase += 1;
+                Tick::Retry("dragging".into())
+            }
+            _ => {
+                post_mouse(host, WM_LBUTTONUP, 0, self.at);
+                Tick::Done
+            }
+        }
+    }
+
     /// Presses on the element (as `click` does) and moves right in four steps, a poll apart,
     /// with the button held.
     fn drag(&mut self, host: &Host, target: &str, dx: i32) -> Tick {
@@ -1103,6 +2195,70 @@ impl Auto {
                 self.phase += 1;
                 Tick::Busy
             }
+        }
+    }
+
+    /// The main viewport's centre moved by `dx`, `dy` CSS pixels, in window pixels (an
+    /// `Err` tick while it is not found yet). Passes the step when viewports are off.
+    fn viewport_point(&mut self, host: &Host, dx: i32, dy: i32) -> Result<(i32, i32), Tick> {
+        if !host.viewports.enabled() {
+            return Err(Tick::Done);
+        }
+        match self.call(|| host.script(&locate("viewport:main", false))) {
+            None => Err(Tick::Busy),
+            Some(Err(e)) => Err(Tick::Fail(e)),
+            Some(Ok(Value::Null)) => Err(Tick::Retry("no viewport on the page".into())),
+            Some(Ok(found)) => {
+                let dpr = found["dpr"].as_f64().unwrap_or(1.0);
+                let x = found["x"].as_f64().unwrap_or(0.0) + f64::from(dx);
+                let y = found["y"].as_f64().unwrap_or(0.0) + f64::from(dy);
+                Ok(((x * dpr).round() as i32, (y * dpr).round() as i32))
+            }
+        }
+    }
+
+    fn viewport(&mut self, host: &mut Host, map: &str) -> Tick {
+        let renderer = host.viewports.renderer();
+        if !host.viewports.enabled() {
+            return Tick::Done;
+        }
+        if renderer == "unavailable" {
+            return Tick::Fail("the renderer did not start (see the log)".into());
+        }
+        let (file, image) = match host.viewports.capture("main", &host.model) {
+            Err(e) => return Tick::Fail(e),
+            Ok(None) => return Tick::Retry(format!("nothing rendered yet (renderer {renderer})")),
+            Ok(Some(shot)) => shot,
+        };
+        if !file.ends_with(map) {
+            return Tick::Retry(format!("it shows {}", file.display()));
+        }
+        let colours: std::collections::HashSet<&[u8]> = image
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| &c[..])
+            .take(1 << 20)
+            .collect();
+        if colours.len() < 16 {
+            return Tick::Retry(format!(
+                "a {}x{} frame of {} colours",
+                image.width,
+                image.height,
+                colours.len()
+            ));
+        }
+        let name = format!(
+            "{}-viewport.png",
+            self.report
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+        );
+        match image.save_png(&self.report.with_file_name(name)) {
+            Ok(()) => Tick::Done,
+            Err(e) => Tick::Fail(e.to_string()),
         }
     }
 

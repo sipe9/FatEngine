@@ -17,6 +17,7 @@ const snapshot: Snapshot = {
   commands: [],
   recovery: [],
   disk: [],
+  renderer: { state: "idle" },
 };
 
 /** A client whose sent requests are collected. */

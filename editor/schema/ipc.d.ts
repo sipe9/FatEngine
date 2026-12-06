@@ -96,6 +96,7 @@ export type ErrorCode =
  *
  * - `opened`: A document was opened or created (clean; a created one is followed by `dirty_changed`).
  * - `closed`
+ * - `moved`: A document's file was moved or renamed ([`EditorModel::relocate`]): it saves to `file` now.
  * - `changed`: Ops applied to a document (by a transaction, undo or redo), in order.
  * - `saved`
  * - `dirty_changed`
@@ -105,6 +106,7 @@ export type ErrorCode =
 export type Event =
   | { event: "opened"; doc: number; file: string; root: JsonValue }
   | { event: "closed"; doc: number }
+  | { event: "moved"; doc: number; file: string }
   | { event: "changed"; doc: number; ops: Op[] }
   | { event: "saved"; doc: number }
   | { event: "dirty_changed"; doc: number; dirty: boolean }
@@ -129,6 +131,11 @@ export interface FileEntry {
    * @format guid
    */
   guid?: string | null;
+  /**
+   * The import that made it (`Imported/Helmet.fimport`): the importer owns it, so it is
+   * not renamed, moved or deleted here.
+   */
+  managed?: string | null;
 }
 
 /** Why a request failed. */
@@ -165,6 +172,14 @@ export type Op =
   | { op: "insert"; path: string; value: JsonValue; at?: number | null }
   | { op: "remove"; path: string };
 
+/** A rectangle of the page in CSS pixels from its top left. */
+export interface PageRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 /** A document with autosaved changes to recover. */
 export interface RecoveryEntry {
   /** @format path */
@@ -179,6 +194,20 @@ export interface RecoveryEntry {
 }
 
 /**
+ * The renderer behind the viewports.
+ *
+ * - `idle`: Not started: no viewport has shown a map yet.
+ * - `starting`: Opening the GPU and compiling shaders.
+ * - `ready`: Rendering, on this GPU.
+ * - `unavailable`: It could not start (no GPU, missing engine content), or it was turned off (`--gpu none`).
+ */
+export type RendererState =
+  | { state: "idle" }
+  | { state: "starting" }
+  | { state: "ready"; adapter: string }
+  | { state: "unavailable"; reason: string };
+
+/**
  * A request's result.
  *
  * - `welcome`: To `hello`.
@@ -188,7 +217,8 @@ export interface RecoveryEntry {
  * - `label`: The label undone or redone (`null`: nothing to do).
  * - `doc`
  * - `docs`
- * - `files`: To `files`: the content folder (`null` when the session has none) and the files in it, sorted by name.
+ * - `files`: To `files`: the content folder (`null` when the session has none) and the files in it, sorted by name, and every folder in it (empty ones too), by name.
+ * - `names`: Files or folders, by name relative to the content folder.
  */
 export type Reply =
   | { kind: "welcome"; protocol: number; snapshot: Snapshot }
@@ -198,7 +228,8 @@ export type Reply =
   | { kind: "label"; label?: string | null }
   | { kind: "doc"; doc: number }
   | { kind: "docs"; docs: number[] }
-  | { kind: "files"; root?: string | null; files: FileEntry[] };
+  | { kind: "files"; root?: string | null; files: FileEntry[]; folders?: string[] }
+  | { kind: "names"; names: string[] };
 
 /**
  * What the UI asks of the core.
@@ -218,6 +249,16 @@ export type Reply =
  * - `recover`: Recovers these files' autosaved changes from a session that did not close cleanly (`docs`: the documents, each opened with the changes as one undoable edit).
  * - `discard_recovery`: Throws away what is left to recover (`done`).
  * - `keep_changes`: Keeps the editor's version of a document whose file changed on disk (`done`): the notice goes, and saving writes over the file.
+ * - `close_window`: Closes the editor's window as its close button does (`done`): with unsaved changes the core asks the UI first (`confirm_close`).
+ * - `quit`: Closes the editor (`done`), after saving every dirty document when `save`. Refused when saving fails: the editor stays open.
+ * - `create_folder`: Makes a folder under the content folder, with its parents (`done`). Names here are relative to the content folder, with `/` separators (`Maps/Caves`).
+ * - `new_asset`: Writes a new asset (`names`: its name): `root` with a fresh `guid` and a `name` from the file name, checked by its kind and saved.
+ * - `rename`: Renames a file or folder to the whole name `to` (`names`: it). Sidecars, and a `name` that follows the file name, go along; an open document follows its file. Refused for an importer's outputs and for open documents with unsaved changes.
+ * - `move`: Moves files and folders into `folder` (`""`: the top) (`names`: their new names, in order), as `rename` does.
+ * - `duplicate`: Copies a file beside itself with a fresh GUID and its own sidecars (`names`: the copy).
+ * - `references`: The files that reference any of these files (or the files in these folders) by GUID (`names`), the named files themselves left out.
+ * - `delete`: Deletes files (with their sidecars) and folders, to the recycle bin where the host has one (`done`). Open documents among them close; refused as `rename` is.
+ * - `viewports`: Where the UI shows viewports (`done`): the whole list each time, so a viewport left out is gone. The host renders each one under the UI, in the hole the UI leaves for it.
  */
 export type Request =
   | { type: "hello"; protocol: number }
@@ -234,7 +275,17 @@ export type Request =
   | { type: "files" }
   | { type: "recover"; files: string[] }
   | { type: "discard_recovery" }
-  | { type: "keep_changes"; doc: number };
+  | { type: "keep_changes"; doc: number }
+  | { type: "close_window" }
+  | { type: "quit"; save: boolean }
+  | { type: "create_folder"; name: string }
+  | { type: "new_asset"; name: string; root: JsonValue }
+  | { type: "rename"; name: string; to: string }
+  | { type: "move"; names: string[]; folder: string }
+  | { type: "duplicate"; name: string }
+  | { type: "references"; names: string[] }
+  | { type: "delete"; names: string[] }
+  | { type: "viewports"; dpr: number; viewports: ViewportRect[]; occluders: PageRect[] };
 
 /**
  * A message from the core.
@@ -244,8 +295,12 @@ export type Request =
  * - `error`: A request failed and changed nothing (`id` is `null` when the message had none).
  * - `recovery`: What is left to recover now (the whole list).
  * - `disk`: The open documents whose files changed on disk and wait for a decision now (the whole list).
+ * - `renderer`: The viewports' renderer changed state.
  * - `notice`: Something to tell the user that no request asked for (a document reloaded because its file changed, autosave failing).
  * - `files_changed`: Files were added, removed or renamed under the content folder: list them again.
+ * - `picked`: A click in a viewport changed the selection in document `doc` (the selection itself came in events before this): Details shows it.
+ * - `viewport_stats`: A viewport's stats, for viewports that asked (`stats`).
+ * - `confirm_close`: The window is closing with unsaved changes in these files: the UI asks whether to save them, then sends `quit`, or nothing to stay open.
  */
 export type ServerMessage =
   | { type: "events"; events: Event[] }
@@ -253,8 +308,12 @@ export type ServerMessage =
   | { type: "error"; id?: number | null; error: IpcError }
   | { type: "recovery"; recoverable: RecoveryEntry[] }
   | { type: "disk"; changes: DiskConflict[] }
+  | { type: "renderer"; renderer: RendererState }
   | { type: "notice"; text: string; error: boolean }
-  | { type: "files_changed" };
+  | { type: "files_changed" }
+  | { type: "picked"; doc: number }
+  | { type: "viewport_stats"; viewport: string; stats: ViewportStats }
+  | { type: "confirm_close"; files: string[] };
 
 /** The core's state, as the UI mirrors it. */
 export interface Snapshot {
@@ -272,6 +331,81 @@ export interface Snapshot {
   recovery: RecoveryEntry[];
   /** Open documents whose files changed on disk, waiting for a decision. */
   disk: DiskConflict[];
+  /** The viewports' renderer. */
+  renderer: RendererState;
+}
+
+/**
+ * One viewport the UI shows: its place in CSS pixels from the page's top left, and what it
+ * shows.
+ */
+export interface ViewportRect {
+  /** Chosen by the UI; the same id keeps the same viewport (its camera, its GPU state). */
+  id: string;
+  /** The open map document it shows; `null` shows nothing. */
+  doc?: number | null;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /**
+   * The renderer's debug view shown instead of the lit picture, by its `--vgeo-debug`
+   * name (`clusters`, `triangles`, `gi`, ...); empty or `off`: lit.
+   *
+   * @default ""
+   */
+  debug_view?: string;
+  /**
+   * Render every frame, not only after a change (frame rates and GPU times mean
+   * something, a path tracer keeps adding samples).
+   *
+   * @default false
+   */
+  realtime?: boolean;
+  /**
+   * Send its `viewport_stats` (a few times a second while they change).
+   *
+   * @default false
+   */
+  stats?: boolean;
+}
+
+/** What a viewport shows and how fast, for its on-screen stats. */
+export interface ViewportStats {
+  /**
+   * Frames rendered in the last second (0 when nothing changed: viewports render on
+   * demand unless `realtime`).
+   */
+  fps: number;
+  /** The GPU's time for a frame, the median of recent frames (`null` before any). */
+  gpu_ms?: number | null;
+  /** In physical pixels. */
+  width: number;
+  height: number;
+  /** @format u64 */
+  instances: number;
+  /** @format u64 */
+  meshes: number;
+  /**
+   * Triangles at full detail (virtual meshes: their source triangles).
+   *
+   * @format u64
+   */
+  triangles: number;
+  /**
+   * Local lights.
+   *
+   * @format u64
+   */
+  lights: number;
+  /**
+   * The selected placements' instances and triangles.
+   *
+   * @format u64
+   */
+  selected_instances: number;
+  /** @format u64 */
+  selected_triangles: number;
 }
 
 /** The protocol version `hello` sends (`PROTOCOL_VERSION`). */

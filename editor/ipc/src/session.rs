@@ -17,16 +17,40 @@
 //!   undoable edit, with a notice. One with unsaved changes, one whose new content does not
 //!   load, and one whose file was deleted wait for the UI's decision: `reload`, `close` or
 //!   `keep_changes`.
+//! - **Viewports:** where the UI shows them (`viewports`), for the host to render
+//!   ([`Session::take_viewports`]).
+//! - **Content files:** the content browser's operations ([`crate::content`]); deleting goes
+//!   through the host's trash ([`Session::set_trash`]).
 
 use std::path::{Path, PathBuf};
 
 use fe_asset::Guid;
 use fe_editor_model::{DiskChange, DocId, EditError, EditorModel, Recoverable};
 
+use crate::content::{self, Content, Trash};
 use crate::protocol::{
     ClientMessage, DiskConflict, DocumentState, ErrorCode, FileEntry, IpcError, PROTOCOL_VERSION,
-    RecoveryEntry, Reply, Request, ServerMessage, Snapshot,
+    PageRect, RecoveryEntry, RendererState, Reply, Request, ServerMessage, Snapshot, ViewportRect,
+    ViewportStats,
 };
+
+/// Where the UI shows its viewports (`viewports`): device pixels per CSS pixel, and each
+/// viewport in CSS pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewportLayout {
+    pub dpr: f64,
+    pub viewports: Vec<ViewportRect>,
+    pub occluders: Vec<PageRect>,
+}
+
+/// What the UI asked of the editor's window, for the host to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowRequest {
+    /// As the close button: ask about unsaved changes first.
+    Close,
+    /// Close now (what was unsaved was saved or discarded on purpose).
+    Quit,
+}
 
 /// One UI's session.
 #[derive(Debug, Default)]
@@ -41,6 +65,13 @@ pub struct Session {
     disk: Vec<DiskConflict>,
     /// Notices from before `hello`, sent after the welcome.
     queued: Vec<ServerMessage>,
+    /// The UI's latest viewport layout, until the host takes it.
+    viewports: Option<ViewportLayout>,
+    renderer: RendererState,
+    /// What the UI asked of the window, until the host takes it.
+    window: Option<WindowRequest>,
+    /// Where `delete` sends files (`None`: deleted for good).
+    trash: Option<Trash>,
 }
 
 impl Session {
@@ -55,6 +86,12 @@ impl Session {
             content: Some(std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())),
             ..Session::default()
         }
+    }
+
+    /// Sends what `delete` deletes through `trash` (the recycle bin) instead of deleting it
+    /// for good.
+    pub fn set_trash(&mut self, trash: impl FnMut(&[PathBuf]) -> std::io::Result<()> + 'static) {
+        self.trash = Some(Trash(Box::new(trash)));
     }
 
     /// Offers the documents an autosave folder holds for recovery (see
@@ -142,11 +179,25 @@ impl Session {
         self.if_greeted(ServerMessage::FilesChanged)
     }
 
+    /// Tells a connected UI that a viewport click changed the selection in `doc`.
+    pub fn picked(&self, doc: DocId) -> Vec<ServerMessage> {
+        self.if_greeted(ServerMessage::Picked { doc })
+    }
+
+    /// Tells a connected UI viewport `viewport`'s stats.
+    pub fn viewport_stats(&self, viewport: &str, stats: ViewportStats) -> Vec<ServerMessage> {
+        self.if_greeted(ServerMessage::ViewportStats {
+            viewport: viewport.to_owned(),
+            stats,
+        })
+    }
+
     /// The model's state and the session's, as the UI mirrors them.
     pub fn snapshot(&self, model: &EditorModel) -> Snapshot {
         Snapshot {
             recovery: self.recovery_entries(),
             disk: self.disk.clone(),
+            renderer: self.renderer.clone(),
             ..snapshot(model)
         }
     }
@@ -227,6 +278,32 @@ impl Session {
         Ok(())
     }
 
+    /// The renderer's new state; returns the `renderer` message for a UI already connected.
+    pub fn set_renderer(&mut self, renderer: RendererState) -> Vec<ServerMessage> {
+        if self.renderer == renderer {
+            return Vec::new();
+        }
+        self.renderer = renderer;
+        self.if_greeted(ServerMessage::Renderer {
+            renderer: self.renderer.clone(),
+        })
+    }
+
+    /// The viewport layout the UI sent since the last call, if it sent one.
+    pub fn take_viewports(&mut self) -> Option<ViewportLayout> {
+        self.viewports.take()
+    }
+
+    /// What the UI asked of the window since the last call (`close_window`, `quit`).
+    pub fn take_window(&mut self) -> Option<WindowRequest> {
+        self.window.take()
+    }
+
+    /// Asks a connected UI whether to save these files before the window closes.
+    pub fn confirm_close(&self, files: Vec<PathBuf>) -> Vec<ServerMessage> {
+        self.if_greeted(ServerMessage::ConfirmClose { files })
+    }
+
     /// The UI has said hello with a matching protocol.
     pub fn greeted(&self) -> bool {
         self.greeted
@@ -281,6 +358,13 @@ impl Session {
             }
             _ if !self.greeted => Err(protocol_error("the first request must be hello".into())),
             Request::Files => files(model, self.content.as_deref()).map_err(|e| ipc_error(&e)),
+            Request::CreateFolder { .. }
+            | Request::NewAsset { .. }
+            | Request::Rename { .. }
+            | Request::Move { .. }
+            | Request::Duplicate { .. }
+            | Request::References { .. }
+            | Request::Delete { .. } => self.content_request(model, request),
             Request::Snapshot => Ok(Reply::Snapshot {
                 snapshot: self.snapshot(model),
             }),
@@ -289,6 +373,31 @@ impl Session {
                 .discard_recovery()
                 .map(|()| Reply::Done)
                 .map_err(|e| ipc_error(&e)),
+            Request::Viewports {
+                dpr,
+                viewports,
+                occluders,
+            } => {
+                self.viewports = Some(ViewportLayout {
+                    dpr,
+                    viewports,
+                    occluders,
+                });
+                Ok(Reply::Done)
+            }
+            Request::CloseWindow => {
+                self.window = Some(WindowRequest::Close);
+                Ok(Reply::Done)
+            }
+            Request::Quit { save } => if save {
+                model.save_all().map(|_| ()).map_err(|e| ipc_error(&e))
+            } else {
+                Ok(())
+            }
+            .map(|()| {
+                self.window = Some(WindowRequest::Quit);
+                Reply::Done
+            }),
             Request::KeepChanges { doc } => model
                 .file(doc)
                 .map(|_| {
@@ -349,7 +458,17 @@ fn run(model: &mut EditorModel, request: Request) -> Result<Reply, EditError> {
         | Request::Snapshot
         | Request::Recover { .. }
         | Request::DiscardRecovery
-        | Request::KeepChanges { .. } => unreachable!("handled by the session"),
+        | Request::KeepChanges { .. }
+        | Request::Viewports { .. }
+        | Request::CloseWindow
+        | Request::Quit { .. }
+        | Request::CreateFolder { .. }
+        | Request::NewAsset { .. }
+        | Request::Rename { .. }
+        | Request::Move { .. }
+        | Request::Duplicate { .. }
+        | Request::References { .. }
+        | Request::Delete { .. } => unreachable!("handled by the session"),
         Request::Execute {
             command,
             arguments,
@@ -393,6 +512,38 @@ fn run(model: &mut EditorModel, request: Request) -> Result<Reply, EditError> {
     })
 }
 
+impl Session {
+    /// A content browser request, against the content folder.
+    fn content_request(
+        &mut self,
+        model: &mut EditorModel,
+        request: Request,
+    ) -> Result<Reply, IpcError> {
+        let Some(root) = self.content.clone() else {
+            return Err(ipc_error(&EditError::Failed(
+                "this session has no content folder".into(),
+            )));
+        };
+        let mut c = Content { root: &root, model };
+        let names = |names: Vec<String>| Reply::Names { names };
+        let result = match request {
+            Request::CreateFolder { name } => c.create_folder(&name).map(|()| Reply::Done),
+            Request::NewAsset { name, root } => c.new_asset(&name, root).map(|n| names(vec![n])),
+            Request::Rename { name, to } => c.rename(&name, &to).map(|n| names(vec![n])),
+            Request::Move { names: n, folder } => c.move_into(&n, &folder).map(names),
+            Request::Duplicate { name } => c.duplicate(&name).map(|n| names(vec![n])),
+            Request::References { names: n } => c.references(&n).map(names),
+            Request::Delete { names: n } => {
+                let mut fallback = Trash(Box::new(content::delete_for_good));
+                let trash = self.trash.as_mut().unwrap_or(&mut fallback);
+                c.delete(&n, trash).map(|()| Reply::Done)
+            }
+            _ => unreachable!("only content requests come here"),
+        };
+        result.map_err(|e| ipc_error(&e))
+    }
+}
+
 /// The files under `root` the model can open, by name.
 fn files(model: &EditorModel, root: Option<&Path>) -> Result<Reply, EditError> {
     fn walk(
@@ -418,19 +569,27 @@ fn files(model: &EditorModel, root: Option<&Path>) -> Result<Reply, EditError> {
                     path,
                     format,
                     guid,
+                    managed: None,
                 });
             }
         }
         Ok(())
     }
     let mut files = Vec::new();
+    let mut folders = Vec::new();
     if let Some(root) = root {
         walk(model, root, "", &mut files)?;
         files.sort_by(|a, b| a.name.cmp(&b.name));
+        let managed = content::managed(root);
+        for f in &mut files {
+            f.managed = managed.get(&f.name).cloned();
+        }
+        folders = content::folders(root);
     }
     Ok(Reply::Files {
         root: root.map(Path::to_path_buf),
         files,
+        folders,
     })
 }
 
@@ -493,6 +652,7 @@ pub fn snapshot(model: &EditorModel) -> Snapshot {
         commands: model.commands().cloned().collect(),
         recovery: Vec::new(),
         disk: Vec::new(),
+        renderer: RendererState::default(),
     }
 }
 

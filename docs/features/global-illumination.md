@@ -33,13 +33,40 @@ GI is built in two stages. Each stage ships something usable, and v2 reuses ever
 - **Reflections:** RT reflections for roughness below a threshold (e.g. < 0.4), traced at half resolution, hit-shaded like the probes (with probe GI for the indirect term), and denoised spatio-temporally. Rough surfaces fall back to probe irradiance / a prefiltered sky.
 - **Sky:** sky visibility is part of the probe rays (misses sample the sky), so sky occlusion works dynamically.
 
-### v2 (M11): Screen-space final gather + ReSTIR
-- **Screen probes:** adaptive placement (e.g. one probe per 16×16 pixel tile, plus extra probes where depth or normals change). They trace rays importance-sampled from the previous frame's radiance and the BRDF.
-- Rays trace the TLAS for short distances, then **fall back to the v1 probe clipmap** as a world-space radiance cache for long distances. This avoids noise from long rays and keeps the cost bounded.
-- **ReSTIR GI** temporal and spatial resampling of sample paths to cut variance.
-- Denoising: temporal accumulation with reprojection and history rejection, followed by a spatial filter guided by depth, normals and roughness.
-- Reflections and diffuse GI share traces and radiance caches.
-- Translucency and volumetric fog keep sampling the probe clipmap.
+### v2 (brought forward from M11, proposed 2026-12-05): screen probes and a sparse world radiance cache
+_Replaces the probe clipmap. Proposed, not started; D-009 is revised to match. The detailed design (data layouts, passes, budgets, requirements and checks) is [research/gi-v2-design.md](../research/gi-v2-design.md)._
+
+**Stability first, and game ready:** the image must not flicker, also under fast camera motion (fast strafes, quick turns, flicks), and the cost must be fixed and predictable. Every cause of flicker seen in v1 and in other GI solutions has a rule in the design (no per-sample change detector, independent low-discrepancy rays per probe, stable probe placement, smooth level blends, a cache kept warm all around the camera), and a temporal instability metric (each frame against the previous one reprojected through the motion vectors) measures it along fixed camera paths at every step.
+
+**No light leaks:** v1 leaks (in `GIOutdoor` at sunset the hall's back wall gets blotchy light under the roof that the path tracer does not show). In v2 screen probes sit on the lit surface and take light only from their own rays, pixels blend only probes on their plane that the depth buffer shows unobstructed, rays are read from the cache only at hit surfaces, and cache cells whose samples disagree split. Checked by a sealed thin-walled box in full sun, a floor continuing under a wall, and tighter in-shade limits against the reference.
+
+**Why v1 is replaced, not extended:** its probes are dense, uniform grids that scroll with the camera. Most probes sit in air or inside solid ground and add nothing, and coverage ends at a fixed distance from the camera (about 60 m across and 28 m tall with `GIOutdoor`'s settings), past which shading falls back to unoccluded sky light. That fallback edge moves with the camera and shows as a band. Cells several metres wide leak light through thin walls, and the stability rests on finely tuned change detection (the 2026-12-05 fix rounds). More cascades would push the edge out but keep every one of these problems.
+
+**The design:** GI where the surfaces are, at a density that follows the screen, with no edge.
+1. **Screen probes** (near and far field, everything on screen):
+   - **Placement:** one probe per 16 × 16 pixel tile, on a visible surface pixel of the tile (from the visibility buffer's depth and normal, the pixel picked with a jitter each frame). Tiles whose depth or normals vary get extra probes at 8 × 8 (an appended list, within a budget). Anything visible gets probes at any distance.
+   - **Tracing:** 64 rays a probe (8 × 8 octahedral radiance) by inline ray queries, importance-sampled from the probe's reprojected radiance last frame times the cosine lobe. Rays trace to their hit (misses take the sky). Hits are shaded as now (`RtHit.hlsli`: direct light with shadow rays, emission), with the world cache's light at the hit for the further bounces.
+   - **Filtering:** temporal, by reprojecting each probe's world position into last frame's probes (rejected on depth, normal and disocclusion), with a hysteresis driven by measured variance. Then spatial, over neighbouring probes weighted by plane distance, normal and angle error, so each probe's 64 rays act like many more.
+   - **Gather:** per pixel, the four nearest probes' irradiance (from the filtered radiance), weighted by plane distance and normal; where no probe fits, the world cache. GTAO keeps the small-scale occlusion.
+2. **World radiance cache** (multiple bounces, the far end of rays, volumes):
+   - **A sparse spatial hash grid:** an entry is a cell of world space plus a normal octant, allocated when a ray or a pixel first asks for it, in a fixed table (for example 2^20 entries), evicted when unused for a number of frames.
+   - **Cells grow with distance from the camera** (size doubling per distance band, with the band boundary jittered per lookup so it never shows as an edge). There is no outer limit: the cache covers whatever rays reach.
+   - **Updates:** screen-probe rays write their hits' light into the entries at the hit, and a budget of entries traces a few rays of its own each frame, so entries no probe looks at still converge. Lights switching show at once in rays and reach the cache within a few updates.
+   - **Leaks:** cells near the camera are small, the normal's direction keeps the two sides of a wall apart, lookups are biased along the normal, and a cell whose samples disagree (coplanar floors on either side of a wall) splits into finer cells.
+3. **Reflections** read the world cache at their hits (in place of the probe clipmap). Rough surfaces past the reflection threshold use the screen probes' radiance along the reflection.
+4. **Volumetric fog and translucency** read the world cache by position (the octants averaged).
+5. **ReSTIR GI** (Epic): per-pixel reservoirs of indirect samples with temporal and spatial reuse, on top of the screen probes.
+
+**Steps** (each with its tests, `fe ci --quick` and a commit; the clipmap stays until step 4 replaces it):
+0. **Measuring first** (done): the temporal instability metric and `fe gi-stability` along fixed camera paths, leak scenes as GPU tests, limits in shade in `fe gi-reference` with a sunset demo, and v1's numbers on all of them (below, "GI v2 step 0").
+1. **World radiance cache:** the hash table, allocation, distance bands, update rays, a debug view; shading reads it directly. GI then reaches every distance (coarsely), which fixes the edge first.
+2. **Screen probes:** placement, tracing with the cache at the end of rays, temporal filtering, the per-pixel gather.
+3. **Quality of the screen probes:** adaptive placement, importance sampling, spatial filtering.
+4. **Everything else on the new caches:** reflections, fog and translucency; the probe clipmap and its change detection are removed.
+5. **Tiers, cost and the exit demos:** Low, Medium and High against their targets, the three demos against the reference, and new checks for coverage at any distance (GI present on a surface 500 m away) and for stability with a moving camera (frame-to-frame change along a fixed camera path).
+6. **ReSTIR GI** for Epic.
+
+**Checks carried over:** the white furnace (multiple bounces converge to their prediction), the Cornell box against the reference after a light switches, sky occlusion, no leaks through 0.25 m walls, and a still view stable from frame to frame.
 
 ## Implemented (M7.1: ray tracing the scene)
 - **The scene's acceleration structures** (`fe_render::rt_scene::RtScene`, owned by the scene renderer; `SceneRenderer::set_ray_tracing`, `--ray-tracing on`):
@@ -283,6 +310,113 @@ _Done: the three demos meet their targets in `fe perf`; M7 is complete (`milesto
   - These are the M7 exit result (`perf/results/20261205-0920-…`); earlier full runs agreed within 0.13 ms. One run in which other programs shared the GPU put `GIInterior` at Low at 1.75 ms: check that the machine is idle before measuring. Paced, before the gather pass, `GIInterior` measured 2.33 and 3.46 ms and `GICornell` 1.47 and 2.45 ms; paced numbers ran high and unsteady (above), so they compare only roughly.
 - **Goldens:** `gicornell`, `giinterior` (the window moment) and `gioutdoor` (6:00) at tick 16 on WARP (the probe rays take seconds a frame there), with editor-standalone and packaged parity. WARP does not render them deterministically (about 1 run in 3 diverges; the RTX 5060 Ti does), so they can fail on their own: an open item in [STATUS.md](../STATUS.md).
 
+## Implemented (GI v2 step 0: measuring v1)
+_Done 2026-12-06: the measurements v2 is judged by ([gi-v2-design.md](../research/gi-v2-design.md), R3 and R5), and v1's numbers on them._
+- **The temporal instability metric** (`stability_measure` in `Scene.hlsl`, after TAA): each output pixel compares the frame the player sees with the one before (TAA's history), reprojected through TAA's velocity, as the absolute difference of l / (1 + l) of the pre-exposed luminance, over pixels whose previous position was on screen. 16 × 16 groups write sums; the frame's mean (on 0..255) is read back a few frames later. `SceneRenderer::set_stability_metric`, `take_stability`.
+- **`--camera-path <FILE>`** (`fe_game::camera_path`): the camera follows keys (`tick`, `position`, `yaw` and `pitch` in degrees, linear between keys) instead of the game, keeping the game's lens. **`--stability-report <FILE>`** (`fe_game::stability`): the metric of every measured frame by tick, as JSON (`fe.stability` v1). Both need a dev or automation build.
+- **`fe gi-stability run [--only DEMO[/PATH]]`** (`tools/py/src/fetools/gi_stability.py`, on the GPU, not in `fe ci`): each path in `Tests/stability/stability.toml` runs packaged at 1280 × 720 with probe GI and with GI off (`--gi off --ao on --reflections on --volumetric-fog on`). A path is a start pose and segments of velocities in the camera's frame, keyed every tick; the camera holds the start until `settle` ticks after the hold. It reports the mean over the moving ticks (and the 95th percentile and the worst frame) and over the last second still before them, and the ratio to GI off against `ratio_limit` (R3: 1.25). Results go to `test-results/gi-stability/`.
+- **v1 along the paths** (RTX 5060 Ti; GI on against GI off, mean change while moving; still: the second before):
+
+  | Path | Moving | GI off | Ratio | Still (GI off) |
+  |---|---|---|---|---|
+  | `gioutdoor/walk` (1.5 m/s) | 0.151 | 0.055 | 2.75x | 0.039 (0.011) |
+  | `gioutdoor/strafe` (8 m/s) | 0.383 | 0.249 | 1.54x | 0.024 (0.007) |
+  | `gioutdoor/flight` (20 m/s) | 0.233 | 0.143 | 1.63x | 0.005 (0.004) |
+  | `gioutdoor/turn` (30°/s) | 0.099 | 0.018 | 5.41x | 0.034 (0.006) |
+  | `gioutdoor/quick-turn` (360°/s) | 0.090 | 0.020 | 4.45x | 0.103 (0.004) |
+  | `gioutdoor/flicks` (90° in 0.1 s) | 0.044 | 0.017 | 2.64x | 0.035 (0.010) |
+  | `giinterior/walk` | 1.292 | 0.114 | 11.3x | 0.522 (0.025) |
+  | `giinterior/strafe` | 1.418 | 0.541 | 2.62x | 0.649 (0.025) |
+  | `giinterior/turn` | 0.872 | 0.059 | 14.9x | 0.533 (0.023) |
+  | `giinterior/quick-turn` | 1.208 | 0.119 | 10.2x | 0.533 (0.023) |
+  | `giinterior/flicks` | 0.904 | 0.068 | 13.3x | 0.522 (0.025) |
+  | `gicornell/strafe` | 0.186 | 0.006 | 31.1x | 0.069 (0.003) |
+  | `gicornell/flicks` | 0.063 | 0.003 | 21.2x | 0.116 (0.003) |
+
+  Every path is over R3. `GIInterior` is noisy even still (0.52, R2 asks for 0.05), as the 2026-12-05 measurements with the editor showed. The first strafe ran through the terracotta wall: the path files keep clear of geometry.
+- **In shade in `fe gi-reference`** (R5): every demo also reports surface blocks (the GI capture's `gtao_depth`, 0 on the sky) under a quarter of the brightest surface block, by luminance: the ratio and the median and 90th percentile block error. `shade_median_block` and `shade_p90_block` make them limits. `fetools.golden.load_exr_channels` reads any channel of the engine's EXRs (FLIP's loader gives RGB only).
+- **`gioutdoor-sunset`:** `GIOutdoor` at 18:00 (tick 2469), the sun 16° up, the hall and the portico in shade, with R5's limits in shade (median 5 %, 90th percentile 12 %).
+- **v1 in shade** (RTX 5060 Ti; ratio, median, 90th percentile): `gicornell` 0.972, 3.8 %, 14.4 %; `giinterior` window 0.987, 5.4 %, 16.2 %, door 0.952, 5.3 %, 14.9 %, lamp 1.005, 4.5 %, 13.3 %, converge 1.038, 7.1 %, 17.0 %; `gioutdoor` morning 0.994, 3.3 %, 8.8 %, noon 0.989, 0.9 %, 5.6 %, evening 0.975, 2.9 %, 8.8 %, following the sun 1.006, 1.4 %, 4.9 %, sunset 0.960, 2.1 %, 13.7 %. The sunset fails its limit; the overall figures of every demo are as in M7.9. These differ from the M7.9 in-shade figures, measured by hand per channel.
+- **Leak tests** (`tools/gpu_tests/tests/gi_leaks.rs`, R5, ignored while v1 fails them; WARP): GI's own light (the frame with probe GI minus the frame without, sun only, so the direct sun cancels) at the demos' 0.5 m spacing. A sealed 2 m box with 0.05 m walls standing on sunlit ground must stay below 0.5 % of the ground outside: v1 lets in 3.4 % on WARP and 6.2 % on the RTX 5060 Ti. A 4 × 3 × 4 m room with 0.2 m walls standing on ground that runs on under them, lit through its door: GI's light on its floor must be within 10 % of the reference's indirect light: v1's is 1.39 times it on both (light from probes outside the walls reaches the floor inside).
+
+## Implemented (GI v2 step 1, in progress: the world radiance cache)
+_Started 2026-12-06 ([gi-v2-design.md](../research/gi-v2-design.md), step 1 with its "as built" notes). Off by default; `--gi-cache on` lights shading from it in place of the probes._
+- **The table** (`RadianceCache.hlsli`, `fe_render::radiance_cache::CacheSettings`, `CacheTable` in `scene_gpu.rs`): 2^20 slots of 32-bit key fingerprints (0 empty, 1 a tombstone) and 48-byte `GpuCacheEntry` payloads, linear probing over at most 8 slots. An entry is a world cell at a level (0.25 m cells within 4 m of the camera, twice the size each level after) facing one of six axis directions, and holds the irradiance a surface there facing that way gets.
+- **Lookups** (`cache_light`, called by `gi_light` when `GI_CACHE` is set): the two levels around the point's distance blended by the fraction (the next coarser where they are not trusted yet), each trilinear over the 8 cells around the point offset half a cell along the normal, the axes blended by the squared normal (an ambient cube). Neighbours are weighted by how near their surface point lies to the shaded surface's plane. Trust comes from an entry's updates (4 for full trust); what is not trusted falls back to the sky. The gather (`vis_gi_gather`) allocates the entries it misses and marks those it reads.
+- **Passes** (`cache_clear`, `cache_reset`, `cache_maintain`, `cache_cut`, `cache_relist`, `cache_update`, `cache_commit`, `cache_warm` in `Scene.hlsl`): the sweep (entries unused for 120 frames become tombstones) and the update list (young entries, then old ones at a rate from the budget, 32 K entries a frame); each listed entry traces 8 cosine rays from its surface point, hit-shaded with the cache (a bounce a frame), back faces left out, into a running mean of up to 256 updates; 16 K warm rays a frame from the camera over the sphere allocate entries at their hits. Update rays allocate secondary entries at their hits; a secondary entry's rays only read.
+- **Deterministic** (the same frames give the same table whatever order threads run in; bit-identical pictures on the RTX 5060 Ti):
+  - A lookup that inserts or reads an unplaced entry *claims* it (`cache_claim`, a 64-bit word per slot, `InterlockedMax`): the view's lookups (the gather's pixels, the screen probes' own points) win, then the point nearest the cell's centre. `cache_maintain` places the entry from its winning claim at the next frame's start; until then lookups count it missing.
+  - `cache_update` writes into a results buffer and `cache_commit` writes the entries, so no ray reads an entry while it is updated. Rays are seeded from the entry's key.
+  - An insert that loses its slot to another key looks again (four times at most).
+  - An update list fuller than the budget is cut by key hash, not by arrival: `cache_maintain` counts candidates in 1,024 buckets (young entries in the lower half), `cache_cut` finds the bucket where the budget runs out, `cache_relist` lists the buckets below it.
+- **Tests** (`tools/gpu_tests/tests/gi_cache.rs`, WARP, visibility path): the emissive furnace converges to Le / (1 − ρ) within 0.7 % after 200 frames; walls 30 m and 450 m away lit only by the sunlit ground in front of them both get the infinite plane's light (0.117 and 0.116 for 0.119: R1, light at 500 m, where v1 stopped at about 60 m); the Cornell box's ceiling light through the cache against the reference (mean ratio 0.92, median block error 0.10, 90th percentile 0.32).
+- **Along the R3 paths** (RTX 5060 Ti, `fe gi-stability run --gi-mode cache`; moving mean, ratio to GI off, v1's ratio; still):
+
+  | Path | Moving | Ratio | v1 | Still (v1) |
+  |---|---|---|---|---|
+  | `gioutdoor/walk` | 0.081 | 1.47x | 2.75x | 0.013 (0.039) |
+  | `gioutdoor/strafe` | 0.352 | 1.41x | 1.54x | 0.008 (0.024) |
+  | `gioutdoor/flight` | 0.182 | 1.27x | 1.63x | 0.004 (0.005) |
+  | `gioutdoor/turn` | 0.023 | 1.26x | 5.41x | 0.008 (0.034) |
+  | `gioutdoor/quick-turn` | 0.028 | 1.37x | 4.45x | 0.012 (0.103) |
+  | `gioutdoor/flicks` | 0.019 | 1.15x | 2.64x | 0.013 (0.035) |
+  | `giinterior/walk` | 0.150 | 1.32x | 11.3x | 0.048 (0.522) |
+  | `giinterior/strafe` | 0.616 | 1.14x | 2.62x | 0.055 (0.649) |
+  | `giinterior/turn` | 0.053 | 0.90x | 14.9x | 0.044 (0.533) |
+  | `giinterior/quick-turn` | 0.108 | 0.91x | 10.2x | 0.044 (0.533) |
+  | `giinterior/flicks` | 0.068 | 1.00x | 13.3x | 0.047 (0.522) |
+  | `gicornell/strafe` | 0.125 | 20.9x | 31.1x | 0.041 (0.069) |
+  | `gicornell/flicks` | 0.031 | 10.2x | 21.2x | 0.042 (0.116) |
+
+  Five paths are within R3 (v1: none), and every still view is calmer. `GICornell`'s ratios stay large because GI off leaves almost nothing there (the open question on R3's floor in the design).
+- **What the numbers miss:** read directly per pixel, the cache is blotchy where a few of a cell's rays find a small bright patch (`GIInterior`'s sun patches): each 0.25 m cell's noise shows and stays, so the frame-to-frame metric does not see it. Step 2's screen probes, with the cache at their rays' ends, fix it.
+- **`fe gi-stability video DEMO/PATH --modes probes,cache,screen`**: renders one path in two or three GI modes (`--capture-frames`) and writes them side by side (in the order given; the HUD cropped) to `test-results/gi-video/<demo>-<path>-<modes>.mp4` with ffmpeg; the default is v1's probes next to the screen probes. `--gi-mode` on `fe gi-stability run` and `fe gi-reference run` picks what they measure: `screen` (the default, as the game's), `cache` or `probes` (v1's, `--gi-screen-probes off`); results in `test-results/gi-stability-<mode>/` and `gi-reference-<mode>/` (v1's without the suffix).
+- **Not yet:** the debug view, entries that split where their samples disagree, a better fallback than the sky, a fast response to light changes (R4), the leak tests and `fe gi-reference` on the cache, and its cost in `fe perf`.
+
+## Implemented (GI v2 step 2: screen probes)
+_2026-12-06 ([gi-v2-design.md](../research/gi-v2-design.md), step 2 with its plan against AMD's GI-1.0 and id Tech 8, and its "as built" notes). On by default since the same day, in the game and the editor's viewports, wherever GI is on (the cache under them turns v1's probe clipmap off; reflections, fog and GTAO read the cache). `--gi-screen-probes off` gives v1's probes, `--gi-cache on` the cache alone, `--gi-debug irradiance` v1's probes' view; `--gi-quality` still sets reflections and GTAO._
+- **Placement** (`vis_screen_probe_place`, `fe_render::screen_probes`): one probe per 16 x 16 pixel tile, a `GpuScreenProbe` (position, geometric normal, depth). Last frame's probe that lands in a tile and is still what its pixel shows keeps its exact position (GI-1.0's reprojection), so probes never move while the camera holds; a tile with none picks the pixel nearest the centre of the lowest-hashed power-of-two cell its pixels show.
+- **Trace** (`screen_probe_trace`, a 64-thread group per probe): the best of last frame's probes around the reprojected position (plane distance under the cell size of about 8 pixels, normals within 18°), its cells re-aimed at their hit points from the new position (GI-1.0's parallax correction). Then 64 rays over an 8 x 8 octahedral hemisphere, half spread evenly and half guided by each cell's light (GI-1.0's and Lumen's guiding), jittered within their cells, hit-shaded with direct light and the world cache (allocating entries), misses taking the sky. The cells keep a running mean of up to 48 frames (id Tech 8's frame counter), their mean hit distance and their light's mean direction; a probe with no history starts from the cache at two frames' weight.
+- **Filter and irradiance** (`screen_probe_filter`): each cell averaged with the same direction's cells of the neighbouring tiles' probes on its plane, where they see the hit point within 10° of their own direction (Lumen's test), then convolved into a 6 x 6 octahedral irradiance map per probe along the cells' light directions (L2 spherical harmonics made walls lit at grazing angles up to 1.6 times too bright).
+- **Gather** (`vis_gi_gather`, `screen_probe_light`): the four probes around each half-resolution pixel, bilinear times GI-1.0's weights (depth similarity times normal agreement to the 8th, nothing past the cell size from the pixel's plane); where they fit poorly the ring of 12 around them; where those too fit poorly, the world cache.
+- **Tests** (`tools/gpu_tests/tests/gi_screen_probes.rs`, WARP): the emissive furnace within 0.6 % after 320 frames; the Cornell box's ceiling light against the reference (mean ratio 1.06, median block error 0.16, 90th percentile 0.32); a still view's frame-to-frame change 0.5 % of its light; a half of the box revealed when a black panel goes, lit on its first frame at 0.98 of its converged light (R9). `gi_leaks.rs` runs its two scenes with screen probes (no longer ignored): the sealed box lets in 0.00 % (v1 3.4 %, limit 0.5 %), the floor under the walls gets 1.04 of the reference's light after 480 frames (v1 1.39, limit within 10 %; the cache with a 32-update history so the bounces converge within the run, and a 32-bounce reference: 8 bounces fall 19 % short in a room of albedo 0.8, which had made GI's rising light look like a leak).
+- **Along the R3 paths** (RTX 5060 Ti, `fe gi-stability run --gi-mode screen`; moving mean and ratio to GI off with the per-pixel history below, the ratio as step 2 was committed, the cache alone's ratio; still, GI off's):
+
+  | Path | Moving | Ratio | As committed | Cache | Still (GI off) |
+  |---|---|---|---|---|---|
+  | `gioutdoor/walk` | 0.080 | 1.45x | 1.87x | 1.47x | 0.012 (0.011) |
+  | `gioutdoor/strafe` | 0.353 | 1.42x | 1.48x | 1.41x | 0.007 (0.007) |
+  | `gioutdoor/flight` | 0.175 | **1.22x** | 1.35x | 1.27x | 0.004 (0.004) |
+  | `gioutdoor/turn` | 0.030 | 1.66x | 3.92x | 1.26x | 0.007 (0.006) |
+  | `gioutdoor/quick-turn` | 0.040 | 1.98x | 5.12x | 1.37x | 0.013 (0.004) |
+  | `gioutdoor/flicks` | 0.025 | 1.50x | 2.68x | 1.15x | 0.012 (0.010) |
+  | `giinterior/walk` | 0.136 | **1.19x** | 2.57x | 1.32x | 0.037 (0.025) |
+  | `giinterior/strafe` | 0.588 | **1.09x** | 1.43x | 1.14x | 0.045 (0.025) |
+  | `giinterior/turn` | 0.048 | **0.82x** | 2.90x | 0.90x | 0.033 (0.023) |
+  | `giinterior/quick-turn` | 0.164 | 1.38x | 4.13x | 0.91x | 0.031 (0.023) |
+  | `giinterior/flicks` | 0.116 | 1.70x | 4.46x | 1.00x | 0.038 (0.025) |
+  | `giinterior/mouse-look` | 0.136 | **1.22x** | | | 0.040 (0.034) |
+  | `giinterior/seams` | 0.041 | 1.78x | | | 0.029 (0.007) |
+  | `gicornell/strafe` | 0.111 | 18.6x | 48.8x | 20.9x | 0.023 (0.003) |
+  | `gicornell/flicks` | 0.052 | 17.3x | 56.4x | 10.2x | 0.021 (0.003) |
+
+  R2 holds (every still view under 0.05). Five paths meet R3 (as committed: none), better than the cache alone on most. The turns and flicks are still over it: new probes' noise that the history's 16 frames and clamp do not fully hide. `seams` is near its still level (0.029); `GICornell`'s ratios are large because with GI off it barely changes at all (0.003 to 0.006).
+- **How the still views got there** (`GIInterior`'s flicks path, still view; `GICornell`'s): one ray a cell and a 24-frame mean, 0.219 and 0.355; with the 3 x 3 filter 0.148 and 0.220; with guided rays 0.122 and 0.123; a 48-frame mean 0.100 and 0.075; probes kept rather than picked again 0.049 and 0.038. Holding the probes still (no traces) left 0.019: the gather and the cache add almost nothing.
+- **After a fly-through in the editor** (the same day): turning the camera showed dots and blotches all over the view, unacceptable for a shooter; the door's jamb and the ceiling's seams had bright blotches. Shots modelled on the editor (a 120°/s yaw, a 150°/s mouse-look with the pitch wandering, 40° aiming flicks; moving mean, `GIInterior`, RTX 5060 Ti), and what each change did:
+
+  | Change | Yaw | Mouse-look | Flicks |
+  |---|---|---|---|
+  | As committed in step 2 | | 0.47 | 0.19 |
+  | A young probe traces 4 rounds of 64 rays (2 under 8 frames); the filter weighs probes by history and widens to 5 x 5 under 12 frames | 0.30 | 0.35 | 0.15 |
+  | The gather's kernel follows each probe's own pixel, not its tile's (a probe sliding across a tile no longer jumps) | 0.29 | 0.34 | 0.15 |
+  | **A per-pixel history of the gathered light** (below) | **0.12** | **0.14** | **0.08** |
+  | The world cache alone, for comparison | 0.10 | 0.10 | 0.06 |
+
+  Warping each frame of the pure yaw onto the next by the rotation alone, the change left over went from 0.36 to 0.16 (the cache alone: 0.17): what is left is at geometry edges, with faint low-frequency mottling on the walls mid-turn. The door's jamb and the ceiling's seams are clean in the still shots too (the cache alone stays blotchy there).
+- **The per-pixel history** (`gi_temporal` in `vis_gi_gather`; Lumen's screen-space temporal filter, id Tech 8's per-pixel accumulation): each half-resolution pixel keeps its diffuse light (32-bit floats; in half floats a 1/16 blend stalls short of its target by up to 0.8 %, which failed the furnace), its frame count, normal and depth, two `Rgba32Uint` textures alternating. Each frame reprojects the pixel's point through the previous camera, takes the four history pixels bilinearly where the normal is within about 25° and the depth within 3 %, clamps their luminance to within 1.25x of this frame's (a light switched off is followed at once to within that; turning noise is a few percent) and blends at 1/frames, up to 16. Every pixel of a turning view reprojects exactly, so the new probes' noise is averaged out where it used to show.
+- **The debug view** `--gi-debug screen-probes` (and the editor's view menu, "GI screen probes"): each probe as a dot coloured by its history (red: no history of its own, orange under 8 frames, yellow under 24, green), and per pixel which source the gather used: gray the probes around, magenta the farther ring, blue the world cache. Turning at 150°/s, about a third of the view's probes are under 24 frames old; the door's frame and the ceiling's seams take the ring and the cache.
+- **Not yet:** R3 and R4 (R4 untested with screen probes: the per-pixel history's clamp keeps it from adding 16 frames' lag, the probes' own 48-frame mean still lags), adaptive probes where the gather takes the ring and the cache (door frames, seams), the zoom shimmer reported at about 15 m (a wheel-dolly shot from 15 m outside into the room did not show it), the full 7 x 7 filter, ray redistribution to new probes, the screen-space step at ray ends, adaptive probes for thin features (where the gather falls back to the cache), the cost in `fe perf`.
+
 ## Key technical challenges
 | Challenge | Plan |
 |---|---|
@@ -297,7 +431,7 @@ _Done: the three demos meet their targets in `fe perf`; M7 is complete (`milesto
 |---|---|---|---|
 | Low | Probe clipmap (reduced updates), GTAO | Probe / sky fallback | ≤ 1.5 ms |
 | Medium | Probe clipmap, GTAO | RT half-res, roughness < 0.3 | ≤ 3.0 ms |
-| High | v2 screen probes + clipmap | RT half-res, roughness < 0.5 | ≤ 5.0 ms |
+| High | v2 screen probes + world radiance cache | RT half-res, roughness < 0.5 | ≤ 5.0 ms |
 | Epic | v2 + ReSTIR GI, more rays | RT full-res | ≤ 8.0 ms |
 
 v1 has Low and Medium (M7.9, `--gi-quality`): their settings and measured costs are in [M7.9](#implemented-m79-the-exit-demos). A tier's cost counts the probes' share of material shading as well as the GI passes.

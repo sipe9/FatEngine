@@ -1,7 +1,9 @@
-// The editor's workspace: one dockview instance holding the fixed panels (Content, Output Log)
-// and a panel per open document. Panels can be dragged, tabbed, split and floated; the layout
-// is saved in the WebView2 profile and restored on the next run (Reset layout rebuilds the
-// default). Which documents have panels follows the core (see layout.ts).
+// The editor's workspace: one dockview instance holding the fixed panels (Viewport, Outliner,
+// Details, Content, Output Log) and a panel per open document that is not a map (maps are
+// what the Viewport, Outliner and Details work on) and was opened on purpose (an asset chosen
+// in Content opens for Details alone). Panels can be dragged, tabbed, split and
+// floated; the layout is saved in the WebView2 profile and restored on the next run (Reset
+// layout rebuilds the default). Which documents have panels follows the core (see layout.ts).
 
 import "dockview-react/dist/styles/dockview.css";
 import "./dock.css";
@@ -9,12 +11,15 @@ import "./dock.css";
 import { type DockviewApi, DockviewReact, type DockviewReadyEvent, type IDockviewPanelHeaderProps, type IDockviewPanelProps, themeDark } from "dockview-react";
 import { useEffect, useState } from "react";
 import { DiskNotice } from "../FileNotices.tsx";
-import { FileList } from "../FileList.tsx";
+import { ContentBrowser } from "../content/ContentBrowser.tsx";
 import { DocumentInspector } from "../inspector/DocumentInspector.tsx";
 import { baseName } from "../text.ts";
 import { useWorkbench } from "../workbench.ts";
+import { DetailsPanel } from "../outliner/Details.tsx";
+import { OutlinerPanel } from "../outliner/Outliner.tsx";
 import { LogPanel } from "./LogPanel.tsx";
-import { DEFAULT_SIZES, docOfPanel, docPanelId, FIXED_PANELS, type FixedPanelId, LAYOUT_KEY, loadLayout, reconcile } from "./layout.ts";
+import { ViewportPanel } from "./ViewportPanel.tsx";
+import { DEFAULT_SIZES, docOfPanel, docPanelId, FIXED_PANELS, type FixedPanelId, isMap, LAYOUT_KEY, loadLayout, reconcile } from "./layout.ts";
 
 const theme = { ...themeDark, name: "fe", className: "dockview-theme-dark dockview-theme-fe" };
 
@@ -25,11 +30,15 @@ export function resetDockLayout() {
   current?.reset();
 }
 
+/** Brings a panel forward (the Window menu). */
+export function showDockPanel(id: string) {
+  current?.api.getPanel(id)?.api.setActive();
+}
+
 function ContentPanel() {
-  const wb = useWorkbench();
   return (
     <div className="dock-panel">
-      <FileList documents={wb.documents} files={wb.files} onOpen={wb.open} onRefresh={wb.refreshFiles} />
+      <ContentBrowser />
     </div>
   );
 }
@@ -62,7 +71,17 @@ function OutputLogPanel() {
   );
 }
 
-const COMPONENTS = { content: ContentPanel, document: DocumentPanel, log: OutputLogPanel };
+const COMPONENTS = {
+  content: ContentPanel,
+  document: DocumentPanel,
+  log: OutputLogPanel,
+  viewport: ViewportPanel,
+  outliner: OutlinerPanel,
+  details: DetailsPanel,
+};
+
+/** The panels that work on the level map: activating one makes it the document Save acts on. */
+const LEVEL_PANELS: readonly string[] = ["viewport", "outliner", "details"];
 
 /** A tab: the title, the unsaved mark, and for documents a close button that asks the core
  *  (the panel goes when the core has closed the document). Fixed panels have no close. */
@@ -100,53 +119,60 @@ function DockTab({ api }: IDockviewPanelHeaderProps) {
   );
 }
 
+/** Where a fixed panel goes, relative to the others already there: the viewport on the
+ *  left, Outliner over Details on the right, Content and the log tabbed under the viewport. */
 function addFixed(api: DockviewApi, id: FixedPanelId) {
   const def = FIXED_PANELS.find((p) => p.id === id);
   if (def === undefined) return;
-  if (id === "content") {
-    const log = api.getPanel("log");
-    api.addPanel({
-      id,
-      component: id,
-      title: def.title,
-      initialWidth: DEFAULT_SIZES.content,
-      ...(log === undefined ? {} : { position: { referencePanel: log, direction: "left" as const } }),
-    });
-  } else {
-    const content = api.getPanel("content");
-    api.addPanel({
-      id,
-      component: id,
-      title: def.title,
-      ...(content === undefined ? {} : { position: { referencePanel: content, direction: "right" as const } }),
-    });
-  }
+  const near = (...choices: [string, "left" | "right" | "above" | "below" | "within"][]) => {
+    for (const [ref, direction] of choices) {
+      const panel = api.getPanel(ref);
+      if (panel !== undefined) return { position: { referencePanel: panel, direction } };
+    }
+    return {};
+  };
+  const position =
+    id === "viewport"
+      ? near(["outliner", "left"], ["content", "above"])
+      : id === "outliner"
+        ? near(["details", "above"], ["viewport", "right"])
+        : id === "details"
+          ? near(["outliner", "below"], ["viewport", "right"])
+          : id === "content"
+            ? near(["log", "within"], ["viewport", "below"])
+            : near(["content", "within"], ["viewport", "below"]);
+  api.addPanel({
+    id,
+    component: id,
+    title: def.title,
+    // The viewport stays mounted while hidden, so a tab switch keeps its camera.
+    ...(id === "viewport" ? { renderer: "always" as const } : {}),
+    ...position,
+  });
 }
 
-/** A new document panel joins the other documents; the first goes above the log. */
+/** A new document panel (not a map) joins the other documents, else tabs with the viewport. */
 function addDocument(api: DockviewApi, doc: number, file: string) {
-  const sibling = api.panels.find((p) => docOfPanel(p.id) !== null);
-  const log = api.getPanel("log");
-  const position = sibling
-    ? { referencePanel: sibling, direction: "within" as const }
-    : log
-      ? { referencePanel: log, direction: "above" as const }
-      : undefined;
+  const sibling = api.panels.find((p) => docOfPanel(p.id) !== null) ?? api.getPanel("viewport");
   api.addPanel({
     id: docPanelId(doc),
     component: "document",
     title: baseName(file),
     params: { doc },
-    ...(position === undefined ? {} : { position }),
+    ...(sibling === undefined ? {} : { position: { referencePanel: sibling, direction: "within" as const } }),
   });
-  if (!sibling) log?.group.api.setSize({ height: DEFAULT_SIZES.log });
 }
 
 function buildDefault(api: DockviewApi) {
   api.clear();
-  addFixed(api, "content");
-  addFixed(api, "log");
-  api.getPanel("content")?.group.api.setSize({ width: DEFAULT_SIZES.content });
+  for (const p of FIXED_PANELS) addFixed(api, p.id);
+  api.getPanel("content")?.api.setActive();
+  const right = api.getPanel("outliner")?.group;
+  right?.api.setSize({ width: Math.round(Math.min(DEFAULT_SIZES.right, api.width * DEFAULT_SIZES.rightShare)) });
+  api.getPanel("content")?.group.api.setSize({ height: Math.round(Math.min(DEFAULT_SIZES.bottom, api.height * DEFAULT_SIZES.bottomShare)) });
+  // Outliner and Details share the right column half and half.
+  const details = api.getPanel("details")?.group;
+  if (right !== undefined && details !== undefined) details.api.setSize({ height: Math.round((right.height + details.height) / 2) });
 }
 
 export function Dock() {
@@ -188,25 +214,34 @@ export function Dock() {
     };
   }, [api]);
 
-  // Activating a document's panel shows that document (for the toolbar's Save).
-  const { setShown } = wb;
+  // Activating a document's panel shows that document (for the toolbar's Save); the level's
+  // panels show the level.
+  const { setShown, map } = wb;
+  const chosenDoc = wb.documents.find((d) => d.file === wb.chosen)?.doc ?? null;
   useEffect(() => {
     if (api === null) return;
     const sub = api.onDidActivePanelChange(({ panel }) => {
-      const doc = panel === undefined ? null : docOfPanel(panel.id);
+      const doc =
+        panel === undefined
+          ? null
+          : panel.id === "details" && chosenDoc !== null
+            ? chosenDoc
+            : LEVEL_PANELS.includes(panel.id)
+              ? map
+              : docOfPanel(panel.id);
       if (doc !== null) setShown(doc);
     });
     return () => sub.dispose();
-  }, [api, setShown]);
+  }, [api, setShown, map, chosenDoc]);
 
   // The panels follow the core's open documents; titles follow their files.
-  const docs = wb.documents.map((d) => `${d.doc}=${d.file}`).join("|");
+  const docs = `${wb.documents.map((d) => `${d.doc}=${d.file}`).join("|")}#${[...wb.tabless].join("|")}`;
   useEffect(() => {
     if (api === null) return;
     const sync = () => {
       const r = reconcile(
         api.panels.map((p) => p.id),
-        wb.documents.map((d) => d.doc),
+        wb.documents.filter((d) => !isMap(d.file) && !wb.tabless.has(d.file)).map((d) => d.doc),
       );
       for (const id of r.remove) api.getPanel(id)?.api.close();
       for (const id of r.addFixed) addFixed(api, id);
@@ -228,15 +263,19 @@ export function Dock() {
     return () => {
       current = null;
     };
-    // `docs` stands for wb.documents' ids and files: the panels change only when those do.
+    // `docs` stands for wb.documents' ids and files and the tabless files: the panels change
+    // only when those do.
   }, [api, docs]);
 
-  // Bring the shown document's panel forward (after opening a file, say).
+  // Bring the shown document's panel forward (after opening a file, say); for a map, the
+  // viewport when a document hides it.
   useEffect(() => {
     if (api === null || wb.shown === null) return;
     const panel = api.getPanel(docPanelId(wb.shown));
     if (panel !== undefined && !panel.api.isActive) panel.api.setActive();
-  }, [api, wb.shown, docs]);
+    const viewport = api.getPanel("viewport");
+    if (panel === undefined && wb.shown === wb.map && viewport !== undefined && !viewport.api.isVisible) viewport.api.setActive();
+  }, [api, wb.shown, wb.map, docs]);
 
   return <DockviewReact className="dock" theme={theme} components={COMPONENTS} defaultTabComponent={DockTab} onReady={onReady} />;
 }

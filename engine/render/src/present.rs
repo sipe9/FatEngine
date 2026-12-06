@@ -39,8 +39,11 @@ use crate::scene_gpu::SceneRenderer;
 /// Longest wait for a frame slot or a readback before a hardware GPU counts as hung.
 const GPU_TIMEOUT_MS: u32 = 10_000;
 /// The same for WARP, which renders on the CPU: one frame of a large test scene (the 80,000
-/// instance path-parity field) can take longer than 10 s on a slower or busy CPU.
-const WARP_TIMEOUT_MS: u32 = 120_000;
+/// instance path-parity field) can take longer than 10 s on a slower or busy CPU, and the first
+/// frame that runs the ray-traced GI passes compiles their shaders (about 100 KB of DXIL each,
+/// hit shading inlined): 14 s alone, and over 120 s when `fe ci` runs eight test binaries at
+/// once, each test on its own device compiling them again.
+const WARP_TIMEOUT_MS: u32 = 300_000;
 
 /// The hang timeout for `device`'s adapter.
 fn gpu_timeout(device: &Device) -> u32 {
@@ -498,6 +501,35 @@ impl GpuPresenter {
         }
     }
 
+    /// Adds tools' selection: picking and outlines (see
+    /// [`crate::scene_gpu::SceneRenderer::enable_selection`]); `Ok(false)` if unchanged.
+    pub fn enable_selection(&mut self, library: &ShaderLibrary) -> Result<bool> {
+        match &mut self.scene {
+            Some(scene) => scene.enable_selection(&self.device, library),
+            None => Ok(false),
+        }
+    }
+
+    /// Asks what is at `pixel` in the next frame, answered with `tag` (see
+    /// [`crate::scene_gpu::SceneRenderer::request_pick`]).
+    pub fn request_pick(&mut self, pixel: (u32, u32), tag: u32) {
+        if let Some(scene) = &mut self.scene {
+            scene.request_pick(pixel, tag);
+        }
+    }
+
+    /// The picks answered since the last call.
+    pub fn take_picks(&mut self) -> Vec<crate::scene_gpu::Picked> {
+        self.scene
+            .as_mut()
+            .map_or_else(Vec::new, |s| s.take_picks())
+    }
+
+    /// Whether a pick waits for its answer (frames must keep coming).
+    pub fn pick_pending(&self) -> bool {
+        self.scene.as_ref().is_some_and(|s| s.pick_pending())
+    }
+
     /// Sun shadows on or off (on by default once enabled).
     pub fn set_shadows(&mut self, enabled: bool) {
         if let Some(scene) = &mut self.scene {
@@ -570,6 +602,49 @@ impl GpuPresenter {
     pub fn set_gi(&mut self, settings: Option<crate::gi::GiSettings>) {
         if let Some(scene) = &mut self.scene {
             scene.set_gi(settings);
+        }
+    }
+
+    /// The world radiance cache's settings (GI v2 step 1), or `None` for off (see
+    /// [`crate::scene_gpu::SceneRenderer::set_radiance_cache`]).
+    pub fn set_radiance_cache(&mut self, settings: Option<crate::radiance_cache::CacheSettings>) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_radiance_cache(settings);
+        }
+    }
+
+    /// The screen probes' settings (GI v2 step 2), or `None` for off (see
+    /// [`crate::scene_gpu::SceneRenderer::set_screen_probes`]).
+    pub fn set_screen_probes(
+        &mut self,
+        settings: Option<crate::screen_probes::ScreenProbeSettings>,
+    ) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_screen_probes(settings);
+        }
+    }
+
+    /// The temporal instability metric on or off (see
+    /// [`crate::scene_gpu::SceneRenderer::set_stability_metric`]).
+    pub fn set_stability_metric(&mut self, on: bool) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_stability_metric(on);
+        }
+    }
+
+    /// The frames the instability metric measured since the last call (see
+    /// [`crate::scene_gpu::SceneRenderer::take_stability`]).
+    pub fn take_stability(&mut self) -> Vec<crate::scene_gpu::StabilitySample> {
+        self.scene
+            .as_mut()
+            .map(|s| s.take_stability())
+            .unwrap_or_default()
+    }
+
+    /// Holds probe GI's light as it is (see [`crate::scene_gpu::SceneRenderer::hold_gi`]).
+    pub fn hold_gi(&mut self, hold: bool) {
+        if let Some(scene) = &mut self.scene {
+            scene.hold_gi(hold);
         }
     }
 

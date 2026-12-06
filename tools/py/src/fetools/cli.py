@@ -119,6 +119,44 @@ def _add_gi_reference_parser(add_parser: Callable[..., argparse.ArgumentParser])
     )
     _add_project(gi_ref_run)
     gi_ref_run.add_argument("--demo", help="only this demo (a name in reference.toml)")
+    gi_ref_run.add_argument(
+        "--gi-mode",
+        choices=["probes", "cache", "screen"],
+        default="screen",
+        help="v1's probes, the world radiance cache (GI v2 step 1) or screen probes on it (step"
+        " 2, the game's default and this one's)",
+    )
+
+
+def _add_gi_stability_parser(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    gi_stab = add_parser(
+        "gi-stability",
+        help="GI's temporal instability along fixed camera paths, GI on and off (GPU)",
+    )
+    gi_stab_sub = gi_stab.add_subparsers(dest="gi_stability_command", required=True)
+    gi_stab_run = gi_stab_sub.add_parser(
+        "run", help="package, run each camera path with GI on and off, compare"
+    )
+    _add_project(gi_stab_run)
+    gi_stab_run.add_argument("--only", help="only this demo or demo/path (names in stability.toml)")
+    gi_stab_run.add_argument(
+        "--gi-mode",
+        choices=["probes", "cache", "screen"],
+        default="screen",
+        help="v1's probes, the world radiance cache (GI v2 step 1) or screen probes on it (step"
+        " 2, the game's default and this one's)",
+    )
+    gi_stab_video = gi_stab_sub.add_parser(
+        "video", help="package, render one path in two or three GI modes, MP4 side by side"
+    )
+    _add_project(gi_stab_video)
+    gi_stab_video.add_argument("path", help="demo/path (names in stability.toml)")
+    gi_stab_video.add_argument(
+        "--modes",
+        default="probes,screen",
+        help="GI modes from the left, comma-separated: probes, cache, screen (default"
+        " probes,screen)",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -144,6 +182,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     perf_compare.add_argument("files", nargs="*", type=Path)
     _add_gi_reference_parser(sub.add_parser)
+    _add_gi_stability_parser(sub.add_parser)
     shader_p = sub.add_parser(
         "shader", help="shader tools: gen-types [--check], compile <path> --entry --stage"
     )
@@ -325,9 +364,36 @@ def _gi_reference(root: Path, args: argparse.Namespace) -> int:
 
     proj = project.load(root, args.project)
     staged, exe_name = suites.package_build(suites.Context(root, proj), Config.DEVELOPMENT)
-    out = root / "test-results" / "gi-reference"
-    passed = gi_reference.run(staged / exe_name, staged, proj.dir, out, args.demo)
+    out = root / "test-results" / gi_reference.results_dir("gi-reference", args.gi_mode)
+    passed = gi_reference.run(
+        staged / exe_name, staged, proj.dir, out, args.demo, mode=args.gi_mode
+    )
     print(f"fe gi-reference: {'passed' if passed else 'FAILED'} ({out / 'results.json'})")
+    return 0 if passed else 1
+
+
+def _gi_stability(root: Path, args: argparse.Namespace) -> int:
+    from fetools import gi_reference, gi_stability  # noqa: PLC0415
+
+    proj = project.load(root, args.project)
+    staged, exe_name = suites.package_build(suites.Context(root, proj), Config.DEVELOPMENT)
+    if args.gi_stability_command == "video":
+        modes = args.modes.split(",")
+        target = gi_stability.video(
+            staged / exe_name,
+            staged,
+            proj.dir,
+            root / "test-results" / "gi-video",
+            args.path,
+            modes=modes,
+        )
+        print(f"fe gi-stability video: {target} ({', '.join(modes)} from the left)")
+        return 0
+    out = root / "test-results" / gi_reference.results_dir("gi-stability", args.gi_mode)
+    passed = gi_stability.run(
+        staged / exe_name, staged, proj.dir, out, args.only, mode=args.gi_mode
+    )
+    print(f"fe gi-stability: {'passed' if passed else 'FAILED'} ({out / 'results.json'})")
     return 0 if passed else 1
 
 
@@ -383,6 +449,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return _perf(root, args)
     if command == "gi-reference":
         return _gi_reference(root, args)
+    if command == "gi-stability":
+        return _gi_stability(root, args)
     if command == "shader":
         return shader.run(root, _game_args(args.shader_args))
     if command == "gpu":
