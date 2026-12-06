@@ -172,6 +172,8 @@ impl Viewport {
 pub(crate) struct Viewports {
     project: std::path::PathBuf,
     gpu: Option<GpuArg>,
+    /// `--gi-cache on`: GI from the world radiance cache.
+    gi_cache: bool,
     engine: Engine,
     views: HashMap<String, Viewport>,
     /// A slow last frame: the next waits until then.
@@ -298,10 +300,12 @@ pub(crate) fn items(doc: DocId, pointers: &[String]) -> Vec<Item> {
 
 impl Viewports {
     /// `gpu`: the adapter to render on; `None` turns the viewports off (`--gpu none`).
-    pub(crate) fn new(project: &Path, gpu: Option<GpuArg>) -> Viewports {
+    /// `gi_cache`: GI from the world radiance cache in place of the probes (`--gi-cache on`).
+    pub(crate) fn new(project: &Path, gpu: Option<GpuArg>, gi_cache: bool) -> Viewports {
         Viewports {
             project: project.to_path_buf(),
             gpu,
+            gi_cache,
             engine: Engine::Idle,
             views: HashMap::new(),
             next_frame: None,
@@ -751,11 +755,14 @@ impl Viewports {
                 Some(gpu) => {
                     let (tx, rx) = mpsc::channel();
                     let project = self.project.clone();
+                    let gi_cache = self.gi_cache;
                     let spawned = std::thread::Builder::new()
                         .name("viewport-renderer".to_owned())
                         .spawn(move || {
-                            let _ =
-                                tx.send(ViewEngine::open(&project, gpu).map_err(|e| e.to_string()));
+                            let _ = tx.send(
+                                ViewEngine::open(&project, gpu, gi_cache)
+                                    .map_err(|e| e.to_string()),
+                            );
                         });
                     match spawned {
                         Ok(_) => {

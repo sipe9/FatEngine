@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "\
 usage: fe-editor [--project DIR] [--ui-url URL | --ui-dir DIR] [--width PX] [--height PX]
-                 [--gpu auto|warp|none|N] [--auto REPORT]
+                 [--gpu auto|warp|none|N] [--gi-cache on|off] [--auto REPORT]
 
   --project DIR   the project to edit (default: the repository's projects/SampleGame)
   --ui-url URL    load the UI from a dev server (`npm run dev` in editor/ui: hot reload)
@@ -13,6 +13,9 @@ usage: fe-editor [--project DIR] [--ui-url URL | --ui-dir DIR] [--width PX] [--h
                   the window's size (default 1600 x 1000)
   --gpu GPU       what the viewports render on: auto (default, or FE_GPU), warp, an adapter
                   index, or none (no viewports)
+  --gi-cache on|off
+                  GI from the world radiance cache (GI v2 step 1, in progress) in place of
+                  the probes in the viewports (default off)
   --auto REPORT   drive the UI through the smoke scenario on a copy of the project's
                   content, write a JSON report and exit (0: passed)";
 
@@ -33,6 +36,8 @@ pub struct Args {
     pub height: i32,
     /// `--gpu`, as given (the host parses it); `None`: `FE_GPU`, else auto.
     pub gpu: Option<String>,
+    /// `--gi-cache`: the viewports' GI from the world radiance cache (GI v2 step 1).
+    pub gi_cache: bool,
     pub auto: Option<PathBuf>,
 }
 
@@ -45,6 +50,7 @@ impl Args {
             width: 1600,
             height: 1000,
             gpu: None,
+            gi_cache: false,
             auto: None,
         };
         let mut it = args.into_iter();
@@ -57,6 +63,13 @@ impl Args {
                 "--width" => out.width = pixels(&a, &value()?)?,
                 "--height" => out.height = pixels(&a, &value()?)?,
                 "--gpu" => out.gpu = Some(value()?),
+                "--gi-cache" => {
+                    out.gi_cache = match value()?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--gi-cache: on or off, not {other}")),
+                    }
+                }
                 "--auto" => out.auto = Some(PathBuf::from(value()?)),
                 "-h" | "--help" => {
                     println!("{USAGE}");
@@ -92,6 +105,7 @@ mod tests {
         assert!(a.project.ends_with("projects/SampleGame"));
         assert!(matches!(&a.ui, Ui::Dir(d) if d.ends_with("editor/ui/dist")));
         assert_eq!((a.width, a.height, a.auto), (1600, 1000, None));
+        assert!(!a.gi_cache);
         let a = parse(&[
             "--project",
             "P",
@@ -103,8 +117,12 @@ mod tests {
             "r.json",
             "--gpu",
             "warp",
+            "--gi-cache",
+            "on",
         ])
         .unwrap();
+        assert!(a.gi_cache);
+        assert!(parse(&["--gi-cache", "maybe"]).is_err());
         assert_eq!(a.project, PathBuf::from("P"));
         assert_eq!(a.ui, Ui::Url("http://localhost:5173".into()));
         assert_eq!(a.width, 800);

@@ -74,8 +74,9 @@ impl std::fmt::Debug for ViewEngine {
 impl ViewEngine {
     /// Opens the project in `project_dir` (its `Content` folder, cooked on the fly) and a GPU
     /// (`gpu`: auto, WARP or an adapter index). Compiling the shader libraries can take a while
-    /// the first time (later ones come from the DDC): call it off the UI thread.
-    pub fn open(project_dir: &Path, gpu: GpuArg) -> Result<ViewEngine, RunError> {
+    /// the first time (later ones come from the DDC): call it off the UI thread. `gi_cache`:
+    /// the views' GI from the world radiance cache (GI v2 step 1) in place of the probes.
+    pub fn open(project_dir: &Path, gpu: GpuArg, gi_cache: bool) -> Result<ViewEngine, RunError> {
         let roots = DataRoots {
             config_dir: project_dir.join("Config"),
             content_dir: project_dir.join("Content"),
@@ -88,6 +89,7 @@ impl ViewEngine {
             fe_io::AssetLoader::new(Arc::clone(&content) as Arc<dyn fe_io::AssetSource>, jobs);
         let defaults = LaunchArgs {
             gpu: Some(gpu),
+            gi_cache: Some(gi_cache),
             ..LaunchArgs::default()
         };
         let plan = gpu::plan(&defaults, |_| None)
