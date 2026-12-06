@@ -426,69 +426,158 @@ pub struct DrawArgs {
     pub start_instance: u32,
 }
 
-/// Root constants of `Engine/Shaders/Scene` (all entries; 16 dwords, `draw` last because
-/// indirect draws write it per command).
+// Root constants of `Engine/Shaders/Scene`: one struct per pass (or per group of passes that
+// run together), each its own `ConstantBuffer<T> : register(b0)` in the shader, so a pass carries
+// exactly what it reads and none is limited by the others. DXC refuses an entry that reads two of
+// them. Passes that need nothing here (the probe updates, the reflection filters, the
+// background) set no constants: their data is in [`SceneFrame`].
+
+/// `scatter`: the delta upload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
 #[repr(C)]
-pub struct SceneParams {
-    /// `StructuredBuffer<GpuInstance>` (SRV, or UAV for the scatter upload).
+pub struct ScatterParams {
+    /// `RWStructuredBuffer<GpuInstance>`.
     pub instances: u32,
-    pub meshes: u32,
-    pub vertices: u32,
-    /// Visible instance indices: one list per draw (`GpuDraw::visible_offset`).
-    pub visible: u32,
-    /// `DrawArgs` per draw.
-    pub args: u32,
     /// `StructuredBuffer<InstanceUpdate>` and the range of this frame's updates.
     pub updates: u32,
     pub update_first: u32,
     pub update_count: u32,
-    /// Instance slots of the buffer.
-    pub capacity: u32,
-    pub mesh_count: u32,
-    /// Slots in use (culled); `capacity` is the buffer size.
-    pub slots: u32,
-    /// The linear scene color texture (SRV) read by the resolve pass.
-    pub scene_color: u32,
-    /// `StructuredBuffer<GpuDraw>` and `StructuredBuffer<GpuMaterial>`.
-    pub draws: u32,
-    pub materials: u32,
-    pub draw_count: u32,
-    /// Draw index of the current indirect draw.
-    pub draw: u32,
-    /// Virtual texture feedback (M5.4: the forward path reports too): tile stamps and the tile
-    /// request list (see [`VisParams::vt_stamps`]).
-    pub vt_stamps: u32,
-    pub vt_requests: u32,
-    /// Light culling (M6.3): UAVs of the froxel records (`uint2` offset, count), the light
-    /// index list and its counter (`uint[2]`: allocated, dropped), and the list's capacity.
-    pub light_records: u32,
-    pub light_indices: u32,
-    pub light_counter: u32,
-    pub light_capacity: u32,
-    /// Shadow caching (M6.5): if set, `scatter` writes each update's old and new bounding
-    /// spheres here (`float4` pairs; radius < 0: not alive, or unchanged).
+    /// Shadow caching (M6.5): if set, each update's old and new bounding spheres go here
+    /// (`float4` pairs; radius < 0: not alive, or unchanged).
     pub moved: u32,
-    /// The atmosphere's lookup tables (M6.7), `RWStructuredBuffer<float4>` for the passes that
-    /// write them.
-    pub atmosphere: u32,
-    /// The resolve pass's tone curve (M6.8, `Tonemapper::shader_value`).
-    pub tonemap: u32,
-    /// The exposure histogram (M6.8): `RWStructuredBuffer<uint>`, counts then sums. In the
-    /// `stability` pass, the instability metric's sums per group (`RWStructuredBuffer<float4>`;
-    /// the root constants are full, so it shares this field).
-    pub histogram: u32,
-    /// Motion (M6.8): if set, `scatter` writes each moved instance's previous transform here
+    /// Motion (M6.8): if set, each moved instance's previous transform goes here
     /// (`RWStructuredBuffer<GpuMotion>`), stamped with `motion_frame`.
     pub motion: u32,
     pub motion_frame: u32,
-    /// TAA (M6.8): the velocity texture and the history (SRVs), the new history (UAV).
-    pub taa_velocity: u32,
-    pub taa_history: u32,
-    pub taa_output: u32,
-    /// The RT debug view's output (M7.1): `RWTexture2D<float4>`, colour and instance slot + 1;
-    /// the scene colour the reflections are composited into (M7.7).
-    pub rt_output: u32,
+}
+
+/// `clear`: every instance slot zeroed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct ClearParams {
+    /// `RWStructuredBuffer<GpuInstance>` and its slots.
+    pub instances: u32,
+    pub capacity: u32,
+}
+
+/// `cull_reset` and `cull`: frustum culling into indirect draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct CullParams {
+    /// `StructuredBuffer<GpuDraw>` and the draws in it.
+    pub draws: u32,
+    pub draw_count: u32,
+    /// `DrawArgs` per draw (UAV).
+    pub args: u32,
+    /// `StructuredBuffer<GpuInstance>`, the slots in use, `StructuredBuffer<GpuMesh>` and the
+    /// meshes in it.
+    pub instances: u32,
+    pub slots: u32,
+    pub meshes: u32,
+    pub mesh_count: u32,
+    /// Visible instance indices (UAV): one list per draw (`GpuDraw::visible_offset`).
+    pub visible: u32,
+}
+
+/// `vs` with `ps` or `ps_motion`: the forward path's indirect draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct DrawParams {
+    /// `StructuredBuffer<GpuInstance>`, `<SceneVertex>`, the visible instance lists, `<GpuDraw>`
+    /// and `<GpuMaterial>`.
+    pub instances: u32,
+    pub vertices: u32,
+    pub visible: u32,
+    pub draws: u32,
+    pub materials: u32,
+    /// Virtual texture feedback (M5.4): tile stamps and the tile request list (see
+    /// [`VisParams::vt_stamps`]).
+    pub vt_stamps: u32,
+    pub vt_requests: u32,
+    /// Draw index of the current indirect draw: last, because each indirect command writes it.
+    pub draw: u32,
+}
+
+/// `light_cull_reset` and `light_cull` (M6.3): UAVs of the froxel records (`uint2` offset,
+/// count), the light index list and its counter (`uint[2]`: allocated, dropped), and the list's
+/// capacity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct LightCullParams {
+    pub records: u32,
+    pub indices: u32,
+    pub counter: u32,
+    pub capacity: u32,
+}
+
+/// The atmosphere's lookup table passes (M6.7): the tables, `RWStructuredBuffer<float4>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct AtmosphereParams {
+    pub luts: u32,
+}
+
+/// The passes that trace the scene (`RtHit.hlsli`): the RT views (`rt_debug`, `rt_shading`,
+/// `rt_reference`), the probe rays (`gi_trace`) and the reflection rays (`rt_reflect`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct RtParams {
+    /// `StructuredBuffer<GpuInstance>`, `<GpuMesh>`, `<SceneVertex>`, `<GpuDraw>` and
+    /// `<GpuMaterial>`.
+    pub instances: u32,
+    pub meshes: u32,
+    pub vertices: u32,
+    pub draws: u32,
+    pub materials: u32,
+    /// The RT views' output (M7.1): `RWTexture2D<float4>`, colour and instance slot + 1.
+    pub output: u32,
+}
+
+/// `reflect_composite` (M7.7): the scene colour the reflections are composited into (UAV).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct CompositeParams {
+    pub scene_color: u32,
+}
+
+/// `exposure_clear` and `exposure_histogram` (M6.8): the linear scene colour (SRV) and the
+/// histogram, `RWStructuredBuffer<uint>` (counts then sums).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct ExposureParams {
+    pub scene_color: u32,
+    pub histogram: u32,
+}
+
+/// `taa_resolve` (M6.8): the linear scene colour, the velocity and the history (SRVs), the new
+/// history (UAV).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct TaaParams {
+    pub scene_color: u32,
+    pub velocity: u32,
+    pub history: u32,
+    pub output: u32,
+}
+
+/// `stability_measure` (GI v2 step 0): this frame's resolved colour, TAA's velocity and history
+/// (SRVs), and the sums per 16 x 16 group (`RWStructuredBuffer<float4>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct StabilityParams {
+    pub current: u32,
+    pub velocity: u32,
+    pub history: u32,
+    pub sums: u32,
+}
+
+/// `resolve_ps`: the colour to show (SRV) and the tone curve
+/// (M6.8, `Tonemapper::shader_value`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, GpuStruct)]
+#[repr(C)]
+pub struct ResolveParams {
+    pub scene_color: u32,
+    pub tonemap: u32,
 }
 
 /// Root constants of `Engine/Shaders/Select`: what a tool's click hits, and the outline of
@@ -1101,7 +1190,18 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<GpuMaterial>(),
         info::<GpuVirtualTexture>(),
         info::<DrawArgs>(),
-        info::<SceneParams>(),
+        info::<ScatterParams>(),
+        info::<ClearParams>(),
+        info::<CullParams>(),
+        info::<DrawParams>(),
+        info::<LightCullParams>(),
+        info::<AtmosphereParams>(),
+        info::<RtParams>(),
+        info::<CompositeParams>(),
+        info::<ExposureParams>(),
+        info::<TaaParams>(),
+        info::<StabilityParams>(),
+        info::<ResolveParams>(),
         info::<SelectParams>(),
         info::<SceneFrame>(),
         info::<GpuLight>(),

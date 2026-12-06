@@ -53,14 +53,15 @@ use crate::graph::{BufferUse, RenderGraph, ResourceId, TextureUse};
 use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
-    ATMOSPHERE_FOG, ATMOSPHERE_ON, CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE, DrawArgs,
-    GI_DEBUG, GI_HISTORY, GI_ON, GI_RESTART, GpuBvhNode, GpuChunk, GpuDraw, GpuGiCascade,
-    GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuMotion, GpuProbe, GpuShadowView, GpuVCluster,
-    GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, MAX_HZB_LEVELS,
-    MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED,
-    RT_REFERENCE_PIXEL_CENTER, SHADOW_VIEW_RESET, SceneFrame, SceneParams, SceneVertex,
-    SelectParams, ShadowParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster,
-    VisParams,
+    ATMOSPHERE_FOG, ATMOSPHERE_ON, AtmosphereParams, CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE,
+    ClearParams, CompositeParams, CullParams, DrawArgs, DrawParams, ExposureParams, GI_DEBUG,
+    GI_HISTORY, GI_ON, GI_RESTART, GpuBvhNode, GpuChunk, GpuDraw, GpuGiCascade, GpuInstance,
+    GpuLight, GpuMaterial, GpuMesh, GpuMotion, GpuProbe, GpuShadowView, GpuVCluster,
+    GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, LightCullParams,
+    MAX_HZB_LEVELS, MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS,
+    RT_LIGHT_GRID_CLAMPED, RT_REFERENCE_PIXEL_CENTER, ResolveParams, RtParams, SHADOW_VIEW_RESET,
+    ScatterParams, SceneFrame, SceneVertex, SelectParams, ShadowParams, StabilityParams, TaaParams,
+    VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster, VisParams,
 };
 
 /// Shader library of the GPU scene.
@@ -2187,7 +2188,7 @@ impl SceneRenderer {
     ) -> Result<SceneRenderer> {
         let pipelines = Pipelines::build(device, library, format)?;
         let signature = device.create_draw_indexed_signature(
-            (std::mem::offset_of!(SceneParams, draw) / 4) as u32,
+            (std::mem::offset_of!(DrawParams, draw) / 4) as u32,
             "fe.scene.draw_signature",
         )?;
         let ring = UploadRing::new(device, RING_BYTES, "fe.scene.upload")?;
@@ -4430,16 +4431,7 @@ impl SceneRenderer {
 
         let capacity = self.capacity;
         let pipelines = &self.pipelines;
-        let base = SceneParams {
-            capacity,
-            mesh_count,
-            draw_count,
-            slots: frame.slots,
-            ..SceneParams::default()
-        };
-        let constants = |cmd: &mut fe_rhi_d3d12::CommandList, params: &SceneParams| {
-            cmd.set_constants(params).map_err(|e| invalid(e.0))
-        };
+        let slots = frame.slots;
         let groups = |n: u32| n.div_ceil(GROUP).max(1);
 
         if frame.draws_copy.is_some() || frame.materials_copy.is_some() {
@@ -4473,9 +4465,9 @@ impl SceneRenderer {
                     ctx.cmd.set_compute_pipeline(&pipelines.clear);
                     constants(
                         ctx.cmd,
-                        &SceneParams {
+                        &ClearParams {
                             instances: ctx.res.buffer_uav(instances, INSTANCE),
-                            ..base
+                            capacity,
                         },
                     )?;
                     ctx.cmd.dispatch(groups(capacity), 1, 1);
@@ -4545,7 +4537,7 @@ impl SceneRenderer {
                 ctx.cmd.set_compute_pipeline(&pipelines.scatter);
                 constants(
                     ctx.cmd,
-                    &SceneParams {
+                    &ScatterParams {
                         instances: ctx.res.buffer_uav(instances, INSTANCE),
                         updates,
                         update_first: frame.update_first,
@@ -4553,7 +4545,6 @@ impl SceneRenderer {
                         moved: moved.map_or(0, |m| ctx.res.buffer_uav(m, F32X4)),
                         motion: motion.map_or(0, |m| ctx.res.buffer_uav(m, MOTION)),
                         motion_frame: frame.shadow_frame,
-                        ..base
                     },
                 )?;
                 ctx.cmd.dispatch(groups(frame.update_count), 1, 1);
@@ -4569,10 +4560,11 @@ impl SceneRenderer {
                 ctx.cmd.set_frame_constants(frame.frame_constants);
                 constants(
                     ctx.cmd,
-                    &SceneParams {
+                    &CullParams {
                         draws: ctx.res.buffer_srv(draws, DRAW),
+                        draw_count,
                         args: ctx.res.buffer_uav(args, ARGS),
-                        ..base
+                        ..CullParams::default()
                     },
                 )?;
                 ctx.cmd.dispatch(groups(draw_count), 1, 1);
@@ -4605,12 +4597,11 @@ impl SceneRenderer {
             },
             BufferAccess::UnorderedAccess,
         );
-        let light_params = SceneParams {
-            light_records: clusters.records_uav.index(),
-            light_indices: clusters.indices_uav.index(),
-            light_counter: clusters.counter_uav.index(),
-            light_capacity: clusters.capacity,
-            ..base
+        let light_params = LightCullParams {
+            records: clusters.records_uav.index(),
+            indices: clusters.indices_uav.index(),
+            counter: clusters.counter_uav.index(),
+            capacity: clusters.capacity,
         };
         let light_tiles = clusters.tiles;
         graph
@@ -4644,7 +4635,7 @@ impl SceneRenderer {
                     from,
                     BufferAccess::ShaderRead,
                 );
-                add_atmosphere_passes(graph, pipelines, id, base, frame);
+                add_atmosphere_passes(graph, pipelines, id, frame);
                 Some(id)
             }
             _ => None,
@@ -4830,7 +4821,6 @@ impl SceneRenderer {
                         .execute(move |ctx| {
                             ctx.cmd.set_compute_pipeline(&pipelines.gi_schedule);
                             ctx.cmd.set_frame_constants(frame.frame_constants);
-                            constants(ctx.cmd, &base)?;
                             ctx.cmd.dispatch(probes.div_ceil(64), 1, 1);
                             Ok(())
                         });
@@ -4856,13 +4846,13 @@ impl SceneRenderer {
                         ctx.cmd.set_frame_constants(frame.frame_constants);
                         constants(
                             ctx.cmd,
-                            &SceneParams {
+                            &RtParams {
                                 instances: ctx.res.buffer_srv(instances, INSTANCE),
                                 meshes: ctx.res.buffer_srv(meshes, MESH),
                                 vertices: ctx.res.buffer_srv(vertices, VERTEX),
                                 draws: ctx.res.buffer_srv(draws, DRAW),
                                 materials: ctx.res.buffer_srv(materials, MATERIAL),
-                                ..base
+                                output: 0,
                             },
                         )?;
                         ctx.cmd.dispatch(rays_per_probe.div_ceil(64), probes, 1);
@@ -4883,7 +4873,6 @@ impl SceneRenderer {
                         pass.execute(move |ctx| {
                             ctx.cmd.set_compute_pipeline(pipeline);
                             ctx.cmd.set_frame_constants(frame.frame_constants);
-                            constants(ctx.cmd, &base)?;
                             ctx.cmd.dispatch(probes, 1, 1);
                             Ok(())
                         });
@@ -5112,13 +5101,13 @@ impl SceneRenderer {
                     ctx.cmd.set_frame_constants(frame.frame_constants);
                     constants(
                         ctx.cmd,
-                        &SceneParams {
+                        &RtParams {
                             instances: ctx.res.buffer_srv(instances, INSTANCE),
                             meshes: ctx.res.buffer_srv(meshes, MESH),
                             vertices: ctx.res.buffer_srv(vertices, VERTEX),
                             draws: ctx.res.buffer_srv(draws, DRAW),
                             materials: ctx.res.buffer_srv(materials, MATERIAL),
-                            ..base
+                            output: 0,
                         },
                     )?;
                     ctx.cmd.dispatch(half_groups.0, half_groups.1, 1);
@@ -5135,7 +5124,6 @@ impl SceneRenderer {
                     .execute(move |ctx| {
                         ctx.cmd.set_compute_pipeline(&pipelines.reflect_temporal);
                         ctx.cmd.set_frame_constants(frame.frame_constants);
-                        constants(ctx.cmd, &base)?;
                         ctx.cmd.dispatch(half_groups.0, half_groups.1, 1);
                         Ok(())
                     });
@@ -5147,7 +5135,6 @@ impl SceneRenderer {
                     .execute(move |ctx| {
                         ctx.cmd.set_compute_pipeline(&pipelines.reflect_spatial);
                         ctx.cmd.set_frame_constants(frame.frame_constants);
-                        constants(ctx.cmd, &base)?;
                         ctx.cmd.dispatch(half_groups.0, half_groups.1, 1);
                         Ok(())
                     });
@@ -5162,9 +5149,8 @@ impl SceneRenderer {
                         ctx.cmd.set_frame_constants(frame.frame_constants);
                         constants(
                             ctx.cmd,
-                            &SceneParams {
-                                rt_output: ctx.res.uav(scene_color),
-                                ..base
+                            &CompositeParams {
+                                scene_color: ctx.res.uav(scene_color),
                             },
                         )?;
                         ctx.cmd.dispatch(size.0.div_ceil(8), size.1.div_ceil(8), 1);
@@ -5208,13 +5194,15 @@ impl SceneRenderer {
                     ctx.cmd.set_frame_constants(frame.frame_constants);
                     constants(
                         ctx.cmd,
-                        &SceneParams {
-                            instances: ctx.res.buffer_srv(instances, INSTANCE),
-                            meshes: ctx.res.buffer_srv(meshes, MESH),
+                        &CullParams {
                             draws: ctx.res.buffer_srv(draws, DRAW),
+                            draw_count,
                             args: ctx.res.buffer_uav(args, ARGS),
+                            instances: ctx.res.buffer_srv(instances, INSTANCE),
+                            slots,
+                            meshes: ctx.res.buffer_srv(meshes, MESH),
+                            mesh_count,
                             visible: ctx.res.buffer_uav(visible, INDEX),
-                            ..base
                         },
                     )?;
                     ctx.cmd.dispatch(groups(frame.slots), 1, 1);
@@ -5284,15 +5272,15 @@ impl SceneRenderer {
                     );
                     constants(
                         ctx.cmd,
-                        &SceneParams {
+                        &DrawParams {
                             instances: ctx.res.buffer_srv(instances, INSTANCE),
                             vertices: ctx.res.buffer_srv(vertices, VERTEX),
+                            visible: ctx.res.buffer_srv(visible, INDEX),
                             draws: ctx.res.buffer_srv(draws, DRAW),
                             materials: ctx.res.buffer_srv(materials, MATERIAL),
-                            visible: ctx.res.buffer_srv(visible, INDEX),
                             vt_stamps: ctx.res.buffer_uav(vt_feedback.stamps, U32),
                             vt_requests: ctx.res.buffer_uav(vt_feedback.requests, U32),
-                            ..base
+                            draw: 0,
                         },
                     )?;
                     ctx.cmd
@@ -5368,14 +5356,13 @@ impl SceneRenderer {
                     ctx.cmd.set_frame_constants(frame.frame_constants);
                     constants(
                         ctx.cmd,
-                        &SceneParams {
+                        &RtParams {
                             instances: ctx.res.buffer_srv(instances, INSTANCE),
                             meshes: ctx.res.buffer_srv(meshes, MESH),
                             vertices: ctx.res.buffer_srv(vertices, VERTEX),
                             draws: ctx.res.buffer_srv(draws, DRAW),
                             materials: ctx.res.buffer_srv(materials, MATERIAL),
-                            rt_output: ctx.res.uav(view),
-                            ..base
+                            output: ctx.res.uav(view),
                         },
                     )?;
                     ctx.cmd.dispatch(size.0.div_ceil(8), size.1.div_ceil(8), 1);
@@ -5405,10 +5392,9 @@ impl SceneRenderer {
                 .texture(scene_color, TextureUse::Sampled)
                 .buffer(histogram, BufferUse::Storage(U32))
                 .execute(move |ctx| {
-                    let params = SceneParams {
+                    let params = ExposureParams {
                         scene_color: ctx.res.srv(scene_color),
                         histogram: ctx.res.buffer_uav(histogram, U32),
-                        ..base
                     };
                     ctx.cmd.set_compute_pipeline(&pipelines.exposure_clear);
                     ctx.cmd.set_frame_constants(frame.frame_constants);
@@ -5467,12 +5453,11 @@ impl SceneRenderer {
                         ctx.cmd.set_frame_constants(frame.frame_constants);
                         constants(
                             ctx.cmd,
-                            &SceneParams {
+                            &TaaParams {
                                 scene_color: ctx.res.srv(scene_color),
-                                taa_velocity: ctx.res.srv(velocity),
-                                taa_history: ctx.res.srv(history),
-                                taa_output: ctx.res.uav(next),
-                                ..base
+                                velocity: ctx.res.srv(velocity),
+                                history: ctx.res.srv(history),
+                                output: ctx.res.uav(next),
                             },
                         )?;
                         ctx.cmd
@@ -5513,12 +5498,11 @@ impl SceneRenderer {
                             ctx.cmd.set_frame_constants(frame.frame_constants);
                             constants(
                                 ctx.cmd,
-                                &SceneParams {
-                                    scene_color: ctx.res.srv(next),
-                                    taa_velocity: ctx.res.srv(velocity),
-                                    taa_history: ctx.res.srv(history),
-                                    histogram: ctx.res.buffer_uav(sums, F32X4),
-                                    ..base
+                                &StabilityParams {
+                                    current: ctx.res.srv(next),
+                                    velocity: ctx.res.srv(velocity),
+                                    history: ctx.res.srv(history),
+                                    sums: ctx.res.buffer_uav(sums, F32X4),
                                 },
                             )?;
                             ctx.cmd.dispatch(groups_x, groups_y, 1);
@@ -5560,10 +5544,9 @@ impl SceneRenderer {
                 ctx.cmd.set_frame_constants(frame.frame_constants);
                 constants(
                     ctx.cmd,
-                    &SceneParams {
+                    &ResolveParams {
                         scene_color: ctx.res.srv(resolved),
                         tonemap,
-                        ..base
                     },
                 )?;
                 ctx.cmd.draw(3, 1);
@@ -5697,7 +5680,6 @@ fn add_atmosphere_passes<'a>(
     graph: &mut RenderGraph<'a>,
     pipelines: &'a Pipelines,
     luts: ResourceId,
-    base: SceneParams,
     frame: SceneFrameData,
 ) {
     use crate::atmosphere::{
@@ -5717,9 +5699,8 @@ fn add_atmosphere_passes<'a>(
             .add_pass("sky-luts")
             .buffer(luts, BufferUse::Storage(F32X4))
             .execute(move |ctx| {
-                let params = SceneParams {
-                    atmosphere: ctx.res.buffer_uav(luts, F32X4),
-                    ..base
+                let params = AtmosphereParams {
+                    luts: ctx.res.buffer_uav(luts, F32X4),
                 };
                 let (x, y) = groups(TRANSMITTANCE_SIZE);
                 ctx.cmd
@@ -5741,9 +5722,8 @@ fn add_atmosphere_passes<'a>(
         .add_pass("sky")
         .buffer(luts, BufferUse::Storage(F32X4))
         .execute(move |ctx| {
-            let params = SceneParams {
-                atmosphere: ctx.res.buffer_uav(luts, F32X4),
-                ..base
+            let params = AtmosphereParams {
+                luts: ctx.res.buffer_uav(luts, F32X4),
             };
             let run = |ctx: &mut crate::graph::PassContext<'_>,
                        pipeline: &ComputePipeline,
@@ -5962,6 +5942,14 @@ struct VisLists {
     occluded_clusters: ResourceId,
     occlusion_args: ResourceId,
     vis: ResourceId,
+}
+
+/// Sets a scene pass's root constants (`ScatterParams`, `CullParams`, ...: one struct per pass).
+fn constants<T: fe_gpu_types::GpuStruct>(
+    cmd: &mut fe_rhi_d3d12::CommandList,
+    params: &T,
+) -> Result<()> {
+    cmd.set_constants(params).map_err(|e| invalid(e.0))
 }
 
 fn set_vis_constants(cmd: &mut fe_rhi_d3d12::CommandList, params: &VisParams) -> Result<()> {

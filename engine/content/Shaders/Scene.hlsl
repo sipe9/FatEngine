@@ -1,13 +1,29 @@
 // The GPU scene (fe_render::scene_gpu): delta upload, frustum culling into per-draw indexed
 // indirect draws, and the instanced draw with simple material shading. Everything is
-// bindless; `params` are root constants, `frame` the per-frame constants (root CBV b1).
+// bindless; each pass's root constants are its own struct (below), `frame` the per-frame
+// constants (root CBV b1).
 //
 // Draws: every submesh of every mesh is a draw (`GpuDraw`). Culling appends each visible instance to every draw of its mesh, at
 // the draw's `visible_offset`, and counts it in that draw's `DrawArgs.instance_count`.
 #include <Engine/Shaders/Generated/GpuTypes.hlsl>
 
-ConstantBuffer<SceneParams> params : register(b0);
 ConstantBuffer<SceneFrame> frame : register(b1);
+
+// Root constants (b0): one struct per pass, so a pass carries exactly what it reads
+// (fe_render::types). DXC refuses an entry that reads two of them. The probe updates, the
+// reflection filters and the background read only `frame`.
+ConstantBuffer<ScatterParams> scatter_params : register(b0);
+ConstantBuffer<ClearParams> clear_params : register(b0);
+ConstantBuffer<CullParams> cull_params : register(b0); // cull_reset, cull
+ConstantBuffer<DrawParams> draw_params : register(b0); // vs, ps, ps_motion
+ConstantBuffer<ResolveParams> resolve_params : register(b0);
+ConstantBuffer<TaaParams> taa_params : register(b0);
+ConstantBuffer<StabilityParams> stability_params : register(b0);
+ConstantBuffer<ExposureParams> exposure_params : register(b0); // exposure_clear, exposure_histogram
+ConstantBuffer<LightCullParams> light_cull_params : register(b0); // light_cull_reset, light_cull
+ConstantBuffer<AtmosphereParams> atmosphere_params : register(b0); // AtmosphereLuts.hlsli
+ConstantBuffer<RtParams> rt_params : register(b0); // RtHit.hlsli: rt_*, gi_trace, rt_reflect
+ConstantBuffer<CompositeParams> composite_params : register(b0); // reflect_composite
 
 #include <Engine/Shaders/SceneShading.hlsli>
 #include <Engine/Shaders/AtmosphereLuts.hlsli>
@@ -19,13 +35,13 @@ static const uint INSTANCE_ALIVE = 1;
 [numthreads(64, 1, 1)]
 void scatter(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= params.update_count)
+    if (id.x >= scatter_params.update_count)
     {
         return;
     }
-    StructuredBuffer<InstanceUpdate> updates = ResourceDescriptorHeap[params.updates];
-    RWStructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
-    InstanceUpdate u = updates[params.update_first + id.x];
+    StructuredBuffer<InstanceUpdate> updates = ResourceDescriptorHeap[scatter_params.updates];
+    RWStructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[scatter_params.instances];
+    InstanceUpdate u = updates[scatter_params.update_first + id.x];
     GpuInstance i;
     i.transform = u.transform;
     i.color = u.color;
@@ -33,22 +49,22 @@ void scatter(uint3 id : SV_DispatchThreadID)
     i.mesh = u.mesh;
     i.flags = u.flags;
     i.reserved = uint2(0, 0);
-    if (params.motion != 0)
+    if (scatter_params.motion != 0)
     {
         // Motion vectors: the transform it had, for this frame's velocities.
         GpuInstance old = instances[u.index];
         if ((old.flags & INSTANCE_ALIVE) != 0 && (i.flags & INSTANCE_ALIVE) != 0
             && any(old.transform != i.transform))
         {
-            RWStructuredBuffer<GpuMotion> motion = ResourceDescriptorHeap[params.motion];
+            RWStructuredBuffer<GpuMotion> motion = ResourceDescriptorHeap[scatter_params.motion];
             GpuMotion m;
             m.transform = old.transform;
-            m.frame = params.motion_frame;
+            m.frame = scatter_params.motion_frame;
             m.reserved = uint3(0, 0, 0);
             motion[u.index] = m;
         }
     }
-    if (params.moved != 0)
+    if (scatter_params.moved != 0)
     {
         // Shadow caching: the old and new bounds of what changed (radius < 0: nothing there).
         GpuInstance before = instances[u.index];
@@ -56,7 +72,7 @@ void scatter(uint3 id : SV_DispatchThreadID)
         bool is = (i.flags & INSTANCE_ALIVE) != 0;
         // The transform, not the bounds: a mesh spinning in place keeps its bounding sphere.
         bool same = was && is && all(before.transform == i.transform) && before.mesh == i.mesh;
-        RWStructuredBuffer<float4> moved = ResourceDescriptorHeap[params.moved];
+        RWStructuredBuffer<float4> moved = ResourceDescriptorHeap[scatter_params.moved];
         moved[id.x * 2] = was && !same ? before.bounds : float4(0, 0, 0, -1);
         moved[id.x * 2 + 1] = is && !same ? i.bounds : float4(0, 0, 0, -1);
     }
@@ -67,18 +83,18 @@ void scatter(uint3 id : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void clear(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= params.capacity)
+    if (id.x >= clear_params.capacity)
     {
         return;
     }
-    RWStructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
+    RWStructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[clear_params.instances];
     GpuInstance zero = (GpuInstance)0;
     instances[id.x] = zero;
 }
 
-GpuDraw load_draw(uint draw)
+GpuDraw load_draw(uint draws_index, uint draw)
 {
-    StructuredBuffer<GpuDraw> draws = ResourceDescriptorHeap[params.draws];
+    StructuredBuffer<GpuDraw> draws = ResourceDescriptorHeap[draws_index];
     return draws[draw];
 }
 
@@ -87,12 +103,12 @@ GpuDraw load_draw(uint draw)
 [numthreads(64, 1, 1)]
 void cull_reset(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= params.draw_count)
+    if (id.x >= cull_params.draw_count)
     {
         return;
     }
-    GpuDraw d = load_draw(id.x);
-    RWStructuredBuffer<DrawArgs> args = ResourceDescriptorHeap[params.args];
+    GpuDraw d = load_draw(cull_params.draws, id.x);
+    RWStructuredBuffer<DrawArgs> args = ResourceDescriptorHeap[cull_params.args];
     DrawArgs a;
     a.draw = id.x;
     a.index_count = d.index_count;
@@ -122,26 +138,26 @@ bool sphere_visible(float4 s)
 [numthreads(64, 1, 1)]
 void cull(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= params.slots)
+    if (id.x >= cull_params.slots)
     {
         return;
     }
-    StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
+    StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[cull_params.instances];
     GpuInstance i = instances[id.x];
-    if ((i.flags & INSTANCE_ALIVE) == 0 || i.mesh >= params.mesh_count || !sphere_visible(i.bounds))
+    if ((i.flags & INSTANCE_ALIVE) == 0 || i.mesh >= cull_params.mesh_count || !sphere_visible(i.bounds))
     {
         return;
     }
-    StructuredBuffer<GpuMesh> meshes = ResourceDescriptorHeap[params.meshes];
-    RWStructuredBuffer<DrawArgs> args = ResourceDescriptorHeap[params.args];
-    RWStructuredBuffer<uint> visible = ResourceDescriptorHeap[params.visible];
+    StructuredBuffer<GpuMesh> meshes = ResourceDescriptorHeap[cull_params.meshes];
+    RWStructuredBuffer<DrawArgs> args = ResourceDescriptorHeap[cull_params.args];
+    RWStructuredBuffer<uint> visible = ResourceDescriptorHeap[cull_params.visible];
     GpuMesh m = meshes[i.mesh];
     for (uint k = 0; k < m.draw_count; k++)
     {
         uint draw = m.first_draw + k;
         uint slot;
         InterlockedAdd(args[draw].instance_count, 1, slot);
-        visible[load_draw(draw).visible_offset + slot] = id.x;
+        visible[load_draw(cull_params.draws, draw).visible_offset + slot] = id.x;
     }
 }
 
@@ -161,10 +177,10 @@ struct VsOut
 
 VsOut vs(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
 {
-    StructuredBuffer<SceneVertex> vertices = ResourceDescriptorHeap[params.vertices];
-    StructuredBuffer<uint> visible = ResourceDescriptorHeap[params.visible];
-    StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
-    GpuDraw d = load_draw(params.draw);
+    StructuredBuffer<SceneVertex> vertices = ResourceDescriptorHeap[draw_params.vertices];
+    StructuredBuffer<uint> visible = ResourceDescriptorHeap[draw_params.visible];
+    StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[draw_params.instances];
+    GpuDraw d = load_draw(draw_params.draws, draw_params.draw);
     uint slot = visible[d.visible_offset + instance];
     GpuInstance inst = instances[slot];
     SceneVertex v = vertices[d.base_vertex + vertex];
@@ -202,13 +218,13 @@ float3 linear_to_srgb(float3 c)
 // The forward path's material shading (SceneShading.hlsli, implicit derivatives).
 float4 forward_shade(VsOut input)
 {
-    StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[params.materials];
+    StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[draw_params.materials];
     GpuMaterial m = materials[input.material];
     SurfaceUv uv = { input.uv, ddx(input.uv), ddy(input.uv) };
     // The geometric normal's derivatives (specular antialiasing), before any discard.
     float variance = normal_variance(ddx(input.normal), ddy(input.normal));
     // Virtual texture feedback for this pixel, if it is on this frame's pattern.
-    vt_feedback_begin(uint2(input.position.xy), frame.vt.z, params.vt_stamps, params.vt_requests);
+    vt_feedback_begin(uint2(input.position.xy), frame.vt.z, draw_params.vt_stamps, draw_params.vt_requests);
     float4 base = material_base<false>(m, input.color, uv);
     if (m.alpha_cutoff > 0.0 && base.a < m.alpha_cutoff)
     {
@@ -262,7 +278,7 @@ MotionOut background_motion_ps(float4 position : SV_Position)
     return o;
 }
 
-// Tonemappers (M6.8; fe_render::exposure::tonemap is the CPU reference): `params.tonemap` 0
+// Tonemappers (M6.8; fe_render::exposure::tonemap is the CPU reference): `resolve_params.tonemap` 0
 // clamps, 1 AgX, 2 ACES. In: pre-exposed linear Rec. 709; out: linear display values in [0, 1].
 float3 tonemap_agx(float3 c)
 {
@@ -321,7 +337,7 @@ float3 display_nits(float3 c)
 
 float4 resolve_ps(float4 position : SV_Position) : SV_Target
 {
-    Texture2D<float4> scene_color = ResourceDescriptorHeap[params.scene_color];
+    Texture2D<float4> scene_color = ResourceDescriptorHeap[resolve_params.scene_color];
     float3 c = scene_color.Load(int3(position.xy, 0)).rgb;
     if (frame.display.x > 0.0)
     {
@@ -330,11 +346,11 @@ float4 resolve_ps(float4 position : SV_Position) : SV_Target
         // fe_render::exposure::hdr_tonemap); without one, the display mapping.
         float peak = max(frame.display.z, frame.display.y);
         float3 nits;
-        if (params.tonemap == 1)
+        if (resolve_params.tonemap == 1)
         {
             nits = tonemap_agx(c / frame.display.w) * peak;
         }
-        else if (params.tonemap == 2)
+        else if (resolve_params.tonemap == 2)
         {
             nits = tonemap_aces(c / frame.display.w) * peak;
         }
@@ -344,11 +360,11 @@ float4 resolve_ps(float4 position : SV_Position) : SV_Target
         }
         return float4(nits / 80.0, 1.0);
     }
-    if (params.tonemap == 1)
+    if (resolve_params.tonemap == 1)
     {
         c = tonemap_agx(c);
     }
-    else if (params.tonemap == 2)
+    else if (resolve_params.tonemap == 2)
     {
         c = tonemap_aces(c);
     }
@@ -402,9 +418,9 @@ void taa_resolve(uint3 id : SV_DispatchThreadID)
     {
         return;
     }
-    Texture2D<float4> current = ResourceDescriptorHeap[params.scene_color];
-    Texture2D<float4> velocity = ResourceDescriptorHeap[params.taa_velocity];
-    RWTexture2D<float4> output = ResourceDescriptorHeap[params.taa_output];
+    Texture2D<float4> current = ResourceDescriptorHeap[taa_params.scene_color];
+    Texture2D<float4> velocity = ResourceDescriptorHeap[taa_params.velocity];
+    RWTexture2D<float4> output = ResourceDescriptorHeap[taa_params.output];
     int2 render = int2(frame.viewport.xy);
     float2 uv = (float2(id.xy) + 0.5) / float2(out_size);
     // Where the output pixel's centre falls among the render pixels; sample k shows the point
@@ -443,7 +459,7 @@ void taa_resolve(uint3 id : SV_DispatchThreadID)
     float2 previous = uv - v;
     if (frame.taa.z > 0.0 && all(previous >= 0.0) && all(previous <= 1.0))
     {
-        Texture2D<float4> history_texture = ResourceDescriptorHeap[params.taa_history];
+        Texture2D<float4> history_texture = ResourceDescriptorHeap[taa_params.history];
         float3 history = taa_bilinear(history_texture, previous * float2(out_size), out_size) * frame.taa.w;
         // Clip the history to the neighbourhood's colour box (variance clipping, YCoCg).
         float3 mean = m1 / 9.0;
@@ -473,7 +489,7 @@ void taa_resolve(uint3 id : SV_DispatchThreadID)
 // reads it, on a display-like scale (the pre-exposed luminance l as l / (1 + l)), so motion
 // cancels and what is left is noise, shimmer and popping. Pixels whose previous position is off
 // the screen are skipped. A group per 16 x 16 pixels writes its sums (change, pixels measured)
-// to `params.histogram` (`RWStructuredBuffer<float4>`, one element per group, row-major).
+// to `stability_params.sums` (`RWStructuredBuffer<float4>`, one element per group, row-major).
 
 groupshared float2 stability_sums[256];
 
@@ -484,9 +500,9 @@ void stability_measure(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID,
     float2 sums = 0.0;
     if (all(int2(id.xy) < out_size) && frame.taa.z > 0.0)
     {
-        Texture2D<float4> current = ResourceDescriptorHeap[params.scene_color];
-        Texture2D<float4> velocity = ResourceDescriptorHeap[params.taa_velocity];
-        Texture2D<float4> history = ResourceDescriptorHeap[params.taa_history];
+        Texture2D<float4> current = ResourceDescriptorHeap[stability_params.current];
+        Texture2D<float4> velocity = ResourceDescriptorHeap[stability_params.velocity];
+        Texture2D<float4> history = ResourceDescriptorHeap[stability_params.history];
         int2 render = int2(frame.viewport.xy);
         float2 uv = (float2(id.xy) + 0.5) / float2(out_size);
         float2 r = uv * frame.viewport.xy;
@@ -511,7 +527,7 @@ void stability_measure(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID,
     }
     if (index == 0)
     {
-        RWStructuredBuffer<float4> sums_out = ResourceDescriptorHeap[params.histogram];
+        RWStructuredBuffer<float4> sums_out = ResourceDescriptorHeap[stability_params.sums];
         uint groups_x = (uint(out_size.x) + 15) / 16;
         sums_out[group.y * groups_x + group.x] = float4(stability_sums[0], 0.0, 0.0);
     }
@@ -533,7 +549,7 @@ groupshared uint gs_exposure_sum[EXPOSURE_BINS];
 [numthreads(256, 1, 1)]
 void exposure_clear(uint3 id : SV_DispatchThreadID)
 {
-    RWStructuredBuffer<uint> histogram = ResourceDescriptorHeap[params.histogram];
+    RWStructuredBuffer<uint> histogram = ResourceDescriptorHeap[exposure_params.histogram];
     if (id.x < 2 * EXPOSURE_BINS)
     {
         histogram[id.x] = 0;
@@ -551,7 +567,7 @@ void exposure_histogram(uint3 id : SV_DispatchThreadID, uint index : SV_GroupInd
     GroupMemoryBarrierWithGroupSync();
     if (id.x < (uint)frame.viewport.x && id.y < (uint)frame.viewport.y)
     {
-        Texture2D<float4> scene_color = ResourceDescriptorHeap[params.scene_color];
+        Texture2D<float4> scene_color = ResourceDescriptorHeap[exposure_params.scene_color];
         float3 c = scene_color.Load(int3(id.xy, 0)).rgb;
         float l = dot(c, float3(0.2126, 0.7152, 0.0722)) / max(frame.sun_direction.w, 1e-30);
         float t = (log2(max(l, 1e-30)) - EXPOSURE_MIN_LOG2) / (EXPOSURE_MAX_LOG2 - EXPOSURE_MIN_LOG2) * float(EXPOSURE_BINS);
@@ -563,7 +579,7 @@ void exposure_histogram(uint3 id : SV_DispatchThreadID, uint index : SV_GroupInd
     GroupMemoryBarrierWithGroupSync();
     if (index < EXPOSURE_BINS && gs_exposure_count[index] > 0)
     {
-        RWStructuredBuffer<uint> histogram = ResourceDescriptorHeap[params.histogram];
+        RWStructuredBuffer<uint> histogram = ResourceDescriptorHeap[exposure_params.histogram];
         InterlockedAdd(histogram[index], gs_exposure_count[index]);
         InterlockedAdd(histogram[EXPOSURE_BINS + index], gs_exposure_sum[index]);
     }
@@ -572,8 +588,8 @@ void exposure_histogram(uint3 id : SV_DispatchThreadID, uint index : SV_GroupInd
 // ---------------------------------------------------------------------------------------------
 // Light culling (M6.3, SceneShading.hlsli): every frame, the local lights of each froxel.
 
-// Lights a tile can hold after its frustum test (the rest are dropped: counted by
-// `params.light_overflow`).
+// Lights a tile can hold after its frustum test (the rest are dropped: counted in the counter's
+// second word, `light_cull_params.counter`).
 static const uint TILE_LIGHTS = 1024;
 
 groupshared float4 g_tile_spheres[TILE_LIGHTS];
@@ -584,7 +600,7 @@ groupshared uint g_tile_count;
 [numthreads(1, 1, 1)]
 void light_cull_reset(uint3 id : SV_DispatchThreadID)
 {
-    RWStructuredBuffer<uint> counter = ResourceDescriptorHeap[params.light_counter];
+    RWStructuredBuffer<uint> counter = ResourceDescriptorHeap[light_cull_params.counter];
     counter[0] = 0;
     counter[1] = 0;
 }
@@ -649,7 +665,7 @@ void light_cull(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     }
     GroupMemoryBarrierWithGroupSync();
     uint tile_lights = min(g_tile_count, TILE_LIGHTS);
-    RWStructuredBuffer<uint> counter = ResourceDescriptorHeap[params.light_counter];
+    RWStructuredBuffer<uint> counter = ResourceDescriptorHeap[light_cull_params.counter];
     if (thread == 0 && g_tile_count > TILE_LIGHTS)
     {
         InterlockedAdd(counter[1], g_tile_count - TILE_LIGHTS);
@@ -672,9 +688,9 @@ void light_cull(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     {
         InterlockedAdd(counter[0], found, offset);
     }
-    uint capacity = params.light_capacity;
+    uint capacity = light_cull_params.capacity;
     uint written = 0;
-    RWStructuredBuffer<uint> list = ResourceDescriptorHeap[params.light_indices];
+    RWStructuredBuffer<uint> list = ResourceDescriptorHeap[light_cull_params.indices];
     for (uint k2 = 0; k2 < tile_lights && written < found; k2++)
     {
         float4 s = g_tile_spheres[k2];
@@ -693,7 +709,7 @@ void light_cull(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
         InterlockedAdd(counter[1], found - kept);
     }
     uint2 tiles = frame.clusters.zw;
-    RWStructuredBuffer<uint2> records = ResourceDescriptorHeap[params.light_records];
+    RWStructuredBuffer<uint2> records = ResourceDescriptorHeap[light_cull_params.records];
     records[(slice * tiles.y + group.y) * tiles.x + group.x] = uint2(offset, kept);
 }
 
@@ -705,7 +721,7 @@ void rt_debug(uint3 id : SV_DispatchThreadID)
 {
     if (any(id.xy >= (uint2)frame.viewport.xy))
         return;
-    RWTexture2D<float4> output = ResourceDescriptorHeap[params.rt_output];
+    RWTexture2D<float4> output = ResourceDescriptorHeap[rt_params.output];
     if (frame.rt.x == 0xFFFFFFFFu)
     {
         output[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
@@ -735,7 +751,7 @@ void rt_shading(uint3 id : SV_DispatchThreadID)
 {
     if (any(id.xy >= (uint2)frame.viewport.xy))
         return;
-    RWTexture2D<float4> output = ResourceDescriptorHeap[params.rt_output];
+    RWTexture2D<float4> output = ResourceDescriptorHeap[rt_params.output];
     float2 at = float2(id.xy) + 0.5;
     if (!rt_on())
     {
@@ -766,7 +782,7 @@ void rt_reference(uint3 id : SV_DispatchThreadID)
         return;
     RWTexture2D<float4> mean = ResourceDescriptorHeap[frame.rt_reference.x];
     RWTexture2D<float4> m2 = ResourceDescriptorHeap[frame.rt_reference.y];
-    RWTexture2D<float4> output = ResourceDescriptorHeap[params.rt_output];
+    RWTexture2D<float4> output = ResourceDescriptorHeap[rt_params.output];
     bool restart = frame.rt_reference.z == 0;
     float4 m = restart ? float4(0.0, 0.0, 0.0, 0.0) : mean[id.xy];
     float4 q = restart ? float4(0.0, 0.0, 0.0, 0.0) : m2[id.xy];
@@ -1528,7 +1544,7 @@ void reflect_spatial(uint3 id : SV_DispatchThreadID)
 
 // One thread per full-resolution pixel: the denoised reflection upsampled (bilinear, weighted by
 // depth and normal against this pixel's surface) times the weight shading left, added to the
-// scene colour (`params.rt_output`).
+// scene colour (`composite_params.scene_color`).
 [numthreads(8, 8, 1)]
 void reflect_composite(uint3 id : SV_DispatchThreadID)
 {
@@ -1542,7 +1558,7 @@ void reflect_composite(uint3 id : SV_DispatchThreadID)
     RWTexture2D<float4> weights = ResourceDescriptorHeap[frame.reflect.y];
     RWTexture2D<float4> denoised = ResourceDescriptorHeap[frame.reflect_output.x];
     RWTexture2D<float4> moments = ResourceDescriptorHeap[frame.reflect_history.w];
-    RWTexture2D<float4> scene_color = ResourceDescriptorHeap[params.rt_output];
+    RWTexture2D<float4> scene_color = ResourceDescriptorHeap[composite_params.scene_color];
     float3 weight = weights[id.xy].rgb;
     float depth = reflect_depth(p);
     float2 f = (float2(id.xy) + 0.5 - 0.5) * 0.5;

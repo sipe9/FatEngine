@@ -1,9 +1,9 @@
 // The atmosphere's lookup tables (M6.7; fe_render::atmosphere, Hillaire 2020), written into the
-// table buffer (`params.atmosphere`, a RWStructuredBuffer<float4>) by compute passes of the scene
-// library: transmittance and multiple scattering when the atmosphere changes (`sky-luts`); the
-// sky view, the aerial perspective volume, the prefiltered environment and the irradiance every
-// frame (`sky`). Each pass reads what an earlier one wrote through the same view. Needs `params`
-// (SceneParams), `frame` and Atmosphere.hlsli.
+// table buffer (`atmosphere_params.luts`, a RWStructuredBuffer<float4>) by compute passes of the
+// scene library: transmittance and multiple scattering when the atmosphere changes (`sky-luts`);
+// the sky view, the aerial perspective volume, the prefiltered environment and the irradiance
+// every frame (`sky`). Each pass reads what an earlier one wrote through the same view. Needs
+// `atmosphere_params` (AtmosphereParams), `frame` and Atmosphere.hlsli.
 #pragma once
 
 struct AtmoScattering
@@ -79,7 +79,7 @@ void atmosphere_transmittance(uint3 id : SV_DispatchThreadID)
     {
         return;
     }
-    RWStructuredBuffer<float4> luts = ResourceDescriptorHeap[params.atmosphere];
+    RWStructuredBuffer<float4> luts = ResourceDescriptorHeap[atmosphere_params.luts];
     AtmosphereModel a = atmosphere_model();
     float r;
     float mu;
@@ -105,7 +105,7 @@ groupshared float3 gs_ms_f[64];
 [numthreads(64, 1, 1)]
 void atmosphere_multiscatter(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    RWStructuredBuffer<float4> luts = ResourceDescriptorHeap[params.atmosphere];
+    RWStructuredBuffer<float4> luts = ResourceDescriptorHeap[atmosphere_params.luts];
     AtmosphereModel a = atmosphere_model();
     float2 unit = float2(group.xy) / float2(ATMO_MULTISCATTER_SIZE - 1);
     float mu_s = unit.x * 2.0 - 1.0;
@@ -148,7 +148,7 @@ void atmosphere_sky_view(uint3 id : SV_DispatchThreadID)
     {
         return;
     }
-    RWStructuredBuffer<float4> luts = ResourceDescriptorHeap[params.atmosphere];
+    RWStructuredBuffer<float4> luts = ResourceDescriptorHeap[atmosphere_params.luts];
     AtmosphereModel a = atmosphere_model();
     float3 cam = atmo_camera();
     float r = length(cam);
@@ -175,7 +175,7 @@ void atmosphere_aerial(uint3 id : SV_DispatchThreadID)
     {
         return;
     }
-    RWStructuredBuffer<float4> luts = ResourceDescriptorHeap[params.atmosphere];
+    RWStructuredBuffer<float4> luts = ResourceDescriptorHeap[atmosphere_params.luts];
     AtmosphereModel a = atmosphere_model();
     float2 uv = (float2(id.xy) + 0.5) / float2(ATMO_AERIAL_SIZE.xy);
     float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
@@ -233,7 +233,7 @@ void atmosphere_environment(uint3 id : SV_DispatchThreadID)
     {
         return;
     }
-    RWStructuredBuffer<float4> luts = ResourceDescriptorHeap[params.atmosphere];
+    RWStructuredBuffer<float4> luts = ResourceDescriptorHeap[atmosphere_params.luts];
     AtmosphereModel a = atmosphere_model();
     float3 n = environment_direction((float2(id.xy) + 0.5) / float2(size));
     float3 l = 0.0;
@@ -276,7 +276,7 @@ groupshared float3 gs_sh[256][9];
 [numthreads(256, 1, 1)]
 void atmosphere_irradiance(uint thread : SV_GroupIndex)
 {
-    RWStructuredBuffer<float4> luts = ResourceDescriptorHeap[params.atmosphere];
+    RWStructuredBuffer<float4> luts = ResourceDescriptorHeap[atmosphere_params.luts];
     float3 c[9];
     [unroll]
     for (uint j = 0; j < 9; j++)

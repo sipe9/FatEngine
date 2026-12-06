@@ -53,7 +53,7 @@ impl Tonemapper {
         }
     }
 
-    /// The value the shader switches on (`SceneParams::tonemap`).
+    /// The value the shader switches on (`ResolveParams::tonemap`).
     pub fn shader_value(self) -> u32 {
         match self {
             Tonemapper::None => 0,

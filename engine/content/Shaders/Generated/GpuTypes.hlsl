@@ -250,41 +250,113 @@ struct DrawArgs
     uint start_instance; // offset 20
 };
 
-// 128 bytes
-struct SceneParams
+// 28 bytes
+struct ScatterParams
+{
+    uint instances; // offset 0
+    uint updates; // offset 4
+    uint update_first; // offset 8
+    uint update_count; // offset 12
+    uint moved; // offset 16
+    uint motion; // offset 20
+    uint motion_frame; // offset 24
+};
+
+// 8 bytes
+struct ClearParams
+{
+    uint instances; // offset 0
+    uint capacity; // offset 4
+};
+
+// 32 bytes
+struct CullParams
+{
+    uint draws; // offset 0
+    uint draw_count; // offset 4
+    uint args; // offset 8
+    uint instances; // offset 12
+    uint slots; // offset 16
+    uint meshes; // offset 20
+    uint mesh_count; // offset 24
+    uint visible; // offset 28
+};
+
+// 32 bytes
+struct DrawParams
+{
+    uint instances; // offset 0
+    uint vertices; // offset 4
+    uint visible; // offset 8
+    uint draws; // offset 12
+    uint materials; // offset 16
+    uint vt_stamps; // offset 20
+    uint vt_requests; // offset 24
+    uint draw; // offset 28
+};
+
+// 16 bytes
+struct LightCullParams
+{
+    uint records; // offset 0
+    uint indices; // offset 4
+    uint counter; // offset 8
+    uint capacity; // offset 12
+};
+
+// 4 bytes
+struct AtmosphereParams
+{
+    uint luts; // offset 0
+};
+
+// 24 bytes
+struct RtParams
 {
     uint instances; // offset 0
     uint meshes; // offset 4
     uint vertices; // offset 8
-    uint visible; // offset 12
-    uint args; // offset 16
-    uint updates; // offset 20
-    uint update_first; // offset 24
-    uint update_count; // offset 28
-    uint capacity; // offset 32
-    uint mesh_count; // offset 36
-    uint slots; // offset 40
-    uint scene_color; // offset 44
-    uint draws; // offset 48
-    uint materials; // offset 52
-    uint draw_count; // offset 56
-    uint draw; // offset 60
-    uint vt_stamps; // offset 64
-    uint vt_requests; // offset 68
-    uint light_records; // offset 72
-    uint light_indices; // offset 76
-    uint light_counter; // offset 80
-    uint light_capacity; // offset 84
-    uint moved; // offset 88
-    uint atmosphere; // offset 92
-    uint tonemap; // offset 96
-    uint histogram; // offset 100
-    uint motion; // offset 104
-    uint motion_frame; // offset 108
-    uint taa_velocity; // offset 112
-    uint taa_history; // offset 116
-    uint taa_output; // offset 120
-    uint rt_output; // offset 124
+    uint draws; // offset 12
+    uint materials; // offset 16
+    uint output; // offset 20
+};
+
+// 4 bytes
+struct CompositeParams
+{
+    uint scene_color; // offset 0
+};
+
+// 8 bytes
+struct ExposureParams
+{
+    uint scene_color; // offset 0
+    uint histogram; // offset 4
+};
+
+// 16 bytes
+struct TaaParams
+{
+    uint scene_color; // offset 0
+    uint velocity; // offset 4
+    uint history; // offset 8
+    uint output; // offset 12
+};
+
+// 16 bytes
+struct StabilityParams
+{
+    uint current; // offset 0
+    uint velocity; // offset 4
+    uint history; // offset 8
+    uint sums; // offset 12
+};
+
+// 8 bytes
+struct ResolveParams
+{
+    uint scene_color; // offset 0
+    uint tonemap; // offset 4
 };
 
 // 80 bytes
