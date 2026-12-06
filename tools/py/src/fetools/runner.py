@@ -36,9 +36,18 @@ class RunResult:
         return self.stdout + self.stderr
 
 
-def run_game(exe: Path, args: Sequence[str], *, cwd: Path, timeout: float = 120.0) -> RunResult:
+def run_game(
+    exe: Path,
+    args: Sequence[str],
+    *,
+    cwd: Path,
+    timeout: float = 120.0,
+    single_core: bool = False,
+) -> RunResult:
+    """Runs the game and captures its output; `single_core` pins it to one CPU core (Windows,
+    `proc.capture`), which makes WARP's GI renders deterministic."""
     start = time.monotonic()
-    result = proc.capture([str(exe), *args], cwd=cwd, timeout=timeout)
+    result = proc.capture([str(exe), *args], cwd=cwd, timeout=timeout, single_core=single_core)
     return RunResult(result.returncode, result.stdout, result.stderr, time.monotonic() - start)
 
 

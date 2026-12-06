@@ -44,7 +44,7 @@ Every feature ships with automated tests. A milestone is done only when its feat
   - Debug layer + GBV are on by default. DRED is captured on device removal.
 - **Golden images:**
   - References are stored per `(test, vendor-class, quality tier)`: `<project>/Tests/golden/<test>/<vendor>/`, thresholds in `Tests/golden/golden.toml` (M2.8; quality tiers arrive with settings).
-  - `fe golden run` compares and always writes an HTML report with FLIP and relMSE maps (`test-results/golden/`). `fe golden update` records references, which require approval in review. The golden suite is part of `fe test` / `fe ci` (WARP references).
+  - `fe golden run` compares and always writes an HTML report with FLIP and relMSE maps (`test-results/golden/`). `fe golden update` records references, which require approval in review. The golden suite is part of `fe test` / `fe ci` (WARP references). A test with `warp_single_core = true` runs WARP on one CPU core (the GI demos: with all cores WARP's GI renders differ from run to run).
   - TAA/temporal tests render N warm-up frames with fixed jitter sequences before capture.
 - **Ground truth (D-024):** analytic scenes → CPU reference path tracer (`fe_ref`) → GPU reference path tracer on the same GPU scene, materials and units → brute-force mode per feature. Comparisons are in linear HDR (noise-corrected relMSE + FLIP), and references are cached by content key. See [reference-validation.md](features/reference-validation.md) and [Ground-truth validation](#ground-truth-validation) below.
 - **Perf runners:** fixed GPU/driver/OS image, locked clocks where possible (e.g. `nvidia-smi --lock-gpu-clocks`). Results go into a time series store, with dashboards later.

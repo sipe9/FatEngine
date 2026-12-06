@@ -438,8 +438,9 @@ Each step lands with its tests, `fe ci --quick` and a commit; v1 keeps working u
 
    **WARP is not deterministic** for any GI map, v1 or v2. Runs land in one of two modes, FLIP
    0.02 to 0.05 apart, and the difference starts on the first frame with single rays that hit in
-   one mode and miss in the other: ray tracing itself, not the cache. This is the open WARP
-   issue from 2026-12-05.
+   one mode and miss in the other: ray tracing itself, not the cache. Pinned to one CPU core,
+   WARP repeats exactly, so it is WARP's own threading (the open item from 2026-12-05). The GI
+   goldens now run WARP on one core and were re-recorded with the screen probes.
 
    Left for step 3:
    - R3 on the turns and flicks: with the per-pixel history five paths meet it (as committed,

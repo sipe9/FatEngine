@@ -55,6 +55,13 @@ class GoldenTest:
     map: str
     frames: int
     outputs: tuple[Output, ...]
+    # On WARP, run the game on one CPU core (`runner.run_game`): GI's renders are otherwise in one
+    # of two modes from run to run. About 5x slower, so only where it is needed.
+    warp_single_core: bool = False
+
+    def single_core(self, gpu: str) -> bool:
+        """Whether this test's runs on `gpu` are pinned to one core."""
+        return self.warp_single_core and gpu == "warp"
 
 
 def load_specs(project_dir: Path) -> list[GoldenTest]:
@@ -85,6 +92,7 @@ def load_specs(project_dir: Path) -> list[GoldenTest]:
                 map=str(raw["map"]),
                 frames=int(raw.get("frames", 30)),
                 outputs=tuple(outputs),
+                warp_single_core=bool(raw.get("warp_single_core", False)),
             )
         )
     return tests
@@ -342,7 +350,13 @@ def run_test(  # noqa: PLR0917 - one call site; the arguments read best position
     exe: Path, cwd: Path, test: GoldenTest, references: Path, out_dir: Path, gpu: str, update: bool
 ) -> TestResult:
     """Runs one golden test and compares (or, with `update`, stores) its outputs."""
-    result = runner.run_game(exe, game_args(test, out_dir, gpu), cwd=cwd, timeout=600)
+    result = runner.run_game(
+        exe,
+        game_args(test, out_dir, gpu),
+        cwd=cwd,
+        timeout=1800 if test.single_core(gpu) else 600,
+        single_core=test.single_core(gpu),
+    )
     problems = runner.clean_exit_problems(result, ticks=test.frames, expect_logs=True)
     problems += runner.gpu_problems(result.output)
     manifest_path = out_dir / "manifest.json"

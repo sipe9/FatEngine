@@ -1,12 +1,13 @@
 """The image compare harness (TESTING.md → Ground-truth validation: unit tests of the harness;
 Python tooling: golden comparison with synthetic images of known differences)."""
 
+import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from fetools import golden, pngdec
+from fetools import golden, pngdec, proc
 from fetools.errors import FeError
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -117,6 +118,30 @@ def test_project_specs_parse_and_bad_kinds_are_rejected(tmp_path: Path) -> None:
     )
     with pytest.raises(FeError):
         golden.load_specs(tmp_path)
+
+
+def test_gi_goldens_run_on_one_core_on_warp_only() -> None:
+    tests = {t.name: t for t in golden.load_specs(ROOT / "projects" / "SampleGame")}
+    for name in ("gicornell", "giinterior", "gioutdoor"):
+        assert tests[name].single_core("warp")
+        assert not tests[name].single_core("auto")
+    assert not tests["boot"].single_core("warp")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="process affinity is pinned on Windows only")
+def test_single_core_capture_runs_the_child_on_one_core() -> None:
+    script = (
+        "import ctypes\n"
+        "k = ctypes.windll.kernel32\n"
+        "k.GetCurrentProcess.restype = ctypes.c_void_p\n"
+        "m, s = ctypes.c_size_t(), ctypes.c_size_t()\n"
+        "me = ctypes.c_void_p(k.GetCurrentProcess())\n"
+        "k.GetProcessAffinityMask(me, ctypes.byref(m), ctypes.byref(s))\n"
+        "print(bin(m.value).count('1'))\n"
+    )
+    pinned = proc.capture([sys.executable, "-I", "-c", script], timeout=60, single_core=True)
+    assert pinned.returncode == 0, pinned.stderr
+    assert pinned.stdout.strip() == "1"
 
 
 def test_vendor_classes() -> None:

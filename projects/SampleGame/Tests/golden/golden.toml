@@ -116,40 +116,47 @@ outputs = [
     { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
 ]
 
-# M7.9 exit demo: the Cornell box lit only by its emissive panel, through probe GI (the map's
-# 0.5 m spacing), reflections and AO at the Medium tier: a still view at tick 16, the probes
-# partly converged (on WARP the probe rays take about 9 s a frame). Its converged result against
-# the reference path tracer is `fe gi-reference run` (Tests/reference/reference.toml, on the GPU).
+# The GI demos run on one CPU core on WARP (`warp_single_core`): with all cores WARP's GI renders
+# land in one of two modes from run to run (FLIP 0.02 to 0.05 apart; the GPU's are
+# bit-identical), on one core they repeat exactly, about 5x slower (3 min a test).
+#
+# M7.9 exit demo: the Cornell box lit only by its emissive panel, through the default GI (GI
+# v2's screen probes on the world radiance cache), reflections and AO at the Medium tier: a still
+# view at tick 16, the GI partly converged. Its converged result against the reference path
+# tracer is `fe gi-reference run` (Tests/reference/reference.toml, on the GPU).
 [[test]]
 name = "gicornell"
 map = "Maps/GICornell"
 frames = 16
+warp_single_core = true
 outputs = [
     { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
     { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
 ]
 
 # M7.9 exit demo: the room lit by the sun and sky through its window (door shut, lamp off)
-# through probe GI, GTAO and RT reflections at the Medium tier, at tick 16 (the probes partly
-# converged; on WARP the probe rays take seconds a frame). The door, the lamp and convergence
-# after they change are checked against the reference by `fe gi-reference run`.
+# through the default GI, GTAO and RT reflections at the Medium tier, at tick 16 (the GI partly
+# converged). The door, the lamp and convergence after they change are checked against the
+# reference by `fe gi-reference run`.
 [[test]]
 name = "giinterior"
 map = "Maps/GIInterior"
 frames = 16
+warp_single_core = true
 outputs = [
     { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
     { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
 ]
 
 # M7.9 exit demo: the courtyard and the hall's portico at 6:00 under the atmosphere (the sun
-# low in the east) through probe GI, GTAO and RT reflections at the Medium tier, at tick 16 (the
-# probes partly converged). Other times of day, and GI following the moving sun, are checked
+# low in the east) through the default GI, GTAO and RT reflections at the Medium tier, at tick 16
+# (the GI partly converged). Other times of day, and GI following the moving sun, are checked
 # against the reference by `fe gi-reference run`.
 [[test]]
 name = "gioutdoor"
 map = "Maps/GIOutdoor"
 frames = 16
+warp_single_core = true
 outputs = [
     { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
     { file = "frame.png", kind = "ldr", flip_mean = 0.002 },

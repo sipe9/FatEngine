@@ -1373,7 +1373,11 @@ def golden_suite(
             for test in hdr_tests:
                 out = scratch / f"editor-{test.name}"
                 run = runner.run_game(
-                    editor, golden.game_args(test, out, gpu), cwd=scratch, timeout=600
+                    editor,
+                    golden.game_args(test, out, gpu),
+                    cwd=scratch,
+                    timeout=1800 if test.single_core(gpu) else 600,
+                    single_core=test.single_core(gpu),
                 )
                 problems += runner.clean_exit_problems(run, ticks=test.frames, expect_logs=True)
                 if not problems:

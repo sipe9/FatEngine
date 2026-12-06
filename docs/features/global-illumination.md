@@ -308,7 +308,7 @@ _Done: the three demos meet their targets in `fe perf`; M7 is complete (`milesto
   - **`GIInterior`** (the room fills the screen; its whole cycle, 1,440 frames): Low 1.27 ms, Medium 2.31 ms.
   - **`GIOutdoor`** (its whole day, 2,880 frames): Low 0.97 ms, Medium 2.22 ms.
   - These are the M7 exit result (`perf/results/20261205-0920-…`); earlier full runs agreed within 0.13 ms. One run in which other programs shared the GPU put `GIInterior` at Low at 1.75 ms: check that the machine is idle before measuring. Paced, before the gather pass, `GIInterior` measured 2.33 and 3.46 ms and `GICornell` 1.47 and 2.45 ms; paced numbers ran high and unsteady (above), so they compare only roughly.
-- **Goldens:** `gicornell`, `giinterior` (the window moment) and `gioutdoor` (6:00) at tick 16 on WARP (the probe rays take seconds a frame there), with editor-standalone and packaged parity. WARP does not render them deterministically (about 1 run in 3 diverges; the RTX 5060 Ti does), so they can fail on their own: an open item in [STATUS.md](../STATUS.md).
+- **Goldens:** `gicornell`, `giinterior` (the window moment) and `gioutdoor` (6:00) at tick 16 on WARP (the probe rays take seconds a frame there), with editor-standalone and packaged parity. With all CPU cores WARP renders GI in one of two modes from run to run (its own threading; the RTX 5060 Ti is bit-identical), so these goldens run WARP on one core (`warp_single_core`, about 3 min a test): an open item in [STATUS.md](../STATUS.md).
 
 ## Implemented (GI v2 step 0: measuring v1)
 _Done 2026-12-06: the measurements v2 is judged by ([gi-v2-design.md](../research/gi-v2-design.md), R3 and R5), and v1's numbers on them._
