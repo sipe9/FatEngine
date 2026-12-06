@@ -43,6 +43,18 @@ static const uint CACHE_SECONDARY = 8;
 static const uint CACHE_PLACED = 16;
 static const uint CACHE_PRIMARY_SEEN = 32;
 static const uint CACHE_LEVEL_SHIFT = 8;
+// A placed entry's lease (`cache_maintain`): once every CACHE_LEASE frames (at a phase from its
+// key) it is open for a frame. Primary lookups whose surface point lies at its own (on its plane,
+// within CACHE_CONFIRM_DISTANCE cells) confirm it; others claim it as before placement. Unconfirmed
+// with a claim, it moves to the best claim (its history reset when that is another surface). A
+// cell across the foot of a wall holds floor on both sides on one plane, and the first claims
+// decide where it sits: placed from outside (the editor starts out there), the room's lookups
+// would read the outside's light through the wall for good. The view's rays now move it to the
+// side they see; where they see both (an open doorway) the placement is confirmed and stays.
+static const uint CACHE_OPEN = 64;
+static const uint CACHE_CONFIRMED = 128;
+static const uint CACHE_LEASE = 8;
+static const float CACHE_CONFIRM_DISTANCE = 0.25;
 
 // Lookups in this pass allocate missing entries with these flags (CACHE_SECONDARY from update
 // rays) and, with `cache_marks`, mark the ones they read as used. A primary lookup promotes a
@@ -54,6 +66,13 @@ static uint cache_insert_flags = 0;
 // claims win over others', then the nearest to the cell's centre. A cell across the foot of a
 // wall holds floor on both sides on one plane; the view's side is the one to keep.
 static bool cache_claim_view = false;
+// A lease's confirmations (CACHE_OPEN) check with a ray that nothing lies between the lookup's
+// point and the entry's (a door a few centimetres thick: its jambs run through on one plane).
+// Only the passes with the scene's acceleration structure at hand turn it on.
+static bool cache_confirm_ray = false;
+// Lookups take one sample (`cache_light_sampled`, for ray ends), its random sequence's state.
+static bool cache_sampled = false;
+static uint cache_seed = 0;
 
 bool cache_on()
 {
@@ -178,11 +197,12 @@ float3 cache_claim_unpack_normal(uint packed)
 
 // A claim on an entry, packed in 64 bits so the least is the best: whether the view shows the
 // surface point (1 bit, 0: it does) and how far it is from the cell's centre (3 bits, quarters
-// of the cell size), then the point as its offset along
+// of the cell size, `centre_distance` in cell sizes), then the point as its offset (from the
+// cell's centre, or for a placed entry's lease from its position) along
 // the claim's normal (16 bits) and across it (9 bits each) from the centre, over 2 cell sizes
 // either way, and the normal (26 bits). The offset along the normal is solved for the point to
 // lie on the surface's plane, so quantizing the rest moves it within the plane only.
-uint64_t cache_claim_pack(float3 offset, float3 geometric, float size)
+uint64_t cache_claim_pack(float3 offset, float3 geometric, float size, float centre_distance)
 {
     uint normal_bits = cache_claim_normal(geometric);
     float3 n = cache_claim_unpack_normal(normal_bits);
@@ -195,7 +215,7 @@ uint64_t cache_claim_pack(float3 offset, float3 geometric, float size)
     // On the plane through `o` with normal `geometric`: dot(n d + t u + b v - o, geometric) = 0.
     float along = (dot(o, geometric) - across.x * dot(t, geometric) - across.y * dot(b, geometric)) / max(dot(n, geometric), 1e-3);
     uint d = uint(round(saturate(along * 0.25 + 0.5) * 65535.0));
-    uint near = (cache_claim_view ? 0u : 8u) | min(uint(length(o) * 4.0), 7u);
+    uint near = (cache_claim_view ? 0u : 8u) | min(uint(centre_distance * 4.0), 7u);
     uint hi = (near << 28) | (d << 12) | (q.x << 3) | (q.y >> 6);
     uint lo = ((q.y & 63) << 26) | normal_bits;
     return (uint64_t(hi) << 32) | uint64_t(lo);
@@ -216,22 +236,64 @@ void cache_claim_unpack(uint64_t claim, float size, out float3 offset, out float
     offset = (geometric * along + t * across.x + b * across.y) * size;
 }
 
+// Whether nothing lies between surface points `a` and `b` (normals `na`, `nb`), each lifted a
+// little off its surface.
+bool cache_points_see(float3 a, float3 na, float3 b, float3 nb)
+{
+    float3 from = a + na * 0.01;
+    float3 d = b + nb * 0.01 - from;
+    float len = length(d);
+    if (len < 1e-3)
+    {
+        return true;
+    }
+    RaytracingAccelerationStructure scene = ResourceDescriptorHeap[frame.rt.x];
+    RayDesc ray;
+    ray.Origin = from;
+    ray.Direction = d / len;
+    ray.TMin = 0.0;
+    ray.TMax = len;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    q.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
+    q.Proceed();
+    return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+}
+
 // A lookup that allocates claims the entry at `slot` for the key (cell, level, axis) with its
 // surface point, until the entry is placed: its position the cell's centre meanwhile, its axis,
 // level and whether a primary lookup saw it in `flags`, the claim kept if it is the best yet.
 void cache_claim(uint slot, int3 cell, uint level, uint axis, float3 surface, float3 geometric)
 {
     RWStructuredBuffer<GpuCacheEntry> entries = cache_entries();
-    if ((entries[slot].flags & CACHE_PLACED) != 0)
-    {
-        return;
-    }
+    uint flags = entries[slot].flags;
     float size = cache_cell_size(level);
     float3 centre = (float3(cell) + 0.5) * size;
+    float centre_distance = length(surface - centre) / size;
+    if ((flags & CACHE_PLACED) != 0)
+    {
+        // Its lease (CACHE_OPEN): primary lookups confirm it or claim it.
+        if ((flags & (CACHE_OPEN | CACHE_CONFIRMED)) != CACHE_OPEN || cache_insert_flags != 0)
+        {
+            return;
+        }
+        float3 position = entries[slot].position;
+        float3 offset = surface - position;
+        float3 placed_normal = cache_unpack_normal(entries[slot].normal);
+        if (length(offset) < CACHE_CONFIRM_DISTANCE * size && dot(placed_normal, geometric) > 0.9
+            && (!cache_confirm_ray || cache_points_see(surface, geometric, position, placed_normal)))
+        {
+            InterlockedOr(entries[slot].flags, CACHE_CONFIRMED);
+        }
+        else if (all(abs(offset) < 1.9 * size))
+        {
+            InterlockedMax(cache_claims()[slot], ~cache_claim_pack(offset, geometric, size, centre_distance));
+        }
+        return;
+    }
     entries[slot].position = centre;
     entries[slot].last_used = cache_frame();
     InterlockedOr(entries[slot].flags, axis | (level << CACHE_LEVEL_SHIFT) | (cache_insert_flags == 0 ? CACHE_PRIMARY_SEEN : 0));
-    InterlockedMax(cache_claims()[slot], ~cache_claim_pack(surface - centre, geometric, size));
+    InterlockedMax(cache_claims()[slot], ~cache_claim_pack(surface - centre, geometric, size, centre_distance));
 }
 
 // The slot holding key (cell, level, axis), or ~0 if there is none (or the table is too full
@@ -314,6 +376,31 @@ struct CacheLevelLight
     float trust;
 };
 
+// A lookup that inserts marks what it reads as used this frame (unless `cache_marks` is off),
+// and a primary lookup notes it saw an unplaced entry or promotes a secondary one.
+void cache_mark(RWStructuredBuffer<GpuCacheEntry> entries, uint slot, GpuCacheEntry e)
+{
+    if (!cache_inserts || !cache_marks)
+    {
+        return;
+    }
+    if (e.last_used != cache_frame())
+    {
+        entries[slot].last_used = cache_frame();
+    }
+    if (cache_insert_flags == 0)
+    {
+        if ((e.flags & CACHE_PLACED) == 0)
+        {
+            InterlockedOr(entries[slot].flags, CACHE_PRIMARY_SEEN);
+        }
+        else if ((e.flags & CACHE_SECONDARY) != 0)
+        {
+            InterlockedAnd(entries[slot].flags, ~CACHE_SECONDARY);
+        }
+    }
+}
+
 CacheLevelLight cache_level_light(float3 p, float3 geometric, float3 n, float3 r, uint level)
 {
     CacheLevelLight o = (CacheLevelLight)0;
@@ -372,24 +459,7 @@ CacheLevelLight cache_level_light(float3 p, float3 geometric, float3 n, float3 r
                 }
 
                 GpuCacheEntry e = entries[slot];
-                if (cache_inserts && cache_marks)
-                {
-                    if (e.last_used != cache_frame())
-                    {
-                        entries[slot].last_used = cache_frame();
-                    }
-                    if (cache_insert_flags == 0)
-                    {
-                        if ((e.flags & CACHE_PLACED) == 0)
-                        {
-                            InterlockedOr(entries[slot].flags, CACHE_PRIMARY_SEEN);
-                        }
-                        else if ((e.flags & CACHE_SECONDARY) != 0)
-                        {
-                            InterlockedAnd(entries[slot].flags, ~CACHE_SECONDARY);
-                        }
-                    }
-                }
+                cache_mark(entries, slot, e);
                 // Not placed yet (claimed this frame or since the last maintain): missing.
                 if ((e.flags & CACHE_PLACED) == 0)
                 {
@@ -417,8 +487,14 @@ CacheLevelLight cache_level_light(float3 p, float3 geometric, float3 n, float3 r
 // The cache's light at a surface point (as `gi_light` returns it): the two levels around its
 // distance blended by the fraction, and where they are not trusted yet the next coarser one.
 // Coverage is how much is trusted; the caller takes the sky for the rest.
+GiLight cache_light_sampled(float3 p, float3 geometric, float3 n);
+
 GiLight cache_light(float3 p, float3 geometric, float3 n, float3 r)
 {
+    if (cache_sampled)
+    {
+        return cache_light_sampled(p, geometric, n);
+    }
     float x = min(cache_level(distance(p, frame.camera.xyz)), float(CACHE_MAX_LEVEL - 2));
     uint level = uint(x);
     float t = x - float(level);
@@ -443,5 +519,75 @@ GiLight cache_light(float3 p, float3 geometric, float3 n, float3 r)
     o.coverage = saturate(trust);
     o.diffuse = trust > 0.0 ? diffuse / trust : 0.0;
     o.specular = trust > 0.0 ? specular / trust : 0.0;
+    return o;
+}
+
+// One sample of `cache_light`'s diffuse light, for ray ends (the screen probes' and the cache's
+// own update rays; id Tech 8 reads one cell at one level per ray end): their values are averaged
+// over many rays and frames, and the full lookup (two or three levels, eight corners, up to six
+// axes: dozens of probed slots) was 85 % of the screen probes' trace. Each choice is made at
+// random with the full lookup's weights, so the mean is the same:
+// - the level: the two around the distance by the fraction;
+// - the corner: the grid position jittered by a uniform offset, then floored (trilinear weights);
+// - the axis: by the squared normal (the ambient cube's weights);
+// - an entry off the point's plane is kept with the plane weight, else another corner is tried;
+// - an entry is kept with its trust, else (or when missing) the next coarser level is read, and
+//   past three levels nothing (the caller takes the sky).
+// Missing entries are inserted as by the full lookup (one a ray end rather than up to 48).
+// Reading all of a cell's axes rather than one cost more and changed no stability path.
+// `cache_seed` must be set per ray; the specular is the diffuse.
+float cache_random()
+{
+    cache_seed = cache_mix(cache_seed + 0x9e3779b9u);
+    return float(cache_seed >> 8) / 16777216.0;
+}
+
+GiLight cache_light_sampled(float3 p, float3 geometric, float3 n)
+{
+    GiLight o = (GiLight)0;
+    RWStructuredBuffer<GpuCacheEntry> entries = cache_entries();
+    float x = min(cache_level(distance(p, frame.camera.xyz)), float(CACHE_MAX_LEVEL - 2));
+    uint level = min(uint(x + cache_random()), CACHE_MAX_LEVEL - 2);
+    float3 n2 = n * n;
+    for (uint step = 0; step < 3; step++, level++)
+    {
+        float size = cache_cell_size(level);
+        float3 grid = (p + geometric * (0.5 * size)) / size - 0.5;
+        bool coarser = false;
+        for (uint attempt = 0; attempt < 2 && !coarser; attempt++)
+        {
+            int3 cell = int3(floor(grid + float3(cache_random(), cache_random(), cache_random())));
+            float pick = cache_random() * (n2.x + n2.y + n2.z);
+            uint a = pick < n2.x ? 0 : (pick < n2.x + n2.y ? 1 : 2);
+            uint axis = a * 2 + (n[a] < 0.0 ? 1 : 0);
+            uint slot = cache_find(cell, level, axis, cache_inserts, p, geometric);
+            if (slot == ~0u)
+            {
+                coarser = true;
+                continue;
+            }
+            GpuCacheEntry e = entries[slot];
+            cache_mark(entries, slot, e);
+            if ((e.flags & CACHE_PLACED) == 0)
+            {
+                coarser = true;
+                continue;
+            }
+            float plane = saturate(1.0 - abs(dot(e.position - p, geometric)) / size);
+            if (cache_random() >= plane)
+            {
+                continue;
+            }
+            if (cache_random() >= saturate(float(e.updates) / CACHE_TRUSTED_UPDATES))
+            {
+                coarser = true;
+                continue;
+            }
+            o.diffuse = e.irradiance;
+            o.specular = e.irradiance;
+            o.coverage = 1.0;
+            return o;
+        }
+    }
     return o;
 }

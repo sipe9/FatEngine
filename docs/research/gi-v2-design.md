@@ -437,18 +437,57 @@ Each step lands with its tests, `fe ci --quick` and a commit; v1 keeps working u
    test now measures there.
 
    **Cost** (2026-12-06, `fe perf`'s GI runs at 2560 x 1440 on the RTX 5060 Ti, 3 runs; GPU
-   frame against GI off, with Medium's GTAO and reflections):
+   frame against GI off, with Medium's GTAO and reflections). First measured over R6's High
+   budget (5 ms) in two demos. The trace was most of it, and 85 % of the trace was the cache
+   lookup at its hits: the full trilinear lookup (two or three levels, eight corners, up to six
+   axes, dozens of probed slots, each with insert and claim atomics) at every ray end. Ray ends
+   now take one sample of it (`cache_light_sampled`: the level, the corner and the axis picked
+   at random with the full lookup's weights, plane and trust as acceptance; id Tech 8 reads one
+   cell a ray end), as do the cache's own update rays. The view's lookups keep the full one.
 
    | Demo | Screen probes | Trace | Cache update | Place + filter + gather | v1 Medium | v1 Low |
    |---|---|---|---|---|---|---|
-   | `GICornell` | 4.85 ms | 3.29 | 0.37 | 0.69 | 1.88 | 0.91 |
-   | `GIInterior` | 7.59 ms | 4.82 | 0.83 | 0.89 | 2.37 | 1.40 |
-   | `GIOutdoor` | 5.31 ms | 3.15 | 0.82 | 0.66 | 2.31 | 1.15 |
+   | `GICornell` | 4.85 → **1.95 ms** | 3.29 → 0.66 | 0.37 → 0.03 | 0.69 | 1.82 | 0.90 |
+   | `GIInterior` | 7.59 → **2.90 ms** | 4.82 → 1.00 | 0.83 → 0.08 | 0.88 | 2.38 | 1.36 |
+   | `GIOutdoor` | 5.31 → **2.19 ms** | 3.15 → 0.71 | 0.82 → 0.11 | 0.64 | 2.26 | 1.03 |
 
-   Over R6's High budget (5 ms) in two demos, and two to three times v1's Medium. The trace is
-   most of it: 14,400 probes of 64 rays (more for young ones), each hit shaded with direct light
-   and shadow rays plus the cache. Making it cheaper (shading less at hits, fewer rays where
-   probes are old, the trace's occupancy) comes before step 3's quality work adds to it.
+   Under a moving camera (`GIInterior`'s mouse-look looped, 150°/s) the trace stays at 1.1 ms
+   (95th percentile 1.5 ms): young probes' extra rounds cost about 0.5 ms at most. The tests
+   pass with the same or better numbers (the furnaces 0.49 % and 0.54 % off, the floor at 1.03
+   of the reference), the still views are calmer (`GIInterior` 0.022 to 0.038, from 0.031 to
+   0.045), and with either lookup switched back to the full one the R3 paths read the same.
+   Reading all three axes of the sampled cell cost more and changed no path.
+
+   **Placements follow the view** (2026-12-06, after the user saw `GIInterior`'s closed door lit
+   from outside in the editor: its face warm, bright lines along the frame, light on the floor
+   at its foot). The game starts in the room and showed none of it. The editor starts on a
+   camera framing the whole map, outside the house, and flying in from there reproduces it in
+   the game too. A cell across the foot of a wall holds floor on both sides on one plane (a
+   door's jambs run through it on one plane too), and the first claims placed those cells on
+   the outside, for good: the room's lookups read the outside's light through the wall. Now a
+   placed entry has a *lease*: every 8 frames (at a phase from its key) it is open for a frame.
+   Primary lookups whose point lies at its own (within a quarter of a cell, facing the same
+   way, and in the screen probes' and warm rays' passes with nothing between the two points on
+   a short ray) confirm it; the others claim it as before placement. At the next
+   `cache_maintain` an unconfirmed entry with a claim moves to the best one, starting over
+   unless that is the same surface. A cell across a closed wall moves to the side the view's
+   rays reach; where they reach both (an open doorway) the placement is confirmed and stays, so
+   it does not flip. After the fly-in the door is clean about 60 frames after the camera stops
+   (faint lines stay on the jambs, open). It costs about 0.01 ms (`GIInterior` at 1440p: the
+   warm pass 0.046 → 0.059 ms, the trace unchanged), and the still and moving views read the
+   same.
+
+   **Worse under quick motion since the morning** (partly open): `GIOutdoor`'s quick turn moved
+   from 1.98x GI off to 2.5x and `GIInterior`'s mouse-look from 1.22x to 1.34x. Measured at
+   each commit in a worktree, it is the deterministic cache: `GIOutdoor`'s quick turn 1.96x
+   before it and 2.62x with it, the mouse-look 1.23x and 1.33x (GI off the same). One part was
+   the update rays' seed, from the key and the update count: the count stops at the most
+   updates (256), and from there an entry traced the same 8 directions at every update, so it
+   settled on one 8-ray estimate (the cache alone showed it as bright and dark blotches a cell
+   wide). The seed now takes the frame too: the blotches are gone, the mouse-look is at 1.19x
+   (within R3) and the quick turn at 2.38x. Cutting an overflowing update list by a bucket
+   hash turned with the frame changed nothing (the list does not overflow there). The rest of
+   the quick turn is still to be found.
 
    **WARP is not deterministic** for any GI map, v1 or v2. Runs land in one of two modes, FLIP
    0.02 to 0.05 apart, and the difference starts on the first frame with single rays that hit in

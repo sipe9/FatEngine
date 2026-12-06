@@ -1742,6 +1742,37 @@ void cache_maintain(uint3 id : SV_DispatchThreadID)
         entries[slot].flags = e.flags;
         claims[slot] = 0;
     }
+    else if ((e.flags & CACHE_OPEN) != 0)
+    {
+        // Its lease ended (RadianceCache.hlsli): unconfirmed, it moves to the best claim, starting
+        // over unless that is the same surface (near, facing the same way).
+        uint64_t claim = claims[slot];
+        if ((e.flags & CACHE_CONFIRMED) == 0 && claim != 0)
+        {
+            float size = cache_cell_size((e.flags >> CACHE_LEVEL_SHIFT) & 15);
+            float3 offset;
+            float3 geometric;
+            cache_claim_unpack(~claim, size, offset, geometric);
+            bool same = length(offset) < CACHE_CONFIRM_DISTANCE * size && dot(cache_unpack_normal(e.normal), geometric) > 0.9;
+            e.position += offset;
+            e.normal = cache_pack_normal(geometric);
+            entries[slot].position = e.position;
+            entries[slot].normal = e.normal;
+            if (!same)
+            {
+                e.updates = 0;
+                entries[slot].updates = 0;
+            }
+        }
+        e.flags &= ~(CACHE_OPEN | CACHE_CONFIRMED);
+        entries[slot].flags = e.flags;
+        claims[slot] = 0;
+    }
+    else if ((cache_mix(key ^ 0x68e31da4u) & (CACHE_LEASE - 1)) == (cache_frame() & (CACHE_LEASE - 1)))
+    {
+        e.flags |= CACHE_OPEN;
+        entries[slot].flags = e.flags;
+    }
     RWStructuredBuffer<uint> list = cache_list();
     InterlockedAdd(list[e.updates < CACHE_YOUNG_UPDATES ? CACHE_LIST_YOUNG : CACHE_LIST_OLD], 1);
     uint bucket;
@@ -1856,7 +1887,7 @@ void cache_update(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
         float3 b;
         rt_basis(normal, t, b);
         uint key = cache_keys()[slot];
-        uint seed = cache_mix(key * 0x9e3779b9u ^ e.updates * 0x85ebca6bu);
+        uint seed = cache_mix(key * 0x9e3779b9u ^ e.updates * 0x85ebca6bu ^ cache_frame() * 0xc2b2ae35u);
         float u0 = frac((float(ray) + 0.5) / float(CACHE_RAYS) + float(seed & 0xFFFF) / 65536.0);
         float u1 = frac(float(ray) * 0.618034 + float(seed >> 16) / 65536.0);
         float radius = sqrt(u0);
@@ -1876,7 +1907,10 @@ void cache_update(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
                 if (s.front)
                 {
                     RtRng rng = rt_rng(uint2(ray, key), cache_frame(), 0x43414348u);
+                    cache_sampled = true;
+                    cache_seed = cache_mix(key * 0x9e3779b9u ^ ray * 0x85ebca6bu ^ cache_frame() * 0xc2b2ae35u);
                     RtShaded o = rt_shade_surface(s, direction, frame.rt.w & 0xFF, true, rt_light_random(rng));
+                    cache_sampled = false;
                     radiance = o.lit + o.emissive;
                 }
                 else
@@ -1938,6 +1972,7 @@ void cache_commit(uint3 id : SV_DispatchThreadID)
 void cache_warm(uint3 id : SV_DispatchThreadID)
 {
     cache_inserts = true;
+    cache_confirm_ray = true;
     uint n = frame.gi_cache_work.x;
     if (id.x >= n || !rt_on())
     {
@@ -2015,6 +2050,7 @@ groupshared float3 screen_cell_centre[SCREEN_CELLS];
 void screen_probe_trace(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
     cache_inserts = true;
+    cache_confirm_ray = rt_on();
     uint2 tiles = screen_tiles();
     uint index = group.x;
     if (index >= tiles.x * tiles.y)
@@ -2245,7 +2281,10 @@ void screen_probe_trace(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
                 if (s.front)
                 {
                     RtRng rng = rt_rng(uint2(lane, index), seq_r, 0x53505242u);
+                    cache_sampled = true;
+                    cache_seed = cache_mix(index * 0x9e3779b9u ^ lane * 0x85ebca6bu ^ seq_r * 0xc2b2ae35u);
                     RtShaded o = rt_shade_surface(s, dir, frame.rt.w & 0xFF, true, rt_light_random(rng));
+                    cache_sampled = false;
                     radiance = o.lit + o.emissive;
                 }
             }
