@@ -23,14 +23,16 @@ copy with fixed settings and `--perf-report`, and writes the median of the runs 
   clustered lighting of the 1,000-light dusk shot (`LightingLab.lab_dusk_lights_ms`: light
   culling plus material shading, 1.5 ms), against the lighting-and-shadows.md targets
   (reported, not gated: they are set for an RTX 3070-class GPU);
-- the M7 exit demos ([`GI_MAPS`]) at 2560x1440, each three times ([`GI_VARIANTS`], keys such as
-  `Maps/GICornell#low`, metrics prefixed `GICornell.low.`): at the Low and the Medium quality
-  tier and with probe GI off. A tier's cost (`GICornell.gi_low_ms`, `gi_medium_ms`) is how much
-  longer its GPU frame is (`gpu_pass_ms.frame`: the first pass's start to the last one's end)
-  than the GI-off run's: the GI passes, the probes' share of material shading and any overlap,
-  counted once. `gi_passes_ms` sums the GI passes alone (the probes, GTAO, RT reflections).
-  Against global-illumination.md's targets of 1.5 and 3 ms (reported, not gated: they are set
-  for an RTX 3070-class GPU).
+- the M7 exit demos ([`GI_MAPS`]) at 2560x1440, each four times ([`GI_VARIANTS`], keys such as
+  `Maps/GICornell#low`, metrics prefixed `GICornell.low.`): v1's probes at the Low and the
+  Medium quality tier (`--gi-screen-probes off`), the default GI (GI v2's screen probes on the
+  world radiance cache, at Medium's reflections and GTAO) and with GI off. A variant's cost
+  (`GICornell.gi_low_ms`, `gi_medium_ms`, `gi_screen_ms`) is how much longer its GPU frame is
+  (`gpu_pass_ms.frame`: the first pass's start to the last one's end) than the GI-off run's: the
+  GI passes, GI's share of material shading and any overlap, counted once. `gi_passes_ms` sums
+  the GI passes alone (the probes or the cache and screen probes, GTAO, RT reflections). Against
+  the targets of 1.5 and 3 ms for v1's tiers and GI v2's R6 High budget of 5 ms for the screen
+  probes (reported, not gated: they are set for an RTX 3070-class GPU).
 
 Runs are interleaved (every map once, then again), so slow drift of the machine's state affects
 all maps alike. They are unpaced (`--pace off`, one tick per frame as fast as the machine
@@ -88,18 +90,21 @@ LAB_MAP = "Maps/LightingLab"
 LAB_STATIC_VSM_MS = 0.5
 LAB_ROTATION_VSM_MS = 2.5
 LAB_DUSK_LIGHTS_MS = 1.5
-# GI targets (global-illumination.md, v1 quality tiers): GI passes plus the probes' shading share.
+# GI targets (global-illumination.md's v1 tiers; gi-v2-design.md R6's High for the screen
+# probes): GI passes plus GI's shading share.
 GI_MAPS = ("Maps/GICornell", "Maps/GIInterior", "Maps/GIOutdoor")
 # Frames of a GI demo's runs when not the run's: GIInterior's whole cycle (door, lamp) and
 # GIOutdoor's whole day.
 GI_FRAMES = {"Maps/GIInterior": 1440, "Maps/GIOutdoor": 2880}
 GI_VARIANTS = {
-    "low": ("--gi-quality", "low"),
-    "medium": ("--gi-quality", "medium"),
+    "low": ("--gi-screen-probes", "off", "--gi-quality", "low"),
+    "medium": ("--gi-screen-probes", "off", "--gi-quality", "medium"),
+    "screen": ("--gi-screen-probes", "on", "--gi-quality", "medium"),
     "off": ("--gi", "off"),
 }
-GI_TIER_MS = {"low": 1.5, "medium": 3.0}
-# GPU passes of probe GI, GTAO and RT reflections: name prefixes.
+GI_TIER_MS = {"low": 1.5, "medium": 3.0, "screen": 5.0}
+# GPU passes of GI (v1's probes, the cache and the screen probes), GTAO and RT reflections: name
+# prefixes.
 GI_PASSES = ("gi-", "gtao", "rt-reflect", "reflect-")
 # GPU passes that make up visibility culling and raster (both occlusion passes, the HZB and
 # the page requests; not material shading or the resolve): name prefixes.
@@ -344,6 +349,7 @@ def gi_targets(metrics_by_name: dict[str, float]) -> dict[str, Any] | None:
         "demos": demos,
         "max_low_ms": GI_TIER_MS["low"],
         "max_medium_ms": GI_TIER_MS["medium"],
+        "max_screen_ms": GI_TIER_MS["screen"],
         "pass": all(
             cost <= GI_TIER_MS[key.split(".", 1)[1].removeprefix("gi_").removesuffix("_ms")]
             for key, cost in costs.items()
@@ -550,13 +556,16 @@ def run(root: Path, exe: Path, staged: Path, settings: RunSettings) -> tuple[Pat
         )
     gi = cast("dict[str, Any] | None", result["gi_targets"])
     if gi is not None:
+        nan = float("nan")
         costs = ", ".join(
-            f"{name} {d.get('low_ms', float('nan')):.3f} / {d.get('medium_ms', float('nan')):.3f}"
+            f"{name} {d.get('low_ms', nan):.3f} / {d.get('medium_ms', nan):.3f}"
+            f" / {d.get('screen_ms', nan):.3f}"
             for name, d in cast("dict[str, dict[str, float]]", gi["demos"]).items()
         )
         print(
             f"fe perf: GI tier targets {'met' if gi['pass'] else 'MISSED'} (not gated): "
-            f"Low / Medium ms {costs} (<= {GI_TIER_MS['low']} / {GI_TIER_MS['medium']})"
+            f"v1 Low / v1 Medium / screen probes ms {costs} "
+            f"(<= {GI_TIER_MS['low']} / {GI_TIER_MS['medium']} / {GI_TIER_MS['screen']})"
         )
     verdict = cast("dict[str, Any] | None", result["gate"])
     if verdict is None:

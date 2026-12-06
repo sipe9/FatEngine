@@ -219,6 +219,9 @@ def test_gi_demos_run_per_tier_and_report_the_tier_targets() -> None:
     args = perf.RunSettings().game_args(perf.Path("r.json"), key)
     assert args[args.index("--map") + 1] == "Maps/GICornell"
     assert args[args.index("--gi-quality") + 1] == "low"
+    assert args[args.index("--gi-screen-probes") + 1] == "off"
+    screen = perf.RunSettings().game_args(perf.Path("r.json"), "Maps/GICornell#screen")
+    assert screen[screen.index("--gi-screen-probes") + 1] == "on"
     assert args[args.index("--width") + 1] == "2560"
     interior = perf.RunSettings().game_args(perf.Path("r.json"), "Maps/GIInterior#off")
     assert interior[interior.index("--frames") + 1] == "1440"
@@ -236,13 +239,17 @@ def test_gi_demos_run_per_tier_and_report_the_tier_targets() -> None:
     reports: dict[str | None, list[dict[str, Any]]] = {
         "Maps/GICornell#low": [report({"gi-trace": 0.2, "gtao": 0.2}, 3.3)],
         "Maps/GICornell#medium": [report({"gi-trace": 0.6, "rt-reflect": 0.5}, 5.6)],
+        "Maps/GICornell#screen": [report({"gi-screen-trace": 1.5, "gi-cache-update": 0.5}, 6.0)],
         "Maps/GICornell#off": [report({}, 2.0)],
     }
     result = perf.build_result(reports, perf.RunSettings(), "abc")
     assert result["metrics"]["GICornell.low.gi_passes_ms"] == pytest.approx(0.4)
     assert result["metrics"]["GICornell.gi_low_ms"] == pytest.approx(1.3)
     assert result["metrics"]["GICornell.gi_medium_ms"] == pytest.approx(3.6)
+    assert result["metrics"]["GICornell.screen.gi_passes_ms"] == pytest.approx(2.0)
+    assert result["metrics"]["GICornell.gi_screen_ms"] == pytest.approx(4.0)
     targets = result["gi_targets"]
     assert targets["demos"]["GICornell"]["low_ms"] == pytest.approx(1.3)
+    assert targets["demos"]["GICornell"]["screen_ms"] == pytest.approx(4.0)
     # Low is within 1.5 ms, Medium over 3 ms.
     assert targets["pass"] is False
