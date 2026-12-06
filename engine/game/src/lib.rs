@@ -1531,6 +1531,7 @@ fn map_scene(scene: &mut Scene, map: &MapAsset) {
 
 /// The 3D scene's settings for `map` under `args`: the game's and the editor's views share them.
 /// Probe GI (M7.3) is `--gi`, else on with `--gi-debug` or when the map has GI settings (M7.9);
+/// `--gi-cache on` lights shading from the world radiance cache instead (GI v2 step 1);
 /// reflections, GTAO and volumetric fog follow it unless their own flags say otherwise, at the
 /// quality tier's settings (`--gi-quality`, M7.9).
 #[cfg(windows)]
@@ -1542,9 +1543,11 @@ fn scene_options<'a>(
 ) -> present::SceneOptions<'a> {
     let map_gi = map.settings.lighting.gi;
     let quality = args.gi_quality.unwrap_or_default();
-    let gi_on = args
-        .gi
-        .unwrap_or(args.gi_debug.is_some() || map_gi.is_some());
+    let cache_on = args.gi_cache.unwrap_or(false);
+    let gi_on = cache_on
+        || args
+            .gi
+            .unwrap_or(args.gi_debug.is_some() || map_gi.is_some());
     present::SceneOptions {
         path: args.scene_path.as_deref(),
         debug_view,
@@ -1592,6 +1595,8 @@ fn scene_options<'a>(
                 ..defaults
             }
         }),
+        // The world radiance cache (GI v2 step 1): `--gi-cache on`, in place of the probes.
+        radiance_cache: cache_on.then(fe_render::radiance_cache::CacheSettings::default),
     }
 }
 

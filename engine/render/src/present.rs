@@ -602,6 +602,14 @@ impl GpuPresenter {
         }
     }
 
+    /// The world radiance cache's settings (GI v2 step 1), or `None` for off (see
+    /// [`crate::scene_gpu::SceneRenderer::set_radiance_cache`]).
+    pub fn set_radiance_cache(&mut self, settings: Option<crate::radiance_cache::CacheSettings>) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_radiance_cache(settings);
+        }
+    }
+
     /// The temporal instability metric on or off (see
     /// [`crate::scene_gpu::SceneRenderer::set_stability_metric`]).
     pub fn set_stability_metric(&mut self, on: bool) {

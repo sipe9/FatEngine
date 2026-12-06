@@ -321,10 +321,17 @@ GiLight gi_cascade_light(uint k, float3 p, float3 geometric, float3 n, float3 v,
     return o;
 }
 
+#include <Engine/Shaders/RadianceCache.hlsli>
+
 // The clipmap's light at a point: the finest cascade that covers it, blended into the next one
-// over its edge cell (and past the coarsest one's edge into the caller's sky).
+// over its edge cell (and past the coarsest one's edge into the caller's sky). With the world
+// radiance cache on (GI v2), the cache's light instead.
 GiLight gi_light(float3 p, float3 geometric, float3 n, float3 v, float3 r)
 {
+    if (cache_on())
+    {
+        return cache_light(p, geometric, n, r);
+    }
     GiLight o;
     o.diffuse = 0.0;
     o.specular = 0.0;

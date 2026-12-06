@@ -791,6 +791,19 @@ pub struct SceneFrame {
     /// The normals the gather was made at (`R32Uint`: 10 bits an axis, [-1, 1] as 0 to 1022),
     /// which shading's upsampling weighs: SRV, UAV; unused.
     pub gi_gather_normal: [u32; 4],
+    /// The world radiance cache (GI v2 step 1, [`crate::radiance_cache`]; with [`GI_CACHE`]): UAVs
+    /// of the slots' key fingerprints (`uint`: 0 empty, 1 a tombstone), of their entries
+    /// ([`GpuCacheEntry`]) and of the update list (a header of 8 words, then slots); unused.
+    pub gi_cache: [u32; 4],
+    /// The finest level's cell size (metres), the distance the finest level reaches (metres;
+    /// each level after reaches twice as far with cells twice as large); z, w unused.
+    pub gi_cache_grid: [f32; 4],
+    /// The slot mask (slots - 1), the cache's frame number, the update list's capacity; w
+    /// unused.
+    pub gi_cache_table: [u32; 4],
+    /// Warm rays from the camera this frame, the longest running mean an entry keeps (updates),
+    /// the frames an unused entry lives; w unused.
+    pub gi_cache_work: [u32; 4],
     /// Ground-truth ambient occlusion (M7.6, [`crate::gtao`]; visibility path): the SRV of the
     /// blurred half-resolution result shading reads, the UAVs of the raw result and of the
     /// blurred one, flags ([`GTAO_ON`]) with the frame number its noise advances by from bit 8
@@ -866,6 +879,26 @@ pub struct GpuProbe {
     pub reserved: [u32; 3],
 }
 
+/// An entry of the world radiance cache (GI v2 step 1, `RadianceCache.hlsli`): the irradiance
+/// arriving at a surface in its cell facing its axis (lux, unexposed), its updates (its running
+/// mean's length), the surface point that allocated it
+/// with its geometric normal (octahedral,
+/// 16 bits an axis), where its own rays leave from, the cache frame a lookup last used it and the
+/// one it was last updated at, the variance of its updates' luminance estimates, and its axis (0
+/// to 5: +x, -x, +y, -y, +z, -z) with `CACHE_SECONDARY` (allocated by update rays) in `flags`.
+#[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
+#[repr(C)]
+pub struct GpuCacheEntry {
+    pub irradiance: [f32; 3],
+    pub updates: u32,
+    pub position: [f32; 3],
+    pub normal: u32,
+    pub last_used: u32,
+    pub last_updated: u32,
+    pub luma_m2: f32,
+    pub flags: u32,
+}
+
 /// `GpuProbe::flags`: updated this frame; inside geometry (its rays see back faces: shading skips
 /// it, and it is updated less often).
 pub const GI_PROBE_SCHEDULED: u32 = 1;
@@ -879,6 +912,8 @@ pub const GI_ON: u32 = 1;
 pub const GI_DEBUG: u32 = 2;
 pub const GI_HISTORY: u32 = 4;
 pub const GI_RESTART: u32 = 8;
+/// GI from the world radiance cache (GI v2 step 1) in place of the probes.
+pub const GI_CACHE: u32 = 16;
 
 /// `SceneFrame::ao` flags (M7.6): GTAO computed this frame (shading reads it).
 pub const GTAO_ON: u32 = 1;
@@ -1209,6 +1244,7 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<GpuMotion>(),
         info::<GpuGiCascade>(),
         info::<GpuProbe>(),
+        info::<GpuCacheEntry>(),
         info::<ShadowParams>(),
         info::<LayoutProbe>(),
         info::<RefPass>(),

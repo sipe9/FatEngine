@@ -214,8 +214,16 @@ def problems(demo: Demo, m: Measure, shade: Shade | None = None) -> list[str]:
 
 
 def game_args(
-    map_name: str, frames: int, out_dir: Path, reference: bool, hold_at: int | None = None
+    map_name: str,
+    frames: int,
+    out_dir: Path,
+    reference: bool,
+    hold_at: int | None = None,
+    *,
+    cache: bool = False,
 ) -> list[str]:
+    """The game's flags for a GI capture (the world radiance cache with `cache`, else the map's
+    GI) or the reference's."""
     args = [
         "--map",
         map_name,
@@ -235,6 +243,8 @@ def game_args(
     ]
     if reference:
         args += ["--rt-debug", "reference"]
+    elif cache:
+        args += ["--gi-cache", "on"]
     if hold_at is not None:
         args += ["--hold-at", str(hold_at)]
     return args
@@ -250,9 +260,12 @@ def capture(exe: Path, cwd: Path, args: list[str], frames: int, out_dir: Path) -
     return golden.load_image(image)
 
 
-def run(exe: Path, cwd: Path, project_dir: Path, out: Path, only: str | None) -> bool:
-    """Runs the demos (or only `only`), prints each against its limits and writes
-    `results.json` to `out`. Returns whether every demo is within its limits."""
+def run(
+    exe: Path, cwd: Path, project_dir: Path, out: Path, only: str | None, *, cache: bool = False
+) -> bool:
+    """Runs the demos (or only `only`; GI from the world radiance cache with `cache`), prints
+    each against its limits and writes `results.json` to `out`. Returns whether every demo is
+    within its limits."""
     demos = [d for d in load_specs(project_dir) if only is None or d.name == only]
     if not demos:
         raise FeError(f"no demo {only!r} in {project_dir / SPEC_FILE}" if only else "no demos")
@@ -265,7 +278,7 @@ def run(exe: Path, cwd: Path, project_dir: Path, out: Path, only: str | None) ->
         gi = capture(
             exe,
             cwd,
-            game_args(demo.map, demo.frames, gi_dir, False, demo.hold_at),
+            game_args(demo.map, demo.frames, gi_dir, False, demo.hold_at, cache=cache),
             demo.frames,
             gi_dir,
         )

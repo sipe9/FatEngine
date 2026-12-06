@@ -21,16 +21,16 @@ mod common;
 use std::sync::Arc;
 
 use common::rt::{
-    capture, capture_images, engine_scene_at, put, rt_presenter, run, scene_reference,
+    blocks, capture, capture_images, engine_scene_at, inward_box, put, rt_presenter, run,
+    scene_reference,
 };
 use common::{assert_clean, device};
 use fe_math::glam::DVec3;
-use fe_math::{Affine3A, Camera, Sphere, Vec3};
+use fe_math::{Affine3A, Camera, Vec3};
 use fe_render::gi::{GiSettings, IRRADIANCE_TEXELS, VISIBILITY_TEXELS};
-use fe_render::mesh::{MaterialData, MeshData, Submesh};
+use fe_render::mesh::MaterialData;
 use fe_render::scene::Scene;
 use fe_render::scene_gpu::{DebugView, SceneReference};
-use fe_render::types::SceneVertex;
 
 /// `Probes.hlsli`'s `GI_STORE_SCALE`: the atlas holds irradiance times this.
 const STORE_SCALE: f32 = 1.0 / 1024.0;
@@ -166,58 +166,6 @@ fn a_uniform_sky_gives_every_probe_its_irradiance() {
         assert!(close(t[1], max_distance * max_distance, 2e-3), "{t:?}");
     }
     assert_clean(&device);
-}
-
-/// A box `half` metres either side of the origin whose faces look in (normals and winding).
-fn inward_box(half: f32, material: fe_render::mesh::MaterialId) -> MeshData {
-    let mut vertices = Vec::new();
-    let mut indices = Vec::new();
-    for axis in 0..3 {
-        for sign in [-1.0f32, 1.0] {
-            // The face at `sign · half` along `axis`, its normal towards the centre.
-            let mut n = Vec3::ZERO;
-            n[axis] = -sign;
-            let (u, v) = {
-                let mut u = Vec3::ZERO;
-                u[(axis + 1) % 3] = 1.0;
-                let mut v = Vec3::ZERO;
-                v[(axis + 2) % 3] = 1.0;
-                (u, v)
-            };
-            let centre = -n * half;
-            let first = vertices.len() as u32;
-            for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                vertices.push(SceneVertex {
-                    position: (centre + (u * a + v * b) * half).to_array(),
-                    normal: n.to_array(),
-                    tangent: [u.x, u.y, u.z, 1.0],
-                    uv: [(a + 1.0) * 0.5, (b + 1.0) * 0.5],
-                });
-            }
-            // Counter-clockwise seen from the normal's side.
-            let ccw = u.cross(v).dot(n) > 0.0;
-            let quad = if ccw {
-                [0, 1, 2, 0, 2, 3]
-            } else {
-                [0, 2, 1, 0, 3, 2]
-            };
-            indices.extend(quad.map(|i| first + i));
-        }
-    }
-    let count = indices.len() as u32;
-    MeshData {
-        name: "inward box".into(),
-        vertices,
-        indices,
-        submeshes: vec![Submesh {
-            first_index: 0,
-            index_count: count,
-            material,
-        }],
-        bounds: Sphere::new(Vec3::ZERO, half * 3f32.sqrt() * 1.01),
-        virtual_geometry: None,
-        page_source: None,
-    }
 }
 
 #[test]
@@ -357,26 +305,6 @@ const BOUNCES: u32 = 7;
 /// probe and over each probe's neighbourhood) drops the history while the change is coherent;
 /// 16 frames leaves the probes settled near their converged answer.
 const FRAME_BUDGET: u32 = 16;
-
-/// Mean of `values` over `block` × `block` pixel blocks that `keep` keeps entirely.
-fn blocks(values: &[f32], keep: &[bool], (w, h): (u32, u32), block: u32) -> Vec<Option<f64>> {
-    let mut out = Vec::new();
-    for by in 0..h / block {
-        for bx in 0..w / block {
-            let mut sum = 0.0f64;
-            let mut all = true;
-            for y in by * block..(by + 1) * block {
-                for x in bx * block..(bx + 1) * block {
-                    let i = (y * w + x) as usize;
-                    all &= keep[i];
-                    sum += f64::from(values[i]);
-                }
-            }
-            out.push(all.then(|| sum / f64::from(block * block)));
-        }
-    }
-    out
-}
 
 #[test]
 fn the_cornell_box_bounces_match_the_reference_after_a_light_goes_off() {

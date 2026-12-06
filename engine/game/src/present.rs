@@ -57,6 +57,9 @@ pub(crate) struct SceneOptions<'a> {
     pub ray_tracing: Option<bool>,
     /// `--gi` with `--gi-spacing` and `--gi-rays` (M7.3; off by default).
     pub gi: Option<fe_render::gi::GiSettings>,
+    /// `--gi-cache` (GI v2 step 1): the world radiance cache's settings, lighting shading in
+    /// place of the probes (off by default).
+    pub radiance_cache: Option<fe_render::radiance_cache::CacheSettings>,
     /// `--ao` (M7.6): GTAO's settings (on with probe GI by default).
     pub ao: Option<fe_render::gtao::GtaoSettings>,
     /// `--reflections` (M7.7): RT reflections' settings (on with probe GI by default).
@@ -222,6 +225,7 @@ impl Presenter {
             render_scale,
             ray_tracing,
             gi,
+            radiance_cache,
             ao,
             reflections,
             volumetric_fog,
@@ -275,6 +279,15 @@ impl Presenter {
                     spacing = settings.spacing,
                     rays = settings.rays,
                     "probe gi"
+                );
+            }
+            p.set_radiance_cache(radiance_cache);
+            if let Some(settings) = radiance_cache {
+                tracing::info!(
+                    slots = settings.slots(),
+                    cell = settings.cell,
+                    near = settings.near,
+                    "world radiance cache"
                 );
             }
             p.set_gtao(ao);

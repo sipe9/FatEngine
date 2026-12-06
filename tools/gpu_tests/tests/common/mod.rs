@@ -280,6 +280,11 @@ pub fn scene_library() -> ShaderLibrary {
             ("gi_trace", Stage::Compute, ShaderStage::Compute),
             ("gi_irradiance", Stage::Compute, ShaderStage::Compute),
             ("gi_visibility", Stage::Compute, ShaderStage::Compute),
+            ("cache_clear", Stage::Compute, ShaderStage::Compute),
+            ("cache_reset", Stage::Compute, ShaderStage::Compute),
+            ("cache_maintain", Stage::Compute, ShaderStage::Compute),
+            ("cache_update", Stage::Compute, ShaderStage::Compute),
+            ("cache_warm", Stage::Compute, ShaderStage::Compute),
             ("exposure_clear", Stage::Compute, ShaderStage::Compute),
             ("exposure_histogram", Stage::Compute, ShaderStage::Compute),
             (

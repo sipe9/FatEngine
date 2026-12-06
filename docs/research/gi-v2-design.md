@@ -240,6 +240,78 @@ Each step lands with its tests, `fe ci --quick` and a commit; v1 keeps working u
    read the cache directly (one lookup per pixel at half resolution, filtered by TAA). Done
    when R1 holds (GI at 500 m, no band) and the furnace and Cornell tests pass against the
    cache alone. This removes the edge before anything else.
+   **As built so far** (in progress, 2026-12-06; `--gi-cache on`, `RadianceCache.hlsli`,
+   `fe_render::radiance_cache`). Where it departs from the plan above:
+   - **Keys are 32-bit fingerprints:** a second hash of the key, with linear probing, as GI-1.0
+     does. No 64-bit atomics, so WARP needs no check. Inserts scan the whole probe sequence
+     before they claim a tombstone, so a key never gets a second copy.
+   - **Entries hold irradiance from their own rays only.** There is no accumulation buffer yet.
+     Each entry traces 8 cosine rays an update over its axis direction's hemisphere, from the
+     surface point that allocated it. Hits are shaded with the cache, so there is a bounce a
+     frame and the bounces have no limit.
+   - **Lookups are trilinear** over the 8 cells around the point, in both levels, as an ambient
+     cube over the axes. Each neighbour is weighted by how near its surface point lies to the
+     shaded surface's plane. So there are no cell edges, and a parallel surface a cell away adds
+     nothing.
+   - **Who allocates:** the gather (the view), the warm rays, and the update rays of entries the
+     view or warm rays allocated. The last kind are *secondary* entries, and their own rays
+     allocate nothing. Without them, a bounce off a surface nobody looked at read the sky.
+     Letting secondary rays allocate as well made a churn of young entries and changed nothing
+     else.
+   - **Only the normal's axes allocate.** A lookup along the reflection reads the entries it
+     finds but makes none. Entries for every reflection axis multiplied the table, starved young
+     entries of updates, and left the furnace 3.5 % dark through hits that were not fully trusted.
+   - **Back faces:** an update's rays that hit back faces are left out of its mean, as v1's
+     probes do. Most of them hitting back faces means the point is inside geometry, and it gets
+     no light.
+   - **Scheduling:** young entries take up to three quarters of the budget and old ones the rest,
+     each kind at a rate from last frame's count, each entry at evenly spaced frames. The cost
+     follows the budget, not the scene. A list filled past its capacity drops entries in about the
+     same order every frame, so no kind may overfill it.
+   - **History:** a running mean of up to 256 updates, every entry updated every frame while the
+     budget allows. Each entry also keeps the variance of its estimates. A first change detector,
+     halving the history on any estimate past 3σ, was tried and dropped: it tripled
+     `GICornell`'s still-view instability, because rays that find a small emitter make the
+     estimates heavy-tailed. Fast response to light changes (R4) is open; GI-1.2's split of
+     direct and indirect estimators is the lead.
+   - **Read directly, the cache is blotchy:** each 0.25 m cell's light comes from its own 8 rays
+     an update, and where a few rays find a small bright patch (`GIInterior`'s sun patches) every
+     cell's noise shows as a blotch that stays. The frame-to-frame metric does not see it (the
+     blotches are still). Step 2's screen probes are meant to fix it, with the cache only at
+     their rays' ends, as GI-1.0 hides its cells behind its screen cache.
+     `fe gi-stability video DEMO/PATH` shows it next to v1.
+   - **Not yet:** the debug view, splitting entries whose samples disagree, the sky fallback
+     past the coarsest level (still the unoccluded sky), and a cost check in `fe perf`.
+
+   **Prior work checked (AMD GI-1.0, its SIGGRAPH Asia 2023 glossy reflections, GI-1.2):** the
+   same two-level structure and hash scheme. Worth taking later:
+   - from GI-1.0: a bit in the key for "the ray was shorter than the cell" (a leak test at hits),
+     and redistributing a frame's rays to disoccluded tiles (step 2);
+   - from GI-1.2: separate direct and indirect estimators per entry, so direct light can respond
+     fast while the indirect light keeps a long history (R4);
+   - from SA2023: reuse last frame's pixel where a reflection hit was on screen, dual-source
+     reprojection, and allocating entries at reflection hits (step 4).
+
+   Not taken: GI-1.0's random probe spawning and relaxed interpolation. The paper itself says
+   relaxed interpolation leaks, and random spawning trades away stability.
+
+   **id Tech 8 (SIGGRAPH 2025, DOOM: The Dark Ages):**
+   - Its hash cache (25 cm cells by distance, like ours) holds the *outgoing* light of a point
+     shaded once, with the indirect part from smooth irradiance volumes. A new entry is nearly
+     clean at once, and the hemisphere is integrated only where many rays meet: 64 per probe,
+     or one ray a pixel then denoised.
+   - The final gather shades nothing. Each ray takes the last frame's image if its hit is on
+     screen, else the cache, else the volumes. 1.4 to 2.1 ms in all on consoles at 900p to
+     1440p, with about 20 K points shaded a frame and async compute saving 0.4 to 0.5 ms.
+   - Worth taking:
+     - the screen-space step at ray ends, for step 2 or 3 rather than step 4 (cheap, quiet, and
+       on-screen light changes arrive within a frame, R4);
+     - one cell at one level per ray end (jittered, since ray ends are averaged), keeping the
+       trilinear lookup for what is shown directly;
+     - for step 1, more rays for an entry's first update and a start from the coarser level's
+       value.
+   - Its dense cascaded volumes, hand-placed local volumes and baked reflection probes are what
+     v2 moves away from. The talk says nothing on leaks or on stability under motion.
 2. **Screen probes, basic.** Placement on tiles, uniform rays with the cache at their ends, the
    temporal filter, irradiance and the gather. Done when R2, R5 and R9 hold in the three demos.
 3. **Screen probes, quality.** Adaptive placement, importance sampling, the spatial filter. Done

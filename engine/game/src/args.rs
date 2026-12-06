@@ -95,6 +95,9 @@ Options:
   --gi-quality <low|medium>
                         Probe GI's quality tier: low (64 rays, probes updated a third as often,
                         one GTAO slice, no ray traced reflections) or medium (default).
+  --gi-cache <on|off>   GI from the world radiance cache (GI v2 step 1, in progress): a sparse
+                        hash table of irradiance with no range limit, in place of the probes
+                        (default off; turns GI and ray tracing on).
   --gi-debug <VIEW>     Probe GI debug view: irradiance (the probes' light on white diffuse
                         surfaces); turns probe GI on.
   --ao <on|off>         Ground-truth ambient occlusion (GTAO) of the ambient light, on the
@@ -225,6 +228,8 @@ pub struct LaunchArgs {
     /// `--gi-quality`; `None` = medium.
     pub gi_quality: Option<fe_render::gi::GiQuality>,
     pub gi_debug: Option<String>,
+    /// `--gi-cache`; `None` = off.
+    pub gi_cache: Option<bool>,
     /// `--atmosphere`, `--fog`; `None` = the map's.
     pub atmosphere: Option<bool>,
     pub fog: Option<bool>,
@@ -313,6 +318,7 @@ impl Default for LaunchArgs {
             gi_rays: None,
             gi_quality: None,
             gi_debug: None,
+            gi_cache: None,
             atmosphere: None,
             fog: None,
             time_of_day: None,
@@ -870,6 +876,19 @@ where
                         })?,
                 );
             }
+            "--gi-cache" => {
+                let value = value_for("--gi-cache")?;
+                parsed.gi_cache = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        return Err(ArgError::InvalidValue {
+                            flag: "--gi-cache".to_owned(),
+                            value,
+                        });
+                    }
+                });
+            }
             "--gi-debug" => {
                 let value = value_for("--gi-debug")?;
                 if value != "irradiance" {
@@ -1060,6 +1079,8 @@ mod tests {
             "stability.json",
             "--gi-debug",
             "irradiance",
+            "--gi-cache",
+            "on",
             "--ao",
             "off",
             "--reflections",
@@ -1082,6 +1103,8 @@ mod tests {
             (Some(true), Some(1.5), Some(192), Some("irradiance"))
         );
         assert_eq!(args.gi_cascades, Some(5));
+        assert_eq!(args.gi_cache, Some(true));
+        assert!(parse_strs(&["--gi-cache", "maybe"]).is_err());
         assert_eq!(args.gi_quality, Some(fe_render::gi::GiQuality::Low));
         assert_eq!(args.hold_at, Some(300));
         assert_eq!(args.camera_path, Some(PathBuf::from("path.json")));

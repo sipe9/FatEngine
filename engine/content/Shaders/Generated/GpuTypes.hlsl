@@ -377,7 +377,7 @@ struct SelectParams
     uint2 reserved; // offset 72
 };
 
-// 1456 bytes
+// 1520 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -451,18 +451,22 @@ struct SceneFrame
     uint4 gi_cascades; // offset 1216
     uint4 gi_gather; // offset 1232
     uint4 gi_gather_normal; // offset 1248
-    uint4 ao; // offset 1264
-    float4 ao_params; // offset 1280
-    uint4 ao_depth; // offset 1296
-    uint4 reflect; // offset 1312
-    uint4 reflect_history; // offset 1328
-    float4 reflect_params; // offset 1344
-    uint4 reflect_output; // offset 1360
-    uint4 fog_volume; // offset 1376
-    uint4 fog_grid; // offset 1392
-    float4 fog_params; // offset 1408
-    float4 fog_jitter; // offset 1424
-    uint4 fog_lookup; // offset 1440
+    uint4 gi_cache; // offset 1264
+    float4 gi_cache_grid; // offset 1280
+    uint4 gi_cache_table; // offset 1296
+    uint4 gi_cache_work; // offset 1312
+    uint4 ao; // offset 1328
+    float4 ao_params; // offset 1344
+    uint4 ao_depth; // offset 1360
+    uint4 reflect; // offset 1376
+    uint4 reflect_history; // offset 1392
+    float4 reflect_params; // offset 1408
+    uint4 reflect_output; // offset 1424
+    uint4 fog_volume; // offset 1440
+    uint4 fog_grid; // offset 1456
+    float4 fog_params; // offset 1472
+    float4 fog_jitter; // offset 1488
+    uint4 fog_lookup; // offset 1504
 };
 
 // 64 bytes
@@ -518,6 +522,19 @@ struct GpuProbe
     uint flags; // offset 28
     uint changed; // offset 32
     uint3 reserved; // offset 36
+};
+
+// 48 bytes
+struct GpuCacheEntry
+{
+    float3 irradiance; // offset 0
+    uint updates; // offset 12
+    float3 position; // offset 16
+    uint normal; // offset 28
+    uint last_used; // offset 32
+    uint last_updated; // offset 36
+    float luma_m2; // offset 40
+    uint flags; // offset 44
 };
 
 // 124 bytes

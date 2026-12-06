@@ -390,3 +390,75 @@ pub fn compare(a: &ReferenceImage, b: &ReferenceImage) -> (f64, f64, usize) {
     }
     (chi2 / count.max(1) as f64, sum_a / sum_b, count / 3)
 }
+
+/// A box `half` metres either side of the origin whose faces look in (normals and winding).
+pub fn inward_box(half: f32, material: MaterialId) -> MeshData {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for axis in 0..3 {
+        for sign in [-1.0f32, 1.0] {
+            // The face at `sign · half` along `axis`, its normal towards the centre.
+            let mut n = Vec3::ZERO;
+            n[axis] = -sign;
+            let (u, v) = {
+                let mut u = Vec3::ZERO;
+                u[(axis + 1) % 3] = 1.0;
+                let mut v = Vec3::ZERO;
+                v[(axis + 2) % 3] = 1.0;
+                (u, v)
+            };
+            let centre = -n * half;
+            let first = vertices.len() as u32;
+            for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                vertices.push(SceneVertex {
+                    position: (centre + (u * a + v * b) * half).to_array(),
+                    normal: n.to_array(),
+                    tangent: [u.x, u.y, u.z, 1.0],
+                    uv: [(a + 1.0) * 0.5, (b + 1.0) * 0.5],
+                });
+            }
+            // Counter-clockwise seen from the normal's side.
+            let ccw = u.cross(v).dot(n) > 0.0;
+            let quad = if ccw {
+                [0, 1, 2, 0, 2, 3]
+            } else {
+                [0, 2, 1, 0, 3, 2]
+            };
+            indices.extend(quad.map(|i| first + i));
+        }
+    }
+    let count = indices.len() as u32;
+    MeshData {
+        name: "inward box".into(),
+        vertices,
+        indices,
+        submeshes: vec![Submesh {
+            first_index: 0,
+            index_count: count,
+            material,
+        }],
+        bounds: Sphere::new(Vec3::ZERO, half * 3f32.sqrt() * 1.01),
+        virtual_geometry: None,
+        page_source: None,
+    }
+}
+
+/// Mean of `values` over `block` × `block` pixel blocks that `keep` keeps entirely.
+pub fn blocks(values: &[f32], keep: &[bool], (w, h): (u32, u32), block: u32) -> Vec<Option<f64>> {
+    let mut out = Vec::new();
+    for by in 0..h / block {
+        for bx in 0..w / block {
+            let mut sum = 0.0f64;
+            let mut all = true;
+            for y in by * block..(by + 1) * block {
+                for x in bx * block..(bx + 1) * block {
+                    let i = (y * w + x) as usize;
+                    all &= keep[i];
+                    sum += f64::from(values[i]);
+                }
+            }
+            out.push(all.then(|| sum / f64::from(block * block)));
+        }
+    }
+    out
+}

@@ -1598,3 +1598,248 @@ void reflect_composite(uint3 id : SV_DispatchThreadID)
     float3 reflection = total > 1e-3 ? sum / total : nearest;
     scene_color[id.xy] += float4(weight * reflection, 0.0);
 }
+
+// ---------------------------------------------------------------------------------------------
+// The world radiance cache (GI v2 step 1, RadianceCache.hlsli; fe_render::radiance_cache): its
+// own passes. Each frame `cache_reset` empties the update list, `cache_maintain` sweeps entries
+// unused for a while and lists the ones to update, `cache_update` traces their rays and
+// `cache_warm` sends rays from the camera in every direction so what a turn reveals is in the
+// table already. The update list (`frame.gi_cache.z`): a header (CACHE_LIST_*), then slots.
+
+// Rays an entry traces at each update (a group of 64 threads updates 8 entries).
+static const uint CACHE_RAYS = 8;
+// Entries with fewer updates are listed every frame (new ones converge first).
+static const uint CACHE_YOUNG_UPDATES = 8;
+// The update list's header: entries listed this frame (also past its capacity), old entries
+// last frame and counted this frame, young entries last frame and counted this frame; the slots
+// follow it.
+static const uint CACHE_LIST_COUNT = 0;
+static const uint CACHE_LIST_OLD_LAST = 1;
+static const uint CACHE_LIST_OLD = 2;
+static const uint CACHE_LIST_YOUNG_LAST = 3;
+static const uint CACHE_LIST_YOUNG = 4;
+static const uint CACHE_LIST_HEADER = 8;
+
+RWStructuredBuffer<uint> cache_list()
+{
+    return ResourceDescriptorHeap[frame.gi_cache.z];
+}
+
+// A thread per slot: every slot empty, every entry zeroed (a new table).
+[numthreads(64, 1, 1)]
+void cache_clear(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x > frame.gi_cache_table.x)
+    {
+        return;
+    }
+    cache_keys()[id.x] = CACHE_EMPTY;
+    cache_entries()[id.x] = (GpuCacheEntry)0;
+    if (id.x < CACHE_LIST_HEADER)
+    {
+        cache_list()[id.x] = 0;
+    }
+}
+
+// Empties the update list, keeping last frame's counts.
+[numthreads(1, 1, 1)]
+void cache_reset(uint3 id : SV_DispatchThreadID)
+{
+    RWStructuredBuffer<uint> list = cache_list();
+    list[CACHE_LIST_OLD_LAST] = list[CACHE_LIST_OLD];
+    list[CACHE_LIST_YOUNG_LAST] = list[CACHE_LIST_YOUNG];
+    list[CACHE_LIST_OLD] = 0;
+    list[CACHE_LIST_YOUNG] = 0;
+    list[CACHE_LIST_COUNT] = 0;
+}
+
+// A thread per slot. An entry no lookup has used for `frame.gi_cache_work.z` frames is swept (a
+// tombstone, its entry zeroed for the next tenant). Young entries take up to three quarters of
+// the list's capacity and old ones what young ones left (at least a quarter), each at a rate from
+// last frame's count of its kind: an entry is listed at evenly spaced frames (its phase from its
+// slot), every frame when its kind fits. The cost stays the budget's however many entries there
+// are, and none starves (a list filled past its capacity drops entries in about the same order
+// every frame).
+[numthreads(64, 1, 1)]
+void cache_maintain(uint3 id : SV_DispatchThreadID)
+{
+    uint slot = id.x;
+    if (slot > frame.gi_cache_table.x)
+    {
+        return;
+    }
+    RWStructuredBuffer<uint> keys = cache_keys();
+    if (keys[slot] < 2)
+    {
+        return;
+    }
+    RWStructuredBuffer<GpuCacheEntry> entries = cache_entries();
+    GpuCacheEntry e = entries[slot];
+    if (cache_frame() - e.last_used > frame.gi_cache_work.z)
+    {
+        keys[slot] = CACHE_TOMBSTONE;
+        entries[slot] = (GpuCacheEntry)0;
+        return;
+    }
+    RWStructuredBuffer<uint> list = cache_list();
+    float capacity = float(frame.gi_cache_table.z);
+    float young_last = float(list[CACHE_LIST_YOUNG_LAST]);
+    float young_rate = saturate(0.75 * capacity / max(young_last, 1.0));
+    float rate;
+    if (e.updates < CACHE_YOUNG_UPDATES)
+    {
+        InterlockedAdd(list[CACHE_LIST_YOUNG], 1);
+        rate = young_rate;
+    }
+    else
+    {
+        InterlockedAdd(list[CACHE_LIST_OLD], 1);
+        float room = max(capacity - young_last * young_rate, 0.25 * capacity);
+        rate = saturate(room / max(float(list[CACHE_LIST_OLD_LAST]), 1.0));
+    }
+    float phase = float(cache_mix(slot ^ 0x2545f491u) >> 8) / 16777216.0;
+    float frame_now = float(cache_frame() & 0xFFFFF);
+    bool listed = rate >= 1.0 || floor(frame_now * rate + phase) != floor((frame_now - 1.0) * rate + phase);
+    if (listed)
+    {
+        uint index;
+        InterlockedAdd(list[CACHE_LIST_COUNT], 1, index);
+        if (index < frame.gi_cache_table.z)
+        {
+            list[CACHE_LIST_HEADER + index] = slot;
+        }
+    }
+}
+
+groupshared float4 cache_shared_rays[64];
+
+// A thread per (ray, listed entry): cosine-distributed rays over the hemisphere of the entry's
+// axis direction from the surface point that allocated it, each entry's own low-discrepancy set
+// turned by its slot and update count. Hits are shaded with the cache's light at them (a bounce
+// a frame), back faces give no light (inside geometry), misses the sky. The irradiance estimate
+// (π times the mean radiance) is blended into the entry by its running mean over at most
+// `frame.gi_cache_work.y` updates. The entry also keeps the variance of its estimates'
+// luminance, for a change detector to come: halving the history on any estimate past 3σ made
+// still views far noisier (rays that find a small emitter make the estimates heavy-tailed).
+//
+// A primary entry's lookups at its hits allocate secondary entries and keep what they read
+// alive, so a bounce off a surface nothing else asked for reads that surface's light rather than
+// the sky. A secondary entry's lookups only read (allocating there too kept a churn of young
+// entries that took the update budget from the ones the view reads, which then showed blotches as
+// a turn brought them into view).
+[numthreads(64, 1, 1)]
+void cache_update(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
+{
+    uint ray = index % CACHE_RAYS;
+    uint listed = group.x * (64 / CACHE_RAYS) + index / CACHE_RAYS;
+    RWStructuredBuffer<uint> list = cache_list();
+    uint count = min(list[CACHE_LIST_COUNT], frame.gi_cache_table.z);
+    float3 radiance = 0.0;
+    // 0 for a ray that hit a back face (it left from inside geometry): left out of the mean.
+    float valid = 1.0;
+    uint slot = ~0u;
+    GpuCacheEntry e = (GpuCacheEntry)0;
+    if (listed < count)
+    {
+        slot = list[CACHE_LIST_HEADER + listed];
+        e = cache_entries()[slot];
+        // The axis: the key's direction (keys hash it; entries keep it in `flags`).
+        uint axis = e.flags & 7;
+        cache_inserts = (e.flags & CACHE_SECONDARY) == 0;
+        cache_insert_flags = CACHE_SECONDARY;
+        float3 normal = cache_axis_direction(axis);
+        float3 t;
+        float3 b;
+        rt_basis(normal, t, b);
+        uint seed = cache_mix(slot * 0x9e3779b9u ^ e.updates * 0x85ebca6bu);
+        float u0 = frac((float(ray) + 0.5) / float(CACHE_RAYS) + float(seed & 0xFFFF) / 65536.0);
+        float u1 = frac(float(ray) * 0.618034 + float(seed >> 16) / 65536.0);
+        float radius = sqrt(u0);
+        float phi = 2.0 * PI * u1;
+        float3 direction = normalize(t * (radius * cos(phi)) + b * (radius * sin(phi)) + normal * sqrt(max(0.0, 1.0 - u0)));
+        float3 geometric = cache_unpack_normal(e.normal);
+        float3 origin = rt_offset(e.position, geometric);
+        radiance = rt_sky_radiance(direction);
+        if (rt_on())
+        {
+            float spread = sqrt(2.0 * PI / float(CACHE_RAYS));
+            RtHit h = rt_trace(origin, direction, 1e30, 0.0, spread);
+            if (h.hit)
+            {
+                RtTriangle tri = rt_triangle(h.slot, h.geometry, h.primitive);
+                RtSurface s = rt_surface(tri, h.barycentrics, direction, h.t * spread, 0.0);
+                if (s.front)
+                {
+                    RtRng rng = rt_rng(uint2(ray, slot), cache_frame(), 0x43414348u);
+                    RtShaded o = rt_shade_surface(s, direction, frame.rt.w & 0xFF, true, rt_light_random(rng));
+                    radiance = o.lit + o.emissive;
+                }
+                else
+                {
+                    radiance = 0.0;
+                    valid = 0.0;
+                }
+            }
+        }
+    }
+    cache_shared_rays[index] = float4(radiance, valid);
+    GroupMemoryBarrierWithGroupSync();
+    if (slot != ~0u && ray == 0)
+    {
+        float4 sum = 0.0;
+        [unroll]
+        for (uint i = 0; i < CACHE_RAYS; i++)
+        {
+            sum += cache_shared_rays[index + i];
+        }
+        // Back faces seen by most rays: the point is inside geometry, no light; else the mean over
+        // the rays that left into the open.
+        float3 irradiance = sum.w > float(CACHE_RAYS) * 0.5 ? sum.rgb * (PI / sum.w) : 0.0;
+        float l = dot(irradiance, float3(0.2126, 0.7152, 0.0722));
+        float mean = dot(e.irradiance, float3(0.2126, 0.7152, 0.0722));
+        float d = l - mean;
+        uint updates = min(e.updates + 1, frame.gi_cache_work.y);
+        float weight = 1.0 / float(updates);
+        RWStructuredBuffer<GpuCacheEntry> entries = cache_entries();
+        entries[slot].irradiance = lerp(e.irradiance, irradiance, weight);
+        // The estimates' variance over the last 32 updates or so (the first sets it).
+        entries[slot].luma_m2 = e.updates == 0 ? 0.0 : lerp(e.luma_m2, d * d, 1.0 / float(min(updates, 32u)));
+        entries[slot].updates = updates;
+        entries[slot].last_updated = cache_frame();
+    }
+}
+
+// A thread per ray from the camera, `frame.gi_cache_work.x` of them over the sphere (a Fibonacci
+// set turned each frame by `frame.gi_rotation*`): the entries at each hit are allocated (or
+// marked used), so surfaces behind the camera and beside the view converge before a turn shows
+// them.
+[numthreads(64, 1, 1)]
+void cache_warm(uint3 id : SV_DispatchThreadID)
+{
+    cache_inserts = true;
+    uint n = frame.gi_cache_work.x;
+    if (id.x >= n || !rt_on())
+    {
+        return;
+    }
+    float z = 1.0 - (2.0 * float(id.x) + 1.0) / float(n);
+    float radius = sqrt(max(0.0, 1.0 - z * z));
+    float phi = float(id.x) * 2.399963;
+    float3 d = float3(radius * cos(phi), z, radius * sin(phi));
+    float3 direction = normalize(float3(
+        dot(frame.gi_rotation0.xyz, d),
+        dot(frame.gi_rotation1.xyz, d),
+        dot(frame.gi_rotation2.xyz, d)));
+    float spread = sqrt(4.0 * PI / float(n));
+    RtHit h = rt_trace(frame.camera.xyz, direction, 1e30, 0.0, spread);
+    if (!h.hit)
+    {
+        return;
+    }
+    RtTriangle tri = rt_triangle(h.slot, h.geometry, h.primitive);
+    RtSurface s = rt_surface(tri, h.barycentrics, direction, h.t * spread, 0.0);
+    if (s.front)
+    {
+        cache_light(s.position, s.geometric, s.geometric, s.geometric);
+    }
+}

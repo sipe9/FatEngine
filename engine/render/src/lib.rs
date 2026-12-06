@@ -21,6 +21,7 @@ pub mod graph;
 pub mod gtao;
 pub mod lighting;
 pub mod mesh;
+pub mod radiance_cache;
 pub mod reflections;
 pub mod scene;
 pub mod types;

@@ -73,6 +73,31 @@
       "stage": "compute"
     },
     {
+      "name": "cache_clear",
+      "function": "cache_clear",
+      "stage": "compute"
+    },
+    {
+      "name": "cache_reset",
+      "function": "cache_reset",
+      "stage": "compute"
+    },
+    {
+      "name": "cache_maintain",
+      "function": "cache_maintain",
+      "stage": "compute"
+    },
+    {
+      "name": "cache_update",
+      "function": "cache_update",
+      "stage": "compute"
+    },
+    {
+      "name": "cache_warm",
+      "function": "cache_warm",
+      "stage": "compute"
+    },
+    {
       "name": "exposure_clear",
       "function": "exposure_clear",
       "stage": "compute"

@@ -339,6 +339,35 @@ _Done 2026-12-06: the measurements v2 is judged by ([gi-v2-design.md](../researc
 - **v1 in shade** (RTX 5060 Ti; ratio, median, 90th percentile): `gicornell` 0.972, 3.8 %, 14.4 %; `giinterior` window 0.987, 5.4 %, 16.2 %, door 0.952, 5.3 %, 14.9 %, lamp 1.005, 4.5 %, 13.3 %, converge 1.038, 7.1 %, 17.0 %; `gioutdoor` morning 0.994, 3.3 %, 8.8 %, noon 0.989, 0.9 %, 5.6 %, evening 0.975, 2.9 %, 8.8 %, following the sun 1.006, 1.4 %, 4.9 %, sunset 0.960, 2.1 %, 13.7 %. The sunset fails its limit; the overall figures of every demo are as in M7.9. These differ from the M7.9 in-shade figures, measured by hand per channel.
 - **Leak tests** (`tools/gpu_tests/tests/gi_leaks.rs`, R5, ignored while v1 fails them; WARP): GI's own light (the frame with probe GI minus the frame without, sun only, so the direct sun cancels) at the demos' 0.5 m spacing. A sealed 2 m box with 0.05 m walls standing on sunlit ground must stay below 0.5 % of the ground outside: v1 lets in 3.4 % on WARP and 6.2 % on the RTX 5060 Ti. A 4 × 3 × 4 m room with 0.2 m walls standing on ground that runs on under them, lit through its door: GI's light on its floor must be within 10 % of the reference's indirect light: v1's is 1.39 times it on both (light from probes outside the walls reaches the floor inside).
 
+## Implemented (GI v2 step 1, in progress: the world radiance cache)
+_Started 2026-12-06 ([gi-v2-design.md](../research/gi-v2-design.md), step 1 with its "as built" notes). Off by default; `--gi-cache on` lights shading from it in place of the probes._
+- **The table** (`RadianceCache.hlsli`, `fe_render::radiance_cache::CacheSettings`, `CacheTable` in `scene_gpu.rs`): 2^20 slots of 32-bit key fingerprints (0 empty, 1 a tombstone) and 48-byte `GpuCacheEntry` payloads, linear probing over at most 8 slots. An entry is a world cell at a level (0.25 m cells within 4 m of the camera, twice the size each level after) facing one of six axis directions, and holds the irradiance a surface there facing that way gets.
+- **Lookups** (`cache_light`, called by `gi_light` when `GI_CACHE` is set): the two levels around the point's distance blended by the fraction (the next coarser where they are not trusted yet), each trilinear over the 8 cells around the point offset half a cell along the normal, the axes blended by the squared normal (an ambient cube). Neighbours are weighted by how near their surface point lies to the shaded surface's plane. Trust comes from an entry's updates (4 for full trust); what is not trusted falls back to the sky. The gather (`vis_gi_gather`) allocates the entries it misses and marks those it reads.
+- **Passes** (`cache_clear`, `cache_reset`, `cache_maintain`, `cache_update`, `cache_warm` in `Scene.hlsl`): the sweep (entries unused for 120 frames become tombstones) and the update list (young entries, then old ones at a rate from the budget, 32 K entries a frame); each listed entry traces 8 cosine rays from its surface point, hit-shaded with the cache (a bounce a frame), back faces left out, into a running mean of up to 256 updates; 16 K warm rays a frame from the camera over the sphere allocate entries at their hits. Update rays allocate secondary entries at their hits; a secondary entry's rays only read.
+- **Tests** (`tools/gpu_tests/tests/gi_cache.rs`, WARP, visibility path): the emissive furnace converges to Le / (1 − ρ) within 0.7 %; walls 30 m and 450 m away lit only by the sunlit ground in front of them both get the infinite plane's light (0.117 and 0.116 for 0.119: R1, light at 500 m, where v1 stopped at about 60 m); the Cornell box's ceiling light through the cache against the reference (mean ratio 0.92, median block error 0.10, 90th percentile 0.32).
+- **Along the R3 paths** (RTX 5060 Ti, `fe gi-stability run --gi-cache`; moving mean, ratio to GI off, v1's ratio; still):
+
+  | Path | Moving | Ratio | v1 | Still (v1) |
+  |---|---|---|---|---|
+  | `gioutdoor/walk` | 0.081 | 1.47x | 2.75x | 0.013 (0.039) |
+  | `gioutdoor/strafe` | 0.352 | 1.41x | 1.54x | 0.008 (0.024) |
+  | `gioutdoor/flight` | 0.182 | 1.27x | 1.63x | 0.004 (0.005) |
+  | `gioutdoor/turn` | 0.023 | 1.26x | 5.41x | 0.008 (0.034) |
+  | `gioutdoor/quick-turn` | 0.028 | 1.37x | 4.45x | 0.012 (0.103) |
+  | `gioutdoor/flicks` | 0.019 | 1.15x | 2.64x | 0.013 (0.035) |
+  | `giinterior/walk` | 0.150 | 1.32x | 11.3x | 0.048 (0.522) |
+  | `giinterior/strafe` | 0.616 | 1.14x | 2.62x | 0.055 (0.649) |
+  | `giinterior/turn` | 0.053 | 0.90x | 14.9x | 0.044 (0.533) |
+  | `giinterior/quick-turn` | 0.108 | 0.91x | 10.2x | 0.044 (0.533) |
+  | `giinterior/flicks` | 0.068 | 1.00x | 13.3x | 0.047 (0.522) |
+  | `gicornell/strafe` | 0.125 | 20.9x | 31.1x | 0.041 (0.069) |
+  | `gicornell/flicks` | 0.031 | 10.2x | 21.2x | 0.042 (0.116) |
+
+  Five paths are within R3 (v1: none), and every still view is calmer. `GICornell`'s ratios stay large because GI off leaves almost nothing there (the open question on R3's floor in the design).
+- **What the numbers miss:** read directly per pixel, the cache is blotchy where a few of a cell's rays find a small bright patch (`GIInterior`'s sun patches): each 0.25 m cell's noise shows and stays, so the frame-to-frame metric does not see it. Step 2's screen probes, with the cache at their rays' ends, are meant to fix it.
+- **`fe gi-stability video DEMO/PATH`**: renders one path with the probes and with the cache (`--capture-frames`) and writes them side by side (probes left, cache right; the HUD cropped) to `test-results/gi-video/<demo>-<path>.mp4` with ffmpeg. `--gi-cache` on `fe gi-stability run` and `fe gi-reference run` measures the cache (results in `test-results/gi-stability-cache/` and `gi-reference-cache/`).
+- **Not yet:** the debug view, entries that split where their samples disagree, a better fallback than the sky, a fast response to light changes (R4), the leak tests and `fe gi-reference` on the cache, and its cost in `fe perf`.
+
 ## Key technical challenges
 | Challenge | Plan |
 |---|---|
