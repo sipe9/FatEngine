@@ -793,7 +793,8 @@ pub struct SceneFrame {
     pub gi_gather_normal: [u32; 4],
     /// The world radiance cache (GI v2 step 1, [`crate::radiance_cache`]; with [`GI_CACHE`]): UAVs
     /// of the slots' key fingerprints (`uint`: 0 empty, 1 a tombstone), of their entries
-    /// ([`GpuCacheEntry`]) and of the update list (a header of 8 words, then slots); unused.
+    /// ([`GpuCacheEntry`]), of the update list (a header of 8 words, then slots) and of the slots'
+    /// claims (`uint64_t`, RadianceCache.hlsli).
     pub gi_cache: [u32; 4],
     /// The finest level's cell size (metres), the distance the finest level reaches (metres;
     /// each level after reaches twice as far with cells twice as large); z, w unused.
@@ -802,7 +803,7 @@ pub struct SceneFrame {
     /// unused.
     pub gi_cache_table: [u32; 4],
     /// Warm rays from the camera this frame, the longest running mean an entry keeps (updates),
-    /// the frames an unused entry lives; w unused.
+    /// the frames an unused entry lives, the UAV of the update results (`float4` a listed entry).
     pub gi_cache_work: [u32; 4],
     /// Screen probes (GI v2 step 2, [`crate::screen_probes`]; with the cache, visibility path):
     /// UAVs of this frame's probes ([`GpuScreenProbe`], one per 16 x 16 tile, row by row), of

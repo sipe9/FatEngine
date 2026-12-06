@@ -108,12 +108,14 @@ fn an_emissive_white_furnace_converges_to_its_prediction() {
     // The running mean's first values miss later bounces, a bias that fades once it has become a
     // moving mean. The furnace has no noise (every ray sees the same light), so a short history
     // (32 updates, every entry updated every frame here) tests the bounces' convergence without
-    // waiting out a long one.
+    // waiting out a long one. Updates are committed after their pass (deterministic: no ray
+    // reads an entry another group is updating), so a frame adds exactly one bounce and the
+    // early bias takes 200 frames to fall under 1 % (160 left 1.07 %).
     p.set_radiance_cache(Some(CacheSettings {
         max_updates: 32,
         ..small(0.5, 4.0)
     }));
-    const FRAMES: u32 = 160;
+    const FRAMES: u32 = 200;
     run(&mut p, &mut scene, FRAMES - 1);
     let pixels = capture(&mut p, &mut scene, &["scene_color"]).remove(0);
     drop(p);

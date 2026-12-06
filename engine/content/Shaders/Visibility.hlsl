@@ -1352,6 +1352,7 @@ void vis_gi_gather(uint3 id : SV_DispatchThreadID)
     // With the world radiance cache, the view's lookups allocate the entries they miss and keep
     // the ones they read alive.
     cache_inserts = true;
+    cache_claim_view = true;
     uint2 half_size = (uint2(frame.viewport.xy) + 1) / 2;
     if (any(id.xy >= half_size))
     {

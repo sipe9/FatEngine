@@ -88,8 +88,23 @@
       "stage": "compute"
     },
     {
+      "name": "cache_cut",
+      "function": "cache_cut",
+      "stage": "compute"
+    },
+    {
+      "name": "cache_relist",
+      "function": "cache_relist",
+      "stage": "compute"
+    },
+    {
       "name": "cache_update",
       "function": "cache_update",
+      "stage": "compute"
+    },
+    {
+      "name": "cache_commit",
+      "function": "cache_commit",
       "stage": "compute"
     },
     {

@@ -368,12 +368,13 @@ Each step lands with its tests, `fe ci --quick` and a commit; v1 keeps working u
    **Results** (RTX 5060 Ti for the paths, WARP for the tests):
    - **R2 holds:** still views from 0.004 to 0.016 in `GIOutdoor` and 0.040 to 0.050 in the
      `GIInterior` room (limit 0.05), against the cache alone's 0.044 to 0.055 there.
-   - **R5 holds:** the sealed box at 0.00 % (v1: 3.4 %); the floor under the walls at 0.98 of
-     the reference (v1: 1.39).
+   - **R5 holds:** the sealed box at 0.00 % (v1: 3.4 %); the floor under the walls at 1.04 of
+     the reference after 480 frames (v1: 1.39; first measured as 0.98 at 160 frames against an
+     8-bounce reference, see the determinism note below).
    - **R9 holds:** a revealed half of the Cornell box gets 0.98 of its converged light on its
      first frame (median block error 0.041). In that scene the cache already has the hidden
      side's light from other probes' rays.
-   - **The furnace:** 0.7 % off after 240 frames.
+   - **The furnace:** 0.7 % off after 240 frames (0.59 % after 320 since the commit pass).
    - **The Cornell box vs the reference:** mean ratio 1.06, median block error 0.16.
    - **Under motion, not yet:** the R3 ratios (1.35x to 5.1x GI off, apart from
      `GICornell`'s) are mostly worse than the cache alone's. Each new probe starts from the
@@ -405,6 +406,40 @@ Each step lands with its tests, `fe ci --quick` and a commit; v1 keeps working u
    **On by default** (2026-12-06, at the user's call after the fly-through): wherever GI is on,
    the screen probes on the cache light the view in the game and the editor; v1's probes stay
    behind `--gi-screen-probes off` until step 4 removes them.
+
+   **A deterministic cache** (2026-12-06, so the GI goldens can be tight). The same frames gave
+   pictures about FLIP 0.06 apart from run to run, on WARP and on the RTX 5060 Ti alike: the
+   cache's state depended on the order its threads ran in. Each source, and its fix:
+   - **Where an entry sits.** The first lookup to insert an entry set its surface point and
+     normal. Now every lookup that inserts or reads an unplaced entry *claims* it: a 64-bit word
+     per slot combined with `InterlockedMax` (the view's own lookups first, then the point
+     nearest the cell's centre, then the point and normal themselves as a tie-break), and
+     `cache_maintain` places the entry from the winning claim at the start of the next frame.
+     Until then lookups count it as missing. An entry is secondary when no primary lookup saw
+     it before it was placed.
+   - **Reads during updates.** Update rays read entries that other threads of the same pass
+     were writing. Updates now write their results to a buffer, and a new pass,
+     `cache_commit`, writes them into the entries before the warm rays and the view read them.
+     Each entry's rays are seeded from its key, not its slot.
+   - **Inserts that lose their slot** to another key look again (up to four times) rather than
+     give up.
+   - **An overflowing update list** kept whichever entries got in first. `cache_maintain` now
+     counts the candidates in 1,024 buckets by key hash (young entries in the lower half), and
+     when they exceed the budget `cache_cut` finds the bucket where the budget runs out and
+     `cache_relist` lists again only the buckets below it: the same set every run.
+
+   On the RTX 5060 Ti the three demos are bit-identical from run to run. The bounces now land a
+   frame later (the commit), so the furnace tests run longer (the cache's to 200 frames, the
+   screen probes' to 320). The floor-under-the-walls test had read 0.98 of its reference at 160
+   frames, but its light kept rising (1.10 at 320, 1.27 at 640), which looked like a leak. It
+   was the reference: 8 bounces fall short in a room of albedo 0.8 (0.0512 against 0.0634 with
+   32). Against a 32-bounce reference GI is at 1.04 after 480 frames and 1.03 after 640, so the
+   test now measures there.
+
+   **WARP is not deterministic** for any GI map, v1 or v2. Runs land in one of two modes, FLIP
+   0.02 to 0.05 apart, and the difference starts on the first frame with single rays that hit in
+   one mode and miss in the other: ray tracing itself, not the cache. This is the open WARP
+   issue from 2026-12-05.
 
    Left for step 3:
    - R3 on the turns and flicks: with the per-pixel history five paths meet it (as committed,

@@ -624,11 +624,15 @@ struct Pipelines {
     gi_irradiance: ComputePipeline,
     gi_visibility: ComputePipeline,
     /// The world radiance cache (GI v2 step 1): clearing the table, emptying the update list,
-    /// sweeping and listing, updating the listed entries, the warm rays.
+    /// sweeping, placing and listing, updating the listed entries and committing the updates,
+    /// the warm rays.
     cache_clear: ComputePipeline,
     cache_reset: ComputePipeline,
     cache_maintain: ComputePipeline,
+    cache_cut: ComputePipeline,
+    cache_relist: ComputePipeline,
     cache_update: ComputePipeline,
+    cache_commit: ComputePipeline,
     cache_warm: ComputePipeline,
     /// Screen probes (GI v2 step 2): history, rays, blend and irradiance.
     screen_probe_trace: ComputePipeline,
@@ -743,7 +747,10 @@ impl Pipelines {
             cache_clear: compute("cache_clear")?,
             cache_reset: compute("cache_reset")?,
             cache_maintain: compute("cache_maintain")?,
+            cache_cut: compute("cache_cut")?,
+            cache_relist: compute("cache_relist")?,
             cache_update: compute("cache_update")?,
+            cache_commit: compute("cache_commit")?,
             cache_warm: compute("cache_warm")?,
             screen_probe_trace: compute("screen_probe_trace")?,
             screen_probe_filter: compute("screen_probe_filter")?,
@@ -2086,7 +2093,8 @@ struct CacheFrame {
 }
 
 /// The world radiance cache's table on the GPU (GI v2 step 1, `RadianceCache.hlsli`): the slots'
-/// key fingerprints, their entries ([`GpuCacheEntry`]) and the update list, with their UAVs and
+/// key fingerprints, their entries ([`GpuCacheEntry`]) and claims (64-bit, for placing new
+/// entries deterministically), the update list and the updates' results, with their UAVs and
 /// access; the cache's frame number.
 #[derive(Debug)]
 struct CacheTable {
@@ -2094,11 +2102,15 @@ struct CacheTable {
     keys: Buffer,
     entries: Buffer,
     list: Buffer,
+    claims: Buffer,
+    results: Buffer,
     keys_uav: Descriptor,
     entries_uav: Descriptor,
     list_uav: Descriptor,
-    /// Keys, entries, list.
-    access: [BufferAccess; 3],
+    claims_uav: Descriptor,
+    results_uav: Descriptor,
+    /// Keys, entries, list, claims, results.
+    access: [BufferAccess; 5],
     /// The table has been cleared (it starts uninitialised).
     cleared: bool,
     frame: u32,
@@ -2118,15 +2130,26 @@ impl CacheTable {
             MemoryKind::Gpu,
             "fe.scene.gi_cache_list",
         )?;
+        let claims =
+            device.create_buffer(slots * 8, MemoryKind::Gpu, "fe.scene.gi_cache_claims")?;
+        let results = device.create_buffer(
+            u64::from(settings.update_budget.max(1)) * 16,
+            MemoryKind::Gpu,
+            "fe.scene.gi_cache_results",
+        )?;
         Ok(CacheTable {
             settings,
             keys_uav: device.create_buffer_uav(&keys, U32)?,
             entries_uav: device.create_buffer_uav(&entries, CACHE_ENTRY)?,
             list_uav: device.create_buffer_uav(&list, U32)?,
+            claims_uav: device.create_buffer_uav(&claims, U64)?,
+            results_uav: device.create_buffer_uav(&results, F32X4)?,
             keys,
             entries,
             list,
-            access: [BufferAccess::None; 3],
+            claims,
+            results,
+            access: [BufferAccess::None; 5],
             cleared: false,
             frame: 0,
         })
@@ -3901,7 +3924,7 @@ impl SceneRenderer {
                     table.keys_uav.index(),
                     table.entries_uav.index(),
                     table.list_uav.index(),
-                    0,
+                    table.claims_uav.index(),
                 ],
                 grid: [settings.cell, settings.near, 0.0, 0.0],
                 table: [settings.slots() - 1, table.frame, settings.update_budget, 0],
@@ -3909,7 +3932,7 @@ impl SceneRenderer {
                     settings.warm_rays,
                     settings.max_updates,
                     settings.stale_frames,
-                    0,
+                    table.results_uav.index(),
                 ],
             };
             cache_frame = Some(CacheFrame {
@@ -5329,8 +5352,13 @@ impl SceneRenderer {
         // entries updated and the warm rays traced, before shading reads it.
         let gi = match (self.cache.as_mut(), frame.cache) {
             (Some(table), Some(cf)) => {
-                let [keys_from, entries_from, list_from] =
-                    std::mem::replace(&mut table.access, [BufferAccess::UnorderedAccess; 3]);
+                let [
+                    keys_from,
+                    entries_from,
+                    list_from,
+                    claims_from,
+                    results_from,
+                ] = std::mem::replace(&mut table.access, [BufferAccess::UnorderedAccess; 5]);
                 let keys = graph.import_buffer(
                     "gi cache keys",
                     &table.keys,
@@ -5349,6 +5377,18 @@ impl SceneRenderer {
                     list_from,
                     BufferAccess::UnorderedAccess,
                 );
+                let claims = graph.import_buffer(
+                    "gi cache claims",
+                    &table.claims,
+                    claims_from,
+                    BufferAccess::UnorderedAccess,
+                );
+                let results = graph.import_buffer(
+                    "gi cache results",
+                    &table.results,
+                    results_from,
+                    BufferAccess::UnorderedAccess,
+                );
                 // The passes on the table alone.
                 let mut table_passes = Vec::new();
                 if cf.clear {
@@ -5365,6 +5405,13 @@ impl SceneRenderer {
                         &pipelines.cache_maintain,
                         cf.slots.div_ceil(64),
                     ));
+                    // An overflowed list listed again by bucket (the same set every run).
+                    table_passes.push(("gi-cache-cut", &pipelines.cache_cut, 1));
+                    table_passes.push((
+                        "gi-cache-relist",
+                        &pipelines.cache_relist,
+                        cf.slots.div_ceil(64),
+                    ));
                 }
                 for (name, pipeline, groups) in table_passes {
                     graph
@@ -5372,6 +5419,7 @@ impl SceneRenderer {
                         .buffer(keys, BufferUse::Storage(U32))
                         .buffer(entries, BufferUse::Storage(CACHE_ENTRY))
                         .buffer(list, BufferUse::Storage(U32))
+                        .buffer(claims, BufferUse::Storage(U64))
                         .execute(move |ctx| {
                             ctx.cmd.set_compute_pipeline(pipeline);
                             ctx.cmd.set_frame_constants(frame.frame_constants);
@@ -5380,24 +5428,49 @@ impl SceneRenderer {
                         });
                 }
                 if cf.update {
-                    // A group of 64 threads updates 8 entries (8 rays each).
-                    for (name, pipeline, groups) in [
+                    // A group of 64 threads updates 8 entries (8 rays each); the commit writes
+                    // the updates into the entries before the warm rays read them.
+                    for (name, pipeline, groups, rays) in [
                         (
                             "gi-cache-update",
                             &pipelines.cache_update,
                             cf.update_budget.div_ceil(8),
+                            true,
+                        ),
+                        (
+                            "gi-cache-commit",
+                            &pipelines.cache_commit,
+                            cf.update_budget.div_ceil(64),
+                            false,
                         ),
                         (
                             "gi-cache-warm",
                             &pipelines.cache_warm,
                             cf.warm_rays.div_ceil(64),
+                            true,
                         ),
                     ] {
+                        if !rays {
+                            graph
+                                .add_pass(name)
+                                .buffer(entries, BufferUse::Storage(CACHE_ENTRY))
+                                .buffer(list, BufferUse::Storage(U32))
+                                .buffer(results, BufferUse::Storage(F32X4))
+                                .execute(move |ctx| {
+                                    ctx.cmd.set_compute_pipeline(pipeline);
+                                    ctx.cmd.set_frame_constants(frame.frame_constants);
+                                    ctx.cmd.dispatch(groups, 1, 1);
+                                    Ok(())
+                                });
+                            continue;
+                        }
                         let mut pass = graph
                             .add_pass(name)
                             .buffer(keys, BufferUse::Storage(U32))
                             .buffer(entries, BufferUse::Storage(CACHE_ENTRY))
                             .buffer(list, BufferUse::Storage(U32))
+                            .buffer(claims, BufferUse::Storage(U64))
+                            .buffer(results, BufferUse::Storage(F32X4))
                             .buffer(instances, BufferUse::ShaderRead(INSTANCE))
                             .buffer(meshes, BufferUse::ShaderRead(MESH))
                             .buffer(vertices, BufferUse::ShaderRead(VERTEX))
@@ -5430,7 +5503,11 @@ impl SceneRenderer {
                         });
                     }
                 }
-                Some(GiResources::Cache { keys, entries })
+                Some(GiResources::Cache {
+                    keys,
+                    entries,
+                    claims,
+                })
             }
             _ => gi,
         };
@@ -6486,8 +6563,9 @@ const F32X4: BufferView = BufferView::Structured { stride: 16 };
 const GI_PROBE: BufferView = BufferView::Structured {
     stride: GpuProbe::SIZE as u32,
 };
-/// The update list's header words before its slots (`Scene.hlsl`'s `CACHE_LIST_HEADER`).
-const CACHE_LIST_HEADER: u64 = 8;
+/// The update list's header words before its slots (`Scene.hlsl`'s `CACHE_LIST_HEADER`: 8 words
+/// and a histogram of 1024 buckets).
+const CACHE_LIST_HEADER: u64 = 8 + 1024;
 const CACHE_ENTRY: BufferView = BufferView::Structured {
     stride: GpuCacheEntry::SIZE as u32,
 };
@@ -6530,6 +6608,7 @@ enum GiResources {
     Cache {
         keys: ResourceId,
         entries: ResourceId,
+        claims: ResourceId,
     },
 }
 
@@ -6548,9 +6627,14 @@ impl GiResources {
                 .texture(irradiance, TextureUse::Sampled)
                 .texture(visibility, TextureUse::Sampled)
                 .buffer(probes, BufferUse::ShaderRead(GI_PROBE)),
-            GiResources::Cache { keys, entries } => pass
+            GiResources::Cache {
+                keys,
+                entries,
+                claims,
+            } => pass
                 .buffer(keys, BufferUse::Storage(U32))
-                .buffer(entries, BufferUse::Storage(CACHE_ENTRY)),
+                .buffer(entries, BufferUse::Storage(CACHE_ENTRY))
+                .buffer(claims, BufferUse::Storage(U64)),
         }
     }
 }
@@ -6559,6 +6643,8 @@ const MOTION: BufferView = BufferView::Structured {
 };
 /// Shadow cache slot records (`uint4`).
 const SLOT_INFO: BufferView = BufferView::Structured { stride: 16 };
+/// 64-bit unsigned integers (the cache's claims, 64-bit atomics).
+const U64: BufferView = BufferView::Structured { stride: 8 };
 const MATERIAL: BufferView = BufferView::Structured {
     stride: GpuMaterial::SIZE as u32,
 };

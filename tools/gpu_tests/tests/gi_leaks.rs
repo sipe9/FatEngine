@@ -51,12 +51,13 @@ impl Gi {
         p
     }
 
-    /// Frames to converge: the cache's bounces build up a frame at a time, and the screen probes'
-    /// running mean (24 frames) follows them.
+    /// Frames to converge: the cache's bounces build up a frame at a time (in the floor scene's
+    /// white room, 0.89 of the reference's light at 320 frames, 0.99 at 480, 1.03 at 640), and
+    /// the screen probes' running mean follows them.
     fn converge(self) -> u32 {
         match self {
             Gi::Probes => CONVERGE,
-            Gi::ScreenProbes => 160,
+            Gi::ScreenProbes => 480,
         }
     }
 
@@ -308,7 +309,10 @@ fn floor_under_walls(gi: Gi) {
         )
     };
     let direct = reference(1);
-    let all = reference(8);
+    // Deep enough for the room's bounces (white walls at 0.8 keep about 70 % of the light a
+    // bounce: 8 vertices left out a fifth of the indirect light, and GI that had not converged
+    // passed against it).
+    let all = reference(32);
     let truth: Vec<f32> = all
         .mean
         .iter()

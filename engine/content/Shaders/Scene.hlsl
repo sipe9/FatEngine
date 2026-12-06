@@ -1611,18 +1611,29 @@ static const uint CACHE_RAYS = 8;
 // Entries with fewer updates are listed every frame (new ones converge first).
 static const uint CACHE_YOUNG_UPDATES = 8;
 // The update list's header: entries listed this frame (also past its capacity), old entries
-// last frame and counted this frame, young entries last frame and counted this frame; the slots
-// follow it.
+// last frame and counted this frame, young entries last frame and counted this frame, the
+// bucket cut-off when the list overflowed (~0: it did not); then the listed entries' count by
+// bucket (CACHE_LIST_BUCKETS of them); the slots follow (from CACHE_LIST_HEADER).
 static const uint CACHE_LIST_COUNT = 0;
 static const uint CACHE_LIST_OLD_LAST = 1;
 static const uint CACHE_LIST_OLD = 2;
 static const uint CACHE_LIST_YOUNG_LAST = 3;
 static const uint CACHE_LIST_YOUNG = 4;
-static const uint CACHE_LIST_HEADER = 8;
+static const uint CACHE_LIST_CUTOFF = 5;
+static const uint CACHE_LIST_HISTOGRAM = 8;
+static const uint CACHE_LIST_BUCKETS = 1024;
+static const uint CACHE_LIST_HEADER = CACHE_LIST_HISTOGRAM + CACHE_LIST_BUCKETS;
 
 RWStructuredBuffer<uint> cache_list()
 {
     return ResourceDescriptorHeap[frame.gi_cache.z];
+}
+
+// The update results (`cache_update` writes, `cache_commit` reads): a listed entry's irradiance
+// and its estimates' variance, by its place in the list.
+RWStructuredBuffer<float4> cache_results()
+{
+    return ResourceDescriptorHeap[frame.gi_cache_work.w];
 }
 
 // A thread per slot: every slot empty, every entry zeroed (a new table).
@@ -1635,10 +1646,32 @@ void cache_clear(uint3 id : SV_DispatchThreadID)
     }
     cache_keys()[id.x] = CACHE_EMPTY;
     cache_entries()[id.x] = (GpuCacheEntry)0;
+    cache_claims()[id.x] = 0;
     if (id.x < CACHE_LIST_HEADER)
     {
         cache_list()[id.x] = 0;
     }
+}
+
+// Whether the entry in `slot` (key fingerprint `key`) is listed for an update this frame, and its
+// bucket: young entries (under CACHE_YOUNG_UPDATES) in the lower half, each by a hash of its key.
+// The rates come from last frame's counts, so `cache_maintain` and `cache_relist` agree.
+bool cache_listing(uint key, GpuCacheEntry e, RWStructuredBuffer<uint> list, out uint bucket)
+{
+    float capacity = float(frame.gi_cache_table.z);
+    float young_last = float(list[CACHE_LIST_YOUNG_LAST]);
+    float young_rate = saturate(0.75 * capacity / max(young_last, 1.0));
+    bool young = e.updates < CACHE_YOUNG_UPDATES;
+    float rate = young_rate;
+    if (!young)
+    {
+        float room = max(capacity - young_last * young_rate, 0.25 * capacity);
+        rate = saturate(room / max(float(list[CACHE_LIST_OLD_LAST]), 1.0));
+    }
+    bucket = (young ? 0 : CACHE_LIST_BUCKETS / 2) + (cache_mix(key ^ 0x1b873593u) >> 23);
+    float phase = float(cache_mix(key ^ 0x2545f491u) >> 8) / 16777216.0;
+    float frame_now = float(cache_frame() & 0xFFFFF);
+    return rate >= 1.0 || floor(frame_now * rate + phase) != floor((frame_now - 1.0) * rate + phase);
 }
 
 // Empties the update list, keeping last frame's counts.
@@ -1651,6 +1684,11 @@ void cache_reset(uint3 id : SV_DispatchThreadID)
     list[CACHE_LIST_OLD] = 0;
     list[CACHE_LIST_YOUNG] = 0;
     list[CACHE_LIST_COUNT] = 0;
+    list[CACHE_LIST_CUTOFF] = ~0u;
+    for (uint i = 0; i < CACHE_LIST_BUCKETS; i++)
+    {
+        list[CACHE_LIST_HISTOGRAM + i] = 0;
+    }
 }
 
 // A thread per slot. An entry no lookup has used for `frame.gi_cache_work.z` frames is swept (a
@@ -1669,39 +1707,47 @@ void cache_maintain(uint3 id : SV_DispatchThreadID)
         return;
     }
     RWStructuredBuffer<uint> keys = cache_keys();
-    if (keys[slot] < 2)
+    uint key = keys[slot];
+    if (key < 2)
     {
         return;
     }
     RWStructuredBuffer<GpuCacheEntry> entries = cache_entries();
+    RWStructuredBuffer<uint64_t> claims = cache_claims();
     GpuCacheEntry e = entries[slot];
     if (cache_frame() - e.last_used > frame.gi_cache_work.z)
     {
         keys[slot] = CACHE_TOMBSTONE;
         entries[slot] = (GpuCacheEntry)0;
+        claims[slot] = 0;
         return;
     }
+    // Placed from its best claim (RadianceCache.hlsli): where its rays leave from, its normal,
+    // and whether it is secondary.
+    if ((e.flags & CACHE_PLACED) == 0)
+    {
+        uint64_t claim = claims[slot];
+        if (claim == 0)
+        {
+            return;
+        }
+        float3 offset;
+        float3 geometric;
+        cache_claim_unpack(~claim, cache_cell_size((e.flags >> CACHE_LEVEL_SHIFT) & 15), offset, geometric);
+        e.position += offset;
+        e.normal = cache_pack_normal(geometric);
+        e.flags = (e.flags & ~(CACHE_PRIMARY_SEEN | CACHE_SECONDARY)) | CACHE_PLACED | ((e.flags & CACHE_PRIMARY_SEEN) != 0 ? 0 : CACHE_SECONDARY);
+        entries[slot].position = e.position;
+        entries[slot].normal = e.normal;
+        entries[slot].flags = e.flags;
+        claims[slot] = 0;
+    }
     RWStructuredBuffer<uint> list = cache_list();
-    float capacity = float(frame.gi_cache_table.z);
-    float young_last = float(list[CACHE_LIST_YOUNG_LAST]);
-    float young_rate = saturate(0.75 * capacity / max(young_last, 1.0));
-    float rate;
-    if (e.updates < CACHE_YOUNG_UPDATES)
+    InterlockedAdd(list[e.updates < CACHE_YOUNG_UPDATES ? CACHE_LIST_YOUNG : CACHE_LIST_OLD], 1);
+    uint bucket;
+    if (cache_listing(key, e, list, bucket))
     {
-        InterlockedAdd(list[CACHE_LIST_YOUNG], 1);
-        rate = young_rate;
-    }
-    else
-    {
-        InterlockedAdd(list[CACHE_LIST_OLD], 1);
-        float room = max(capacity - young_last * young_rate, 0.25 * capacity);
-        rate = saturate(room / max(float(list[CACHE_LIST_OLD_LAST]), 1.0));
-    }
-    float phase = float(cache_mix(slot ^ 0x2545f491u) >> 8) / 16777216.0;
-    float frame_now = float(cache_frame() & 0xFFFFF);
-    bool listed = rate >= 1.0 || floor(frame_now * rate + phase) != floor((frame_now - 1.0) * rate + phase);
-    if (listed)
-    {
+        InterlockedAdd(list[CACHE_LIST_HISTOGRAM + bucket], 1);
         uint index;
         InterlockedAdd(list[CACHE_LIST_COUNT], 1, index);
         if (index < frame.gi_cache_table.z)
@@ -1711,14 +1757,72 @@ void cache_maintain(uint3 id : SV_DispatchThreadID)
     }
 }
 
+// When more entries were listed than the list holds, which ones made it depended on the order
+// threads ran in. Then this finds the bucket cut-off that fits (the buckets below it hold at most
+// the capacity; young entries' buckets first) and empties the list for `cache_relist`, which
+// lists the entries below the cut-off: the same set every run, whatever the order.
+[numthreads(1, 1, 1)]
+void cache_cut(uint3 id : SV_DispatchThreadID)
+{
+    RWStructuredBuffer<uint> list = cache_list();
+    uint capacity = frame.gi_cache_table.z;
+    if (list[CACHE_LIST_COUNT] <= capacity)
+    {
+        return;
+    }
+    uint sum = 0;
+    uint cutoff = 0;
+    for (; cutoff < CACHE_LIST_BUCKETS; cutoff++)
+    {
+        uint n = list[CACHE_LIST_HISTOGRAM + cutoff];
+        if (sum + n > capacity)
+        {
+            break;
+        }
+        sum += n;
+    }
+    list[CACHE_LIST_CUTOFF] = cutoff;
+    list[CACHE_LIST_COUNT] = 0;
+}
+
+// A thread per slot, after `cache_cut` found the list overflowed: the listed entries in the
+// buckets below its cut-off, listed again.
+[numthreads(64, 1, 1)]
+void cache_relist(uint3 id : SV_DispatchThreadID)
+{
+    RWStructuredBuffer<uint> list = cache_list();
+    uint cutoff = list[CACHE_LIST_CUTOFF];
+    uint slot = id.x;
+    if (cutoff == ~0u || slot > frame.gi_cache_table.x)
+    {
+        return;
+    }
+    uint key = cache_keys()[slot];
+    if (key < 2)
+    {
+        return;
+    }
+    GpuCacheEntry e = cache_entries()[slot];
+    uint bucket;
+    if ((e.flags & CACHE_PLACED) == 0 || !cache_listing(key, e, list, bucket) || bucket >= cutoff)
+    {
+        return;
+    }
+    uint index;
+    InterlockedAdd(list[CACHE_LIST_COUNT], 1, index);
+    list[CACHE_LIST_HEADER + index] = slot;
+}
+
 groupshared float4 cache_shared_rays[64];
 
 // A thread per (ray, listed entry): cosine-distributed rays over the hemisphere of the entry's
-// axis direction from the surface point that allocated it, each entry's own low-discrepancy set
-// turned by its slot and update count. Hits are shaded with the cache's light at them (a bounce
+// axis direction from its surface point, each entry's own low-discrepancy set turned by its key
+// and update count. Hits are shaded with the cache's light at them (a bounce
 // a frame), back faces give no light (inside geometry), misses the sky. The irradiance estimate
 // (π times the mean radiance) is blended into the entry by its running mean over at most
-// `frame.gi_cache_work.y` updates. The entry also keeps the variance of its estimates'
+// `frame.gi_cache_work.y` updates, written to the update results (`frame.gi_cache_work.w`) for
+// `cache_commit`: rays that hit an entry being updated read its light from before the pass,
+// whichever group runs first. The entry also keeps the variance of its estimates'
 // luminance, for a change detector to come: halving the history on any estimate past 3σ made
 // still views far noisier (rays that find a small emitter make the estimates heavy-tailed).
 //
@@ -1751,7 +1855,8 @@ void cache_update(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
         float3 t;
         float3 b;
         rt_basis(normal, t, b);
-        uint seed = cache_mix(slot * 0x9e3779b9u ^ e.updates * 0x85ebca6bu);
+        uint key = cache_keys()[slot];
+        uint seed = cache_mix(key * 0x9e3779b9u ^ e.updates * 0x85ebca6bu);
         float u0 = frac((float(ray) + 0.5) / float(CACHE_RAYS) + float(seed & 0xFFFF) / 65536.0);
         float u1 = frac(float(ray) * 0.618034 + float(seed >> 16) / 65536.0);
         float radius = sqrt(u0);
@@ -1770,7 +1875,7 @@ void cache_update(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
                 RtSurface s = rt_surface(tri, h.barycentrics, direction, h.t * spread, 0.0);
                 if (s.front)
                 {
-                    RtRng rng = rt_rng(uint2(ray, slot), cache_frame(), 0x43414348u);
+                    RtRng rng = rt_rng(uint2(ray, key), cache_frame(), 0x43414348u);
                     RtShaded o = rt_shade_surface(s, direction, frame.rt.w & 0xFF, true, rt_light_random(rng));
                     radiance = o.lit + o.emissive;
                 }
@@ -1800,13 +1905,29 @@ void cache_update(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
         float d = l - mean;
         uint updates = min(e.updates + 1, frame.gi_cache_work.y);
         float weight = 1.0 / float(updates);
-        RWStructuredBuffer<GpuCacheEntry> entries = cache_entries();
-        entries[slot].irradiance = lerp(e.irradiance, irradiance, weight);
         // The estimates' variance over the last 32 updates or so (the first sets it).
-        entries[slot].luma_m2 = e.updates == 0 ? 0.0 : lerp(e.luma_m2, d * d, 1.0 / float(min(updates, 32u)));
-        entries[slot].updates = updates;
-        entries[slot].last_updated = cache_frame();
+        float luma_m2 = e.updates == 0 ? 0.0 : lerp(e.luma_m2, d * d, 1.0 / float(min(updates, 32u)));
+        cache_results()[listed] = float4(lerp(e.irradiance, irradiance, weight), luma_m2);
     }
+}
+
+// A thread per listed entry: its update from `cache_update` written into it.
+[numthreads(64, 1, 1)]
+void cache_commit(uint3 id : SV_DispatchThreadID)
+{
+    RWStructuredBuffer<uint> list = cache_list();
+    uint count = min(list[CACHE_LIST_COUNT], frame.gi_cache_table.z);
+    if (id.x >= count)
+    {
+        return;
+    }
+    uint slot = list[CACHE_LIST_HEADER + id.x];
+    RWStructuredBuffer<GpuCacheEntry> entries = cache_entries();
+    float4 r = cache_results()[id.x];
+    entries[slot].irradiance = r.rgb;
+    entries[slot].luma_m2 = r.a;
+    entries[slot].updates = min(entries[slot].updates + 1, frame.gi_cache_work.y);
+    entries[slot].last_updated = cache_frame();
 }
 
 // A thread per ray from the camera, `frame.gi_cache_work.x` of them over the sphere (a Fibonacci
@@ -1989,7 +2110,9 @@ void screen_probe_trace(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         screen_old_count = count;
         if (count == 0)
         {
+            cache_claim_view = true;
             screen_prior = cache_light(p.position, n, n, n).diffuse / PI;
+            cache_claim_view = false;
         }
     }
     GroupMemoryBarrierWithGroupSync();

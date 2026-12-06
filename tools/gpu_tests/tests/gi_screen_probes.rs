@@ -92,7 +92,8 @@ fn an_emissive_white_furnace_converges_to_its_prediction() {
     let mut p = probe_presenter(&device, size);
     // As the cache's own furnace test: a short history, so the bounces' convergence shows without
     // waiting out a long running mean (the furnace has no noise). The probes' own running mean
-    // (48 frames) trails the cache's rising light: 0.7 % low after 240 frames.
+    // (48 frames) trails the cache's rising light, and the cache's bounces now land a frame
+    // later (its commit pass): 1.03 % low after 240 frames, 0.59 % after 320.
     set_gi(
         &mut p,
         Some(CacheSettings {
@@ -100,7 +101,7 @@ fn an_emissive_white_furnace_converges_to_its_prediction() {
             ..small(0.5, 4.0)
         }),
     );
-    const FRAMES: u32 = 240;
+    const FRAMES: u32 = 320;
     run(&mut p, &mut scene, FRAMES - 1);
     let pixels = capture(&mut p, &mut scene, &["scene_color"]).remove(0);
     drop(p);

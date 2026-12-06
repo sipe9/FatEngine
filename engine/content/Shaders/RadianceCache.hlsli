@@ -12,8 +12,15 @@
 // - The table: open addressing with linear probing over a power-of-two slot count. A slot holds
 //   a 32-bit fingerprint of its key (a different hash than the slot's), so inserts need only
 //   32-bit compare-exchange; 0 is empty, 1 a tombstone (a swept entry, reused by inserts).
-// - Entries update themselves (`cache_update`): their own rays from the surface point that
-//   allocated them, hit-shaded with the cache at the hits (a bounce a frame).
+// - Entries update themselves (`cache_update`): their own rays from a surface point in their
+//   cell, hit-shaded with the cache at the hits (a bounce a frame).
+// - Deterministic: the same frames give the same table and light, run after run. Every lookup
+//   that allocates claims a new entry with its surface point (64-bit atomic max over a packed
+//   claim, `frame.gi_cache.w`), and `cache_maintain` places the entry from the winning claim
+//   next frame (the surface point nearest the cell's centre), so which thread won the slot
+//   decides nothing; an insert that loses its slot to another key looks again; hashes of the key,
+//   not the slot, seed the rays; updates are committed after the update pass, not read while
+//   written. Lookups count an entry not yet placed as missing.
 //
 // Needs `frame` (SceneFrame: gi_cache*). Lookups that allocate (`cache_inserts`) are for the
 // passes that hold the table as UAVs: the gather, the cache's own passes.
@@ -28,8 +35,14 @@ static const uint CACHE_MAX_LEVEL = 15;
 static const float CACHE_TRUSTED_UPDATES = 4.0;
 
 // Entries allocated by update rays (`flags`): secondary. What their own update rays read stays
-// in the table only while something else uses it (a secondary entry marks nothing used).
+// in the table only while something else uses it (a secondary entry marks nothing used). Set at
+// placement when no primary lookup claimed or read the entry (CACHE_PRIMARY_SEEN) before it.
 static const uint CACHE_SECONDARY = 8;
+// `flags`: placed (its position and normal set from the winning claim, `cache_maintain`); a
+// primary lookup saw it before then; its level (bits 8 to 11). The axis is bits 0 to 2.
+static const uint CACHE_PLACED = 16;
+static const uint CACHE_PRIMARY_SEEN = 32;
+static const uint CACHE_LEVEL_SHIFT = 8;
 
 // Lookups in this pass allocate missing entries with these flags (CACHE_SECONDARY from update
 // rays) and, with `cache_marks`, mark the ones they read as used. A primary lookup promotes a
@@ -37,6 +50,10 @@ static const uint CACHE_SECONDARY = 8;
 static bool cache_inserts = false;
 static bool cache_marks = true;
 static uint cache_insert_flags = 0;
+// Lookups at surfaces the view shows (the gather's pixels, the screen probes' own points): their
+// claims win over others', then the nearest to the cell's centre. A cell across the foot of a
+// wall holds floor on both sides on one plane; the view's side is the one to keep.
+static bool cache_claim_view = false;
 
 bool cache_on()
 {
@@ -51,6 +68,13 @@ RWStructuredBuffer<uint> cache_keys()
 RWStructuredBuffer<GpuCacheEntry> cache_entries()
 {
     return ResourceDescriptorHeap[frame.gi_cache.y];
+}
+
+// The slots' claims (0: none; else the bitwise not of the best claim's packing, so the atomic max
+// keeps the least packing).
+RWStructuredBuffer<uint64_t> cache_claims()
+{
+    return ResourceDescriptorHeap[frame.gi_cache.w];
 }
 
 uint cache_frame()
@@ -120,60 +144,157 @@ float3 cache_unpack_normal(uint packed)
     return normalize(n);
 }
 
+// An orthonormal basis around unit `n` (Duff et al. 2017, as `rt_basis`, which is declared after
+// this file): tangent, bitangent.
+void cache_basis(float3 n, out float3 t, out float3 b)
+{
+    float s = n.z >= 0.0 ? 1.0 : -1.0;
+    float a = -1.0 / (s + n.z);
+    float k = n.x * n.y * a;
+    t = float3(1.0 + s * n.x * n.x * a, s * k, -s * n.x);
+    b = float3(k, s + n.y * n.y * a, -n.y);
+}
+
+// A unit vector in 26 bits (octahedral, 13 bits an axis), for claims.
+uint cache_claim_normal(float3 n)
+{
+    float l1 = abs(n.x) + abs(n.y) + abs(n.z);
+    n = l1 > 0.0 ? n / l1 : float3(0.0, 0.0, 1.0);
+    float2 e = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * select(n.xy >= 0.0, 1.0, -1.0);
+    uint2 q = uint2(round(saturate(e * 0.5 + 0.5) * 8191.0));
+    return q.x | (q.y << 13);
+}
+
+float3 cache_claim_unpack_normal(uint packed)
+{
+    float2 e = float2(packed & 8191, (packed >> 13) & 8191) / 8191.0 * 2.0 - 1.0;
+    float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0)
+    {
+        n.xy = (1.0 - abs(n.yx)) * select(n.xy >= 0.0, 1.0, -1.0);
+    }
+    return normalize(n);
+}
+
+// A claim on an entry, packed in 64 bits so the least is the best: whether the view shows the
+// surface point (1 bit, 0: it does) and how far it is from the cell's centre (3 bits, quarters
+// of the cell size), then the point as its offset along
+// the claim's normal (16 bits) and across it (9 bits each) from the centre, over 2 cell sizes
+// either way, and the normal (26 bits). The offset along the normal is solved for the point to
+// lie on the surface's plane, so quantizing the rest moves it within the plane only.
+uint64_t cache_claim_pack(float3 offset, float3 geometric, float size)
+{
+    uint normal_bits = cache_claim_normal(geometric);
+    float3 n = cache_claim_unpack_normal(normal_bits);
+    float3 t;
+    float3 b;
+    cache_basis(n, t, b);
+    float3 o = offset / size;
+    uint2 q = uint2(round(saturate(float2(dot(o, t), dot(o, b)) * 0.25 + 0.5) * 511.0));
+    float2 across = (float2(q) / 511.0 - 0.5) * 4.0;
+    // On the plane through `o` with normal `geometric`: dot(n d + t u + b v - o, geometric) = 0.
+    float along = (dot(o, geometric) - across.x * dot(t, geometric) - across.y * dot(b, geometric)) / max(dot(n, geometric), 1e-3);
+    uint d = uint(round(saturate(along * 0.25 + 0.5) * 65535.0));
+    uint near = (cache_claim_view ? 0u : 8u) | min(uint(length(o) * 4.0), 7u);
+    uint hi = (near << 28) | (d << 12) | (q.x << 3) | (q.y >> 6);
+    uint lo = ((q.y & 63) << 26) | normal_bits;
+    return (uint64_t(hi) << 32) | uint64_t(lo);
+}
+
+// The surface point (an offset from the cell's centre) and normal a claim packed.
+void cache_claim_unpack(uint64_t claim, float size, out float3 offset, out float3 geometric)
+{
+    uint hi = uint(claim >> 32);
+    uint lo = uint(claim);
+    geometric = cache_claim_unpack_normal(lo & 0x3FFFFFF);
+    float3 t;
+    float3 b;
+    cache_basis(geometric, t, b);
+    float along = (float((hi >> 12) & 0xFFFF) / 65535.0 - 0.5) * 4.0;
+    uint2 q = uint2((hi >> 3) & 511, ((hi & 7) << 6) | (lo >> 26));
+    float2 across = (float2(q) / 511.0 - 0.5) * 4.0;
+    offset = (geometric * along + t * across.x + b * across.y) * size;
+}
+
+// A lookup that allocates claims the entry at `slot` for the key (cell, level, axis) with its
+// surface point, until the entry is placed: its position the cell's centre meanwhile, its axis,
+// level and whether a primary lookup saw it in `flags`, the claim kept if it is the best yet.
+void cache_claim(uint slot, int3 cell, uint level, uint axis, float3 surface, float3 geometric)
+{
+    RWStructuredBuffer<GpuCacheEntry> entries = cache_entries();
+    if ((entries[slot].flags & CACHE_PLACED) != 0)
+    {
+        return;
+    }
+    float size = cache_cell_size(level);
+    float3 centre = (float3(cell) + 0.5) * size;
+    entries[slot].position = centre;
+    entries[slot].last_used = cache_frame();
+    InterlockedOr(entries[slot].flags, axis | (level << CACHE_LEVEL_SHIFT) | (cache_insert_flags == 0 ? CACHE_PRIMARY_SEEN : 0));
+    InterlockedMax(cache_claims()[slot], ~cache_claim_pack(surface - centre, geometric, size));
+}
+
 // The slot holding key (cell, level, axis), or ~0 if there is none (or the table is too full
 // around it). With `insert`, a missing key takes the first free slot on its probe sequence (a
 // tombstone or the empty slot that ends it, once the whole sequence is known not to hold the key:
-// never a second copy), with `surface` (and `geometric`) as the point its own rays leave from,
-// and its axis and `cache_insert_flags` in `flags`.
+// never a second copy; a slot another key took first sends it looking again), and the lookup
+// claims the entry with `surface` (and `geometric`) as the point its own rays leave from.
 uint cache_find(int3 cell, uint level, uint axis, bool insert, float3 surface, float3 geometric)
 {
     RWStructuredBuffer<uint> keys = cache_keys();
     uint2 h = cache_hashes(cell, level, axis);
     uint mask = frame.gi_cache_table.x;
-    uint free_slot = ~0u;
-    uint free_key = CACHE_EMPTY;
-    for (uint i = 0; i < CACHE_PROBES; i++)
+    for (uint attempt = 0; attempt < 4; attempt++)
     {
-        uint slot = (h.x + i) & mask;
-        uint key = keys[slot];
-        if (key == h.y)
+        uint free_slot = ~0u;
+        uint free_key = CACHE_EMPTY;
+        uint found = ~0u;
+        for (uint i = 0; i < CACHE_PROBES; i++)
         {
-            return slot;
-        }
-        if (key == CACHE_TOMBSTONE && free_slot == ~0u)
-        {
-            free_slot = slot;
-            free_key = key;
-        }
-        if (key == CACHE_EMPTY)
-        {
-            if (free_slot == ~0u)
+            uint slot = (h.x + i) & mask;
+            uint key = keys[slot];
+            if (key == h.y)
+            {
+                found = slot;
+                break;
+            }
+            if (key == CACHE_TOMBSTONE && free_slot == ~0u)
             {
                 free_slot = slot;
                 free_key = key;
             }
-            break;
+            if (key == CACHE_EMPTY)
+            {
+                if (free_slot == ~0u)
+                {
+                    free_slot = slot;
+                    free_key = key;
+                }
+                break;
+            }
         }
+        if (found == ~0u && insert && free_slot != ~0u)
+        {
+            uint previous;
+            InterlockedCompareExchange(keys[free_slot], free_key, h.y, previous);
+            if (previous == free_key || previous == h.y)
+            {
+                // Ours, or the same key's from another thread this frame.
+                found = free_slot;
+            }
+            else
+            {
+                // Another key took it: look again.
+                continue;
+            }
+        }
+        if (found != ~0u && insert)
+        {
+            cache_claim(found, cell, level, axis, surface, geometric);
+        }
+        return found;
     }
-    if (!insert || free_slot == ~0u)
-    {
-        return ~0u;
-    }
-    uint previous;
-    InterlockedCompareExchange(keys[free_slot], free_key, h.y, previous);
-    if (previous == free_key)
-    {
-        // Ours. Swept slots were zeroed, so readers see no updates until it has some.
-        RWStructuredBuffer<GpuCacheEntry> entries = cache_entries();
-        entries[free_slot].position = surface;
-        entries[free_slot].normal = cache_pack_normal(geometric);
-        entries[free_slot].last_used = cache_frame();
-        entries[free_slot].flags = axis | cache_insert_flags;
-        return free_slot;
-    }
-    // Another thread took the slot this frame: the same key (found next frame if not), or
-    // another one (this lookup misses this frame).
-    return previous == h.y ? free_slot : ~0u;
+    return ~0u;
 }
 
 // The cache's light at one level: irradiance along `n` (diffuse) and along `r` (specular, the
@@ -257,10 +378,23 @@ CacheLevelLight cache_level_light(float3 p, float3 geometric, float3 n, float3 r
                     {
                         entries[slot].last_used = cache_frame();
                     }
-                    if ((e.flags & CACHE_SECONDARY) != 0 && cache_insert_flags == 0)
+                    if (cache_insert_flags == 0)
                     {
-                        entries[slot].flags = e.flags & ~CACHE_SECONDARY;
+                        if ((e.flags & CACHE_PLACED) == 0)
+                        {
+                            InterlockedOr(entries[slot].flags, CACHE_PRIMARY_SEEN);
+                        }
+                        else if ((e.flags & CACHE_SECONDARY) != 0)
+                        {
+                            InterlockedAnd(entries[slot].flags, ~CACHE_SECONDARY);
+                        }
                     }
+                }
+                // Not placed yet (claimed this frame or since the last maintain): missing.
+                if ((e.flags & CACHE_PLACED) == 0)
+                {
+                    counted += wc * wn;
+                    continue;
                 }
                 float plane = saturate(1.0 - abs(dot(e.position - p, geometric)) / size);
                 float trust = saturate(float(e.updates) / CACHE_TRUSTED_UPDATES);
