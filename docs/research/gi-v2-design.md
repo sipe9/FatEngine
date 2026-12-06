@@ -436,6 +436,20 @@ Each step lands with its tests, `fe ci --quick` and a commit; v1 keeps working u
    32). Against a 32-bounce reference GI is at 1.04 after 480 frames and 1.03 after 640, so the
    test now measures there.
 
+   **Cost** (2026-12-06, `fe perf`'s GI runs at 2560 x 1440 on the RTX 5060 Ti, 3 runs; GPU
+   frame against GI off, with Medium's GTAO and reflections):
+
+   | Demo | Screen probes | Trace | Cache update | Place + filter + gather | v1 Medium | v1 Low |
+   |---|---|---|---|---|---|---|
+   | `GICornell` | 4.85 ms | 3.29 | 0.37 | 0.69 | 1.88 | 0.91 |
+   | `GIInterior` | 7.59 ms | 4.82 | 0.83 | 0.89 | 2.37 | 1.40 |
+   | `GIOutdoor` | 5.31 ms | 3.15 | 0.82 | 0.66 | 2.31 | 1.15 |
+
+   Over R6's High budget (5 ms) in two demos, and two to three times v1's Medium. The trace is
+   most of it: 14,400 probes of 64 rays (more for young ones), each hit shaded with direct light
+   and shadow rays plus the cache. Making it cheaper (shading less at hits, fewer rays where
+   probes are old, the trace's occupancy) comes before step 3's quality work adds to it.
+
    **WARP is not deterministic** for any GI map, v1 or v2. Runs land in one of two modes, FLIP
    0.02 to 0.05 apart, and the difference starts on the first frame with single rays that hit in
    one mode and miss in the other: ray tracing itself, not the cache. Pinned to one CPU core,
