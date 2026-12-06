@@ -375,27 +375,42 @@ _2026-12-06 ([gi-v2-design.md](../research/gi-v2-design.md), step 2 with its pla
 - **Filter and irradiance** (`screen_probe_filter`): each cell averaged with the same direction's cells of the neighbouring tiles' probes on its plane, where they see the hit point within 10° of their own direction (Lumen's test), then convolved into a 6 x 6 octahedral irradiance map per probe along the cells' light directions (L2 spherical harmonics made walls lit at grazing angles up to 1.6 times too bright).
 - **Gather** (`vis_gi_gather`, `screen_probe_light`): the four probes around each half-resolution pixel, bilinear times GI-1.0's weights (depth similarity times normal agreement to the 8th, nothing past the cell size from the pixel's plane); where they fit poorly the ring of 12 around them; where those too fit poorly, the world cache.
 - **Tests** (`tools/gpu_tests/tests/gi_screen_probes.rs`, WARP): the emissive furnace within 0.7 % after 240 frames; the Cornell box's ceiling light against the reference (mean ratio 1.06, median block error 0.16, 90th percentile 0.32); a still view's frame-to-frame change 0.5 % of its light; a half of the box revealed when a black panel goes, lit on its first frame at 0.98 of its converged light (R9). `gi_leaks.rs` runs its two scenes with screen probes (no longer ignored): the sealed box lets in 0.00 % (v1 3.4 %, limit 0.5 %), the floor under the walls gets 0.98 of the reference's light (v1 1.39, limit within 10 %; the cache with a 32-update history so the bounces converge within the run).
-- **Along the R3 paths** (RTX 5060 Ti, `fe gi-stability run --gi-mode screen`; moving mean, ratio to GI off, the cache alone's ratio; still, the cache alone's):
+- **Along the R3 paths** (RTX 5060 Ti, `fe gi-stability run --gi-mode screen`; moving mean and ratio to GI off with the per-pixel history below, the ratio as step 2 was committed, the cache alone's ratio; still, GI off's):
 
-  | Path | Moving | Ratio | Cache | Still (cache) |
-  |---|---|---|---|---|
-  | `gioutdoor/walk` | 0.103 | 1.87x | 1.47x | 0.015 (0.013) |
-  | `gioutdoor/strafe` | 0.369 | 1.48x | 1.41x | 0.008 (0.008) |
-  | `gioutdoor/flight` | 0.193 | 1.35x | 1.27x | 0.004 (0.004) |
-  | `gioutdoor/turn` | 0.072 | 3.92x | 1.26x | 0.007 (0.008) |
-  | `gioutdoor/quick-turn` | 0.104 | 5.12x | 1.37x | 0.016 (0.012) |
-  | `gioutdoor/flicks` | 0.045 | 2.68x | 1.15x | 0.014 (0.013) |
-  | `giinterior/walk` | 0.293 | 2.57x | 1.32x | 0.049 (0.048) |
-  | `giinterior/strafe` | 0.772 | 1.43x | 1.14x | 0.050 (0.055) |
-  | `giinterior/turn` | 0.170 | 2.90x | 0.90x | 0.040 (0.044) |
-  | `giinterior/quick-turn` | 0.491 | 4.13x | 0.91x | 0.040 (0.044) |
-  | `giinterior/flicks` | 0.304 | 4.46x | 1.00x | 0.049 (0.047) |
-  | `gicornell/strafe` | 0.292 | 48.8x | 20.9x | 0.030 (0.041) |
-  | `gicornell/flicks` | 0.169 | 56.4x | 10.2x | 0.038 (0.042) |
+  | Path | Moving | Ratio | As committed | Cache | Still (GI off) |
+  |---|---|---|---|---|---|
+  | `gioutdoor/walk` | 0.080 | 1.45x | 1.87x | 1.47x | 0.012 (0.011) |
+  | `gioutdoor/strafe` | 0.353 | 1.42x | 1.48x | 1.41x | 0.007 (0.007) |
+  | `gioutdoor/flight` | 0.175 | **1.22x** | 1.35x | 1.27x | 0.004 (0.004) |
+  | `gioutdoor/turn` | 0.030 | 1.66x | 3.92x | 1.26x | 0.007 (0.006) |
+  | `gioutdoor/quick-turn` | 0.040 | 1.98x | 5.12x | 1.37x | 0.013 (0.004) |
+  | `gioutdoor/flicks` | 0.025 | 1.50x | 2.68x | 1.15x | 0.012 (0.010) |
+  | `giinterior/walk` | 0.136 | **1.19x** | 2.57x | 1.32x | 0.037 (0.025) |
+  | `giinterior/strafe` | 0.588 | **1.09x** | 1.43x | 1.14x | 0.045 (0.025) |
+  | `giinterior/turn` | 0.048 | **0.82x** | 2.90x | 0.90x | 0.033 (0.023) |
+  | `giinterior/quick-turn` | 0.164 | 1.38x | 4.13x | 0.91x | 0.031 (0.023) |
+  | `giinterior/flicks` | 0.116 | 1.70x | 4.46x | 1.00x | 0.038 (0.025) |
+  | `giinterior/mouse-look` | 0.136 | **1.22x** | | | 0.040 (0.034) |
+  | `giinterior/seams` | 0.041 | 1.78x | | | 0.029 (0.007) |
+  | `gicornell/strafe` | 0.111 | 18.6x | 48.8x | 20.9x | 0.023 (0.003) |
+  | `gicornell/flicks` | 0.052 | 17.3x | 56.4x | 10.2x | 0.021 (0.003) |
 
-  R2 holds (every still view at or under 0.05, the `GIInterior` room at the limit), and the cache's blotches are gone. Under motion the screen probes are noisier than the cache alone: each new probe starts from the cache at two frames' weight, and turns and flicks turn tiles over fast. That, R3, is step 3's (ray redistribution to new probes, the full filter).
+  R2 holds (every still view under 0.05). Five paths meet R3 (as committed: none), better than the cache alone on most. The turns and flicks are still over it: new probes' noise that the history's 16 frames and clamp do not fully hide. `seams` is near its still level (0.029); `GICornell`'s ratios are large because with GI off it barely changes at all (0.003 to 0.006).
 - **How the still views got there** (`GIInterior`'s flicks path, still view; `GICornell`'s): one ray a cell and a 24-frame mean, 0.219 and 0.355; with the 3 x 3 filter 0.148 and 0.220; with guided rays 0.122 and 0.123; a 48-frame mean 0.100 and 0.075; probes kept rather than picked again 0.049 and 0.038. Holding the probes still (no traces) left 0.019: the gather and the cache add almost nothing.
-- **Not yet:** R3 and R4, the full 7 x 7 filter, ray redistribution to new probes, the screen-space step at ray ends, adaptive probes for thin features (where the gather falls back to the cache), the cost in `fe perf`.
+- **After a fly-through in the editor** (the same day): turning the camera showed dots and blotches all over the view, unacceptable for a shooter; the door's jamb and the ceiling's seams had bright blotches. Shots modelled on the editor (a 120°/s yaw, a 150°/s mouse-look with the pitch wandering, 40° aiming flicks; moving mean, `GIInterior`, RTX 5060 Ti), and what each change did:
+
+  | Change | Yaw | Mouse-look | Flicks |
+  |---|---|---|---|
+  | As committed in step 2 | | 0.47 | 0.19 |
+  | A young probe traces 4 rounds of 64 rays (2 under 8 frames); the filter weighs probes by history and widens to 5 x 5 under 12 frames | 0.30 | 0.35 | 0.15 |
+  | The gather's kernel follows each probe's own pixel, not its tile's (a probe sliding across a tile no longer jumps) | 0.29 | 0.34 | 0.15 |
+  | **A per-pixel history of the gathered light** (below) | **0.12** | **0.14** | **0.08** |
+  | The world cache alone, for comparison | 0.10 | 0.10 | 0.06 |
+
+  Warping each frame of the pure yaw onto the next by the rotation alone, the change left over went from 0.36 to 0.16 (the cache alone: 0.17): what is left is at geometry edges, with faint low-frequency mottling on the walls mid-turn. The door's jamb and the ceiling's seams are clean in the still shots too (the cache alone stays blotchy there).
+- **The per-pixel history** (`gi_temporal` in `vis_gi_gather`; Lumen's screen-space temporal filter, id Tech 8's per-pixel accumulation): each half-resolution pixel keeps its diffuse light (32-bit floats; in half floats a 1/16 blend stalls short of its target by up to 0.8 %, which failed the furnace), its frame count, normal and depth, two `Rgba32Uint` textures alternating. Each frame reprojects the pixel's point through the previous camera, takes the four history pixels bilinearly where the normal is within about 25° and the depth within 3 %, clamps their luminance to within 1.25x of this frame's (a light switched off is followed at once to within that; turning noise is a few percent) and blends at 1/frames, up to 16. Every pixel of a turning view reprojects exactly, so the new probes' noise is averaged out where it used to show.
+- **The debug view** `--gi-debug screen-probes` (and the editor's view menu, "GI screen probes"): each probe as a dot coloured by its history (red: no history of its own, orange under 8 frames, yellow under 24, green), and per pixel which source the gather used: gray the probes around, magenta the farther ring, blue the world cache. Turning at 150°/s, about a third of the view's probes are under 24 frames old; the door's frame and the ceiling's seams take the ring and the cache.
+- **Not yet:** R3 and R4 (R4 untested with screen probes: the per-pixel history's clamp keeps it from adding 16 frames' lag, the probes' own 48-frame mean still lags), adaptive probes where the gather takes the ring and the cache (door frames, seams), the zoom shimmer reported at about 15 m (a wheel-dolly shot from 15 m outside into the room did not show it), the full 7 x 7 filter, ray redistribution to new probes, the screen-space step at ray ends, adaptive probes for thin features (where the gather falls back to the cache), the cost in `fe perf`.
 
 ## Key technical challenges
 | Challenge | Plan |

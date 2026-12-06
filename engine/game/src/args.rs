@@ -102,8 +102,9 @@ Options:
                         Screen probes (GI v2 step 2, in progress) on top of the world radiance
                         cache: a probe per 16 x 16 pixel tile lights the view (default off; turns
                         the cache on).
-  --gi-debug <VIEW>     Probe GI debug view: irradiance (the probes' light on white diffuse
-                        surfaces); turns probe GI on.
+  --gi-debug <VIEW>     GI debug view: irradiance (the probes' light on white diffuse surfaces;
+                        turns probe GI on) or screen-probes (the screen probes by age and where
+                        each pixel's light comes from; turns them on).
   --ao <on|off>         Ground-truth ambient occlusion (GTAO) of the ambient light, on the
                         visibility path (default: on with probe GI).
   --reflections <on|off>
@@ -911,7 +912,7 @@ where
             }
             "--gi-debug" => {
                 let value = value_for("--gi-debug")?;
-                if value != "irradiance" {
+                if value != "irradiance" && value != "screen-probes" {
                     return Err(ArgError::InvalidValue {
                         flag: "--gi-debug".to_owned(),
                         value,

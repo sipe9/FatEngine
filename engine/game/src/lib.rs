@@ -985,8 +985,12 @@ pub fn run_in_mode<G: Game>(
                 .to_owned()
             })
         })
-        // `--gi-debug irradiance` is `gi`.
-        .or_else(|| args.gi_debug.as_ref().map(|_| "gi".to_owned()));
+        // `--gi-debug irradiance` is `gi`, `screen-probes` `screen-probes`.
+        .or_else(|| {
+            args.gi_debug
+                .as_deref()
+                .map(|view| if view == "screen-probes" { view } else { "gi" }.to_owned())
+        });
     #[cfg(windows)]
     presenter.configure_scene(
         shaders.get(fe_render::scene_gpu::VISIBILITY_LIBRARY),
@@ -1544,7 +1548,9 @@ fn scene_options<'a>(
 ) -> present::SceneOptions<'a> {
     let map_gi = map.settings.lighting.gi;
     let quality = args.gi_quality.unwrap_or_default();
-    let screen_probes_on = args.gi_screen_probes.unwrap_or(false);
+    let screen_probes_on = args
+        .gi_screen_probes
+        .unwrap_or(args.gi_debug.as_deref() == Some("screen-probes"));
     let cache_on = screen_probes_on || args.gi_cache.unwrap_or(false);
     let gi_on = cache_on
         || args

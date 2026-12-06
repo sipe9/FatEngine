@@ -2080,70 +2080,83 @@ void screen_probe_trace(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         screen_guide_sum[SCREEN_CELLS - 1] = 2.0;
     }
     GroupMemoryBarrierWithGroupSync();
+    // A young probe traces more rounds of 64 (GI-1.0 gives new probes more of the frame's
+    // rays): 4 with no history of its own, 2 under 8 frames. Rotating, a third of the view's
+    // probes were under 24 frames old and their noise showed as blotches and shimmer.
     uint seq = screen_probes_frame();
-    float u = (float(lane) + float(cache_mix(index ^ (seq * 0x9e3779b9u)) >> 8) / 16777216.0) / float(SCREEN_CELLS);
-    uint ray_cell = 0;
-    for (uint step = 32; step > 0; step >>= 1)
+    uint age = screen_old_count > 0 ? q.history : 0;
+    uint rounds = age < 3 ? 4 : age < 8 ? 2 : 1;
+    float4 rays = 0.0;
+    float3 ray_toward = 0.0;
+    float k = 0.0;
+    for (uint round = 0; round < rounds; round++)
     {
-        ray_cell += screen_guide_sum[ray_cell + step - 1] <= u ? step : 0;
-    }
-    // This ray's place among its cell's rays (they are consecutive lanes).
-    uint first = ray_cell == 0 ? 0 : uint(ceil(screen_guide_sum[ray_cell - 1] * float(SCREEN_CELLS) - (u * float(SCREEN_CELLS) - float(lane))));
-    uint nth = lane - min(first, lane);
-    uint h = cache_mix(index * SCREEN_CELLS + ray_cell + 0x51f15e5u);
-    uint sample_index = seq * 64u + nth;
-    uint2 r2 = uint2(sample_index * 3242174889u + h, sample_index * 2447445413u + cache_mix(h));
-    float2 jitter = float2(r2 >> 8) / 16777216.0;
-    float3 l = screen_hemi_direction((float2(ray_cell % 8, ray_cell / 8) + jitter) / 8.0);
-    float3 dir = normalize(t * l.x + b * l.y + n * l.z);
-    float3 radiance = rt_sky_radiance(dir);
-    float dist = SCREEN_SKY;
-    if (rt_on())
-    {
-        float spread = sqrt(2.0 * PI / float(SCREEN_CELLS));
-        RtHit hit = rt_trace(rt_offset(p.position, n), dir, 1e30, 0.0, spread);
-        if (hit.hit)
+        uint seq_r = seq * 4u + round;
+        float u = (float(lane) + float(cache_mix(index ^ (seq_r * 0x9e3779b9u)) >> 8) / 16777216.0) / float(SCREEN_CELLS);
+        uint ray_cell = 0;
+        for (uint step = 32; step > 0; step >>= 1)
         {
-            dist = min(hit.t, SCREEN_SKY);
-            RtTriangle tri = rt_triangle(hit.slot, hit.geometry, hit.primitive);
-            RtSurface s = rt_surface(tri, hit.barycentrics, dir, hit.t * spread, 0.0);
-            radiance = 0.0;
-            if (s.front)
+            ray_cell += screen_guide_sum[ray_cell + step - 1] <= u ? step : 0;
+        }
+        // This ray's place among its cell's rays (they are consecutive lanes).
+        uint first = ray_cell == 0 ? 0 : uint(ceil(screen_guide_sum[ray_cell - 1] * float(SCREEN_CELLS) - (u * float(SCREEN_CELLS) - float(lane))));
+        uint nth = lane - min(first, lane);
+        uint h = cache_mix(index * SCREEN_CELLS + ray_cell + 0x51f15e5u);
+        uint sample_index = seq_r * 64u + nth;
+        uint2 r2 = uint2(sample_index * 3242174889u + h, sample_index * 2447445413u + cache_mix(h));
+        float2 jitter = float2(r2 >> 8) / 16777216.0;
+        float3 l = screen_hemi_direction((float2(ray_cell % 8, ray_cell / 8) + jitter) / 8.0);
+        float3 dir = normalize(t * l.x + b * l.y + n * l.z);
+        float3 radiance = rt_sky_radiance(dir);
+        float dist = SCREEN_SKY;
+        if (rt_on())
+        {
+            float spread = sqrt(2.0 * PI / float(SCREEN_CELLS));
+            RtHit hit = rt_trace(rt_offset(p.position, n), dir, 1e30, 0.0, spread);
+            if (hit.hit)
             {
-                RtRng rng = rt_rng(uint2(lane, index), seq, 0x53505242u);
-                RtShaded o = rt_shade_surface(s, dir, frame.rt.w & 0xFF, true, rt_light_random(rng));
-                radiance = o.lit + o.emissive;
+                dist = min(hit.t, SCREEN_SKY);
+                RtTriangle tri = rt_triangle(hit.slot, hit.geometry, hit.primitive);
+                RtSurface s = rt_surface(tri, hit.barycentrics, dir, hit.t * spread, 0.0);
+                radiance = 0.0;
+                if (s.front)
+                {
+                    RtRng rng = rt_rng(uint2(lane, index), seq_r, 0x53505242u);
+                    RtShaded o = rt_shade_surface(s, dir, frame.rt.w & 0xFF, true, rt_light_random(rng));
+                    radiance = o.lit + o.emissive;
+                }
             }
         }
-    }
 
+        // The round's rays, summed per cell. The rays' cells rise with the lanes (u rises, the
+        // running sum too): this cell's rays are the lanes from the first whose cell is not
+        // below it to the first whose cell is above it.
+        GroupMemoryBarrierWithGroupSync();
+        screen_ray[lane] = float4(radiance, dist);
+        screen_ray_direction[lane] = dir * dot(radiance, float3(0.2126, 0.7152, 0.0722));
+        screen_ray_cell[lane] = ray_cell;
+        GroupMemoryBarrierWithGroupSync();
+        uint begin = 0;
+        uint end = 0;
+        for (uint step2 = 32; step2 > 0; step2 >>= 1)
+        {
+            begin += screen_ray_cell[begin + step2 - 1] < lane ? step2 : 0;
+            end += screen_ray_cell[end + step2 - 1] <= lane ? step2 : 0;
+        }
+        begin += screen_ray_cell[begin] < lane ? 1 : 0;
+        end += screen_ray_cell[end] <= lane ? 1 : 0;
+        for (uint i = begin; i < end; i++)
+        {
+            rays += screen_ray[i];
+            ray_toward += screen_ray_direction[i];
+        }
+        k += float(end - begin);
+    }
     // 4. The blend: the radiance, the distance and the light's mean direction (weighted by
     // luminance). This cell's k rays count as k / (64 p) frames, so the history's weight in
     // frames, and with it how fast the cell follows a change, is the guide's no matter how
-    // many rays it got; a cell with none this frame keeps its history.
-    screen_ray[lane] = float4(radiance, dist);
-    screen_ray_direction[lane] = dir * dot(radiance, float3(0.2126, 0.7152, 0.0722));
-    screen_ray_cell[lane] = ray_cell;
-    GroupMemoryBarrierWithGroupSync();
-    // The rays' cells rise with the lanes (u rises, the running sum too): this cell's rays are
-    // the lanes from the first whose cell is not below it to the first whose cell is above it.
-    uint begin = 0;
-    uint end = 0;
-    for (uint step = 32; step > 0; step >>= 1)
-    {
-        begin += screen_ray_cell[begin + step - 1] < lane ? step : 0;
-        end += screen_ray_cell[end + step - 1] <= lane ? step : 0;
-    }
-    begin += screen_ray_cell[begin] < lane ? 1 : 0;
-    end += screen_ray_cell[end] <= lane ? 1 : 0;
-    float4 rays = 0.0;
-    float3 ray_toward = 0.0;
-    for (uint i = begin; i < end; i++)
-    {
-        rays += screen_ray[i];
-        ray_toward += screen_ray_direction[i];
-    }
-    float k = float(end - begin);
+    // many rays it got (a young probe's extra rounds count as extra frames); a cell with none
+    // this frame keeps its history.
     float alpha = k > 0.0 ? k / (frames * float(SCREEN_CELLS) * screen_guide[lane] + k) : 0.0;
     float4 value = lerp(history, rays / max(k, 1.0), alpha);
     float3 toward = history_direction * ((1.0 - alpha) * dot(history.rgb, float3(0.2126, 0.7152, 0.0722)))
@@ -2153,14 +2166,15 @@ void screen_probe_trace(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     screen_directions()[index * SCREEN_CELLS + lane] = cache_pack_normal(mean_direction);
     if (lane == 0)
     {
-        uint started = uint(frame.gi_screen_params.z) + 1;
-        probes[index].history = screen_old_count > 0 ? min(q.history + 1, max_history) : started;
+        // The history counts frames' worth of rays: a young probe's extra rounds count.
+        uint started = uint(frame.gi_screen_params.z) + rounds;
+        probes[index].history = screen_old_count > 0 ? min(q.history + rounds, max_history) : started;
     }
 }
 
-// The spatial filter's neighbours: last pass's probes in the 3 x 3 tiles around this one that
-// share its plane (~0: none, or the probe itself).
-groupshared uint screen_neighbours[9];
+// The spatial filter's neighbours: the probes in the 5 x 5 tiles around this one that share its
+// plane (~0: none, the probe itself, or past the filter's radius).
+groupshared uint screen_neighbours[25];
 
 // How far a neighbour's sample may be from this probe's view of its hit point: Lumen's 10°.
 static const float SCREEN_FILTER_ANGLE = 0.985;
@@ -2172,12 +2186,15 @@ static const bool SCREEN_FILTER_ON = true;
 // The screen probes' spatial filter (GI v2 step 2, after GI-1.0's probe filter and Lumen's
 // angle test) and their irradiance, a group of 64 threads per probe, a thread per cell, after
 // every probe is traced:
-// 1. The probes of the 3 x 3 tiles around it whose plane is within the cell size of its and
-//    whose normal is within about 25°.
+// 1. The probes of the 3 x 3 tiles around it (5 x 5 for a probe under 12 frames old, as SVGF
+//    and ReBLUR widen their filters where the history is short) whose plane is within the cell
+//    size of its and whose normal is within about 25°.
 // 2. Each cell averages its own value with each neighbour's cell facing the same way, where
 //    that neighbour's sample, seen from here (its hit point along its light's mean direction),
 //    is within 10° of the neighbour's own direction (no parallax across a close wall or a
-//    contact shadow). The temporal history stays unfiltered.
+//    contact shadow). Each probe weighs by its history (frames' worth of rays): a new probe
+//    leans on its older neighbours rather than on its own few rays. The temporal history
+//    stays unfiltered.
 // 3. The cells, weighted by solid angle, convolved with the cosine at each texel of the 6 x 6
 //    irradiance map along their light's mean directions, not their centres: a small bright
 //    source low in a cell near the horizon would otherwise count at the centre's larger cosine
@@ -2213,11 +2230,13 @@ void screen_probe_filter(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     float cell = screen_cell_size(p.position);
 
     // 1. The neighbours.
-    if (lane < 9)
+    int radius = p.history < 12 ? 2 : 1;
+    if (lane < 25)
     {
         screen_neighbours[lane] = ~0u;
-        int2 tile = int2(index % tiles.x, index / tiles.x) + int2(int(lane % 3) - 1, int(lane / 3) - 1);
-        if (SCREEN_FILTER_ON && lane != 4 && all(tile >= 0) && all(tile < int2(tiles)))
+        int2 offset = int2(int(lane % 5) - 2, int(lane / 5) - 2);
+        int2 tile = int2(index % tiles.x, index / tiles.x) + offset;
+        if (SCREEN_FILTER_ON && lane != 12 && all(abs(offset) <= radius) && all(tile >= 0) && all(tile < int2(tiles)))
         {
             uint qi = uint(tile.y) * tiles.x + uint(tile.x);
             GpuScreenProbe q = probes[qi];
@@ -2237,9 +2256,10 @@ void screen_probe_filter(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     float3 centre_direction = t * c.x + b * c.y + n * c.z;
     float4 own = cells[index * SCREEN_CELLS + lane];
     float3 own_direction = cache_unpack_normal(directions[index * SCREEN_CELLS + lane]);
-    float3 sum = own.rgb;
-    float count = 1.0;
-    for (uint k = 0; k < 9; k++)
+    float own_weight = float(max(p.history, 1u));
+    float3 sum = own.rgb * own_weight;
+    float count = own_weight;
+    for (uint k = 0; k < 25; k++)
     {
         uint qi = screen_neighbours[k];
         if (qi == ~0u)
@@ -2266,8 +2286,9 @@ void screen_probe_filter(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         {
             continue;
         }
-        sum += o.rgb;
-        count += 1.0;
+        float weight = float(max(q.history, 1u));
+        sum += o.rgb * weight;
+        count += weight;
     }
 
     // 3. The irradiance.

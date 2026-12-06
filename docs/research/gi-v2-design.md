@@ -380,7 +380,34 @@ Each step lands with its tests, `fe ci --quick` and a commit; v1 keeps working u
      cache at two frames' weight, and tiles turn over fast in turns and flicks. That is step
      3's.
 
+   **After a fly-through in the editor.** The user turned the camera and saw dots all over the
+   view: R3's 4-5x ratios on the turns had shown it, and leaving it to step 3 was wrong for a
+   game. Fixed first, judged by shots like the editor's (a 120°/s yaw, a 150°/s mouse-look,
+   aiming flicks; [global-illumination.md](../features/global-illumination.md) has the table):
+   - **A per-pixel history of the gathered light**, as Lumen's screen-space temporal filter and
+     id Tech 8 have and GI-1.0 leaves to TAA. It did nearly all of it: the mouse-look from 0.34
+     to 0.14 (the cache alone 0.10). Reprojected bilinearly with depth and normal tests, the
+     luminance clamped to within 1.25x of the frame's so a light change is followed, up to 16
+     frames, colour in 32-bit floats (half floats stalled the furnace 0.8 % short). Along the R3
+     paths `GIInterior`'s quick turn went from 4.1x GI off to 1.4x, its walk from 2.6x to 1.2x.
+   - **Young probes trace more** (4 rounds of 64 rays with no history, 2 under 8 frames:
+     GI-1.0's redistribution in its simplest form), and **the filter weighs probes by history**,
+     widening to 5 x 5 under 12 frames (SVGF's and ReBLUR's rule): the mouse-look 0.47 to 0.35.
+   - **The gather's kernel follows each probe's pixel** rather than bilinear weights on its
+     tile: a probe that slides across a tile edge under rotation no longer jumps. Small (0.35 to
+     0.34), kept because it is right.
+   - Not helping: a stronger cache prior for new probes (12 frames' weight, not 2) made turns
+     worse (0.40 against 0.35): the cache's blotches then show through.
+   - **The debug view** (`--gi-debug screen-probes`) shows each probe's age and where the
+     gather took the ring or the cache: the door's frame and the ceiling's seams, where the
+     blotches were, which adaptive probes are for.
+
    Left for step 3:
+   - R3 on the turns and flicks: with the per-pixel history five paths meet it (as committed,
+     none), among them `GIInterior`'s new `mouse-look` (1.22x); the quick turns and flicks are at
+     1.4x to 2.0x;
+   - R4 with screen probes (a test like v1's light-off Cornell box);
+   - adaptive probes where the gather falls back to the ring and the cache;
    - from GI-1.0: ray redistribution to disoccluded tiles, the full 7 × 7 sparse filter, and
      the LRU side cache for thin geometry;
    - from id Tech 8: the screen-space step at ray ends;

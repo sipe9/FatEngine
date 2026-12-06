@@ -52,6 +52,9 @@ static const uint DEBUG_VT_MIP = 5;
 static const uint DEBUG_VT_RESIDENCY = 6;
 static const uint DEBUG_LIGHTS = 7;
 static const uint DEBUG_VSM_LEVELS = 8;
+// GI v2 step 2 (fe_render::scene_gpu::DebugView::ScreenProbes): the screen probes and which
+// light each pixel's gather found (`vis_gi_gather` writes the colours, `vis_shade` shows them).
+static const uint DEBUG_SCREEN_PROBES = 13;
 // Software raster: the largest cluster on screen, in pixels (it keeps the rasterizer's edge
 // functions within 32 bits), and the subpixel precision (8 bits, as the hardware).
 static const float SOFTWARE_LIMIT = 64.0;
@@ -1148,6 +1151,15 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     tangent = float4(mul((float3x3)inst.transform, tangent.xyz), t[0].w);
 
     uint debug = frame.debug.x;
+    if (debug == DEBUG_SCREEN_PROBES)
+    {
+        // The gather's debug colours (`vis_gi_gather`), lightly shaded for shape.
+        float3 unit_normal = normalize(normal);
+        GiLight g = gi_gathered(centre, world, unit_normal);
+        float shape = 0.8 + 0.2 * saturate(dot(unit_normal, normalize(float3(0.3, 0.8, 0.5))));
+        scene_color[id.xy] = float4(g.diffuse * shape, 1.0);
+        return;
+    }
     if (debug == DEBUG_VSM_LEVELS)
     {
         // The clipmap level the pixel samples its sun shadow from, shaded by the sun's
@@ -1241,6 +1253,99 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
 // upsampling weighs. Inside `vis_shade` the lookup ran at every pixel at that shader's low
 // occupancy. The normal is the interpolated vertex normal: indirect light does not follow normal
 // maps.
+// The gather's per-pixel history with screen probes (Lumen's screen-space temporal filter, id
+// Tech 8's per-pixel accumulation): each half-resolution pixel keeps its diffuse light (32-bit
+// floats: in half floats a 1/16 blend stalls up to 8 ulps, ~0.8%, short of its target), and in
+// the fourth word how many frames it averages (bits 0 to 4, 0: none), its normal (octahedral,
+// 6 and 5 bits, bits 5 to 15) and its view depth (a half float, bits 16 to 31)
+// (frame.gi_gather_normal.z: last frame's, ~0 while there is none; .w: this frame's). Turning, a third of the view's probes are new and
+// their few rays' noise moved the light under every pixel they cover each frame; every pixel of
+// a turning view reprojects exactly, so its own history carries on and averages that out.
+static const float GI_TEMPORAL_FRAMES = 16.0;
+// How far the history's luminance may be from this frame's, as a ratio (Lumen's screen-space
+// temporal filter clamps likewise): turning, the probes' noise moves a pixel's light by a few
+// percent, which the history averages; a light switched on or off moves it far more, and the
+// history then follows at once to within this, not 16 frames behind.
+static const float GI_TEMPORAL_RANGE = 1.25;
+
+uint gi_temporal_pack(float frames, float3 n, float depth)
+{
+    float2 o = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+    o = n.z < 0.0 ? (1.0 - abs(o.yx)) * select(o >= 0.0, 1.0, -1.0) : o;
+    uint2 q = uint2(round(saturate(o * 0.5 + 0.5) * float2(63.0, 31.0)));
+    return uint(round(frames)) | (q.x << 5) | (q.y << 11) | (f32tof16(depth) << 16);
+}
+
+float3 gi_temporal_normal(uint packed)
+{
+    float2 o = float2((packed >> 5) & 63, (packed >> 11) & 31) / float2(63.0, 31.0) * 2.0 - 1.0;
+    float3 n = float3(o, 1.0 - abs(o.x) - abs(o.y));
+    float t = saturate(-n.z);
+    n.xy += select(n.xy >= 0.0, -t, t);
+    return normalize(n);
+}
+
+// `value` (scaled by GI_STORE_SCALE) blended with last frame's history at the point `world`
+// (normal `normal`): a bilinear lookup where the previous camera saw it, each of the four pixels
+// kept only where its normal is within about 25° and its depth within 3% of the point's (a
+// revealed surface starts afresh), its luminance clamped to within GI_TEMPORAL_RANGE of the
+// value's. `frames` is the frames the result averages (1: none before).
+float3 gi_temporal(float3 world, float3 normal, float3 value, out float frames)
+{
+    frames = 1.0;
+    if (frame.gi_gather_normal.z == ~0u)
+    {
+        return value;
+    }
+    float4 c = mul(frame.prev_view_projection, float4(world, 1.0));
+    if (c.w <= 0.0)
+    {
+        return value;
+    }
+    float2 ndc = c.xy / c.w;
+    // Half-resolution pixel i stands for the full-resolution pixels 2i and 2i + 1.
+    float2 h = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * frame.viewport.xy * 0.5 - 0.5;
+    int2 base = int2(floor(h));
+    float2 f = h - float2(base);
+    int2 half_size = int2((uint2(frame.viewport.xy) + 1) / 2);
+    Texture2D<uint4> history = ResourceDescriptorHeap[frame.gi_gather_normal.z];
+    float3 sum = 0.0;
+    float count = 0.0;
+    float weights = 0.0;
+    [unroll]
+    for (uint k = 0; k < 4; k++)
+    {
+        int2 q = base + int2(k & 1, k >> 1);
+        if (any(q < 0) || any(q >= half_size))
+        {
+            continue;
+        }
+        uint4 e = history.Load(int3(q, 0));
+        float old_frames = float(e.w & 31);
+        if (old_frames <= 0.0 || abs(f16tof32(e.w >> 16) - c.w) > 0.03 * c.w || dot(gi_temporal_normal(e.w), normal) < 0.9)
+        {
+            continue;
+        }
+        float w = ((k & 1) != 0 ? f.x : 1.0 - f.x) * ((k >> 1) != 0 ? f.y : 1.0 - f.y);
+        sum += asfloat(e.xyz) * w;
+        count += old_frames * w;
+        weights += w;
+    }
+    if (weights <= 1e-3)
+    {
+        return value;
+    }
+    frames = min(count / weights + 1.0, GI_TEMPORAL_FRAMES);
+    float3 old = sum / weights;
+    float old_lum = dot(old, float3(0.2126, 0.7152, 0.0722));
+    float lum = dot(value, float3(0.2126, 0.7152, 0.0722));
+    if (old_lum > 0.0)
+    {
+        old *= clamp(old_lum, lum / GI_TEMPORAL_RANGE, lum * GI_TEMPORAL_RANGE) / old_lum;
+    }
+    return lerp(old, value, 1.0 / frames);
+}
+
 [numthreads(8, 8, 1)]
 void vis_gi_gather(uint3 id : SV_DispatchThreadID)
 {
@@ -1256,6 +1361,7 @@ void vis_gi_gather(uint3 id : SV_DispatchThreadID)
     RWTexture2D<float4> diffuse = ResourceDescriptorHeap[frame.gi_gather.z];
     RWTexture2D<float4> specular = ResourceDescriptorHeap[frame.gi_gather.w];
     RWTexture2D<uint> normals = ResourceDescriptorHeap[frame.gi_gather_normal.y];
+    RWTexture2D<uint4> next_history = ResourceDescriptorHeap[frame.gi_gather_normal.w];
     // The nearest of the four (reversed depth: the largest).
     int2 last = int2(frame.viewport.xy) - 1;
     uint2 value = 0;
@@ -1276,6 +1382,7 @@ void vis_gi_gather(uint3 id : SV_DispatchThreadID)
         diffuse[id.xy] = 0.0;
         specular[id.xy] = 0.0;
         normals[id.xy] = 0;
+        next_history[id.xy] = 0;
         return;
     }
     VisTriangle t = vis_triangle(value.x);
@@ -1293,8 +1400,16 @@ void vis_gi_gather(uint3 id : SV_DispatchThreadID)
         float3 geometric = normalize(cross(t.p[1] - t.p[0], t.p[2] - t.p[0]));
         geometric = dot(geometric, v) < 0.0 ? -geometric : geometric;
         float fit;
-        g = screen_probe_light(world, geometric, normal, r, float2(px) + 0.5, view_depth(world), fit);
+        float near_fit;
+        g = screen_probe_light(world, geometric, normal, r, float2(px) + 0.5, view_depth(world), fit, near_fit);
         float trust = saturate(fit / SCREEN_FIT);
+        if (frame.debug.x == DEBUG_SCREEN_PROBES)
+        {
+            g.diffuse = screen_probe_debug(px, near_fit, fit);
+            g.specular = 0.0;
+            g.coverage = 1.0;
+            trust = 1.0;
+        }
         if (trust < 1.0)
         {
             GiLight c = gi_light(world, normal, normal, v, r);
@@ -1307,8 +1422,16 @@ void vis_gi_gather(uint3 id : SV_DispatchThreadID)
     {
         g = gi_light(world, normal, normal, v, r);
     }
-    diffuse[id.xy] = float4(g.diffuse * GI_STORE_SCALE, g.coverage);
-    specular[id.xy] = float4(g.specular * GI_STORE_SCALE, max(view_depth(world), 1e-6));
+    float3 lit = g.diffuse * GI_STORE_SCALE;
+    float frames = 0.0;
+    if (screen_probes_on() && frame.debug.x != DEBUG_SCREEN_PROBES)
+    {
+        lit = gi_temporal(world, normal, lit, frames);
+    }
+    float depth = view_depth(world);
+    next_history[id.xy] = uint4(asuint(lit), gi_temporal_pack(frames, normal, depth));
+    diffuse[id.xy] = float4(lit, g.coverage);
+    specular[id.xy] = float4(g.specular * GI_STORE_SCALE, max(depth, 1e-6));
     normals[id.xy] = gi_pack_normal(normal);
 }
 

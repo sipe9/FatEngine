@@ -202,81 +202,140 @@ void screen_probe_add(inout GiLight o, RWStructuredBuffer<float4> irradiance, ui
     o.specular += w * screen_probe_irradiance(irradiance, index, qt, qb, qn, r);
 }
 
-// The screen probes' light at a visible surface point `p` (geometric normal `geometric`, facing
-// the camera; shading normal `n`, reflection `r`) seen at `pixel` (full resolution, centre) at
-// view depth `depth`: the four probes of the tiles around the pixel, bilinear, each weighted by
-// `screen_probe_weight` (GI-1.0's interpolation, without its relaxed fallback, which leaks).
-// Where those fit poorly (a pixel on a surface its tiles' probes are not on, by an edge), the 12
-// tiles around them join, fading with distance and faded in as the four's fit drops (a cheap
-// form of GI-1.0's search for the nearest probes). `fit`: the summed weight, how far the result
-// can be trusted (SCREEN_FIT: fully).
-GiLight screen_probe_light(float3 p, float3 geometric, float3 n, float3 r, float2 pixel, float depth, out float fit)
+// The gather's lookup for a pixel at world position `p` (geometric normal `geometric`, shading
+// normal `n`, reflection `r`) at screen position `pixel` (full resolution) and view depth
+// `depth`: the probes of the 3 x 3 tiles around it, each weighted by a smooth kernel of its
+// screen distance from the pixel (1.5 tiles' radius, (1 - d²/R²)²) times GI-1.0's fit (nothing
+// past the cell size from the pixel's plane, else depth similarity times normal agreement to
+// the 8th). The kernel follows each probe's own pixel, not its tile's centre: probes keep their
+// world positions and slide across tiles as the camera turns, and bilinear weights on the tile
+// grid made each one's light jump a tile whenever it crossed into the next (dots all over a
+// turning view). `fit` is the share of the kernel's weight the probes that fit carry (1: all
+// of it); under SCREEN_FIT the probes of the 5 x 5 tiles join with a 2.5-tile kernel, as much
+// as is missing. `near_fit` is the fit before them.
+GiLight screen_probe_light(float3 p, float3 geometric, float3 n, float3 r, float2 pixel, float depth, out float fit, out float near_fit)
 {
     GiLight o;
     o.diffuse = 0.0;
     o.specular = 0.0;
     o.coverage = 1.0;
-    fit = 0.0;
     uint2 tiles = screen_tiles();
-    float2 f = pixel / float(SCREEN_TILE) - 0.5;
-    int2 base = int2(floor(f));
-    float2 t = f - float2(base);
+    int2 tile = int2(floor(pixel / float(SCREEN_TILE)));
     float cell = screen_cell_size(p);
     RWStructuredBuffer<GpuScreenProbe> probes = screen_probes();
     RWStructuredBuffer<float4> irradiance = screen_irradiance();
-    [unroll]
-    for (uint k = 0; k < 4; k++)
+    const float near_radius = 1.5 * float(SCREEN_TILE);
+    const float far_radius = 2.5 * float(SCREEN_TILE);
+    float spatial = 0.0;
+    float weights = 0.0;
+    for (uint k = 0; k < 9; k++)
     {
-        uint2 corner = uint2(k & 1, k >> 1);
-        int2 tile = base + int2(corner);
-        float bilinear = (corner.x == 1 ? t.x : 1.0 - t.x) * (corner.y == 1 ? t.y : 1.0 - t.y);
-        if (any(tile < 0) || any(tile >= int2(tiles)) || bilinear <= 0.0)
+        int2 t = tile + int2(int(k % 3) - 1, int(k / 3) - 1);
+        if (any(t < 0) || any(t >= int2(tiles)))
         {
             continue;
         }
-        uint index = uint(tile.y) * tiles.x + uint(tile.x);
+        uint index = uint(t.y) * tiles.x + uint(t.x);
         GpuScreenProbe q = probes[index];
+        if (q.depth <= 0.0)
+        {
+            continue;
+        }
+        float2 at = float2(q.pixel & 0xFFFF, q.pixel >> 16) + 0.5;
+        float d2 = dot(pixel - at, pixel - at) / (near_radius * near_radius);
+        if (d2 >= 1.0)
+        {
+            continue;
+        }
+        float kernel = (1.0 - d2) * (1.0 - d2);
+        spatial += kernel;
         float3 qn = cache_unpack_normal(q.normal);
-        float w = screen_probe_weight(q, qn, p, geometric, depth, cell) * bilinear;
+        float w = screen_probe_weight(q, qn, p, geometric, depth, cell) * kernel;
         if (w > 0.0)
         {
             screen_probe_add(o, irradiance, index, qn, n, r, w);
-            fit += w;
+            weights += w;
         }
     }
+    // The kernel's weight where every probe around fits: about 1.5 to 3 with a probe a tile; at
+    // least 1, so that one far probe alone is not a full fit.
+    float full = max(spatial, 1.0);
+    fit = weights / full;
+    near_fit = fit;
     if (fit < SCREEN_FIT)
     {
         float need = 1.0 - fit / SCREEN_FIT;
-        for (uint k = 0; k < 16; k++)
+        for (uint k = 0; k < 25; k++)
         {
-            int2 offset = int2(k & 3, k >> 2) - 1;
-            if (all(offset >= 0) && all(offset <= 1))
+            int2 offset = int2(int(k % 5) - 2, int(k / 5) - 2);
+            if (all(abs(offset) <= 1))
             {
                 continue;
             }
-            int2 tile = base + offset;
-            if (any(tile < 0) || any(tile >= int2(tiles)))
+            int2 t = tile + offset;
+            if (any(t < 0) || any(t >= int2(tiles)))
             {
                 continue;
             }
-            // Distance in tiles from the pixel to the tile's centre: 1 to about 2.9.
-            float d = length(float2(offset) - t);
-            float falloff = saturate(1.5 - 0.5 * d);
-            uint index = uint(tile.y) * tiles.x + uint(tile.x);
+            uint index = uint(t.y) * tiles.x + uint(t.x);
             GpuScreenProbe q = probes[index];
+            if (q.depth <= 0.0)
+            {
+                continue;
+            }
+            float2 at = float2(q.pixel & 0xFFFF, q.pixel >> 16) + 0.5;
+            float d2 = dot(pixel - at, pixel - at) / (far_radius * far_radius);
+            if (d2 >= 1.0)
+            {
+                continue;
+            }
             float3 qn = cache_unpack_normal(q.normal);
-            float w = screen_probe_weight(q, qn, p, geometric, depth, cell) * falloff * need * 0.25;
+            float w = screen_probe_weight(q, qn, p, geometric, depth, cell) * (1.0 - d2) * (1.0 - d2) * need * 0.25;
             if (w > 0.0)
             {
                 screen_probe_add(o, irradiance, index, qn, n, r, w);
-                fit += w;
+                weights += w;
             }
         }
+        fit = weights / full;
     }
-    if (fit > 0.0)
+    if (weights > 0.0)
     {
-        o.diffuse /= fit;
-        o.specular /= fit;
+        o.diffuse /= weights;
+        o.specular /= weights;
     }
     return o;
+}
+
+// The screen probe debug view's colour at full-resolution pixel `px`: a probe within 3 pixels
+// as a dot by its history (red: started this frame, orange: under 8 frames, yellow: under
+// 24, green: older); else where the four probes around the pixel fit (gray), where the ring
+// around them was needed (magenta), or where the world cache fills in (blue, by how much).
+float3 screen_probe_debug(int2 px, float near_fit, float fit)
+{
+    uint2 tiles = screen_tiles();
+    int2 tile = px / int(SCREEN_TILE);
+    for (uint k = 0; k < 9; k++)
+    {
+        int2 t = tile + int2(int(k % 3) - 1, int(k / 3) - 1);
+        if (any(t < 0) || any(t >= int2(tiles)))
+        {
+            continue;
+        }
+        GpuScreenProbe q = screen_probes()[uint(t.y) * tiles.x + uint(t.x)];
+        int2 at = int2(q.pixel & 0xFFFF, q.pixel >> 16);
+        if (q.depth > 0.0 && dot(float2(px - at), float2(px - at)) <= 9.0)
+        {
+            uint started = uint(frame.gi_screen_params.z) + 1;
+            return q.history <= started ? float3(1.0, 0.05, 0.05)
+                : q.history < 8 ? float3(1.0, 0.5, 0.05)
+                : q.history < 24 ? float3(0.95, 0.9, 0.1)
+                : float3(0.1, 0.85, 0.2);
+        }
+    }
+    float3 gray = float3(0.55, 0.55, 0.55);
+    float3 magenta = float3(0.8, 0.3, 0.8);
+    float3 blue = float3(0.15, 0.3, 1.0);
+    float3 c = near_fit >= SCREEN_FIT ? gray : magenta;
+    return lerp(blue, c, saturate(fit / SCREEN_FIT));
 }

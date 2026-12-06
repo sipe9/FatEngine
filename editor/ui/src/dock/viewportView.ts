@@ -33,6 +33,7 @@ export const VIEW_MODES: readonly { heading: string; modes: readonly ViewMode[] 
       { id: "light-count", label: "Light count" },
       { id: "shadow-levels", label: "Shadow levels" },
       { id: "gi", label: "GI probes" },
+      { id: "screen-probes", label: "GI screen probes" },
     ],
   },
   {

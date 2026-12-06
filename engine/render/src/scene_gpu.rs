@@ -184,6 +184,12 @@ pub enum DebugView {
     /// geometry, no direct light). Turns probe GI on (with the default settings if none are
     /// set).
     Gi,
+    /// Screen probes (GI v2 step 2; with `--gi-screen-probes on`): each probe a dot by its
+    /// history (red: started this frame, orange: under 8 frames, yellow: under 24, green:
+    /// older), and each pixel by the light its gather found: gray where the four probes around
+    /// it fit, magenta where the ring around them was needed, blue where the world cache fills
+    /// in.
+    ScreenProbes,
 }
 
 impl DebugView {
@@ -249,10 +255,11 @@ impl std::str::FromStr for DebugView {
             "rt-shading" => Ok(DebugView::RtShading),
             "reference" => Ok(DebugView::Reference),
             "gi" => Ok(DebugView::Gi),
+            "screen-probes" => Ok(DebugView::ScreenProbes),
             other => Err(format!(
                 "debug view is off, clusters, levels, triangles, raster, vt-mip, \
-                 vt-residency, light-count, shadow-levels, rt, rt-shading, reference or gi, \
-                 not '{other}'"
+                 vt-residency, light-count, shadow-levels, rt, rt-shading, reference, gi or \
+                 screen-probes, not '{other}'"
             )),
         }
     }
@@ -993,7 +1000,9 @@ impl GtaoTextures {
 
 /// The probes' light gathered for shading (M7.9, `vis_gi_gather`): the diffuse lobe's irradiance
 /// with the clipmap's coverage, the specular lobe's with the view depth it was gathered at, and
-/// the normal it was gathered at, at half the render size; their views and layouts.
+/// the normal it was gathered at, at half the render size; their views and layouts. With screen
+/// probes the diffuse light also keeps a per-pixel history (light, frames, normal, depth): two
+/// textures, one read and the other written, alternating.
 #[derive(Debug)]
 struct GiGatherTextures {
     size: (u32, u32),
@@ -1008,6 +1017,14 @@ struct GiGatherTextures {
     normal_uav: Descriptor,
     /// Diffuse, specular, normal.
     layouts: [TextureLayout; 3],
+    history: [Texture; 2],
+    history_srv: [Descriptor; 2],
+    history_uav: [Descriptor; 2],
+    history_layouts: [TextureLayout; 2],
+    /// The history this frame writes (the other is last frame's).
+    history_write: usize,
+    /// Whether the other history holds last frame's (not before the first frame).
+    history_valid: bool,
 }
 
 impl GiGatherTextures {
@@ -1038,7 +1055,35 @@ impl GiGatherTextures {
             usage,
             "fe.scene.gi_gather_normal",
         )?;
+        let history = [
+            device.create_texture(
+                size.0,
+                size.1,
+                Format::Rgba32Uint,
+                usage,
+                "fe.scene.gi_gather_history0",
+            )?,
+            device.create_texture(
+                size.0,
+                size.1,
+                Format::Rgba32Uint,
+                usage,
+                "fe.scene.gi_gather_history1",
+            )?,
+        ];
         Ok(GiGatherTextures {
+            history_srv: [
+                device.create_texture_srv(&history[0])?,
+                device.create_texture_srv(&history[1])?,
+            ],
+            history_uav: [
+                device.create_texture_uav(&history[0])?,
+                device.create_texture_uav(&history[1])?,
+            ],
+            history,
+            history_layouts: [TextureLayout::Undefined; 2],
+            history_write: 0,
+            history_valid: false,
             size,
             diffuse_srv: device.create_texture_srv(&diffuse)?,
             specular_srv: device.create_texture_srv(&specular)?,
@@ -3945,7 +3990,16 @@ impl SceneRenderer {
                     t.diffuse_uav.index(),
                     t.specular_uav.index(),
                 ],
-                [t.normal_srv.index(), t.normal_uav.index(), 0, 0],
+                [
+                    t.normal_srv.index(),
+                    t.normal_uav.index(),
+                    if t.history_valid {
+                        t.history_srv[1 - t.history_write].index()
+                    } else {
+                        u32::MAX
+                    },
+                    t.history_uav[t.history_write].index(),
+                ],
             )
         } else {
             self.gi_gather = None;
@@ -5081,7 +5135,33 @@ impl SceneRenderer {
                     normal_from,
                     TextureLayout::ShaderResource,
                 );
-                Some((diffuse, specular, normal))
+                let (write, read) = (t.history_write, 1 - t.history_write);
+                let [from0, from1] =
+                    std::mem::replace(&mut t.history_layouts, [TextureLayout::ShaderResource; 2]);
+                let from = [from0, from1];
+                let history_read = graph.import_texture(
+                    "gi gather history (last frame's)",
+                    &t.history[read],
+                    None,
+                    from[read],
+                    TextureLayout::ShaderResource,
+                );
+                let history_write = graph.import_texture(
+                    "gi gather history",
+                    &t.history[write],
+                    None,
+                    from[write],
+                    TextureLayout::ShaderResource,
+                );
+                t.history_write = read;
+                t.history_valid = true;
+                Some(GiGatherIds {
+                    diffuse,
+                    specular,
+                    normal,
+                    history_read,
+                    history_write,
+                })
             }
             _ => None,
         };
@@ -6324,15 +6404,27 @@ struct VisInputs {
     motion: Option<(ResourceId, ResourceId)>,
     /// Probe GI (M7.3): the irradiance and visibility atlases shading reads.
     gi: Option<GiResources>,
-    /// The probes' light for shading (M7.9): the diffuse, specular and normal textures the
-    /// gather pass writes and shading reads.
-    gi_gather: Option<(ResourceId, ResourceId, ResourceId)>,
+    /// The probes' light for shading (M7.9): the textures the gather pass writes and shading
+    /// reads, and its history.
+    gi_gather: Option<GiGatherIds>,
     /// GTAO (M7.6): its depth, raw and blurred textures.
     gtao: Option<(ResourceId, ResourceId, ResourceId)>,
     /// RT reflections (M7.7): the surfaces and weights shading writes.
     reflections: Option<(ResourceId, ResourceId)>,
     /// Volumetric fog (M7.8): its froxels and the integrated volume shading reads.
     fog: Option<FogResources>,
+}
+
+/// The gather pass's textures in a frame's graph ([`GiGatherTextures`]).
+#[derive(Debug, Clone, Copy)]
+struct GiGatherIds {
+    diffuse: ResourceId,
+    specular: ResourceId,
+    normal: ResourceId,
+    /// Last frame's history, read.
+    history_read: ResourceId,
+    /// This frame's history, written.
+    history_write: ResourceId,
 }
 
 /// The hierarchical depth buffer and what it holds.
@@ -6836,15 +6928,17 @@ fn add_visibility_passes<'a>(
     }
     // The probes' light at half resolution (M7.9): shading upsamples it, so the lookup runs at a
     // quarter of the pixels and not at shading's occupancy.
-    if let (Some(g), Some((diffuse, specular, normal))) = (r.gi, r.gi_gather) {
+    if let (Some(g), Some(ids)) = (r.gi, r.gi_gather) {
         let half = crate::gtao::half_size(size);
         let half_tiles = (half.0.div_ceil(8), half.1.div_ceil(8));
         let mut gather = graph
             .add_pass("gi-gather")
             .texture(l.vis, TextureUse::Sampled)
-            .texture(diffuse, TextureUse::Storage)
-            .texture(specular, TextureUse::Storage)
-            .texture(normal, TextureUse::Storage);
+            .texture(ids.diffuse, TextureUse::Storage)
+            .texture(ids.specular, TextureUse::Storage)
+            .texture(ids.normal, TextureUse::Storage)
+            .texture(ids.history_read, TextureUse::Sampled)
+            .texture(ids.history_write, TextureUse::Storage);
         if let Some(s) = screen {
             gather = gather
                 .buffer(s.probes[0], BufferUse::Storage(SCREEN_PROBE))
@@ -6910,11 +7004,11 @@ fn add_visibility_passes<'a>(
             .buffer(motion, BufferUse::ShaderRead(MOTION))
             .texture(velocity, TextureUse::Storage);
     }
-    if let Some((diffuse, specular, normal)) = r.gi_gather {
+    if let Some(ids) = r.gi_gather {
         shade = shade
-            .texture(diffuse, TextureUse::Sampled)
-            .texture(specular, TextureUse::Sampled)
-            .texture(normal, TextureUse::Sampled);
+            .texture(ids.diffuse, TextureUse::Sampled)
+            .texture(ids.specular, TextureUse::Sampled)
+            .texture(ids.normal, TextureUse::Sampled);
     }
     if let Some((_, _, blurred)) = r.gtao {
         shade = shade.texture(blurred, TextureUse::Sampled);
