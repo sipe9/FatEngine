@@ -1753,7 +1753,8 @@ void cache_maintain(uint3 id : SV_DispatchThreadID)
             float3 offset;
             float3 geometric;
             cache_claim_unpack(~claim, size, offset, geometric);
-            bool same = length(offset) < CACHE_CONFIRM_DISTANCE * size && dot(cache_unpack_normal(e.normal), geometric) > 0.9;
+            float3 placed_normal = cache_unpack_normal(e.normal);
+            bool same = abs(dot(offset, placed_normal)) < CACHE_CONFIRM_DISTANCE * size && dot(placed_normal, geometric) > 0.9;
             e.position += offset;
             e.normal = cache_pack_normal(geometric);
             entries[slot].position = e.position;

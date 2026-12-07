@@ -279,7 +279,9 @@ void cache_claim(uint slot, int3 cell, uint level, uint axis, float3 surface, fl
         float3 position = entries[slot].position;
         float3 offset = surface - position;
         float3 placed_normal = cache_unpack_normal(entries[slot].normal);
-        if (length(offset) < CACHE_CONFIRM_DISTANCE * size && dot(placed_normal, geometric) > 0.9
+        // Its own surface: the same plane (off it by under CACHE_CONFIRM_DISTANCE cells, facing
+        // the same way), anywhere in the cell's reach.
+        if (abs(dot(offset, placed_normal)) < CACHE_CONFIRM_DISTANCE * size && dot(placed_normal, geometric) > 0.9
             && (!cache_confirm_ray || cache_points_see(surface, geometric, position, placed_normal)))
         {
             InterlockedOr(entries[slot].flags, CACHE_CONFIRMED);
