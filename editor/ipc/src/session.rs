@@ -29,9 +29,9 @@ use fe_editor_model::{DiskChange, DocId, EditError, EditorModel, Recoverable};
 
 use crate::content::{self, Content, Trash};
 use crate::protocol::{
-    ClientMessage, DiskConflict, DocumentState, ErrorCode, FileEntry, IpcError, PROTOCOL_VERSION,
-    PageRect, RecoveryEntry, RendererState, Reply, Request, ServerMessage, Snapshot, ViewportRect,
-    ViewportStats,
+    ClientMessage, DiskConflict, DocumentState, ErrorCode, FileEntry, GizmoOptions, IpcError,
+    PROTOCOL_VERSION, PageRect, RecoveryEntry, RendererState, Reply, Request, ServerMessage,
+    Snapshot, ViewportRect, ViewportStats,
 };
 
 /// Where the UI shows its viewports (`viewports`): device pixels per CSS pixel, and each
@@ -189,6 +189,14 @@ impl Session {
         self.if_greeted(ServerMessage::ViewportStats {
             viewport: viewport.to_owned(),
             stats,
+        })
+    }
+
+    /// Tells a connected UI that viewport `viewport`'s keys changed its gizmo.
+    pub fn viewport_gizmo(&self, viewport: &str, gizmo: GizmoOptions) -> Vec<ServerMessage> {
+        self.if_greeted(ServerMessage::ViewportGizmo {
+            viewport: viewport.to_owned(),
+            gizmo,
         })
     }
 

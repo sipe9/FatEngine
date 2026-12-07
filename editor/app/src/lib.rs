@@ -31,6 +31,8 @@ mod auto;
 #[cfg(windows)]
 mod camera;
 #[cfg(windows)]
+mod gizmo;
+#[cfg(windows)]
 mod host;
 #[cfg(windows)]
 mod pick;

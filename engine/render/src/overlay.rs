@@ -1,4 +1,4 @@
-//! GPU 2D overlay (M2.5): a `DrawList` (clears, rectangles, text) rendered with one instanced
+//! GPU 2D overlay (M2.5): a `DrawList` (clears, rectangles, text, lines, triangles) rendered with one instanced
 //! draw of `Engine/Shaders/Overlay`, with text from a cooked distance-field font.
 
 use std::sync::Arc;
@@ -26,6 +26,10 @@ pub const OVERLAY_FONT: &str = "Engine/Fonts/Mono";
 const RING_BYTES: u64 = 4 * 1024 * 1024;
 const KIND_SOLID: u32 = 0;
 const KIND_GLYPH: u32 = 1;
+/// `rect`: the ends; `uv.x`: half the width.
+const KIND_LINE: u32 = 2;
+/// `rect.xy`, `rect.zw`, `uv.xy`: the corners.
+const KIND_TRIANGLE: u32 = 3;
 
 fn invalid(message: String) -> RhiError {
     RhiError::Api {
@@ -138,6 +142,30 @@ pub fn layout(
                     pen += glyph.advance * scale;
                 }
             }
+            DrawCmd::Line {
+                a,
+                b,
+                width,
+                color,
+                alpha,
+            } => out.push(OverlayInstance {
+                rect: [a[0], a[1], b[0], b[1]],
+                uv: [width.max(0.0) * 0.5, 0.0, 0.0, 0.0],
+                color: [color[0], color[1], color[2], *alpha],
+                kind: KIND_LINE,
+                reserved: [0; 3],
+            }),
+            DrawCmd::Triangle {
+                points: [p0, p1, p2],
+                color,
+                alpha,
+            } => out.push(OverlayInstance {
+                rect: [p0[0], p0[1], p1[0], p1[1]],
+                uv: [p2[0], p2[1], 0.0, 0.0],
+                color: [color[0], color[1], color[2], *alpha],
+                kind: KIND_TRIANGLE,
+                reserved: [0; 3],
+            }),
         }
     }
 }

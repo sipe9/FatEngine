@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ViewportStats } from "../../../schema/ipc";
-import { statsLines, VIEW_MODES, viewMode } from "./viewportView.ts";
+import { DEFAULT_GIZMO, DEFAULT_SNAP, gizmoOptions, snapLabel, statsLines, VIEW_MODES, viewMode } from "./viewportView.ts";
 
 const stats: ViewportStats = {
   fps: 0,
@@ -34,4 +34,27 @@ test("stats name the map, or the selection, then counts, size, GPU time and fram
   });
   assert.equal(statsLines(stats, ["A", "B"], "Sky", true).title, "2 selected");
   assert.equal(statsLines(stats, [], "Sky", true).lines.at(-1), "0 fps");
+});
+
+test("gizmo options keep known choices and fall back to the defaults", () => {
+  assert.deepEqual(gizmoOptions(null), DEFAULT_GIZMO);
+  assert.deepEqual(gizmoOptions({ tool: "rotate", space: "local", center: "individual" }), {
+    tool: "rotate",
+    space: "local",
+    center: "individual",
+    snap: DEFAULT_SNAP,
+  });
+  assert.deepEqual(gizmoOptions({ tool: "spin", space: 3 }), DEFAULT_GIZMO);
+  // Snapping keeps flags and positive steps; anything else is the default.
+  assert.deepEqual(gizmoOptions({ snap: { move_on: true, move_step: 1, rotate_step: -5, scale_on: "yes" } }).snap, {
+    ...DEFAULT_SNAP,
+    move_on: true,
+    move_step: 1,
+  });
+});
+
+test("snap steps read with their units", () => {
+  assert.equal(snapLabel("move", 0.25), "0.25 m");
+  assert.equal(snapLabel("rotate", 22.5), "22.5°");
+  assert.equal(snapLabel("scale", 0.1), "0.1");
 });

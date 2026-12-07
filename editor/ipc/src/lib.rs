@@ -33,8 +33,8 @@ pub mod typescript;
 
 pub use mirror::Mirror;
 pub use protocol::{
-    ClientMessage, DiskConflict, DocumentState, ErrorCode, FileEntry, IpcError, PROTOCOL_VERSION,
-    PageRect, RecoveryEntry, RendererState, Reply, Request, ServerMessage, Snapshot, ViewportRect,
-    ViewportStats,
+    ActionCenter, ClientMessage, DiskConflict, DocumentState, ErrorCode, FileEntry, GizmoOptions,
+    GizmoSnap, GizmoSpace, GizmoTool, IpcError, PROTOCOL_VERSION, PageRect, RecoveryEntry,
+    RendererState, Reply, Request, ServerMessage, Snapshot, ViewportRect, ViewportStats,
 };
 pub use session::{Session, ViewportLayout, WindowRequest, ipc_error, snapshot};

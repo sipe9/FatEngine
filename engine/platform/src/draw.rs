@@ -28,6 +28,20 @@ pub enum DrawCmd {
         color: LinearRgb,
         text: String,
     },
+    /// An anti-aliased line `width` pixels wide (sub-pixel positions; the GPU overlay only).
+    Line {
+        a: [f32; 2],
+        b: [f32; 2],
+        width: f32,
+        color: LinearRgb,
+        alpha: f32,
+    },
+    /// A filled triangle (sub-pixel positions; the GPU overlay only).
+    Triangle {
+        points: [[f32; 2]; 3],
+        color: LinearRgb,
+        alpha: f32,
+    },
 }
 
 /// The commands of one frame, in painter's order.
@@ -58,6 +72,24 @@ impl DrawList {
             size,
             color,
             text: text.into(),
+        });
+    }
+
+    pub fn line(&mut self, a: [f32; 2], b: [f32; 2], width: f32, color: LinearRgb, alpha: f32) {
+        self.cmds.push(DrawCmd::Line {
+            a,
+            b,
+            width,
+            color,
+            alpha,
+        });
+    }
+
+    pub fn triangle(&mut self, points: [[f32; 2]; 3], color: LinearRgb, alpha: f32) {
+        self.cmds.push(DrawCmd::Triangle {
+            points,
+            color,
+            alpha,
         });
     }
 

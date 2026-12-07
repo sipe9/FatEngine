@@ -8,6 +8,7 @@
 import type {
   ErrorCode,
   FileEntry,
+  GizmoOptions,
   JsonValue,
   ProtocolVersion,
   Reply,
@@ -51,6 +52,7 @@ export class Client {
   readonly #filesListeners = new Set<() => void>();
   readonly #pickedListeners = new Set<(doc: number) => void>();
   readonly #statsListeners = new Set<(viewport: string, stats: ViewportStats) => void>();
+  readonly #gizmoListeners = new Set<(viewport: string, gizmo: GizmoOptions) => void>();
   readonly #closeListeners = new Set<(files: string[]) => void>();
 
   constructor(send: (text: string) => void) {
@@ -102,6 +104,12 @@ export class Client {
     return () => this.#statsListeners.delete(listener);
   }
 
+  /** Calls `listener` when a viewport's keys changed its gizmo (Q W E R, X). */
+  onViewportGizmo(listener: (viewport: string, gizmo: GizmoOptions) => void): () => void {
+    this.#gizmoListeners.add(listener);
+    return () => this.#gizmoListeners.delete(listener);
+  }
+
   /** Calls `listener` with the unsaved files when the window is closing: the UI asks, then
    *  calls `quit` (or nothing, to stay open). */
   onConfirmClose(listener: (files: string[]) => void): () => void {
@@ -121,6 +129,8 @@ export class Client {
       for (const listener of this.#pickedListeners) listener(message.doc);
     } else if (message.type === "viewport_stats") {
       for (const listener of this.#statsListeners) listener(message.viewport, message.stats);
+    } else if (message.type === "viewport_gizmo") {
+      for (const listener of this.#gizmoListeners) listener(message.viewport, message.gizmo);
     } else if (message.type === "confirm_close") {
       for (const listener of this.#closeListeners) listener(message.files);
     } else if (message.type === "reply") {

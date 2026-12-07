@@ -494,19 +494,21 @@ impl MapView {
         }
     }
 
-    /// Renders `world` from `camera` at `size` pixels (the swapchain follows the size). Waits
-    /// for a frame slot, so a visible view paces the loop to the display.
+    /// Renders `world` from `camera` at `size` pixels (the swapchain follows the size), with
+    /// `overlay` drawn over it (the editor's gizmos). Waits for a frame slot, so a visible view
+    /// paces the loop to the display.
     pub fn render(
         &mut self,
         world: &mut MapWorld,
         camera: Camera,
         size: (u32, u32),
+        overlay: &DrawList,
     ) -> Result<(), RunError> {
         world.scene.camera = camera;
         match &mut self.presenter {
             Presenter::Gpu(p) => p
                 .present_scene(
-                    &DrawList::default(),
+                    overlay,
                     Some(&mut world.scene),
                     (size.0.max(1), size.1.max(1)),
                 )

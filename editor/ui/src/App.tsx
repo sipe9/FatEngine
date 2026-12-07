@@ -3,7 +3,7 @@
 // document state; this keeps only view state (which document is showing, which map is the
 // level, what Details shows, the file chosen in Content, the log of notices, the dock's layout).
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FileEntry } from "../../schema/ipc";
 import { Dock, resetDockLayout, showDockPanel } from "./dock/Dock.tsx";
 import { FIXED_PANELS, isMap } from "./dock/layout.ts";
@@ -11,7 +11,7 @@ import { type Notice, useClient, useEditorState } from "./editor.ts";
 import { RecoveryBanner } from "./FileNotices.tsx";
 import { ask, confirmDanger, DialogHost, type MenuEntry } from "./kit/index.ts";
 import type { MenuBarMenu } from "./MenuBar.tsx";
-import { deleteSelected, duplicateSelected, selectedEntities } from "./outliner/commands.ts";
+import { copied, copySelected, cutSelected, deleteSelected, duplicateSelected, onClipboard, pasteInto, selectedEntities } from "./outliner/commands.ts";
 import { baseName, errorText, shortenPaths } from "./text.ts";
 import { Toolbar } from "./Toolbar.tsx";
 import { setViewportClient } from "./viewports.ts";
@@ -195,6 +195,29 @@ export function App() {
     if (level === null || d === undefined || st == null) return;
     await duplicateSelected(client, attempt, level, d.root as never, st.selection);
   }, [attempt, client]);
+  // Cut, copy and paste: the editor's clipboard (any map of this session). Each is true when
+  // it did something, so a shortcut with nothing to do is left to the page.
+  const clipboard = useSyncExternalStore(onClipboard, copied);
+  const levelRoot = () => {
+    const level = levelRef.current;
+    const st = latest.current.state;
+    const d = level === null ? undefined : st?.documents.get(level);
+    return level === null || d === undefined || st == null ? null : { level, root: d.root as never, selection: st.selection };
+  };
+  const copySelection = useCallback(() => {
+    const at = levelRoot();
+    const done = at !== null && copySelected(at.level, at.root, at.selection);
+    if (done) report("Copied");
+    return done;
+  }, [report]);
+  const cutSelection = useCallback(async () => {
+    const at = levelRoot();
+    return at !== null && (await cutSelected(client, attempt, at.level, at.root, at.selection));
+  }, [attempt, client]);
+  const pasteSelection = useCallback(async () => {
+    const at = levelRoot();
+    return at !== null && (await pasteInto(client, attempt, at.level, at.root));
+  }, [attempt, client]);
 
   // Shortcuts. In a text field, Ctrl+Z and Ctrl+Y (and Delete) belong to the field.
   useEffect(() => {
@@ -207,9 +230,21 @@ export function App() {
       }
       if (!e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
+      const entities = () => {
+        const level = levelRef.current;
+        return level !== null && selectedEntities(latest.current.state?.selection ?? [], level).length > 0;
+      };
       if (key === "d" && !inField && !e.shiftKey) {
         e.preventDefault();
         void duplicateSelection();
+      } else if ((key === "c" || key === "x") && !inField && !e.shiftKey && entities()) {
+        // With no placement or light selected, the page keeps Ctrl+C (copying its text).
+        e.preventDefault();
+        if (key === "c") copySelection();
+        else void cutSelection();
+      } else if (key === "v" && !inField && !e.shiftKey && copied() !== null) {
+        e.preventDefault();
+        void pasteSelection();
       } else if (key === "s") {
         e.preventDefault();
         void (e.shiftKey ? saveAll() : save());
@@ -223,7 +258,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [save, saveAll, undo, redo, deleteSelection, duplicateSelection]);
+  }, [save, saveAll, undo, redo, deleteSelection, duplicateSelection, copySelection, cutSelection, pasteSelection]);
 
   const close = useCallback(
     async (doc: number) => {
@@ -383,6 +418,10 @@ export function App() {
     redo: () => void redo(),
     duplicate: () => void duplicateSelection(),
     remove: () => void deleteSelection(),
+    cut: () => void cutSelection(),
+    copy: () => void copySelection(),
+    paste: () => void pasteSelection(),
+    canPaste: clipboard !== null,
     select: (items) => {
       void attempt(() => client.execute("selection.set", { items }));
       if (map !== null) focusLevel({ doc: map, key: "selection", show: "selection" });
@@ -441,6 +480,10 @@ interface MenuActions {
   redo: () => void;
   duplicate: () => void;
   remove: () => void;
+  cut: () => void;
+  copy: () => void;
+  paste: () => void;
+  canPaste: boolean;
   select: (items: { doc: number; path: string }[]) => void;
   deselect: () => void;
 }
@@ -486,6 +529,9 @@ function menuBar(a: MenuActions): MenuBarMenu[] {
         item("undo", a.state.undo === null ? "Undo" : `Undo ${a.state.undo}`, a.undo, { shortcut: "Ctrl+Z", disabled: a.state.undo === null }),
         item("redo", a.state.redo === null ? "Redo" : `Redo ${a.state.redo}`, a.redo, { shortcut: "Ctrl+Y", disabled: a.state.redo === null }),
         { kind: "separator" },
+        item("cut", "Cut", a.cut, { shortcut: "Ctrl+X", disabled: chosen === 0 }),
+        item("copy", "Copy", a.copy, { shortcut: "Ctrl+C", disabled: chosen === 0 }),
+        item("paste", "Paste", a.paste, { shortcut: "Ctrl+V", disabled: !a.canPaste || a.level === null }),
         item("duplicate", "Duplicate", a.duplicate, { shortcut: "Ctrl+D", disabled: chosen === 0 }),
         item("delete", "Delete", a.remove, { shortcut: "Delete", disabled: chosen === 0, danger: true }),
       ],
@@ -530,6 +576,7 @@ const SHORTCUTS: [string, string][] = [
   ["Ctrl+Y, Ctrl+Shift+Z", "Redo"],
   ["Click", "Select (in a viewport or the Outliner)"],
   ["Delete, Ctrl+D", "Delete or duplicate the selected placements and lights"],
+  ["Ctrl+X, Ctrl+C, Ctrl+V", "Cut, copy or paste placements and lights (into any map)"],
   ["F2, double-click", "Rename in the Outliner"],
   ["Ctrl+click, Shift+click", "Add to the selection, select a run"],
   ["F", "Frame the selection, or the whole map"],

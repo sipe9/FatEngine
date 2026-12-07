@@ -235,6 +235,8 @@ mod gdi {
                             let _ = TextOutW(self.dc, *x, *y, &wide);
                         }
                     }
+                    // Lines and triangles are for the GPU overlay (editor gizmos).
+                    DrawCmd::Line { .. } | DrawCmd::Triangle { .. } => {}
                 }
             }
             // SAFETY: make sure all GDI drawing has landed before anyone reads or blits.
@@ -325,7 +327,7 @@ mod software {
                         (*x, *y, *width, *height),
                         pack(to_srgb8(*color)),
                     ),
-                    DrawCmd::Text { .. } => {}
+                    DrawCmd::Text { .. } | DrawCmd::Line { .. } | DrawCmd::Triangle { .. } => {}
                 }
             }
         }

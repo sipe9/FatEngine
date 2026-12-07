@@ -12,7 +12,7 @@
 
 import "./outliner.css";
 
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { DocumentState } from "../../../schema/ipc";
 import { isMap } from "../dock/layout.ts";
 import { useClient } from "../editor.ts";
@@ -22,7 +22,7 @@ import { assetLabel } from "../kit/assets.ts";
 import { type MenuEntry, MenuButton, useContextMenu } from "../kit/index.ts";
 import { baseName } from "../text.ts";
 import { useWorkbench } from "../workbench.ts";
-import { applyOps, deleteSelected, duplicateSelected, selectedEntities } from "./commands.ts";
+import { applyOps, copied, copySelected, cutSelected, deleteSelected, duplicateSelected, onClipboard, pasteInto, selectedEntities } from "./commands.ts";
 import { addFolder, addLight, addPlacement, deleteFolder, moveToFolder, type Op, rename, renameFolder, setHidden, setLocked } from "./edits.ts";
 import {
   CATEGORIES,
@@ -283,6 +283,7 @@ function MapTree({ document, names, scenes, search, filtered, toggled, onToggle,
   const menu = useContextMenu(`outliner:${tag}:menu`);
   const drag = useRef<Drag | null>(null);
   const [dropOn, setDropOn] = useState<string | null>(null);
+  const clipboard = useSyncExternalStore(onClipboard, copied);
   const justDragged = useRef(false);
   const newFolder = (d: number, p: string) => setRenaming(`${d}:folder:${p}`);
 
@@ -339,6 +340,7 @@ function MapTree({ document, names, scenes, search, filtered, toggled, onToggle,
     if (node.kind === "map") {
       return [
         { kind: "submenu", id: "add", label: "Add", entries: addEntries(document, "", scenes, run, newFolder) },
+        { kind: "item", id: "paste", label: "Paste", shortcut: "Ctrl+V", disabled: clipboard === null, onSelect: () => void pasteInto(client, wb.attempt, doc, root) },
         { kind: "separator" },
         { kind: "item", id: "level", label: "Make it the level", disabled: wb.map === doc, onSelect: () => wb.showMap(doc) },
         { kind: "item", id: "close", label: "Close map", onSelect: () => wb.close(doc) },
@@ -361,6 +363,9 @@ function MapTree({ document, names, scenes, search, filtered, toggled, onToggle,
     const here = node.folder ?? "";
     return [
       { kind: "item", id: "rename", label: "Rename", shortcut: "F2", disabled: paths.length !== 1, onSelect: () => setRenaming(key) },
+      { kind: "item", id: "cut", label: "Cut", shortcut: "Ctrl+X", onSelect: () => void cutSelected(client, wb.attempt, doc, root, items) },
+      { kind: "item", id: "copy", label: "Copy", shortcut: "Ctrl+C", onSelect: () => copySelected(doc, root, items) },
+      { kind: "item", id: "paste", label: "Paste", shortcut: "Ctrl+V", disabled: clipboard === null, onSelect: () => void pasteInto(client, wb.attempt, doc, root) },
       { kind: "item", id: "duplicate", label: "Duplicate", shortcut: "Ctrl+D", onSelect: () => void duplicateSelected(client, wb.attempt, doc, root, items) },
       { kind: "item", id: "delete", label: "Delete", shortcut: "Delete", danger: true, onSelect: () => void deleteSelected(client, wb.attempt, doc, items) },
       { kind: "separator" },

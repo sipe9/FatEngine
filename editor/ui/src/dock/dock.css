@@ -191,6 +191,24 @@
   background: var(--raised);
 }
 
+/* The tool buttons sit together as one group. */
+.viewport-tools {
+  display: flex;
+  gap: 1px;
+}
+
+.viewport-bar.left {
+  right: auto;
+  left: var(--s2);
+}
+
+/* A snapping toggle and its step sit together. */
+.viewport-snap {
+  display: flex;
+  gap: 1px;
+  margin-left: var(--s1);
+}
+
 .viewport-toggle {
   display: grid;
   place-items: center;

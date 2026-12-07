@@ -6,7 +6,8 @@
 //!   when it crosses a viewport (a dock drag, a slider). Moves with no button down go to the
 //!   page, which keeps its hover states right.
 //! - **Keyboard:** a viewport that takes a press takes the keyboard focus from the page, so
-//!   W A S D fly and F frames there rather than typing into a field; the next press in the
+//!   W A S D fly (while looking) and F frames there rather than typing into a field; not
+//!   looking, Q W E R pick the gizmo's tool and X its axes; the next press in the
 //!   page gives the focus back. Ctrl shortcuts (undo, save) still reach the page's handler.
 //! - **Drags** hide the cursor and put it back where the press was after each move, so they
 //!   never run out of screen (not in automated runs, which post their own positions).
@@ -52,13 +53,48 @@ pub(crate) enum Event {
     /// F: look at the selection, or the whole map.
     Frame { viewport: String },
     /// A left click (press and release without moving): pick what is at `x`, `y` (client
-    /// pixels).
+    /// pixels). It comes before its gesture's `Release`.
     Click {
         viewport: String,
         x: i32,
         y: i32,
         pick: Pick,
     },
+    /// The left button went down without Alt, at `x`, `y` (client pixels): on a gizmo handle
+    /// it starts a drag (and its click picks nothing).
+    Press { viewport: String, x: i32, y: i32 },
+    /// The cursor moved while that button is down (`snap`: Ctrl is down).
+    Move {
+        viewport: String,
+        x: i32,
+        y: i32,
+        snap: bool,
+    },
+    /// That button came up.
+    Release { viewport: String },
+    /// A gizmo key (Q W E R, X), when the viewport is not flying.
+    Gizmo { viewport: String, key: GizmoKey },
+}
+
+/// What a gizmo key does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GizmoKey {
+    Tool(fe_editor_ipc::GizmoTool),
+    /// X: World and Local axes.
+    ToggleSpace,
+}
+
+/// The gizmo key `vk` is, if any.
+fn gizmo_key(vk: u16) -> Option<GizmoKey> {
+    use fe_editor_ipc::GizmoTool;
+    match u8::try_from(vk).ok()? {
+        b'Q' => Some(GizmoKey::Tool(GizmoTool::Select)),
+        b'W' => Some(GizmoKey::Tool(GizmoTool::Move)),
+        b'E' => Some(GizmoKey::Tool(GizmoTool::Rotate)),
+        b'R' => Some(GizmoKey::Tool(GizmoTool::Scale)),
+        b'X' => Some(GizmoKey::ToggleSpace),
+        _ => None,
+    }
 }
 
 /// What a click does to the selection (as clicks in the Outliner do).
@@ -270,6 +306,13 @@ pub(crate) fn route_mouse(
                 } else {
                     Pick::Replace
                 };
+                if drag.is_none() && msg == WM_LBUTTONDOWN {
+                    r.events.push(Event::Press {
+                        viewport: viewport.clone(),
+                        x,
+                        y,
+                    });
+                }
                 r.gesture = Some(Gesture {
                     viewport,
                     drag,
@@ -332,6 +375,14 @@ pub(crate) fn route_mouse(
                         dx: dx as f32,
                         dy: dy as f32,
                     });
+                } else if g.drag.is_none() && (dx, dy) != (0, 0) {
+                    let viewport = g.viewport.clone();
+                    r.events.push(Event::Move {
+                        viewport,
+                        x,
+                        y,
+                        snap: wparam.0 & 0x0008 != 0, // MK_CONTROL
+                    });
                 }
                 Routed::Viewport
             }
@@ -346,14 +397,18 @@ pub(crate) fn route_mouse(
                 // SAFETY: plain Win32 call.
                 let _ = unsafe { ReleaseCapture() };
                 if let Some(g) = r.gesture.as_ref() {
+                    let viewport = g.viewport.clone();
+                    let left = g.drag.is_none();
                     if let Some(((x, y), pick)) = g.click {
-                        let viewport = g.viewport.clone();
                         r.events.push(Event::Click {
-                            viewport,
+                            viewport: viewport.clone(),
                             x,
                             y,
                             pick,
                         });
+                    }
+                    if left {
+                        r.events.push(Event::Release { viewport });
                     }
                     end_gesture(&mut r);
                     Routed::Viewport
@@ -403,6 +458,11 @@ fn end_gesture(r: &mut Router) {
 pub(crate) fn capture_lost() {
     ROUTER.with(|r| {
         if let Ok(mut r) = r.try_borrow_mut() {
+            // A left gesture's end still reaches the viewport (a gizmo drag ends).
+            if let Some(g) = r.gesture.as_ref().filter(|g| g.drag.is_none()) {
+                let viewport = g.viewport.clone();
+                r.events.push(Event::Release { viewport });
+            }
             end_gesture(&mut r);
             r.page_gesture = false;
         }
@@ -449,8 +509,18 @@ pub(crate) fn route_key(msg: u32, wparam: WPARAM) -> KeyRouted {
             }
             WM_KEYDOWN if vk == VK_DELETE.0 && !ctrl => KeyRouted::Delete,
             WM_KEYDOWN | WM_SYSKEYDOWN => {
+                let looking = r
+                    .gesture
+                    .as_ref()
+                    .is_some_and(|g| g.drag == Some(Drag::Look));
                 if vk == u16::from(b'F') && !r.keys.contains(&vk) {
                     r.events.push(Event::Frame { viewport });
+                } else if msg == WM_KEYDOWN
+                    && !looking
+                    && !r.keys.contains(&vk)
+                    && let Some(key) = gizmo_key(vk)
+                {
+                    r.events.push(Event::Gizmo { viewport, key });
                 }
                 r.keys.insert(vk);
                 // Alt alone would open the window menu: the viewport keeps it (Alt + F4 and

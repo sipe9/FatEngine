@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Json } from "../inspector/controls.ts";
-import { addFolder, addLight, addPlacement, deleteEntities, deleteFolder, duplicateEntities, moveToFolder, rename, renameFolder, setHidden } from "./edits.ts";
+import { addFolder, addLight, addPlacement, copyEntities, deleteEntities, deleteFolder, duplicateEntities, pasteEntities, moveToFolder, rename, renameFolder, setHidden } from "./edits.ts";
 import { entitiesIn, freshFolder, MAP_FOCUS, outlineOf, visibleRows } from "./outline.ts";
 
 const HELMET = "084da671-a653-4c51-83c4-0bc9ee3befb7";
@@ -178,4 +178,28 @@ test("entities: delete from the end, duplicate after the last, add creating what
   });
   assert.equal(addPlacement(map, HELMET).added, "/settings/scenes/3");
   assert.equal(addPlacement(bare, HELMET).ops[0]?.path, "/settings/scenes");
+});
+
+test("copy and paste: copies in the selection's order, pasted after the last, folders the map lacks left out", () => {
+  assert.equal(copyEntities(map, ["/settings/clear_color"]), null);
+  const copied = copyEntities(map, ["/settings/scenes/1", "/settings/lighting/lights/1", "/settings/scenes/0"]);
+  assert.deepEqual(copied, {
+    scenes: [{ scene: HELMET, editor: { name: "Hero helmet", folder: "Props", locked: true } }, { scene: STAGE }],
+    lights: [{ lumens: 2, editor: { folder: "Props/Lamps", hidden: true } }],
+  });
+  if (copied === null) return;
+  // Into the same map: after the last of each list, folders kept.
+  const same = pasteEntities(map, copied);
+  assert.deepEqual(same.added, ["/settings/scenes/3", "/settings/scenes/4", "/settings/lighting/lights/3"]);
+  assert.deepEqual(same.ops[0], { op: "insert", path: "/settings/scenes/3", value: copied.scenes[0] });
+  // Into a map with no placements, lights or folders: the lists are made, the folders dropped.
+  const bare: Json = { settings: { clear_color: [0, 0, 0] } };
+  const other = pasteEntities(bare, copied);
+  assert.deepEqual(other.added, ["/settings/scenes/0", "/settings/scenes/1", "/settings/lighting/lights/0"]);
+  assert.deepEqual(other.ops, [
+    { op: "insert", path: "/settings/scenes", value: [{ scene: HELMET, editor: { name: "Hero helmet", locked: true } }, { scene: STAGE }] },
+    { op: "insert", path: "/settings/lighting", value: { lights: [{ lumens: 2, editor: { hidden: true } }] } },
+  ]);
+  // Pasting does not change what was copied.
+  assert.deepEqual(copied.scenes[0], { scene: HELMET, editor: { name: "Hero helmet", folder: "Props", locked: true } });
 });

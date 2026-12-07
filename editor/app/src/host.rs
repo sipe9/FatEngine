@@ -659,7 +659,17 @@ impl Host {
                 .layout(layout, &self.dcomp, &self.root, &self.web_visual)?;
             commit = true;
         }
-        let outcome = self.viewports.frame(&self.model);
+        let outcome = self.viewports.frame(&mut self.model);
+        // A gizmo drag edited the map: the UI hears it as any change.
+        if outcome.edited {
+            for events in self.session.pump_text(&mut self.model) {
+                self.post(&events);
+            }
+        }
+        for (viewport, gizmo) in &outcome.gizmo {
+            let out = self.session.viewport_gizmo(viewport, *gizmo);
+            self.post_all(&out);
+        }
         if let Some(state) = outcome.renderer {
             let out = self.session.set_renderer(state);
             self.post_all(&out);

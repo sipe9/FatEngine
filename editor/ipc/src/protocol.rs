@@ -180,6 +180,113 @@ pub struct ViewportRect {
     /// Send its `viewport_stats` (a few times a second while they change).
     #[serde(default)]
     pub stats: bool,
+    /// The transform gizmo's tool, axes and action centre. The viewport's keys change them in
+    /// the core too (`viewport_gizmo`).
+    #[serde(default)]
+    pub gizmo: GizmoOptions,
+}
+
+/// How a viewport's transform gizmo works (editor/app/src/gizmo.rs).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+pub struct GizmoOptions {
+    #[serde(default)]
+    pub tool: GizmoTool,
+    #[serde(default)]
+    pub space: GizmoSpace,
+    #[serde(default)]
+    pub center: ActionCenter,
+    #[serde(default)]
+    pub snap: GizmoSnap,
+}
+
+/// The gizmo's snapping: each kind on or off, and its step. Ctrl while dragging turns it the
+/// other way. Moves along World axes snap the primary placement's position to a grid of the
+/// step; along other axes, the distance moved. Turns snap the angle turned; scale snaps the
+/// primary placement's scale.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+pub struct GizmoSnap {
+    #[serde(default)]
+    pub move_on: bool,
+    /// Metres.
+    #[serde(default = "snap_move_step")]
+    #[reflect(unit = "m")]
+    pub move_step: f32,
+    #[serde(default)]
+    pub rotate_on: bool,
+    #[serde(default = "snap_rotate_step")]
+    #[reflect(unit = "degrees")]
+    pub rotate_step: f32,
+    #[serde(default)]
+    pub scale_on: bool,
+    #[serde(default = "snap_scale_step")]
+    pub scale_step: f32,
+}
+
+fn snap_move_step() -> f32 {
+    0.25
+}
+
+fn snap_rotate_step() -> f32 {
+    15.0
+}
+
+fn snap_scale_step() -> f32 {
+    0.1
+}
+
+impl Default for GizmoSnap {
+    fn default() -> GizmoSnap {
+        GizmoSnap {
+            move_on: false,
+            move_step: snap_move_step(),
+            rotate_on: false,
+            rotate_step: snap_rotate_step(),
+            scale_on: false,
+            scale_step: snap_scale_step(),
+        }
+    }
+}
+
+/// What dragging the selection in a viewport does (keys Q W E R).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[serde(rename_all = "snake_case")]
+pub enum GizmoTool {
+    /// No gizmo: clicks select.
+    Select,
+    #[default]
+    Move,
+    Rotate,
+    /// Uniform (placements have one scale).
+    Scale,
+}
+
+/// The gizmo's axes (key X toggles World and Local).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[serde(rename_all = "snake_case")]
+pub enum GizmoSpace {
+    #[default]
+    World,
+    /// The primary selected placement's own axes.
+    Local,
+    /// The view's: right, up, towards the viewer.
+    Screen,
+}
+
+/// Where the gizmo stands and what rotation and scale turn about (as Modo's action centres).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionCenter {
+    /// The selection's bounds' centre.
+    #[default]
+    Selection,
+    /// The primary placement's origin.
+    Pivot,
+    /// Each placement about its own origin (and with Local axes, along its own axes).
+    Individual,
+    /// The world's origin.
+    Origin,
 }
 
 /// What a viewport shows and how fast, for its on-screen stats.
@@ -252,6 +359,11 @@ pub enum ServerMessage {
     ViewportStats {
         viewport: String,
         stats: ViewportStats,
+    },
+    /// A viewport's keys changed its gizmo (Q W E R, X): the UI shows and keeps the choice.
+    ViewportGizmo {
+        viewport: String,
+        gizmo: GizmoOptions,
     },
     /// The window is closing with unsaved changes in these files: the UI asks whether to save
     /// them, then sends `quit`, or nothing to stay open.

@@ -1,6 +1,6 @@
 // What the Outliner changes in a map, as `doc.apply` ops (one undo step each): entities' editor
-// sections (name, folder, hidden, locked), the map's folder list, and adding, duplicating and
-// deleting placements and lights. Plain functions over the document's JSON, so Node tests them.
+// sections (name, folder, hidden, locked), the map's folder list, and adding, duplicating,
+// pasting and deleting placements and lights. Plain functions over the document's JSON, so Node tests them.
 
 import type { Json } from "../inspector/controls.ts";
 import { editorOf, type EditorState, foldersOf, LIGHTING, LIGHTS, parentFolder, SCENES } from "./outline.ts";
@@ -162,6 +162,56 @@ export function duplicateEntities(root: Json, paths: readonly string[]): { ops: 
     ops.push({ op: "insert", path: `${list}/${i}`, value: structuredClone(value) });
     added.push(`${list}/${i}`);
   }
+  return { ops, added };
+}
+
+/** Placements and lights as copied (Ctrl+C, Ctrl+X): their JSON, in the selection's order. */
+export interface Copied {
+  scenes: Json[];
+  lights: Json[];
+}
+
+/** Copies of the entities at `paths`; `null` when there are none. */
+export function copyEntities(root: Json, paths: readonly string[]): Copied | null {
+  const copied: Copied = { scenes: [], lights: [] };
+  for (const p of paths) {
+    const value = at(root, p);
+    const list = p.slice(0, p.lastIndexOf("/"));
+    if (value === undefined) continue;
+    if (list === SCENES) copied.scenes.push(structuredClone(value));
+    else if (list === LIGHTS) copied.lights.push(structuredClone(value));
+  }
+  return copied.scenes.length + copied.lights.length === 0 ? null : copied;
+}
+
+/** Ops appending `copied` to `root`'s lists where they were (creating the lists, and the
+ *  lighting, when the map has none); a folder the map does not have is left out. Returns
+ *  the ops and the new entries' pointers. */
+export function pasteEntities(root: Json, copied: Copied): { ops: Op[]; added: string[] } {
+  const folders = new Set(foldersOf(root));
+  const fit = (value: Json): Json => {
+    const o = object(value);
+    if (o === undefined) return structuredClone(value);
+    const e = editorOf(value);
+    const { editor: _, ...rest } = structuredClone(o);
+    const kept = section(e.folder !== undefined && !folders.has(e.folder) ? { ...e, folder: undefined } : e);
+    return kept === undefined ? rest : { ...rest, editor: kept };
+  };
+  const ops: Op[] = [];
+  const added: string[] = [];
+  const place = (list: string, values: Json[], container: () => Op) => {
+    if (values.length === 0) return;
+    const n = length(root, list);
+    if (at(root, list) === undefined) ops.push(container());
+    else values.forEach((v, k) => ops.push({ op: "insert", path: `${list}/${n + k}`, value: v }));
+    values.forEach((_, k) => added.push(`${list}/${n + k}`));
+  };
+  const scenes = copied.scenes.map(fit);
+  const lights = copied.lights.map(fit);
+  place(SCENES, scenes, () => ({ op: "insert", path: SCENES, value: scenes }));
+  place(LIGHTS, lights, () =>
+    at(root, LIGHTING) === undefined ? { op: "insert", path: LIGHTING, value: { lights } } : { op: "insert", path: LIGHTS, value: lights },
+  );
   return { ops, added };
 }
 

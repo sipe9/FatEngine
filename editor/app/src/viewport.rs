@@ -17,6 +17,10 @@
 //!   in the next frame, answered a couple of frames later) and changes the document's selection
 //!   as a click in the Outliner would (pick.rs); the host applies it. Every frame each world
 //!   outlines the placements the document has selected, however they were selected.
+//! - **The transform gizmo** (gizmo.rs) stands on the selected placements when the UI's tool
+//!   is move, rotate or scale: a left press on a handle drags it (its click selects nothing),
+//!   and every move writes the placements' transforms to the document, one undo step per
+//!   drag. Q W E R and X change the tool and the axes here and tell the UI.
 //! - **Hover:** the placement under the cursor (no button down) is outlined more faintly. A
 //!   move asks for a pick of its own (one at a time); a viewport renders while a pick waits,
 //!   and briefly after the hovered placement changes.
@@ -40,14 +44,16 @@ use std::time::{Duration, Instant};
 
 use fe_cook::MapSource;
 use fe_cook::map_source::EditorEntitySource;
-use fe_editor_ipc::{RendererState, ViewportLayout, ViewportStats};
+use fe_editor_ipc::{GizmoOptions, GizmoSpace, RendererState, ViewportLayout, ViewportStats};
 use fe_editor_model::{DocId, EditorModel, Item, Path as JsonPath};
 use fe_game::GpuArg;
 use fe_game::view::{DebugView, MapView, MapWorld, ViewEngine, framing_camera};
-use fe_math::Camera;
+use fe_math::{Camera, Vec2, Vec3};
+use fe_platform::DrawList;
 
 use crate::camera::ViewCamera;
-use crate::viewport_input::{self, Drag, Event, Pick};
+use crate::gizmo;
+use crate::viewport_input::{self, Drag, Event, GizmoKey, Pick};
 use windows::Win32::Graphics::DirectComposition::{
     IDCompositionDesktopDevice, IDCompositionVisual2,
 };
@@ -148,6 +154,23 @@ struct Viewport {
     stats_at: Option<Instant>,
     /// When the frames of the last second were rendered.
     frames: VecDeque<Instant>,
+    /// The gizmo's tool, axes and action centre, and those the UI last sent (a key changes
+    /// the first at once; the UI's layout changes it when the UI's choice changes).
+    gizmo: GizmoOptions,
+    ui_gizmo: GizmoOptions,
+    /// The gizmo handle under the cursor.
+    gizmo_hover: Option<gizmo::Handle>,
+    /// A drag of a handle, and whether this gesture's press took a handle (its click then
+    /// selects nothing).
+    gizmo_drag: Option<GizmoDrag>,
+    gizmo_press: bool,
+}
+
+/// A gizmo drag: the placements it moves (document indices; the primary last).
+struct GizmoDrag {
+    doc: DocId,
+    placements: Vec<usize>,
+    drag: gizmo::Drag,
 }
 
 impl Viewport {
@@ -180,6 +203,8 @@ pub(crate) struct Viewports {
     next_frame: Option<Instant>,
     /// The last frame, for flying's time step.
     last_frame: Option<Instant>,
+    /// Device pixels per CSS pixel (the gizmo's size).
+    dpr: f32,
 }
 
 /// The longest time step a flying frame takes (after a stall it does not jump).
@@ -219,6 +244,10 @@ pub(crate) struct Outcome {
     pub select: Option<(DocId, Vec<String>)>,
     /// Viewports' stats to send (those that changed), by viewport id.
     pub stats: Vec<(String, ViewportStats)>,
+    /// A gizmo drag edited documents: send the events.
+    pub edited: bool,
+    /// Viewports whose keys changed their gizmo, for the UI.
+    pub gizmo: Vec<(String, GizmoOptions)>,
 }
 
 /// How often a viewport's stats are worked out (and sent, when they changed).
@@ -289,6 +318,86 @@ fn selected_pointers(model: &EditorModel, doc: DocId) -> Vec<String> {
         .collect()
 }
 
+/// A number array's first three values (missing ones `default`).
+fn vec3_of(value: Option<&serde_json::Value>, default: f32) -> [f32; 3] {
+    let mut out = [default; 3];
+    if let Some(values) = value.and_then(serde_json::Value::as_array) {
+        for (o, v) in out.iter_mut().zip(values) {
+            *o = v.as_f64().map_or(default, |v| v as f32);
+        }
+    }
+    out
+}
+
+/// The transforms of the selected placements the gizmo moves in `shown`'s document: the
+/// world has them (not hidden) and they are not locked; document indices and transforms, the
+/// primary last.
+fn gizmo_items(model: &EditorModel, shown: &Shown) -> (Vec<usize>, Vec<gizmo::Transform>) {
+    let mut indices = Vec::new();
+    let mut transforms = Vec::new();
+    for i in selected_placements(model, shown.doc) {
+        if shown.placements.world_index(i).is_none() || shown.placements.locked(i) {
+            continue;
+        }
+        let Ok(Some(node)) = model.get(shown.doc, &format!("{SCENES}/{i}")) else {
+            continue;
+        };
+        let Ok(value) = node.to_typed::<serde_json::Value>() else {
+            continue;
+        };
+        indices.push(i);
+        transforms.push(gizmo::Transform {
+            translation: Vec3::from(vec3_of(value.get("translation"), 0.0)),
+            rotation: vec3_of(value.get("rotation"), 0.0),
+            scale: value
+                .get("scale")
+                .and_then(serde_json::Value::as_f64)
+                .map_or(1.0, |s| s as f32),
+        });
+    }
+    (indices, transforms)
+}
+
+/// The gizmo `v` shows now (its tool, a selection, a camera), the placements it moves and
+/// the view it is seen in.
+fn current_gizmo(
+    model: &EditorModel,
+    v: &Viewport,
+    dpr: f32,
+) -> Option<(gizmo::Gizmo, gizmo::View, Vec<usize>, Vec<gizmo::Transform>)> {
+    let shown = v.shown.as_ref()?;
+    let camera = v.camera?.camera();
+    let view = gizmo::View::new(&camera, (v.rect.2, v.rect.3), dpr);
+    let (indices, transforms) = gizmo_items(model, shown);
+    let center = shown.world.selection_bounds().map(|b| b.center);
+    let g = gizmo::place(&v.gizmo, &transforms, center, &view)?;
+    Some((g, view, indices, transforms))
+}
+
+/// Writes a gizmo drag's transforms to the document (merged into the drag's undo step).
+fn write_transforms(
+    model: &mut EditorModel,
+    id: &str,
+    d: &GizmoDrag,
+    transforms: &[gizmo::Transform],
+) -> Result<(), String> {
+    model
+        .transact_merging(d.drag.label(), &format!("gizmo:{id}"), |tx| {
+            for (&i, t) in d.placements.iter().zip(transforms) {
+                let at = format!("{SCENES}/{i}");
+                tx.set(
+                    d.doc,
+                    &format!("{at}/translation"),
+                    t.translation.to_array(),
+                )?;
+                tx.set(d.doc, &format!("{at}/rotation"), t.rotation)?;
+                tx.set(d.doc, &format!("{at}/scale"), t.scale)?;
+            }
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
+}
+
 /// The model's items for pointers in `doc` (pointers that do not parse are left out).
 pub(crate) fn items(doc: DocId, pointers: &[String]) -> Vec<Item> {
     pointers
@@ -310,6 +419,7 @@ impl Viewports {
             views: HashMap::new(),
             next_frame: None,
             last_frame: None,
+            dpr: 1.0,
         }
     }
 
@@ -355,6 +465,7 @@ impl Viewports {
         } else {
             1.0
         };
+        self.dpr = dpr as f32;
         let ids: Vec<&str> = layout.viewports.iter().map(|v| v.id.as_str()).collect();
         let gone: Vec<String> = self
             .views
@@ -403,6 +514,11 @@ impl Viewports {
                         sent: None,
                         stats_at: None,
                         frames: VecDeque::new(),
+                        gizmo: GizmoOptions::default(),
+                        ui_gizmo: GizmoOptions::default(),
+                        gizmo_hover: None,
+                        gizmo_drag: None,
+                        gizmo_press: false,
                     })
                 }
             };
@@ -419,6 +535,15 @@ impl Viewports {
                 v.changed();
             }
             v.realtime = r.realtime;
+            // The UI's choice changed (a toolbar button, or the UI took a key's change).
+            if r.gizmo != v.ui_gizmo {
+                v.ui_gizmo = r.gizmo;
+                if v.gizmo != r.gizmo {
+                    v.gizmo = r.gizmo;
+                    v.gizmo_hover = None;
+                    v.settle_until = Some(Instant::now() + REDRAW);
+                }
+            }
             if v.stats != r.stats {
                 v.stats = r.stats;
                 v.sent = None;
@@ -487,6 +612,25 @@ impl Viewports {
         self.views.get(id).map(|v| v.debug)
     }
 
+    /// Where viewport `id`'s gizmo has axis `axis`'s handle (client pixels, at 60 % of its
+    /// length) and the axis's direction on screen (for the automated run).
+    pub(crate) fn gizmo_axis(
+        &self,
+        id: &str,
+        model: &EditorModel,
+        axis: usize,
+    ) -> Option<((i32, i32), (f32, f32))> {
+        let v = self.views.get(id)?;
+        let (g, view, ..) = current_gizmo(model, v, self.dpr)?;
+        let a = view.project(g.pivot + g.axis(axis) * g.length * 0.6)?;
+        let b = view.project(g.pivot + g.axis(axis) * g.length)?;
+        let dir = (b - a).normalize_or(Vec2::X);
+        Some((
+            (v.rect.0 + a.x.round() as i32, v.rect.1 + a.y.round() as i32),
+            (dir.x, dir.y),
+        ))
+    }
+
     /// Whether a click in viewport `id` still waits for its pick's answer (or to be taken).
     pub(crate) fn clicking(&self, id: &str) -> bool {
         viewport_input::click_queued(id) || self.views.get(id).is_some_and(|v| v.pick.is_some())
@@ -506,8 +650,9 @@ impl Viewports {
             .map(|s| framing(s).camera())
     }
 
-    /// Applies the input the host routed since the last frame to the cameras.
-    fn steer(&mut self) {
+    /// Applies the input the host routed since the last frame to the cameras and the gizmos
+    /// (whose drags edit `model`).
+    fn steer(&mut self, model: &mut EditorModel, out: &mut Outcome) {
         let now = Instant::now();
         let step = self
             .last_frame
@@ -519,16 +664,93 @@ impl Viewports {
             let shown = v.shown.as_ref()?;
             Some(*v.camera.get_or_insert_with(|| framing(shown)))
         };
+        let dpr = self.dpr;
         for event in events {
             let id = match &event {
                 Event::Drag { viewport, .. }
                 | Event::Wheel { viewport, .. }
                 | Event::Frame { viewport }
-                | Event::Click { viewport, .. } => viewport.clone(),
+                | Event::Click { viewport, .. }
+                | Event::Press { viewport, .. }
+                | Event::Move { viewport, .. }
+                | Event::Release { viewport }
+                | Event::Gizmo { viewport, .. } => viewport.clone(),
             };
             let Some(v) = self.views.get_mut(&id) else {
                 continue;
             };
+            let (left, top) = (v.rect.0, v.rect.1);
+            match event {
+                Event::Press { x, y, .. } => {
+                    v.gizmo_press = false;
+                    // A drag whose release never came (the capture went elsewhere) ends.
+                    if v.gizmo_drag.take().is_some() {
+                        model.seal();
+                    }
+                    let at = Vec2::new((x - left) as f32, (y - top) as f32);
+                    if let Some((g, view, placements, transforms)) = current_gizmo(model, v, dpr)
+                        && let Some(handle) = gizmo::hit(&g, &view, at)
+                        && let Some(shown) = v.shown.as_ref()
+                    {
+                        model.seal();
+                        let drag = gizmo::Drag::start(&g, &v.gizmo, &view, handle, at, transforms);
+                        v.gizmo_drag = Some(GizmoDrag {
+                            doc: shown.doc,
+                            placements,
+                            drag,
+                        });
+                        v.gizmo_press = true;
+                        v.settle_until = Some(Instant::now() + REDRAW);
+                    }
+                    continue;
+                }
+                Event::Move { x, y, snap, .. } => {
+                    let Some(camera) = v.camera.map(|c| c.camera()) else {
+                        continue;
+                    };
+                    let Some(d) = v.gizmo_drag.as_mut() else {
+                        continue;
+                    };
+                    let view = gizmo::View::new(&camera, (v.rect.2, v.rect.3), dpr);
+                    let at = Vec2::new((x - left) as f32, (y - top) as f32);
+                    let transforms = d.drag.update(&view, at, snap);
+                    match write_transforms(model, &id, d, &transforms) {
+                        Ok(()) => out.edited = true,
+                        Err(e) => {
+                            out.problems.push(format!("Viewport: {e}"));
+                            v.gizmo_drag = None;
+                            model.seal();
+                        }
+                    }
+                    v.settle_until = Some(Instant::now() + REDRAW);
+                    continue;
+                }
+                Event::Release { .. } => {
+                    if v.gizmo_drag.take().is_some() {
+                        model.seal();
+                        v.settle_until = Some(Instant::now() + REDRAW);
+                    }
+                    continue;
+                }
+                Event::Gizmo { key, .. } => {
+                    match key {
+                        GizmoKey::Tool(tool) => v.gizmo.tool = tool,
+                        GizmoKey::ToggleSpace => {
+                            v.gizmo.space = match v.gizmo.space {
+                                GizmoSpace::World => GizmoSpace::Local,
+                                _ => GizmoSpace::World,
+                            }
+                        }
+                    }
+                    v.gizmo_hover = None;
+                    v.settle_until = Some(Instant::now() + REDRAW);
+                    out.gizmo.push((id.clone(), v.gizmo));
+                    continue;
+                }
+                // A click that pressed a gizmo handle selects nothing.
+                Event::Click { .. } if v.gizmo_press => continue,
+                _ => {}
+            }
             if let Event::Click { x, y, pick, .. } = event {
                 let (left, top, w, h) = v.rect;
                 let (px, py) = (x - left, y - top);
@@ -566,7 +788,11 @@ impl Viewports {
                         }
                     }
                 }
-                Event::Click { .. } => unreachable!("handled above"),
+                Event::Click { .. }
+                | Event::Press { .. }
+                | Event::Move { .. }
+                | Event::Release { .. }
+                | Event::Gizmo { .. } => unreachable!("handled above"),
             }
             v.camera = Some(cam);
             v.changed();
@@ -584,14 +810,16 @@ impl Viewports {
 
     /// Starts the renderer when a viewport first needs it, follows the documents, and
     /// renders every visible viewport.
-    pub(crate) fn frame(&mut self, model: &EditorModel) -> Outcome {
+    pub(crate) fn frame(&mut self, model: &mut EditorModel) -> Outcome {
         let mut out = Outcome::default();
         let wanted = self.views.values().any(|v| v.doc.is_some());
         self.poll_engine(wanted, &mut out);
         if !matches!(self.engine, Engine::Ready(_)) {
             return out;
         }
-        self.steer();
+        self.steer(model, &mut out);
+        let model: &EditorModel = model;
+        let dpr = self.dpr;
         let Engine::Ready(engine) = &self.engine else {
             return out;
         };
@@ -655,6 +883,24 @@ impl Viewports {
                         out.select = Some((shown.doc, next));
                     }
                 }
+                // The gizmo: the handle under the cursor lights up.
+                let shown_gizmo = match &v.gizmo_drag {
+                    Some(_) => None,
+                    None => current_gizmo(model, v, dpr).map(|(g, view, ..)| (g, view)),
+                };
+                let handle = shown_gizmo
+                    .as_ref()
+                    .zip(hovering)
+                    .and_then(|((g, view), at)| {
+                        gizmo::hit(g, view, Vec2::new(at.0 as f32, at.1 as f32))
+                    });
+                if handle != v.gizmo_hover {
+                    v.gizmo_hover = handle;
+                    redraw(&mut v.settle_until);
+                }
+                let Some(shown) = v.shown.as_mut() else {
+                    return Ok(());
+                };
                 // The cursor's placement: picked again once it moved and the last answer came.
                 match hovering {
                     None => {
@@ -685,10 +931,17 @@ impl Viewports {
                     }
                 }
                 let camera = v.camera.get_or_insert_with(|| framing(shown)).camera();
+                let mut overlay = DrawList::default();
+                if let Some(d) = &v.gizmo_drag {
+                    let view = gizmo::View::new(&camera, (w, h), dpr);
+                    gizmo::draw(&d.drag.gizmo(), &view, None, Some(&d.drag), &mut overlay);
+                } else if let Some((g, view)) = &shown_gizmo {
+                    gizmo::draw(g, view, v.gizmo_hover, None, &mut overlay);
+                }
                 shown.view.hold_gi(v.gi_until.is_none_or(|t| started >= t));
                 shown
                     .view
-                    .render(&mut shown.world, camera, (w, h))
+                    .render(&mut shown.world, camera, (w, h), &overlay)
                     .map_err(|e| e.to_string())?;
                 v.frames.push_back(Instant::now());
                 Ok(())

@@ -1,4 +1,5 @@
-// The 2D overlay: solid rectangles and distance-field text from a DrawList, one instanced draw.
+// The 2D overlay: solid rectangles, distance-field text, anti-aliased lines and triangles from a
+// DrawList, one instanced draw (six vertices per instance).
 // Output is sRGB-encoded into a UNORM target (blending in gamma space, like the CPU canvas it
 // replaces), so solid colors match `fe_platform::draw::linear_to_srgb8` exactly.
 #include <Engine/Shaders/Generated/GpuTypes.hlsl>
@@ -25,9 +26,31 @@ VsOut vs(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
     OverlayInstance quad = instances[params.first + instance];
     float2 corner = CORNERS[vertex];
     float2 pixel = lerp(quad.rect.xy, quad.rect.zw, corner);
+    float2 uv = lerp(quad.uv.xy, quad.uv.zw, corner);
+    if (quad.kind == 2)
+    {
+        // A line: a quad around the segment, a pixel wider on each side for the edge's
+        // coverage; uv = (half width, distance from the centre line).
+        float2 a = quad.rect.xy;
+        float2 b = quad.rect.zw;
+        float2 d = b - a;
+        float len = length(d);
+        float2 t = len > 1e-4 ? d / len : float2(1.0, 0.0);
+        float2 n = float2(-t.y, t.x);
+        float reach = quad.uv.x + 1.0;
+        float across = (corner.y * 2.0 - 1.0) * reach;
+        pixel = lerp(a - t * 0.5, b + t * 0.5, corner.x) + n * across;
+        uv = float2(quad.uv.x, across);
+    }
+    else if (quad.kind == 3)
+    {
+        // A triangle: the first three vertices; the second triangle collapses to a point.
+        pixel = vertex == 0 || vertex > 2 ? quad.rect.xy : vertex == 1 ? quad.rect.zw : quad.uv.xy;
+        uv = 0.0;
+    }
     VsOut o;
     o.position = float4(pixel / params.viewport * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
-    o.uv = lerp(quad.uv.xy, quad.uv.zw, corner);
+    o.uv = uv;
     o.color = quad.color;
     o.kind = quad.kind;
     return o;
@@ -47,7 +70,15 @@ float4 ps(VsOut input) : SV_Target
     float distance = atlas.Sample(linear_clamp, input.uv);
     float width = max(fwidth(distance) * 0.75, 1.0 / 255.0);
     float coverage = smoothstep(0.5 - width, 0.5 + width, distance);
-    float alpha = input.color.a * (input.kind == 1 ? coverage : 1.0);
+    float alpha = input.color.a;
+    if (input.kind == 1)
+    {
+        alpha *= coverage;
+    }
+    else if (input.kind == 2)
+    {
+        alpha *= saturate(input.uv.x + 0.5 - abs(input.uv.y));
+    }
     if (params.linear_scale > 0.0)
     {
         // HDR (M6.8): linear scRGB, white at paper white.

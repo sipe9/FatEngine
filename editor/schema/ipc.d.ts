@@ -4,6 +4,16 @@
 /** Any JSON value. */
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
+/**
+ * Where the gizmo stands and what rotation and scale turn about (as Modo's action centres).
+ *
+ * - `selection`: The selection's bounds' centre.
+ * - `pivot`: The primary placement's origin.
+ * - `individual`: Each placement about its own origin (and with Local axes, along its own axes).
+ * - `origin`: The world's origin.
+ */
+export type ActionCenter = "selection" | "pivot" | "individual" | "origin";
+
 /** A request from the UI. */
 export interface ClientMessage {
   /**
@@ -137,6 +147,66 @@ export interface FileEntry {
    */
   managed?: string | null;
 }
+
+/** How a viewport's transform gizmo works (editor/app/src/gizmo.rs). */
+export interface GizmoOptions {
+  /** @default "move" */
+  tool?: GizmoTool;
+  /** @default "world" */
+  space?: GizmoSpace;
+  /** @default "selection" */
+  center?: ActionCenter;
+  /** @default {"move_on":false,"move_step":0.25,"rotate_on":false,"rotate_step":15.0,"scale_on":false,"scale_step":0.10000000149011612} */
+  snap?: GizmoSnap;
+}
+
+/**
+ * The gizmo's snapping: each kind on or off, and its step. Ctrl while dragging turns it the
+ * other way. Moves along World axes snap the primary placement's position to a grid of the
+ * step; along other axes, the distance moved. Turns snap the angle turned; scale snaps the
+ * primary placement's scale.
+ */
+export interface GizmoSnap {
+  /** @default false */
+  move_on?: boolean;
+  /**
+   * Metres.
+   *
+   * @unit m
+   * @default 0.25
+   */
+  move_step?: number;
+  /** @default false */
+  rotate_on?: boolean;
+  /**
+   * @unit degrees
+   * @default 15.0
+   */
+  rotate_step?: number;
+  /** @default false */
+  scale_on?: boolean;
+  /** @default 0.10000000149011612 */
+  scale_step?: number;
+}
+
+/**
+ * The gizmo's axes (key X toggles World and Local).
+ *
+ * - `world`
+ * - `local`: The primary selected placement's own axes.
+ * - `screen`: The view's: right, up, towards the viewer.
+ */
+export type GizmoSpace = "world" | "local" | "screen";
+
+/**
+ * What dragging the selection in a viewport does (keys Q W E R).
+ *
+ * - `select`: No gizmo: clicks select.
+ * - `move`
+ * - `rotate`
+ * - `scale`: Uniform (placements have one scale).
+ */
+export type GizmoTool = "select" | "move" | "rotate" | "scale";
 
 /** Why a request failed. */
 export interface IpcError {
@@ -300,6 +370,7 @@ export type Request =
  * - `files_changed`: Files were added, removed or renamed under the content folder: list them again.
  * - `picked`: A click in a viewport changed the selection in document `doc` (the selection itself came in events before this): Details shows it.
  * - `viewport_stats`: A viewport's stats, for viewports that asked (`stats`).
+ * - `viewport_gizmo`: A viewport's keys changed its gizmo (Q W E R, X): the UI shows and keeps the choice.
  * - `confirm_close`: The window is closing with unsaved changes in these files: the UI asks whether to save them, then sends `quit`, or nothing to stay open.
  */
 export type ServerMessage =
@@ -313,6 +384,7 @@ export type ServerMessage =
   | { type: "files_changed" }
   | { type: "picked"; doc: number }
   | { type: "viewport_stats"; viewport: string; stats: ViewportStats }
+  | { type: "viewport_gizmo"; viewport: string; gizmo: GizmoOptions }
   | { type: "confirm_close"; files: string[] };
 
 /** The core's state, as the UI mirrors it. */
@@ -368,6 +440,13 @@ export interface ViewportRect {
    * @default false
    */
   stats?: boolean;
+  /**
+   * The transform gizmo's tool, axes and action centre. The viewport's keys change them in
+   * the core too (`viewport_gizmo`).
+   *
+   * @default {"center":"selection","snap":{"move_on":false,"move_step":0.25,"rotate_on":false,"rotate_step":15.0,"scale_on":false,"scale_step":0.10000000149011612},"space":"world","tool":"move"}
+   */
+  gizmo?: GizmoOptions;
 }
 
 /** What a viewport shows and how fast, for its on-screen stats. */

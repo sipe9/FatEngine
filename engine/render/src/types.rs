@@ -45,14 +45,16 @@ pub struct AtomicsParams {
     pub count: u32,
 }
 
-/// One overlay quad (`Engine/Shaders/Overlay`): a solid rectangle (`kind` 0) or a glyph from
-/// the font's distance-field atlas (`kind` 1). 64 bytes so ring allocations stay aligned.
+/// One overlay quad (`Engine/Shaders/Overlay`): a solid rectangle (`kind` 0), a glyph from
+/// the font's distance-field atlas (`kind` 1), an anti-aliased line (`kind` 2: the ends in
+/// `rect`, half the width in `uv.x`) or a triangle (`kind` 3: corners in `rect.xy`, `rect.zw`,
+/// `uv.xy`). 64 bytes so ring allocations stay aligned.
 #[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
 #[repr(C)]
 pub struct OverlayInstance {
     /// `[x0, y0, x1, y1]` in pixels (top-left origin).
     pub rect: [f32; 4],
-    /// Atlas coordinates `[u0, v0, u1, v1]` (glyphs only).
+    /// Atlas coordinates `[u0, v0, u1, v1]` (glyphs; lines and triangles use it as above).
     pub uv: [f32; 4],
     /// Linear RGB + alpha.
     pub color: [f32; 4],

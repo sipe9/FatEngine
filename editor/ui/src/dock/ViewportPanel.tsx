@@ -1,23 +1,45 @@
 // The viewport: a transparent hole the host fills with the runtime renderer's picture of the
 // map shown last (see viewports.ts). Until there is a picture, a line in the hole says why.
 //
-// Over the picture: a toolbar at the top right (stats on or off, render every frame, the view
-// mode: the lit picture or one of the renderer's debug views) and the stats at the bottom right
+// Over the picture: the transform gizmo's toolbar at the top left (its tool, axes, action
+// centre and snapping), the view's at the top right (stats on or off, render every frame, the
+// view mode: the lit picture or one of the renderer's debug views) and the stats at the bottom
+// right
 // (the selection's or the map's triangles and instances, the size, the GPU's time, the frame
 // rate). The toolbar and its menu are marked `data-fe-overlay` so the host gives the mouse to
 // the page there; the stats let the mouse through to the viewport. The choices are kept
-// between sessions (`localStorage`, `fe:viewport`).
+// between sessions (`localStorage`, `fe:viewport`). The viewport's keys (Q W E R, X) change
+// the gizmo in the core, which tells the page (`viewport_gizmo`).
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ViewportStats } from "../../../schema/ipc";
 import { useClient } from "../editor.ts";
 import type { Json } from "../inspector/controls.ts";
-import { assetLabel, Icon, type MenuEntry, MenuButton } from "../kit/index.ts";
+import { assetLabel, type Glyph, Icon, type MenuEntry, MenuButton } from "../kit/index.ts";
 import { entitiesOf } from "../outliner/outline.ts";
 import { baseName } from "../text.ts";
 import { DEFAULT_VIEW, registerViewport, unregisterViewport, type ViewOptions } from "../viewports.ts";
 import { useWorkbench } from "../workbench.ts";
-import { statsLines, VIEW_MODES, viewMode } from "./viewportView.ts";
+import {
+  ACTION_CENTERS,
+  GIZMO_SPACES,
+  GIZMO_TOOLS,
+  type Gizmo,
+  gizmoOptions,
+  SNAP_STEPS,
+  type Snap,
+  snapLabel,
+  statsLines,
+  VIEW_MODES,
+  viewMode,
+} from "./viewportView.ts";
+
+/** The snapping kinds: their toolbar glyph and what their toggle says. */
+const SNAP_KINDS = [
+  { kind: "move", glyph: "grid", label: "Snap moves to the grid" },
+  { kind: "rotate", glyph: "angle", label: "Snap turns" },
+  { kind: "scale", glyph: "scale", label: "Snap scale" },
+] as const;
 
 /** The main viewport's id (the core keeps a viewport's camera and GPU state by id). */
 export const MAIN_VIEWPORT = "main";
@@ -31,6 +53,7 @@ function loadView(): ViewOptions {
       debug_view: typeof saved?.debug_view === "string" ? viewMode(saved.debug_view).id : "",
       realtime: saved?.realtime === true,
       stats: saved?.stats === true,
+      gizmo: gizmoOptions(saved?.gizmo),
     };
   } catch {
     return DEFAULT_VIEW;
@@ -70,6 +93,13 @@ export function ViewportPanel() {
   useEffect(() => {
     if (!view.stats) setStats(null);
   }, [view.stats]);
+  useEffect(
+    () =>
+      client.onViewportGizmo((id, g) => {
+        if (id === MAIN_VIEWPORT) setView((v) => ({ ...v, gizmo: gizmoOptions(g) }));
+      }),
+    [client],
+  );
 
   const document = wb.documents.find((d) => d.doc === map);
   const file = document?.file;
@@ -109,11 +139,58 @@ export function ViewportPanel() {
     ),
   ]);
 
+  const setGizmo = (change: Partial<Gizmo>) => setView((v) => ({ ...v, gizmo: { ...v.gizmo, ...change } }));
+  const choices = <T extends string>(list: readonly { id: T; label: string }[], current: T, onPick: (id: T) => void): MenuEntry[] =>
+    list.map((c) => ({ kind: "item", id: c.id, label: c.label, checked: c.id === current, onSelect: () => onPick(c.id) }));
+  const spaceEntries = choices(GIZMO_SPACES, view.gizmo.space, (space) => setGizmo({ space }));
+  const centerEntries: MenuEntry[] = [
+    { kind: "heading", label: "Action centre" },
+    ...choices(ACTION_CENTERS, view.gizmo.center, (center) => setGizmo({ center })),
+  ];
+  const setSnap = (change: Partial<Snap>) => setView((v) => ({ ...v, gizmo: { ...v.gizmo, snap: { ...v.gizmo.snap, ...change } } }));
+  const spaceLabel = GIZMO_SPACES.find((c) => c.id === view.gizmo.space)?.label ?? "World";
+  const centerLabel = ACTION_CENTERS.find((c) => c.id === view.gizmo.center)?.label ?? "Selection";
+
   const shown = view.stats && stats !== null && live ? statsLines(stats, selected, file === undefined ? "" : baseName(file).replace(/\.fmap$/i, ""), view.realtime) : null;
 
   return (
     <div className={live ? "viewport live" : "viewport"} ref={hole} data-fe-id="viewport:main" data-fe-map={file === undefined ? undefined : baseName(file)} data-fe-renderer={r.state}>
       {message !== null && <p className="viewport-message">{message}</p>}
+      {live && (
+        <div className="viewport-bar left" data-fe-overlay="" data-fe-id="viewport:gizmo-bar">
+          <div className="viewport-tools" role="group" aria-label="Transform tool">
+            {GIZMO_TOOLS.map((t) => (
+              <ToggleButton
+                key={t.id}
+                glyph={t.id}
+                label={`${t.label} (${t.key})`}
+                on={view.gizmo.tool === t.id}
+                id={`viewport:tool:${t.id}`}
+                onToggle={() => setGizmo({ tool: t.id })}
+              />
+            ))}
+          </div>
+          <MenuButton label={spaceLabel} entries={spaceEntries} id="viewport:space" title="Axes (X toggles World and Local)" />
+          <MenuButton label={centerLabel} entries={centerEntries} id="viewport:center" title="Action centre: where the gizmo stands and what rotation and scale turn about" />
+          {SNAP_KINDS.map(({ kind, glyph, label }) => {
+            const on = view.gizmo.snap[`${kind}_on`];
+            const step = view.gizmo.snap[`${kind}_step`];
+            const entries: MenuEntry[] = SNAP_STEPS[kind].map((value) => ({
+              kind: "item",
+              id: String(value),
+              label: snapLabel(kind, value),
+              checked: value === step,
+              onSelect: () => setSnap({ [`${kind}_step`]: value, [`${kind}_on`]: true }),
+            }));
+            return (
+              <div className="viewport-snap" key={kind}>
+                <ToggleButton glyph={glyph} label={`${label} (Ctrl while dragging turns it the other way)`} on={on} id={`viewport:snap:${kind}`} onToggle={() => setSnap({ [`${kind}_on`]: !on })} />
+                <MenuButton label={snapLabel(kind, step)} entries={entries} id={`viewport:snap:${kind}:step`} title={`${label}: the step`} />
+              </div>
+            );
+          })}
+        </div>
+      )}
       {live && (
         <div className="viewport-bar" data-fe-overlay="" data-fe-id="viewport:bar">
           <ToggleButton glyph="stats" label="Stats" on={view.stats} id="viewport:stats" onToggle={() => setView((v) => ({ ...v, stats: !v.stats }))} />
@@ -139,7 +216,7 @@ export function ViewportPanel() {
   );
 }
 
-function ToggleButton({ glyph, label, on, id, onToggle }: { glyph: "stats" | "realtime"; label: string; on: boolean; id: string; onToggle: () => void }) {
+function ToggleButton({ glyph, label, on, id, onToggle }: { glyph: Glyph; label: string; on: boolean; id: string; onToggle: () => void }) {
   return (
     <button type="button" className={on ? "fe-button viewport-toggle on" : "fe-button viewport-toggle"} aria-pressed={on} aria-label={label} title={label} data-fe-id={id} onClick={onToggle}>
       <Icon glyph={glyph} size={14} />

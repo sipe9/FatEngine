@@ -6,6 +6,7 @@
 // `data-fe-overlay`, floating dock panels): the host routes input there to the page.
 
 import type { PageRect, ViewportRect } from "../../schema/ipc";
+import { DEFAULT_GIZMO, type Gizmo } from "./dock/viewportView.ts";
 import type { Client } from "./ipc/client.ts";
 
 /** How a viewport renders, as the UI chose it (see `ViewportRect`). */
@@ -13,9 +14,10 @@ export interface ViewOptions {
   debug_view: string;
   realtime: boolean;
   stats: boolean;
+  gizmo: Gizmo;
 }
 
-export const DEFAULT_VIEW: ViewOptions = { debug_view: "", realtime: false, stats: false };
+export const DEFAULT_VIEW: ViewOptions = { debug_view: "", realtime: false, stats: false, gizmo: DEFAULT_GIZMO };
 
 interface Entry {
   element: HTMLElement;

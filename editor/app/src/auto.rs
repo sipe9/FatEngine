@@ -150,6 +150,9 @@ enum Step {
     DragTo(&'static str, &'static str, &'static str),
     /// Clicks the element only when the viewports are on (undoing what viewport input did).
     ViewportClick(&'static str, &'static str),
+    /// Drags the main viewport's gizmo by axis `usize`'s handle, `f32` pixels along it on
+    /// screen (press, four moves, release). Passes at once when the viewports are turned off.
+    ViewportGizmoDrag(&'static str, usize, f32),
     /// Presses and releases the right button on the element (a context menu).
     RightClick(&'static str, &'static str),
 }
@@ -177,6 +180,7 @@ impl Step {
             | Step::Wait(w, _)
             | Step::Camera(w, _)
             | Step::ViewportClickAt(w, ..)
+            | Step::ViewportGizmoDrag(w, ..)
             | Step::ViewportSelected(w, _)
             | Step::ViewportHoverAt(w, _)
             | Step::ViewportHovered(w, _)
@@ -577,6 +581,17 @@ fn scenario() -> Vec<Step> {
         }),
         Step::ViewportMouse("the mouse leaves the window", WM_MOUSELEAVE, 0, 0, 0),
         Step::ViewportHovered("nothing is hovered", None),
+        // Q: the select tool, no gizmo (its handles would take clicks near the selection).
+        Step::WindowKey("press Q in the viewport", WM_KEYDOWN, b'Q' as u16),
+        Step::WindowKey("release Q", WM_KEYUP, b'Q' as u16),
+        Step::Page(
+            "the toolbar shows the select tool",
+            r#"(() => {
+                const v = document.querySelector('[data-fe-id="viewport:main"]');
+                if (v?.dataset.feRenderer !== "ready") return true;
+                return document.querySelector('[data-fe-id="viewport:tool:select"]')?.getAttribute("aria-pressed") === "true";
+            })()"#,
+        ),
         Step::ViewportClickAt("click the helmet in the viewport", HELMET_AT, 0),
         Step::ViewportSelected("the click selected the helmet's placement", &[SCENE[1]]),
         Step::Page(
@@ -599,6 +614,60 @@ fn scenario() -> Vec<Step> {
             MK_CONTROL,
         ),
         Step::ViewportSelected("the suit alone is selected", &[SCENE[2]]),
+        // The transform gizmo (W: the move tool): a drag of its x arrow moves the suit along
+        // x, one undo step.
+        Step::WindowKey("press W in the viewport", WM_KEYDOWN, b'W' as u16),
+        Step::WindowKey("release W", WM_KEYUP, b'W' as u16),
+        Step::Page(
+            "the toolbar shows the move tool",
+            r#"(() => {
+                const v = document.querySelector('[data-fe-id="viewport:main"]');
+                if (v?.dataset.feRenderer !== "ready") return true;
+                return document.querySelector('[data-fe-id="viewport:tool:move"]')?.getAttribute("aria-pressed") === "true";
+            })()"#,
+        ),
+        Step::ViewportGizmoDrag("drag the move gizmo's x arrow 60 px", 0, 60.0),
+        Step::ViewportModel("the suit moved along x alone, as one Move", |m, _| {
+            let t = placement_translation(m, SCENE[2])?;
+            if t[0] > 1.6 + 0.05
+                && (t[1] - 1.5).abs() < 1e-4
+                && t[2].abs() < 1e-4
+                && m.undo_label() == Some("Move")
+            {
+                Ok(())
+            } else {
+                Err(format!("translation {t:?}, undo {:?}", m.undo_label()))
+            }
+        }),
+        Step::WindowKey("press E", WM_KEYDOWN, b'E' as u16),
+        Step::WindowKey("release E", WM_KEYUP, b'E' as u16),
+        Step::Page(
+            "the toolbar shows the rotate tool",
+            r#"(() => {
+                const v = document.querySelector('[data-fe-id="viewport:main"]');
+                if (v?.dataset.feRenderer !== "ready") return true;
+                return document.querySelector('[data-fe-id="viewport:tool:rotate"]')?.getAttribute("aria-pressed") === "true";
+            })()"#,
+        ),
+        Step::WindowKey("press Q", WM_KEYDOWN, b'Q' as u16),
+        Step::WindowKey("release Q", WM_KEYUP, b'Q' as u16),
+        Step::Page(
+            "the select tool again",
+            r#"(() => {
+                const v = document.querySelector('[data-fe-id="viewport:main"]');
+                if (v?.dataset.feRenderer !== "ready") return true;
+                return document.querySelector('[data-fe-id="viewport:tool:select"]')?.getAttribute("aria-pressed") === "true";
+            })()"#,
+        ),
+        Step::ViewportClick("undo the move", "toolbar:undo"),
+        Step::ViewportModel("one undo put the suit back", |m, _| {
+            let t = placement_translation(m, SCENE[2])?;
+            if (t[0] - 1.6).abs() < 1e-4 && (t[1] - 1.5).abs() < 1e-4 && t[2].abs() < 1e-4 {
+                Ok(())
+            } else {
+                Err(format!("translation {t:?}"))
+            }
+        }),
         // The Outliner's columns, folders, rename, filter and search; Delete and Duplicate.
         // Every edit is undone at the end, and the suit selected again for F.
         Step::Click(
@@ -759,6 +828,50 @@ fn scenario() -> Vec<Step> {
                 expect_selected(m, &[])
             },
         ),
+        // Cut and paste (undone at once, so the undo count below holds).
+        Step::Click(
+            "select the helmet in the Outliner",
+            "outliner:ImportedScene.fmap:/settings/scenes/1",
+        ),
+        Step::Click("open the Edit menu", "menubar:edit"),
+        Step::Click("cut from the Edit menu", "menu:edit:cut"),
+        Step::Model(
+            "the cut took the helmet out: the suit follows the stage",
+            |m, _| {
+                expect_json(
+                    m,
+                    "Maps/ImportedScene.fmap",
+                    "/settings/scenes/1/scene",
+                    Some(&format!("\"{SUIT}\"")),
+                )?;
+                expect_json(m, "Maps/ImportedScene.fmap", "/settings/scenes/2", None)
+            },
+        ),
+        Step::Click("open the Edit menu", "menubar:edit"),
+        Step::Click("paste from the Edit menu", "menu:edit:paste"),
+        Step::Model(
+            "the paste put Hero back after the suit, selected",
+            |m, _| {
+                expect_json(
+                    m,
+                    "Maps/ImportedScene.fmap",
+                    "/settings/scenes/2/editor",
+                    Some(r#"{"name":"Hero"}"#),
+                )?;
+                expect_selected(m, &["/settings/scenes/2"])
+            },
+        ),
+        Step::Click("undo the paste", "toolbar:undo"),
+        Step::Click("undo the cut", "toolbar:undo"),
+        Step::Model("the helmet is back in its place", |m, _| {
+            expect_json(
+                m,
+                "Maps/ImportedScene.fmap",
+                "/settings/scenes/1/editor",
+                Some(r#"{"name":"Hero"}"#),
+            )?;
+            expect_json(m, "Maps/ImportedScene.fmap", "/settings/scenes/3", None)
+        }),
         Step::ViewportClickAt("click the helmet in the viewport", HELMET_AT, 0),
         Step::ViewportSelected("the helmet is selected", &[SCENE[1]]),
         Step::WindowKey("press Delete in the viewport", WM_KEYDOWN, 0x2E),
@@ -1374,6 +1487,17 @@ fn text_at(m: &EditorModel, doc: DocId, path: &str) -> Option<String> {
         .and_then(|n| n.as_str().map(str::to_owned))
 }
 
+/// A placement's translation in ImportedScene.fmap.
+fn placement_translation(m: &EditorModel, placement: &str) -> Result<[f64; 3], String> {
+    let doc = open_doc(m, "Maps/ImportedScene.fmap")?;
+    let node = m
+        .get(doc, &format!("{placement}/translation"))
+        .map_err(|e| e.to_string())?
+        .ok_or("no translation")?;
+    let v: Vec<f64> = node.to_typed().map_err(|e| e.to_string())?;
+    v.try_into().map_err(|v| format!("{v:?}"))
+}
+
 /// The selection is exactly these paths, in order.
 fn expect_selected(m: &EditorModel, want: &[&str]) -> Result<(), String> {
     let got: Vec<String> = m.selection().iter().map(|i| i.path.to_string()).collect();
@@ -1903,6 +2027,28 @@ impl Auto {
                     Tick::Done
                 }
             },
+            Step::ViewportGizmoDrag(_, axis, pixels) => {
+                if !host.viewports.enabled() {
+                    return Tick::Done;
+                }
+                match host.viewports.gizmo_axis(VIEWPORT, &host.model, axis) {
+                    None => Tick::Retry("the viewport shows no gizmo yet".into()),
+                    Some((at, dir)) => {
+                        post_mouse(host, WM_LBUTTONDOWN, MK_LBUTTON, at);
+                        let point = |k: f32| {
+                            (
+                                at.0 + (dir.0 * pixels * k).round() as i32,
+                                at.1 + (dir.1 * pixels * k).round() as i32,
+                            )
+                        };
+                        for k in 1..=4 {
+                            post_mouse(host, WM_MOUSEMOVE, MK_LBUTTON, point(k as f32 / 4.0));
+                        }
+                        post_mouse(host, WM_LBUTTONUP, 0, point(1.0));
+                        Tick::Done
+                    }
+                }
+            }
             Step::ViewportHoverAt(_, point) => match projected(host, point) {
                 Err(tick) => tick,
                 Ok(at) => {

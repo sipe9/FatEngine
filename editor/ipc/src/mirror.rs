@@ -90,6 +90,7 @@ impl Mirror {
             | ServerMessage::FilesChanged
             | ServerMessage::Picked { .. }
             | ServerMessage::ViewportStats { .. }
+            | ServerMessage::ViewportGizmo { .. }
             | ServerMessage::ConfirmClose { .. } => Ok(()),
         }
     }
