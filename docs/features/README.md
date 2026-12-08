@@ -7,7 +7,7 @@ Each feature has one doc. Keep the doc up to date as the design changes, and tra
 | Layer | Feature |
 |---|---|
 | Foundation | [Core](core.md) · [Platform](platform.md) · [Python tooling](python-tooling.md) · [Build targets, run modes & packaging](build-targets.md) · [Automation & agent control (MCP)](agent-control-mcp.md) |
-| Graphics foundation | [RHI](rhi.md) · [Shader pipeline](shader-pipeline.md) · [Renderer](renderer.md) · [Ground-truth validation (reference renderers)](reference-validation.md) · [Automated GPU frame capture](gpu-capture.md) |
+| Graphics foundation | [RHI](rhi.md) · [Shader pipeline](shader-pipeline.md) · [Renderer](renderer.md) · [Materials](materials.md) · [Ground-truth validation (reference renderers)](reference-validation.md) · [Automated GPU frame capture](gpu-capture.md) |
 | Content | [Asset pipeline](asset-pipeline.md) · [Runtime I/O & packaging](runtime-io-and-packaging.md) |
 | Advanced rendering | [Virtual geometry](virtual-geometry.md) · [Virtual texturing](virtual-texturing.md) · [Lighting & shadows](lighting-and-shadows.md) · [Global illumination](global-illumination.md) |
 | World | [World streaming & large worlds](world-streaming.md) · [Terrain](terrain.md) |

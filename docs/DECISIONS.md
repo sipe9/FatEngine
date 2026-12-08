@@ -265,3 +265,15 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
 
 ## D-017: Profiling and diagnostics — **Accepted** (Tracy part implemented in M1.8)
 - Tracy for CPU and GPU profiling, PIX markers on Win64, D3D12 DRED plus breadcrumbs for GPU crash diagnosis, and minidumps for crash reports.
+
+## D-031: Material composition and instances — **Proposed** (2026-12-08): layered recipes split into composed VT tiles and a small live program; instances are data; shading by bins
+- **Decision:** a material is a recipe: a layer stack with an optional typed expression graph ([materials.md](features/materials.md), modelled on BroStudio3D's composer). The compiler infers each node's domain and splits the recipe:
+  - **texture part:** everything that depends only on UVs, mesh bakes and constant parameters, written into virtual texture tiles. They are cooked at cook time, or composed on the GPU when VT feedback first asks for a tile. Composition is shared with terrain RVT (M8);
+  - **live part:** a small generated `evaluate_material`, run per pixel on top of the composed channels.
+- **Instances** are rows in a GPU instance table plus a parameter blob: no compile, no pipeline, no per-instance CPU work. Overriding a composed parameter gives the instance its own virtual texture, not a new shader.
+- **Visibility shading** classifies 8×8 tiles into bins (shading model × live program, deduplicated by code hash) and runs one indirect dispatch per bin. CPU cost and dispatch count do not grow with material or instance counts.
+- **Why:** layer count and procedural complexity cost nothing per frame once composed. Material count never reaches the CPU (Nanite's per-material bins cost 1.5–2 ms of CPU with many instances). The uber-shader does not grow for every pixel as materials get richer.
+- **Rejected:**
+  - per-pixel layered evaluation (cost grows with layers, as with Unreal's Material Layers and Substrate's multi-slab pixels);
+  - a bin per material instance (CPU cost per instance);
+  - one ever-growing uber-shader (occupancy loss everywhere).

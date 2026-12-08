@@ -186,6 +186,7 @@ GPU scene update
 ```
 
 ### Materials
+The material system's design (layer stacks, the expression graph, composed VT tiles, instances as data and shading bins) is in [materials.md](materials.md) (D-031, proposed). The bullets below are the original intent it refines.
 - Node-based material graphs in the editor that compile to shader functions (`evaluate_material(surface_inputs) -> MaterialOutputs`).
 - Shading models: default lit (GGX + multi-scatter), subsurface (later), clear coat, two-sided foliage, unlit.
 - Material domains: opaque, masked (alpha test, supported in the virtual geometry SW raster), translucent and decal.

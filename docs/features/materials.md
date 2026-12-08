@@ -1,0 +1,264 @@
+# Materials (Layer Stacks, Graphs, Composition, Instances)
+
+| | |
+|---|---|
+| **Status** | Design (2026-12-08). Nothing here is implemented. Today's material is the M3.4/M6.2 metallic-roughness `.fmat` ([renderer.md](renderer.md#implemented-m34-meshes-from-assets-materials-simple-shading)) |
+| **Milestone** | M6 (instances, shading bins, cooked stacks) · M8 (on-demand composition shared with terrain RVT) |
+| **Crates** | `fe_material` (new: recipe model, graph compiler, CPU reference evaluator), `fe_render` (instance tables, classification, compose passes), `fe_cook` (material processor), editor (stack panel, graph editor) |
+| **Depends on** | [Renderer](renderer.md) (visibility buffer, `vis-shade`), [Virtual texturing](virtual-texturing.md), [Shader pipeline](shader-pipeline.md), [Virtual geometry](virtual-geometry.md) (per-cluster materials, masked raster), [Terrain](terrain.md) (RVT layers) |
+| **Decision** | [D-031](../DECISIONS.md) (proposed) |
+| **Tests** | To be added to TESTING.md with the first slice |
+
+## Summary
+
+A material is a **recipe**. It is a layer stack, like BroStudio3D's composer, with an optional typed node graph feeding the stack's pins. FatEngine does not run that recipe per pixel. The compiler splits it in two:
+
+1. **The texture part** is everything that depends only on the surface's UVs, the mesh's bakes and constant parameters. Layers, masks, noise, blends, wear and coats all live here. It becomes **virtual texture tiles**, either cooked to disk or composed on the GPU when feedback first asks for a tile. At runtime, a material with forty layers costs what a plain textured material costs: one VT stack lookup.
+2. **The live part** is everything that must change per frame, per pixel position or per instance, such as wetness from world height, a tint, an emissive pulse, or a detail normal. It is a small generated function, run in `vis-shade` on top of the texture part.
+
+Material instances are **rows of data**: an index into a GPU instance table and a parameter blob. Shading is classified into a few **bins** (shading model × live program), and each bin gets one indirect dispatch. The number of materials or instances changes neither the CPU cost nor the number of dispatches. That is what keeps virtual geometry fast: a frame with 10,000 material instances shades like a frame with ten.
+
+## Goals
+
+- **Composable.** Artists build materials from a calibrated library by stacking layers with masks and per-channel blends, and save stack fragments as reusable smart materials. A typed node graph handles what a stack can't express.
+- **Procedural as a first-class source.** Noise, generator masks from mesh geometry, height blending and anti-repetition cost nothing per frame once composed. Procedural content has no native resolution, so texel density follows the camera, not a texture size chosen up front.
+- **Fast instances.** Creating, editing or drawing an instance needs no shader compile, no pipeline, and no per-instance CPU work in the frame.
+- **Bounded shading cost.** The cost of `vis-shade` depends on the bins on screen and their live code, not on layer counts or material counts.
+- **One definition everywhere.** The same recipe drives visibility shading, the forward and translucent path, ray-tracing hits, the reference path tracer (D-024) and the editor's preview, from one function library.
+- **Edits are live in the editor.** An edit recomposes only the visible tiles it affects, within a frame or two.
+
+## Non-goals (v1)
+
+- Full OpenPBR. v1 has a subset (below); subsurface, thin-film, transmission and the volume lobes come later.
+- Unbounded per-pixel graphs. The live part has a cost budget, and the editor shows it.
+- Importing Substance (`.sbsar`) or MaterialX graphs. MaterialX/OpenPBR import is a later slice; the parameter names are chosen now so it maps cleanly.
+- Neural texture compression. Cooked VT tiles could adopt it later ("inference on load" transcodes to BCn when a tile is installed, which fits the M5.4 streamer); nothing here depends on it.
+- Translucent and decal domains beyond what [renderer.md](renderer.md#materials) already plans. Decals are composed into terrain RVT with M8.
+
+## What we take from BroStudio3D
+
+BroStudio3D (`C:\Projects\WebModeler`, `docs/MATERIAL_COMPOSER.md`, `docs/MATERIAL_NODE_GRAPH.md`, `docs/OPENPBR.md`) has a mature authoring model. FatEngine keeps that model and changes where the result lives.
+
+| BroStudio3D | FatEngine |
+|---|---|
+| Non-destructive layer stack: Material, Noise and Effect layers | Kept; layer sources listed below |
+| Per-channel blend matrix (15 modes); normals blend by RNM with intensity and Y flip | Kept as is |
+| Opacity masks (grayscale or key colour) and generator masks (height, cavity, edges from multi-scale curvature, HBAO occlusion), each with threshold, softness, scale, AO gate and grunge modulation; mask presets | Kept. Geometry inputs come from the engine's own mesh bakes, taken at full resolution from the virtual geometry source |
+| Micro normals per layer | Kept |
+| Thickness/coat: raises height, buries inherited normal detail, bevel normals at mask edges | Kept |
+| Durable layers erode along a graph-level wear mask | Kept |
+| Calibrated metallic-roughness library (about 14 presets), built-in grunge and micro-normal textures | Kept and extended; albedo validation against physical ranges |
+| Hybrid graph: the stack is the composition tier (Layer nodes on a backbone); an expression tier of typed nodes feeds layer pins | Kept. Each node also gets an **evaluation domain** (texture or live), which the compiler infers |
+| Compose into fixed-size textures per object by MRT ping-pong (albedo, ORM + height in A, normal) | **Changed:** compose into VT tiles on demand, at whatever density the camera needs, by compute |
+| Expressions render to pooled intermediate textures, hash-deduplicated; fuse inline later | Texture-domain expressions run inside the compose program; live expressions compile to inline shader code from the start |
+| Terminals: Material Output, Principled, Terrain Layer, OpenPBR 1.2 (41 parameters) | One terminal: an OpenPBR-named subset; the terrain layer is a stack used by the terrain's composition |
+| Recipe-only serialization; lazy, dirty-driven recompose | Kept: the `.fmat` holds the recipe; tiles are a cache (cooked or composed) |
+| Path tracer reads composed textures back | The reference path tracer evaluates the same compose program per hit on the CPU or reads the same tiles; the parity test covers both |
+
+## Model
+
+### The material asset
+
+`.fmat` stays the material asset (JSON, D-008), moving to schema version 2. Version 1 files upgrade on read into a one-layer stack whose layer is today's factors and texture slots, so every existing material keeps rendering identically.
+
+- **Domain:** opaque, masked, translucent, decal (as renderer.md plans).
+- **Shading model:** `standard` (base + specular + optional coat), `unlit`, later `foliage` (thin translucency) and `subsurface`.
+- **Stack:** the layers, bottom to top.
+- **Graph:** expression nodes and the wires to stack pins and terminal pins.
+- **Exposed parameters:** named, typed, with ranges. Instances override these.
+- **Composition:** `auto`, `cooked` or `composed` (see [The texture part](#the-texture-part-cooked-or-composed-tiles)), and the virtual size of the composed texture.
+
+### The layer stack
+
+A layer is a **source**, a **mask**, a **blend** and a few modifiers.
+
+- **Sources:**
+  - Library material: a calibrated preset, itself a texture set or a stack.
+  - Fill: constant values per channel.
+  - Texture set: cooked textures, regular or virtual. Optionally hex-tiled (below).
+  - Noise: value, gradient, cellular and fractal variants, in UV space or in object space.
+  - Graph: a texture-domain expression wired to the layer's channels.
+  - Smart material: a saved stack fragment, expanded in place.
+- **Mask:** its own small stack of mask operations, combined by multiply, add, subtract, max or min:
+  - Paint (a painted mask texture);
+  - Opacity from a source channel;
+  - Generators: height, cavity, edges, occlusion, thickness, world-up and position gradient, each with threshold, softness, scale and optional grunge;
+  - **Height blend**: the layer's height against the height below it, with a contrast. Height blending gives sand in cracks and moss on tops without hand masks.
+  - Graph: a texture-domain expression.
+- **Blend:** per channel, one of BroStudio3D's 15 modes plus "pass through"; normals by RNM.
+- **Modifiers:**
+  - Opacity;
+  - Micro normal;
+  - Thickness/coat (height, burying, bevel);
+  - Durability against the stack's wear mask;
+  - UV transform (scale, rotation, offset, or triplanar in object space).
+
+Channels are the terminal's inputs (below) plus **height**, which drives height blends, coat thickness and bevels and ends up in the VT stack for parallax and displacement later.
+
+### The expression graph
+
+The graph is BroStudio3D's expression tier: typed nodes (`float`, `vec2`, `vec3`, `vec4`, later `bool` and `int`) with typed pins, which feed layer pins, mask pins and terminal pins.
+
+Every node is defined once in HLSL, as one function with a typed signature, in a shared node library (`Engine/Shaders/MaterialNodes`). The compose program, the live program and the CPU reference evaluator (`fe_material`) all call the same definitions. The CPU evaluator is HLSL-equivalent Rust kept honest by tests on the GPU, as `fe_render`'s CPU references are today.
+
+**Evaluation domains** are the main addition. Each input node has a domain:
+
+- **texture:** UV, mesh bakes (cavity, curvature, occlusion, thickness, object-space position and normal), constant and material parameters.
+- **live:** world position, camera and view direction, time, vertex colour, per-instance parameters, screen position, and the composed channels read back.
+
+Domains propagate through the graph: a node is live if any input is live. The compiler cuts the graph at the boundary. Texture-domain sub-graphs go into the compose program, and live sub-graphs go into the live program, which reads the composed channels as inputs. The artist never declares this. A pin can be **forced** live, like Gears of War 4's "live" layers, for instance to keep a parameter cheap to animate. Forcing makes the sub-graph run per pixel.
+
+The editor shows the result. Every node and exposed parameter carries a **badge** (composed or live), and the material shows its live cost in instructions and texture samples against the budget.
+
+### The terminal
+
+One terminal, whose inputs are a subset of **OpenPBR 1.1**, so that the library, the reference path tracer and a later MaterialX import share names.
+
+- `base_weight`, `base_color`, `base_metalness`, `base_diffuse_roughness` (later)
+- `specular_weight`, `specular_roughness`, `specular_ior` (today's `specular` scale maps onto weight)
+- `coat_weight`, `coat_roughness`, `coat_ior`, `coat_normal` (the `standard` model's coat lobe)
+- `fuzz_weight`, `fuzz_color`, `fuzz_roughness` (later; cloth)
+- `emission_luminance`, `emission_color`
+- `geometry_normal`, `geometry_opacity` (masked domain), and the engine's extension `occlusion` (kept, as BroStudio3D keeps AO)
+
+The generated `evaluate_material` returns a `MaterialOutputs` struct with these fields. `shading_surface` and `shade` (`SceneShading.hlsli`) take it in place of today's `SurfaceMaterial`, and the coat adds one lobe to `direct_light` and the ambient terms. Real-time layering approximates OpenPBR's vertical stack as Substrate and the OpenPBR reference implementations do: the coat attenuates the base by its Fresnel-weighted transmittance, with no energy loss beyond what the coat reflects.
+
+## Evaluation
+
+### The texture part: cooked or composed tiles
+
+The compiler turns the stack and the texture-domain graph into a **compose program**: a compute shader that, given a tile (virtual texture, level, x, y), writes that tile's texels for every channel of the material's VT stack (base colour, normal, ORM + height, and emission when present).
+
+- **Cooked:** the cooker runs the compose program over every tile at cook time (on the GPU, or on the CPU reference for WARP-free cooking) and stores the result as a normal cooked virtual texture: BCn tiles with borders, GDeflate, a mip tail (M5.1). At runtime this is exactly today's streaming VT. It suits finished, static materials with a bounded size.
+- **Composed:** nothing is stored. When VT feedback (M5.3) asks for a tile the cache does not hold, the streamer schedules a **compose** in place of a read. A `vt-compose` pass runs the material's compose program for the batch of tiles and writes into the atlas. Parent-mip fallback (M5.4) covers the frame or two before the tile lands, and coarse tiles compose first, exactly as reads arrive coarsest first today.
+- **Auto** (the default): composed in the editor, so edits are live. At cook time, cooked if the material's composed size is at most a project limit (4K by default) and it uses no live-only inputs; otherwise composed.
+
+The composed form changes what procedural materials can do:
+
+- **No native resolution.** A composed virtual texture can be enormous: up to 256K × 256K texels (the VT design limit), at 1,024 texels per metre that is 256 m before it repeats, and only the tiles on screen exist. Noise, cellular patterns and hex tiling are evaluated at the density the camera wants.
+- **Anti-repetition is free at runtime.** Hex tiling ([Mikkelsen 2022](https://jcgt.org/published/0011/03/05/paper.pdf)) costs three samples per texture in the blend zones when done per pixel. Done inside the compose program, it is paid once per texel per tile and never per frame. The same holds for height blends, multi-scale curvature and anything else expensive.
+- **Edits recompose only what is visible.** An edit bumps the material's compose generation, which marks its resident tiles stale. The streamer recomposes them, visible first, within the per-frame budget, and old tiles stay on screen until the new ones land.
+- **One machine for terrain and decals.** Far Cry 4's adaptive virtual textures composed terrain layers and projected decals into VT pages at runtime ([GDC 2015](https://gdcvault.com/play/1021761/Adaptive-Virtual-Texture-Rendering-in)); Unreal's runtime virtual textures do the same with a material output node ([docs](https://dev.epicgames.com/documentation/unreal-engine/runtime-virtual-texturing-in-unreal-engine)). Terrain's M8 RVT is the same compose pass with a world-space tile mapping and a terrain stack as its program. A terrain layer is a material stack; terrain painting gives the masks.
+
+**Budget and format.** Composing is bounded per frame like uploads: 32 tiles at first (half a million texels across all channels), raised if measurements allow. Composed tiles go into **uncompressed atlases** (RGBA8 for colour and ORM + height, RG8 or RG16 for normals), separate from the BCn atlases of cooked tiles. Uncompressed tiles take four times the memory, so their atlases get their own, smaller budget. GPU BC7/BC5 encoding of composed tiles is a later optimization (open question).
+
+**Mesh-dependent inputs need unique UVs.** Generator masks read the mesh's bakes, which only line up with a texture laid out uniquely on that mesh. A material whose stack uses mesh inputs therefore composes per **(material, mesh)** pair, on the mesh's unique UV set (UV0 if it is non-overlapping, else a generated UV1, the way lightmapped engines do). A material that uses no mesh inputs composes once and repeats like any tiling texture. The cooker reports the pairs and their composed sizes. Meshes without unique UVs fall back to object-space triplanar masks (open question).
+
+### Mesh bakes
+
+At cook time each mesh used with mesh-dependent materials gets a **bake set**: cavity, multi-scale curvature, ambient occlusion, thickness and object-space normal and position. These are taken from the full-resolution source that the virtual geometry builder already has, into a virtual texture of its own on the unique UV set. Bakes are cooked assets with dependencies like any other (D-022). In the editor they are baked on first use and cached in the DDC.
+
+### The live part
+
+The live sub-graph compiles to a function:
+
+```hlsl
+MaterialOutputs evaluate_material(MaterialInputs i, ByteAddressBuffer params, uint param_offset)
+```
+
+`MaterialInputs` holds the surface (world position, normals, tangent, UVs and their derivatives, vertex colour, instance and primitive ids) and the composed channels, already sampled from the material's VT stack. A material with no live nodes gets the **standard** function: it returns the composed channels unchanged.
+
+Rules that keep the live part fast in the visibility buffer:
+
+- **Derivatives.** `vis-shade` has analytic UV derivatives (from its neighbour reconstruction), but no quad derivatives of arbitrary values. Live nodes that need the derivative of a computed value (a bump from a live height, filtered procedural noise) are refused by the compiler with a message, or moved to the texture domain. UV-based sampling with the surface's derivatives is allowed.
+- **Texture samples** in live code go through `sample_material`, so they may be virtual and report feedback.
+- **Cost budget:** a per-project limit on live instructions and samples, checked by the compiler. A material over the budget compiles but is flagged in the editor and in `fe ci` content checks.
+
+## Instances and shading speed
+
+### Instances are data
+
+- A **material instance** is a row in a GPU **instance table**: `{ bin: u16, flags: u16, param_offset: u32, vt_stack: u32 }`. Its exposed-parameter values are a block in one **parameter buffer** (`ByteAddressBuffer`), laid out by the material's compiled parameter layout. Today's `GpuMaterial` becomes the parameter block of the standard program. Its fields move into the blob, and the struct goes away.
+- An `.fmi` instance asset names a parent material and its overrides. Instances of instances flatten at cook.
+- **Live-parameter overrides are free.** They change bytes in the parameter buffer, through the `scene-tables` copy that already re-uploads changed tables. There is no compile, no PSO, and no per-draw state. Gameplay can animate them per entity through the same path as instance transforms.
+- **Composed-parameter overrides cost memory.** An instance that changes a composed parameter (a layer colour, a mask threshold) composes its own tiles, so it gets its own virtual texture: a new VT stack, not a new shader. The editor shows that on the parameter's badge, so artists can see when an override multiplies texture memory. Forcing the parameter live trades that memory for live cost.
+- Virtual geometry already resolves every cluster's submesh to a scene material (M4.3). That index becomes an instance index, and nothing in the raster changes.
+
+### Shading bins
+
+Today `vis-shade` is one compute uber-shader over all pixels. Layered and graph materials would grow that shader for every pixel; register pressure lowers occupancy even where no pixel uses the new code. So shading splits into bins:
+
+- A **program** is the compiled live function plus its shading model. Programs are deduplicated by the hash of the generated code. Parameters are not code, so every instance of a material shares its program, and so do all materials that have no live nodes.
+- A **bin** is a program's shading kernel: `vis-shade`'s body specialized to one `evaluate_material` and one shading model. Every material without live code, which should be most of the world, falls into one of a few built-in bins: `standard`, `standard-coat` and `unlit`. Masked materials share their opaque bin, since alpha is resolved at raster.
+- **Classification** (`vis-classify`, compute, after the visibility raster): each 8×8 tile reads its pixels' instances, maps them to bins, and appends itself to the list of every bin present, with a 64-bit mask of its pixels in that bin. The pass writes one set of indirect dispatch arguments per bin.
+- **Shading:** one `ExecuteIndirect` per compiled bin, over its tile list. The CPU records the same number of dispatches every frame (the number of bins the loaded content compiled, capped by a project setting, 32 by default). The number of instances or materials on screen does not change it, and an empty bin costs one empty indirect dispatch.
+- This avoids the cost Unreal's Nanite compute materials hit. There, each material instance is prepared on the CPU as its own shading bin, and many instances cost 1.5–2 ms of CPU even when they are off screen ([Epic's optimization notes](https://forums.unrealengine.com/t/knowledge-base-nanite-compute-material-optimizations/2614693), [forum report](https://forums.unrealengine.com/t/nanite-cpu-performance-with-large-open-world-many-materials-even-when-nothing-is-visible/2533778)). Here instances never become bins. Only programs do, and most materials share one.
+- **Work graphs** (D3D12, [NVIDIA's deferred shading study](https://developer.nvidia.com/blog/work-graphs-in-direct3d-12-a-case-study-of-deferred-shading)) could launch each bin's work straight from classification, without the indirect arguments. They stay an optional backend behind the same bins ([renderer.md open question](renderer.md#open-questions)); indirect dispatch is the baseline on every platform.
+
+### Masked materials in the raster
+
+The software and hardware rasters evaluate alpha before the visibility buffer exists. A masked material's opacity must therefore be either a channel of its composed VT stack (one sample, the common case) or a live expression within a small **alpha budget** (texture samples and arithmetic on UVs and parameters only). The compiler emits a separate alpha function per masked program. Virtual geometry already plans to flag masked clusters and bin them separately ([virtual-geometry.md](virtual-geometry.md)); those bins are keyed by alpha function.
+
+### Ray tracing and the reference path tracer
+
+- **RT hits** (`RtHit.hlsli`) switch on the hit's bin and call that bin's `evaluate_material`, sampling composed tiles at a coarse level without feedback (tail or resident ancestor). Bins with heavy live code may substitute the standard function in RT by a per-program flag.
+- **The reference path tracer** evaluates the same programs. The parity test (D-024) renders a stack material through both and compares, as the BRDF tests do today.
+
+### Performance targets
+
+These are checked with `fe perf` (A/B, on a quiet machine) before each slice is called done.
+
+- 10,000 material instances in a scene: CPU frame cost under 0.1 ms over 10 instances; no per-instance work in the frame.
+- Classification: under 5% of `vis-shade` time at 1440p in `VGeoField`.
+- With only the standard bin on screen, `vis-shade` is no slower than today's uber-shader.
+- A 40-layer stack material, composed: shading time equal to a one-texture-set material (within noise); composition within its per-frame tile budget.
+
+## Authoring improvements from current tools
+
+What the survey of current tools adds beyond BroStudio3D, and where each lands:
+
+| Idea | Seen in | Here |
+|---|---|---|
+| Materials as stacks of library materials with masks, cooked to keep runtime cost low | Gears of War 4's layered materials ([SIGGRAPH 2017](https://history.siggraph.org/wp-content/uploads/2022/09/2017-Talks-Penty_Gears-of-War-4-Creating-a-Layered-Material-System-for-60fps.pdf)) | The core model; composed tiles make "cooked" the default even for procedural layers |
+| Horizontal mix and vertical layering of physically separate slabs | Unreal Substrate ([Advances 2023](https://advances.realtimerendering.com/s2023/2023%20Siggraph%20-%20Substrate.pdf), [docs](https://dev.epicgames.com/documentation/en-us/unreal-engine/overview-of-substrate-materials-in-unreal-engine)) | Horizontal mixing happens in composition, for free. Vertical layering is limited to the coat in v1, so pixels never carry several slabs through lighting |
+| Standard parameter names and a layered physical model | OpenPBR 1.1 ([implementation notes](https://arxiv.org/html/2512.23696v2), [MaterialX PBR spec](https://github.com/AcademySoftwareFoundation/MaterialX/blob/main/documents/Specification/MaterialX.PBRSpec.md)) | The terminal's names; later MaterialX import |
+| Composing terrain and decals into virtual texture pages at runtime | Far Cry 4 AVT; Unreal RVT | Composed tiles, shared with terrain M8 |
+| Atomic GPU nodes for texture authoring, tileable by design | Substance Designer ([nodes](https://helpx.adobe.com/substance-designer/using/nodes-overview.html)), Houdini Copernicus ([COPs vs Designer](https://www.sidefx.com/docs/houdini/copernicus/substance_designer.html)) | Texture-domain nodes are compute functions; the same node runs in the editor and at cook |
+| Smart materials that adapt to the mesh through generator masks | Substance Painter ([dynamic material layering](https://helpx.adobe.com/substance-3d-painter/features/dynamic-material-layering.html)) | Smart materials are stack fragments whose masks read mesh bakes |
+| Hex tiling without histogram precomputation | [Mikkelsen 2022](https://jcgt.org/published/0011/03/05/paper.pdf), [demo](https://github.com/mmikk/hextile-demo) | A texture-set option, free once composed |
+| Neural texture compression | NVIDIA RTX NTC ([research](https://research.nvidia.com/labs/rtr/neural_texture_compression/), [SDK](https://github.com/NVIDIA-RTX/RTXNTC)) | Not in v1; possible for cooked tiles later |
+
+## Editor
+
+- **Material editor panel** (first): the stack as a list with thumbnails; each layer's source, mask stack, blend matrix and modifiers; exposed parameters with their badges; the live cost against the budget.
+- **Preview viewport**: an engine viewport (the existing viewport machinery) with a sphere, a cube, a plane or the selected mesh, and the library's lighting presets. It composes into the same tiles the level uses, so the preview and the level agree.
+- **Graph editor** (later slice): a node canvas in the React UI, with the stack's layers as nodes on a backbone (BroStudio3D's layout). Types, domain badges and errors are shown on pins.
+- **Library browser**: the calibrated presets and the project's smart materials.
+- **Instances**: the inspector edits an instance's overrides; live overrides update without a recompose.
+
+## Networking & replication
+
+Presentation only. Materials and instances are content; nothing replicates. Gameplay that drives a live parameter (team colour, damage) replicates its own gameplay state, and the presentation sets the parameter from it (rules N1–N11 in [networking.md](networking.md)).
+
+## Agent control & testability
+
+- `material_info` (MCP): a material's program, bin, live cost, composition mode, VT stacks and composed tiles resident; and the frame's bins with tile counts.
+- Debug views (renderer.md's list already has "material IDs"): material instance, bin, live cost heat map, composed-tile age (to see recomposition) and tile source (cooked or composed).
+- Counters: `render.material_bins`, `render.vt_composed`, `render.vt_compose_queued`.
+- Tests:
+  - CPU: the compiler (domain inference, cuts, errors), parameter layouts, the CPU evaluator against fixtures;
+  - GPU (WARP): compose program against the CPU evaluator per tile; classification against a CPU reference; a cooked and a composed stack render identically; v1 `.fmat` files upgrade and render as before; parity with the reference path tracer;
+  - Editor auto steps: build a stack, change a layer, see the tiles recompose.
+
+## Work breakdown
+
+Each slice ends with its exit test and, where it touches shading speed, an `fe perf` A/B.
+
+1. **Instances as data.** `.fmat` v2 with the one-layer upgrade, `.fmi`, the instance table and parameter buffer, `GpuMaterial` turned into the standard parameter block. No visual change (golden images unchanged).
+2. **Classification and bins.** `vis-classify` and indirect shading per bin, with `standard`, `standard-coat` (the coat lobe) and `unlit`. Measured against the uber-shader.
+3. **Cooked stacks.** `fe_material`'s recipe model and compiler; compose programs; the cooker composes stacks into cooked virtual textures; the calibrated library. Stack materials in SampleGame.
+4. **Composed tiles.** The `vt-compose` pass, compose scheduling in the streamer, uncompressed composed atlases, generation-based invalidation; live edits in the editor. The material editor panel and preview.
+5. **Mesh bakes and generator masks.** Bake sets from the virtual geometry source, unique UVs, (material, mesh) composition, smart materials.
+6. **The expression graph and live programs.** Typed nodes, domain inference, codegen of `evaluate_material`, live budgets, masked alpha functions.
+7. **Graph editor UI.**
+8. **Terrain and decals** composed through the same pass (with terrain M8).
+
+## Open questions
+
+- **Unique UVs:** generate UV1 at import (xatlas-style) for every mesh whose UV0 overlaps, or only for meshes used with mesh-dependent materials? And is object-space triplanar an acceptable fallback for masks?
+- **Composed tile compression:** encode BC7/BC5 on the GPU after composition (memory ×4 smaller, extra compute per tile), or keep composed atlases uncompressed and small? Decide from the memory measurements in slice 4.
+- **Determinism:** compose programs must give the same texels on WARP and on hardware for golden images; floating-point differences in noise may need integer hashing throughout.
+- **Instance memory:** a cap or a warning when composed-parameter overrides create many virtual textures?
+- **Bin cap:** what happens past 32 programs: refuse at cook, or fold the extras into an uber-bin that switches on program id?
+- **Live derivatives:** is refusing derivative-needing live nodes too strict for effects artists want (live parallax from a live height)? Neighbour re-evaluation in `vis-shade` would cost the live part three times.
+- **Displacement:** composed height is available; tessellated or VG-level displacement is a separate feature.
