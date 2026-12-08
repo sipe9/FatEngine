@@ -29,6 +29,7 @@ members = [
     "tools/gpu_tests",
     "tools/import",
     "tools/io_bench",
+    "tools/physics_spike",
     "tools/ref",
     "tools/shader",
     "tools/ui_spike",
@@ -72,6 +73,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 base64 = "0.22"
 blake3 = "1"
 crossbeam-deque = "0.8"
+cc = { version = "1", features = ["parallel"] }
 fontdue = "0.9"
 getrandom = "0.4"
 # GDeflate pages (Microsoft's reference libdeflate GDeflate, Apache-2.0/MIT): the CPU side of

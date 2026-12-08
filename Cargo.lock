@@ -715,6 +715,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fe_physics_spike"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "fe_core",
+ "serde_json",
+]
+
+[[package]]
 name = "fe_platform"
 version = "0.1.0"
 dependencies = [

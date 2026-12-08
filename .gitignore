@@ -50,3 +50,6 @@ Thumbs.db
 
 # Content
 Export
+
+# D-011 physics spike: fetched library sources (tools/physics_spike/fetch.cmd)
+/tools/physics_spike/vendor/

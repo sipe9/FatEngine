@@ -1,0 +1,21 @@
+[package]
+name = "fe_physics_spike"
+description = "D-011 physics spike: the same scenes on Box3D and Jolt (stacking, a pile, repeatability across runs and worker counts, save/restore, far from the origin, raycasts)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fe-physics-spike"
+path = "src/main.rs"
+
+[dependencies]
+fe_core.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+cc.workspace = true
+
+[lints]
+workspace = true

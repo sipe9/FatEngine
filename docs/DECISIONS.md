@@ -227,10 +227,16 @@ Short architecture decision records. Each entry is **Accepted**, **Proposed** (a
 - A page table texture plus a physical tile cache, instead of hardware tiled/reserved resources.
 - **Why:** portable across all backends, predictable cost, no tile-mapping API overhead.
 
-## D-011: Physics engine — **Open**
-- Options: (a) Jolt Physics via C bindings; (b) Rapier (pure Rust); (c) custom.
-- Leaning towards (a): proven in shipped games, fast, deterministic mode, good character controllers. (b) is the fallback if FFI/platform cost becomes a problem.
-- A GPU solver (AVBD) was considered and rejected as the backend: it cannot run headless or roll back (N9), and it is not deterministic across GPUs. It remains a candidate for later visual-only effects physics; see [physics.md](features/physics.md#later-gpu-effects-physics-avbd).
+## D-011: Physics engine — **Accepted** (2026-12-08): Jolt Physics, through our own C layer
+- **Decision:** Jolt (v5.7.0 in the spike) is the physics backend, built from pinned sources with the `cc` crate in double precision (`JPH_DOUBLE_PRECISION`, D-014) and cross-platform deterministic mode (`JPH_CROSS_PLATFORM_DETERMINISTIC`). Rust calls it through a small `extern "C"` layer of our own covering only what we use, not the third-party `rolt`/`joltc-sys` bindings (still on Jolt 5.0). Its threads run on `fe_core::jobs` through a `JPH::JobSystemWithBarrier` implementation. Game code sees only the `fe_physics` API.
+- **Why:** the D-011 spike ([results](features/physics.md#d-011-spike-box3d-against-jolt-2026-12-08)) ran the same scenes on Box3D v0.1.0 and Jolt. Both repeat exactly across runs and worker counts, keep f64 positions, and re-run bit-exactly after a restore. Jolt's `SaveState`/`RestoreState` are public and take a filter, so prediction saves only the bodies it re-simulates (N9); Box3D has no public save/restore, and the spike's patch over its internal snapshot saves the whole world (16 MB and 13.6 ms with 20,000 statics, against Jolt's 1.2 MB and 3 ms without a filter). Jolt also settled the pile sooner, held its result far from the origin, and already has the character controller, ragdolls, soft bodies and vehicles in the goals, used in shipped games.
+- **Considered:**
+  - (a) Jolt: chosen.
+  - (b) Box3D (Erin Catto, MIT, a C17 engine announced June 2026): a C API, small, fast, deterministic, double-precision positions and task callbacks that fit `fe_core::jobs`. Not chosen for now: alpha (v0.1), whole-world snapshots only, 64-bit desktop only, no soft bodies or 6-DOF joint. Worth another look at 1.0, so `fe_physics` stays narrow enough to swap backends.
+  - (c) Rapier (pure Rust): dropped before the spike. Whole-world snapshots, fewer features, slower in large scenes.
+  - (d) Custom: no.
+- **Cost accepted:** a C++ build of Jolt's 153 files on every platform, and a C function for each call we use.
+- **Not the backend:** a GPU solver (AVBD) cannot run headless or roll back (N9), and it is not deterministic across GPUs. It remains a candidate for later visual-only effects physics; see [physics.md](features/physics.md#later-gpu-effects-physics-avbd).
 
 ## D-012: Source control is Git + Git LFS — **Accepted** (2026-11-29, "for now")
 - Code, docs, intermediate **text** assets and world files go in regular Git, where they diff and merge (D-008).
