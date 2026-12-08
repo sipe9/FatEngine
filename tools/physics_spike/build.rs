@@ -1,11 +1,11 @@
-//! Compiles Box3D and Jolt with the spike's C layers when their sources are in `vendor/`
-//! (see `fetch.cmd`). Without them nothing native is built and the binary says how to fetch them,
-//! so the workspace still builds and lints everywhere.
+//! Compiles Box3D and Jolt with the spike's C layers. Jolt is vendored in `third_party/jolt`;
+//! Box3D is not, and `fetch.cmd` puts it in `vendor/`. Without it nothing native is built and the
+//! binary says how to fetch it, so the workspace still builds and lints everywhere.
 
 use std::path::{Path, PathBuf};
 
 const BOX3D_TAG: &str = "v0.1.0";
-const JOLT_TAG: &str = "v5.7.0";
+const JOLT_TAG: &str = "v5.7.0 (third_party/jolt)";
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(fe_spike_vendor)");
@@ -17,7 +17,8 @@ fn main() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let vendor = root.join("vendor");
     let box3d = vendor.join("box3d");
-    let jolt = vendor.join("jolt");
+    let jolt = root.join("../../third_party/jolt");
+    println!("cargo::rerun-if-changed=../../third_party/jolt");
     if !box3d.join("src/body.c").exists() || !jolt.join("Jolt/Jolt.h").exists() {
         return;
     }

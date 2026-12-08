@@ -7,8 +7,8 @@
 //! double-precision positions, and raycasts.
 //! Box3D runs its tasks on `fe_core::jobs`; Jolt uses its own thread pool in the spike.
 //!
-//! The libraries' sources are not in the repository: `tools/physics_spike/fetch.cmd` puts the
-//! pinned tags in `vendor/`. Run with `cargo run -p fe_physics_spike --release [-- --json FILE] [--only box3d|jolt]`.
+//! Jolt is vendored in `third_party/jolt`; Box3D is not, and `tools/physics_spike/fetch.cmd` puts
+//! its pinned tag in `vendor/`. Run with `cargo run -p fe_physics_spike --release [-- --json FILE] [--only box3d|jolt]`.
 
 #[cfg(fe_spike_vendor)]
 mod ffi;
@@ -22,10 +22,9 @@ use {fe_core as _, serde_json as _};
 #[cfg(not(fe_spike_vendor))]
 fn main() {
     eprintln!(
-        "fe-physics-spike: built without the libraries' sources. Run tools/physics_spike/fetch.cmd \
-         (Box3D {}, Jolt {}), then build again.",
-        env!("FE_SPIKE_BOX3D_TAG"),
-        env!("FE_SPIKE_JOLT_TAG")
+        "fe-physics-spike: built without Box3D's sources. Run tools/physics_spike/fetch.cmd \
+         (Box3D {}), then build again.",
+        env!("FE_SPIKE_BOX3D_TAG")
     );
     std::process::exit(2);
 }

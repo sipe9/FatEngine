@@ -32,7 +32,7 @@ A possible later addition, next to the backend, not a replacement for it. This n
 - **First step if pursued:** a time-boxed CPU spike, a sandbox crate with stacking boxes and a Jenga test, to judge the solver before any GPU work.
 
 ## D-011 spike: Box3D against Jolt (2026-12-08)
-[`tools/physics_spike`](../../tools/physics_spike) runs the same scenes on [Box3D](https://github.com/erincatto/box3d) v0.1.0 and [Jolt](https://github.com/jrouwe/JoltPhysics) v5.7.0. Each sits behind the same small C interface ([csrc/spike.h](../../tools/physics_spike/csrc/spike.h)) and is compiled with the `cc` crate from sources fetched into `vendor/` (`fetch.cmd`; not in the repository).
+[`tools/physics_spike`](../../tools/physics_spike) runs the same scenes on [Box3D](https://github.com/erincatto/box3d) v0.1.0 and [Jolt](https://github.com/jrouwe/JoltPhysics) v5.7.0. Each sits behind the same small C interface ([csrc/spike.h](../../tools/physics_spike/csrc/spike.h)) and is compiled with the `cc` crate. Jolt is vendored in [third_party/jolt](../../third_party/jolt); Box3D is fetched into `vendor/` by `fetch.cmd`.
 
 - **Builds:** Box3D: C17, `BOX3D_DOUBLE_PRECISION`, SSE2 (its only x64 path). Jolt: C++17, `JPH_DOUBLE_PRECISION`, `JPH_CROSS_PLATFORM_DETERMINISTIC`, AVX2. Both with precise floating point.
 - **Settings:** each library's defaults at 60 Hz. Box3D: 4 sub-steps. Jolt: 1 collision step, 10 velocity and 2 position iterations. Friction 0.6, 1,000 kg/m³ cubes.
