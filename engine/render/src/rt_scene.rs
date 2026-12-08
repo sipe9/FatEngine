@@ -2,9 +2,11 @@
 //! instances near the camera, for inline ray queries.
 //!
 //! - **BLAS per mesh:** one geometry per submesh (`GeometryIndex()` is the submesh, the draw
-//!   `GpuMesh::first_draw + GeometryIndex()`), opaque. Virtual geometry meshes use their proxy
-//!   mesh. A mesh's BLAS is built once an instance of it is selected for the TLAS, nearest
-//!   meshes first, at most [`BUILD_TRIANGLES_PER_FRAME`] triangles a frame.
+//!   `GpuMesh::first_draw + GeometryIndex()`), opaque unless its material is alpha tested. An
+//!   instance with a material remap is `FORCE_NON_OPAQUE` in the TLAS: its hits are tested with
+//!   the materials it renders. Virtual geometry meshes use their proxy mesh. A mesh's BLAS is
+//!   built once an instance of it is selected for the TLAS, nearest meshes first, at most
+//!   [`BUILD_TRIANGLES_PER_FRAME`] triangles a frame.
 //! - **Compaction:** every BLAS is built compactable; its compacted size is read back when the
 //!   frame slot comes around, and the BLAS is copied into a buffer of that size.
 //! - **Memory budget:** BLAS memory (each a placed buffer, counted in 64 KiB granules) stays
@@ -544,7 +546,9 @@ impl RtScene {
                 let old = self.selector.set(u.index, u.bounds, mesh);
                 match self.tlas_slot.get(u.index as usize) {
                     Some(&t) if t != NONE => {
-                        if old == mesh {
+                        if old == mesh
+                            && self.instances[t as usize].non_opaque == (u.material_count > 0)
+                        {
                             self.instances[t as usize].transform = u.transform;
                             moved = true;
                         } else {
@@ -675,10 +679,14 @@ impl RtScene {
                     continue;
                 };
                 self.tlas_slot[slot as usize] = self.instances.len() as u32;
+                let instance = scene.slot(slot as usize);
                 self.instances.push(TlasInstance {
-                    transform: scene.slot(slot as usize).transform,
+                    transform: instance.transform,
                     id: slot,
                     mask: 0xFF,
+                    // A material remap may make an opaque submesh alpha tested: every hit is
+                    // tested with the material the instance renders.
+                    non_opaque: instance.material_count > 0,
                     blas: blas.gpu_address(),
                 });
             }

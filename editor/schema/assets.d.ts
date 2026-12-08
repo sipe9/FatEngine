@@ -544,6 +544,14 @@ export interface MaterialInstanceSource {
   textures?: Partial<Record<TextureSlot, TextureBinding | null>>;
 }
 
+/** One of a placement's material overrides: its scene's material `from` renders as `to`. */
+export interface MaterialOverrideSource {
+  /** @asset material */
+  from: string;
+  /** @asset material */
+  to: string;
+}
+
 /**
  * An intermediate material: metallic-roughness PBR (glTF 2.0 semantics), plus an optional
  * specular color and height map for content authored that way. A factor multiplies its
@@ -665,6 +673,13 @@ export interface ScenePlacementSource {
   rotation?: [number, number, number];
   /** @default 1.0 */
   scale?: number;
+  /**
+   * Materials this placement renders in place of its scene's (D-031): every submesh of
+   * `from` in the scene's meshes draws with `to`, a material or material instance.
+   *
+   * @default []
+   */
+  materials?: MaterialOverrideSource[];
   /** The editor's state (name, folder, hidden, locked); the cooker ignores it. */
   editor?: EditorEntitySource | null;
 }

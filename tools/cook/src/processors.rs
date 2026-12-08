@@ -68,6 +68,19 @@ impl Processor for MapProcessor {
                     ),
                 ));
             }
+            // Override materials exist (validation checks they are materials).
+            for guid in placement
+                .materials
+                .iter()
+                .flat_map(|&(from, to)| [from, to])
+            {
+                ctx.resolve(guid).map_err(|_| {
+                    CookError::invalid(
+                        &path,
+                        format!("overrides material {guid}, which is not in the project"),
+                    )
+                })?;
+            }
         }
         Ok(CookedAsset {
             guid: asset.guid,

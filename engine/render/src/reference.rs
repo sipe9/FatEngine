@@ -336,6 +336,7 @@ impl ReferenceTracer {
             ],
             id: 0,
             mask: 0xFF,
+            non_opaque: false,
             blas: blas.gpu_address(),
         };
         let instances = upload(device, &instance.to_bytes(), "reference.instances")?;

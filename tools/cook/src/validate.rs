@@ -5,7 +5,7 @@
 //! - **Built-in rules** (this module), configured per project in `Validation.toml` (optional;
 //!   defaults apply without it): references, texture size and power-of-two dimensions, texture
 //!   usage matching the material slot it is bound to, mesh triangle and submesh budgets, asset
-//!   names.
+//!   names, map material overrides naming materials.
 //! - **Project rules in Python:** `fe-cook validate --json` also emits a summary of every asset
 //!   (kind, name, sizes, budgets, bindings); `fetools.validation` runs `<project>/Validation/*.py`
 //!   over it. Both report the same [`Finding`]s.
@@ -189,7 +189,10 @@ pub fn validate(registry: &Registry, config: &ValidationConfig) -> Report {
     let mut assets: Vec<AssetSummary> = Vec::new();
     let mut textures: BTreeMap<Guid, TextureSource> = BTreeMap::new();
     let mut materials: Vec<(String, MaterialSource)> = Vec::new();
+    let mut maps: Vec<(String, crate::map_source::MapSource)> = Vec::new();
+    let mut formats: BTreeMap<Guid, String> = BTreeMap::new();
     for entry in registry.entries() {
+        formats.insert(entry.guid, entry.format.clone());
         let mut summary = AssetSummary {
             guid: entry.guid,
             kind: kind_of(&entry.format),
@@ -252,6 +255,11 @@ pub fn validate(registry: &Registry, config: &ValidationConfig) -> Report {
                     summary.nodes = Some(s.nodes.len() as u32);
                 }
             }
+            crate::map_source::FORMAT => {
+                if let Ok(m) = crate::map_source::MapSource::parse(&text, &entry.path) {
+                    maps.push((entry.name.clone(), m));
+                }
+            }
             _ => {}
         }
         assets.push(summary);
@@ -297,6 +305,31 @@ pub fn validate(registry: &Registry, config: &ValidationConfig) -> Report {
                         usage_name(want)
                     ),
                 );
+            }
+        }
+    }
+    // Cross-asset: a map's material overrides name materials (a missing one is a reference
+    // problem above).
+    for (name, map) in &maps {
+        for (i, placement) in map.settings.scenes.iter().enumerate() {
+            for m in &placement.materials {
+                for guid in [m.from.guid(), m.to.guid()] {
+                    let Some(format) = formats.get(&guid) else {
+                        continue;
+                    };
+                    if format != MATERIAL_FORMAT && format != MATERIAL_INSTANCE_FORMAT {
+                        checker.report(
+                            Severity::Error,
+                            name,
+                            "map.material_override",
+                            format!(
+                                "settings.scenes[{i}] overrides with {}, a {}, not a material",
+                                name_of.get(&guid).map_or("?", String::as_str),
+                                kind_of(format)
+                            ),
+                        );
+                    }
+                }
             }
         }
     }

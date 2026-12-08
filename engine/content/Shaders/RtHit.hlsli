@@ -125,7 +125,8 @@ RtTriangle rt_triangle(uint slot, uint geometry, uint primitive)
     t.uv0 = a.uv;
     t.uv1 = b.uv;
     t.uv2 = c.uv;
-    t.material = d.material;
+    ByteAddressBuffer materials = ResourceDescriptorHeap[rt_params.materials];
+    t.material = instance_material(materials, inst, d.material);
     t.tint = inst.color.rgb;
     return t;
 }

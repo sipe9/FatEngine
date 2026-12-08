@@ -1430,6 +1430,31 @@
       ],
       "kind": "struct"
     },
+    "MaterialOverrideSource": {
+      "closed": true,
+      "doc": "One of a placement's material overrides: its scene's material `from` renders as `to`.",
+      "fields": [
+        {
+          "doc": "",
+          "name": "from",
+          "optional": false,
+          "type": {
+            "asset": "material",
+            "kind": "asset_ref"
+          }
+        },
+        {
+          "doc": "",
+          "name": "to",
+          "optional": false,
+          "type": {
+            "asset": "material",
+            "kind": "asset_ref"
+          }
+        }
+      ],
+      "kind": "struct"
+    },
     "MaterialSource": {
       "closed": true,
       "doc": "An intermediate material: metallic-roughness PBR (glTF 2.0 semantics), plus an optional\nspecular color and height map for content authored that way. A factor multiplies its\ntexture where both are present.",
@@ -1874,6 +1899,19 @@
           "type": {
             "bits": 32,
             "kind": "float"
+          }
+        },
+        {
+          "default": [],
+          "doc": "Materials this placement renders in place of its scene's (D-031): every submesh of\n`from` in the scene's meshes draws with `to`, a material or material instance.",
+          "name": "materials",
+          "optional": true,
+          "type": {
+            "kind": "list",
+            "of": {
+              "kind": "named",
+              "name": "MaterialOverrideSource"
+            }
           }
         },
         {

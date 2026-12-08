@@ -66,6 +66,7 @@ fn ray_queries_hit_exactly_the_triangle_in_the_tlas() {
             ],
             id: INSTANCE_ID,
             mask: 0xFF,
+            non_opaque: false,
             blas: blas.gpu_address(),
         }
         .to_bytes(),

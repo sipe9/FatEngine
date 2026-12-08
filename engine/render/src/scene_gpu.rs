@@ -59,8 +59,8 @@ use crate::types::{
     GpuChunk, GpuDebugLine, GpuDraw, GpuGiCascade, GpuInstance, GpuLight, GpuMaterial,
     GpuMaterialInstance, GpuMesh, GpuMotion, GpuProbe, GpuScreenProbe, GpuShadowView, GpuVCluster,
     GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, LightCullParams,
-    MATERIAL_FLAG_MASKED, MATERIAL_PROGRAM_STANDARD, MAX_HZB_LEVELS, MAX_SHADOW_VIEWS,
-    MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED,
+    MATERIAL_FLAG_MASKED, MATERIAL_PROGRAM_STANDARD, MATERIAL_TABLE_HEADER, MAX_HZB_LEVELS,
+    MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED,
     RT_REFERENCE_PIXEL_CENTER, ResolveParams, RtParams, SCREEN_PROBES_HISTORY, SCREEN_PROBES_ON,
     SHADOW_VIEW_RESET, ScatterParams, SceneFrame, SceneVertex, SelectParams, ShadowParams,
     StabilityParams, TaaParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster,
@@ -1891,10 +1891,11 @@ fn gpu_material(material: &MaterialData, textures: &[GpuTexture]) -> GpuMaterial
     }
 }
 
-/// The material table (D-031) as the shaders read it: a [`GpuMaterialInstance`] row per
-/// material (`rows` reserved, so adding materials rarely moves the blocks), then a
-/// [`GpuMaterial`] parameter block per material. Kept between frames and rebuilt only for the
-/// materials that changed.
+/// The material table (D-031) as the shaders read it: a [`MATERIAL_TABLE_HEADER`] (the remap
+/// region's offset), a [`GpuMaterialInstance`] row per material (`rows` reserved, so adding
+/// materials rarely moves the blocks), a [`GpuMaterial`] parameter block per material, then
+/// the instances' material remaps (`(from, to)` pairs, [`Scene::material_remaps`]). Kept
+/// between frames and rebuilt only for the materials that changed.
 #[derive(Debug, Default)]
 struct MaterialTable {
     /// Every material's parameter block (also read on the CPU: ray tracing opacity).
@@ -1909,13 +1910,14 @@ struct MaterialTable {
 }
 
 impl MaterialTable {
-    /// Brings the table up to the scene's `materials` at `version`, rebuilding those whose
-    /// stamp is newer than the table (all of them when the row reserve grows or textures
-    /// arrived). `true` if anything changed.
+    /// Brings the table up to the scene's `materials` and `remaps` at `version`, rebuilding
+    /// the materials whose stamp is newer than the table (all of them when the row reserve
+    /// grows or textures arrived). `true` if anything changed.
     fn update(
         &mut self,
         materials: &[MaterialData],
         stamps: &[u64],
+        remaps: &[[u32; 2]],
         version: u64,
         textures: &[GpuTexture],
     ) -> bool {
@@ -1924,9 +1926,18 @@ impl MaterialTable {
         }
         let rows = materials.len().next_power_of_two().max(64);
         let all = rows != self.rows || textures.len() != self.textures;
-        let row_bytes = rows * GpuMaterialInstance::SIZE;
-        self.bytes
-            .resize(row_bytes + materials.len() * GpuMaterial::SIZE, 0);
+        let blocks_at = MATERIAL_TABLE_HEADER + rows * GpuMaterialInstance::SIZE;
+        let remaps_at = blocks_at + materials.len() * GpuMaterial::SIZE;
+        self.bytes.resize(remaps_at + size_of_val(remaps), 0);
+        self.bytes[..4].copy_from_slice(&(remaps_at as u32).to_le_bytes());
+        // Rewritten whole: a few bytes, and the upload sends only what changed.
+        for (pair, out) in remaps
+            .iter()
+            .flatten()
+            .zip(self.bytes[remaps_at..].as_chunks_mut::<4>().0)
+        {
+            *out = pair.to_le_bytes();
+        }
         self.blocks.truncate(materials.len());
         for (i, material) in materials.iter().enumerate() {
             let new = i >= self.blocks.len();
@@ -1941,12 +1952,12 @@ impl MaterialTable {
             };
             let row = GpuMaterialInstance {
                 program: MATERIAL_PROGRAM_STANDARD | masked,
-                params: (row_bytes + i * GpuMaterial::SIZE) as u32,
+                params: (blocks_at + i * GpuMaterial::SIZE) as u32,
             };
-            let at = i * GpuMaterialInstance::SIZE;
+            let at = MATERIAL_TABLE_HEADER + i * GpuMaterialInstance::SIZE;
             self.bytes[at..at + GpuMaterialInstance::SIZE]
                 .copy_from_slice(bytes_of(std::slice::from_ref(&row)));
-            let at = row_bytes + i * GpuMaterial::SIZE;
+            let at = blocks_at + i * GpuMaterial::SIZE;
             self.bytes[at..at + GpuMaterial::SIZE]
                 .copy_from_slice(bytes_of(std::slice::from_ref(&block)));
             if new {
@@ -3554,9 +3565,13 @@ impl SceneRenderer {
         self.read_vt_feedback(slot);
         self.vtex.update(device)?;
         let (materials, version) = scene.materials();
-        let materials_changed =
-            self.material_table
-                .update(materials, scene.material_stamps(), version, &self.textures);
+        let materials_changed = self.material_table.update(
+            materials,
+            scene.material_stamps(),
+            scene.material_remaps(),
+            version,
+            &self.textures,
+        );
         // Ray tracing (M7.2): submeshes of alpha-tested materials are not opaque in their BLAS;
         // a mesh whose flags change builds its BLAS again.
         if materials_changed || self.geometry.draws.len() != draws_before {

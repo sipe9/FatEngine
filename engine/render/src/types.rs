@@ -101,7 +101,10 @@ pub struct GpuInstance {
     pub mesh: u32,
     /// [`INSTANCE_ALIVE`], [`INSTANCE_SELECTED`], [`INSTANCE_HOVERED`].
     pub flags: u32,
-    pub reserved: [u32; 2],
+    /// The instance's material remap (D-031: a placement's overrides): its first pair in the
+    /// material table's remap region, and how many (0: its mesh's own materials).
+    pub materials: u32,
+    pub material_count: u32,
 }
 
 /// A scatter-upload item: write `instance` fields into slot `index` (112 bytes).
@@ -115,7 +118,8 @@ pub struct InstanceUpdate {
     pub bounds: [f32; 4],
     pub mesh: u32,
     pub flags: u32,
-    pub reserved2: [u32; 2],
+    pub materials: u32,
+    pub material_count: u32,
 }
 
 impl InstanceUpdate {
@@ -128,7 +132,8 @@ impl InstanceUpdate {
             bounds: instance.bounds,
             mesh: instance.mesh,
             flags: instance.flags,
-            reserved2: [0; 2],
+            materials: instance.materials,
+            material_count: instance.material_count,
         }
     }
 }
@@ -416,9 +421,11 @@ pub struct GpuMaterial {
 }
 
 /// A material instance's row in the material table (D-031, docs/features/materials.md): the
-/// table is one raw buffer holding a row per [`crate::mesh::MaterialId`], then the parameter
-/// blocks the rows point at. The standard program's block is a [`GpuMaterial`]. Shaders read a
-/// material with `load_material` (`SceneShading.hlsli`).
+/// table is one raw buffer holding a [`MATERIAL_TABLE_HEADER`], a row per
+/// [`crate::mesh::MaterialId`], the parameter blocks the rows point at, then the instances'
+/// material remaps (`(from, to)` id pairs, [`GpuInstance::materials`]). The standard program's
+/// block is a [`GpuMaterial`]. Shaders read a material with `load_material` and remap it with
+/// `instance_material` (`SceneShading.hlsli`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
 #[repr(C)]
 pub struct GpuMaterialInstance {
@@ -434,6 +441,8 @@ pub struct GpuMaterialInstance {
 pub const MATERIAL_PROGRAM_STANDARD: u32 = 0;
 /// Flag (in [`GpuMaterialInstance::program`]): the material is alpha tested.
 pub const MATERIAL_FLAG_MASKED: u32 = 1 << 16;
+/// Bytes before the material table's rows: the remap region's byte offset (a `u32`), padding.
+pub const MATERIAL_TABLE_HEADER: usize = 16;
 
 /// One indexed indirect draw: the `draw` root constant (draw index) and
 /// `D3D12_DRAW_INDEXED_ARGUMENTS`.

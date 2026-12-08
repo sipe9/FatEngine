@@ -11,7 +11,7 @@ use fe_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
 use crate::CookError;
-use crate::imported::Scene;
+use crate::imported::{Material, Scene};
 
 /// `format` header value of map files.
 pub const FORMAT: &str = "fe.map";
@@ -538,9 +538,21 @@ pub struct ScenePlacementSource {
     pub rotation: [f32; 3],
     #[serde(default = "one")]
     pub scale: f32,
+    /// Materials this placement renders in place of its scene's (D-031): every submesh of
+    /// `from` in the scene's meshes draws with `to`, a material or material instance.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<MaterialOverrideSource>,
     /// The editor's state (name, folder, hidden, locked); the cooker ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<EditorEntitySource>,
+}
+
+/// One of a placement's material overrides: its scene's material `from` renders as `to`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialOverrideSource {
+    pub from: AssetRef<Material>,
+    pub to: AssetRef<Material>,
 }
 
 fn one() -> f32 {
@@ -690,6 +702,24 @@ impl MapSource {
                     ),
                 ));
             }
+            for (j, m) in p.materials.iter().enumerate() {
+                if m.from.guid().is_nil() || m.to.guid().is_nil() {
+                    return Err(CookError::invalid(
+                        path,
+                        format!("settings.scenes[{i}].materials[{j}]: needs both materials"),
+                    ));
+                }
+                if p.materials[..j].iter().any(|o| o.from == m.from) {
+                    return Err(CookError::invalid(
+                        path,
+                        format!(
+                            "settings.scenes[{i}].materials[{j}]: material {} is overridden \
+                             twice",
+                            m.from.guid()
+                        ),
+                    ));
+                }
+            }
         }
         let lighting = match &self.settings.lighting {
             Some(l) => l
@@ -717,6 +747,11 @@ impl MapSource {
                         translation: p.translation,
                         rotation: fe_math::rotation_from_euler_degrees(p.rotation).to_array(),
                         scale: p.scale,
+                        materials: p
+                            .materials
+                            .iter()
+                            .map(|m| (m.from.guid(), m.to.guid()))
+                            .collect(),
                     })
                     .collect(),
             },
@@ -842,11 +877,55 @@ mod tests {
                 translation: [f32::NAN, 0.0, 0.0],
                 ..p.clone()
             },
+            ScenePlacementSource {
+                materials: vec![MaterialOverrideSource {
+                    from: AssetRef::new(Guid::from_u128(3)),
+                    to: AssetRef::new(Guid::NIL),
+                }],
+                ..p.clone()
+            },
+            ScenePlacementSource {
+                materials: vec![override_of(3, 4), override_of(3, 5)],
+                ..p.clone()
+            },
         ] {
             let mut bad = parsed.clone();
             bad.settings.scenes = vec![broken.clone()];
             assert!(bad.to_asset(path).is_err(), "{broken:?}");
         }
+    }
+
+    fn override_of(from: u128, to: u128) -> MaterialOverrideSource {
+        MaterialOverrideSource {
+            from: AssetRef::new(Guid::from_u128(from)),
+            to: AssetRef::new(Guid::from_u128(to)),
+        }
+    }
+
+    #[test]
+    fn placement_material_overrides_cook_to_guid_pairs() {
+        let path = Path::new("Maps/Boot.fmap");
+        let mut map = source();
+        map.settings.scenes = vec![ScenePlacementSource {
+            scene: AssetRef::new(Guid::from_u128(9)),
+            translation: [0.0; 3],
+            rotation: [0.0; 3],
+            scale: 1.0,
+            materials: vec![override_of(3, 4), override_of(5, 4)],
+            editor: None,
+        }];
+        let text = map.to_canonical_json();
+        assert!(text.contains("\"materials\""), "{text}");
+        assert_eq!(MapSource::parse(&text, path).expect("parses"), map);
+        let asset = map.to_asset(path).expect("valid");
+        let g = Guid::from_u128;
+        assert_eq!(
+            asset.settings.scenes[0].materials,
+            [(g(3), g(4)), (g(5), g(4))]
+        );
+        // Without overrides the field is left out.
+        map.settings.scenes[0].materials.clear();
+        assert!(!map.to_canonical_json().contains("materials"));
     }
 
     #[test]
@@ -861,6 +940,7 @@ mod tests {
                 translation: [0.0; 3],
                 rotation,
                 scale: 1.0,
+                materials: Vec::new(),
                 editor: None,
             })
             .collect();

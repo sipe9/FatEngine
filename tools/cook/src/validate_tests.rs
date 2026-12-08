@@ -286,6 +286,42 @@ fn broken_references_are_errors() {
     );
 }
 
+/// A map's material overrides (D-031) must name materials.
+#[test]
+fn map_material_overrides_name_materials() {
+    let mut p = Project::new();
+    let texture = p.texture("Props/T_Rock", 64, 64, TextureUsage::Color);
+    let rock = p.material("Props/Rock", &[(TextureSlot::BaseColor, texture)]);
+    let moss = p.material("Props/Moss", &[]);
+    let scene = p.guid();
+    let map = |p: &mut Project, name: &str, to: Guid| {
+        let guid = p.guid();
+        p.write(
+            &format!("Maps/{name}.fmap"),
+            &format!(
+                r#"{{
+  "format": "fe.map",
+  "schema_version": 2,
+  "guid": "{guid}",
+  "name": "{name}",
+  "settings": {{
+    "clear_color": [0.0, 0.0, 0.0],
+    "scenes": [
+      {{ "scene": "{scene}", "materials": [{{ "from": "{rock}", "to": "{to}" }}] }}
+    ]
+  }}
+}}"#
+            ),
+            None,
+        );
+    };
+    map(&mut p, "Good", moss);
+    map(&mut p, "Bad", texture);
+    let f = p.check(&ValidationConfig::default());
+    assert!(has(&f, "Maps/Bad", "map.material_override"), "{f:?}");
+    assert!(!has(&f, "Maps/Good", "map.material_override"), "{f:?}");
+}
+
 #[test]
 fn config_file_is_optional_and_strict() {
     let p = Project::new();

@@ -9,14 +9,36 @@
 
 static const uint NO_TEXTURE = 0xFFFFFFFF;
 
-// The material table (D-031): a GpuMaterialInstance row per material id, then the parameter
-// blocks the rows point at. The standard program's block is a GpuMaterial.
+// The material table (D-031, types.rs `GpuMaterialInstance`): a header (the remap region's byte
+// offset), a GpuMaterialInstance row per material id, the parameter blocks the rows point at (the
+// standard program's is a GpuMaterial), then the instances' material remaps.
+static const uint MATERIAL_TABLE_HEADER = 16;
 static const uint MATERIAL_ROW_SIZE = 8;
 static const uint MATERIAL_FLAG_MASKED = 1u << 16;
 
 GpuMaterialInstance material_row(ByteAddressBuffer table, uint material)
 {
-    return table.Load<GpuMaterialInstance>(material * MATERIAL_ROW_SIZE);
+    return table.Load<GpuMaterialInstance>(MATERIAL_TABLE_HEADER + material * MATERIAL_ROW_SIZE);
+}
+
+// The material `inst` renders its mesh's `material` with: its remap's (from, to) pairs (a
+// placement's material overrides), or the mesh's own.
+uint instance_material(ByteAddressBuffer table, GpuInstance inst, uint material)
+{
+    if (inst.material_count == 0)
+    {
+        return material;
+    }
+    uint at = table.Load(0) + inst.materials * 8;
+    for (uint i = 0; i < inst.material_count; i++)
+    {
+        uint2 pair = table.Load2(at + i * 8);
+        if (pair.x == material)
+        {
+            return pair.y;
+        }
+    }
+    return material;
 }
 
 bool material_masked(ByteAddressBuffer table, uint material)

@@ -48,7 +48,8 @@ void scatter(uint3 id : SV_DispatchThreadID)
     i.bounds = u.bounds;
     i.mesh = u.mesh;
     i.flags = u.flags;
-    i.reserved = uint2(0, 0);
+    i.materials = u.materials;
+    i.material_count = u.material_count;
     if (scatter_params.motion != 0)
     {
         // Motion vectors: the transform it had, for this frame's velocities.
@@ -205,7 +206,8 @@ VsOut vs(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
     o.tangent = float4(mul((float3x3)inst.transform, v.tangent.xyz), v.tangent.w);
     o.uv = v.uv;
     o.color = inst.color.rgb;
-    o.material = d.material;
+    ByteAddressBuffer materials = ResourceDescriptorHeap[draw_params.materials];
+    o.material = instance_material(materials, inst, d.material);
     return o;
 }
 

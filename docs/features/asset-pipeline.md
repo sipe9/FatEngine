@@ -209,7 +209,8 @@ Imported content now cooks into runtime formats (`fe_asset::{mesh, material, tex
     - `texture.max_size` and `texture.power_of_two`;
     - `texture.usage`: a texture bound to a slot must have that slot's usage, e.g. a normal map marked as color data;
     - `mesh.max_triangles` and `mesh.max_submeshes`;
-    - `naming.portable` and `naming.prefix` (per kind).
+    - `naming.portable` and `naming.prefix` (per kind);
+    - `map.material_override`: a placement's material overrides name materials or material instances (D-031).
   - **Python project rules:** `--json` emits every asset's summary, and `fetools.validation` runs `<project>/Validation/*.py` (`check(assets) -> findings`) over it. A rule that raises is an error finding.
   - Errors fail validation; warnings are reported.
 - **Fuzzing (`fe_fuzz`, `fe-fuzz`, `fe fuzz`):** mutation fuzzing on stable Rust of every reader of untrusted bytes:

@@ -67,8 +67,12 @@ pub struct Scene {
     /// Per material: the [`Scene::materials`] version that last changed it, so the GPU scene
     /// rebuilds only those.
     material_stamps: Vec<u64>,
-    /// Bumped on every material change.
+    /// Bumped on every material change (and new material remap).
     materials_version: u64,
+    /// Every distinct material remap instances use ([`Scene::set_instance_materials`]), their
+    /// `(from, to)` pairs back to back; each list's first pair.
+    remap_pairs: Vec<[u32; 2]>,
+    remap_lists: HashMap<Vec<[u32; 2]>, u32>,
     pub camera: Camera,
     /// This frame's debug lines ([`crate::debug`]); the game loop empties it before each
     /// `present`.
@@ -141,6 +145,8 @@ impl Scene {
             material_instances: vec![None],
             material_stamps: vec![1],
             materials_version: 1,
+            remap_pairs: Vec::new(),
+            remap_lists: HashMap::new(),
             camera: Camera::default(),
             debug: crate::debug::DebugDraw::new(),
             background: [0.0; 3],
@@ -354,6 +360,78 @@ impl Scene {
         &self.material_stamps
     }
 
+    /// Every material remap's `(from, to)` pairs, back to back (an instance's
+    /// [`GpuInstance::materials`] indexes them); they change with the [`Scene::materials`]
+    /// version.
+    pub fn material_remaps(&self) -> &[[u32; 2]] {
+        &self.remap_pairs
+    }
+
+    /// Instance `key` renders its mesh's submeshes of each pair's first material with the
+    /// second instead (D-031: a placement's material overrides); an empty list renders the
+    /// mesh's own. Setting the instance again keeps its remap. `false` if there is no such
+    /// instance.
+    ///
+    /// Remaps are shared by every instance with the same pairs and kept for the scene's
+    /// lifetime (they are a few bytes each).
+    ///
+    /// # Panics
+    /// If a material was not added to this scene.
+    pub fn set_instance_materials(&mut self, key: u64, remap: &[(MaterialId, MaterialId)]) -> bool {
+        let Some(&slot) = self.keys.get(&key) else {
+            return false;
+        };
+        let mut pairs: Vec<[u32; 2]> = Vec::with_capacity(remap.len());
+        for &(from, to) in remap {
+            assert!(
+                (from.0 as usize) < self.materials.len() && (to.0 as usize) < self.materials.len(),
+                "remap of unknown material {from:?} -> {to:?}"
+            );
+            // The last pair for a material wins.
+            pairs.retain(|p| p[0] != from.0);
+            if from != to {
+                pairs.push([from.0, to.0]);
+            }
+        }
+        pairs.sort_unstable();
+        let (first, count) = if pairs.is_empty() {
+            (0, 0)
+        } else {
+            let count = pairs.len() as u32;
+            let first = match self.remap_lists.get(&pairs) {
+                Some(&first) => first,
+                None => {
+                    let first = self.remap_pairs.len() as u32;
+                    self.remap_pairs.extend_from_slice(&pairs);
+                    self.remap_lists.insert(pairs, first);
+                    self.materials_version += 1;
+                    first
+                }
+            };
+            (first, count)
+        };
+        let gpu = &mut self.slots[slot as usize];
+        if (gpu.materials, gpu.material_count) != (first, count) {
+            gpu.materials = first;
+            gpu.material_count = count;
+            self.mark(slot);
+        }
+        true
+    }
+
+    /// Instance `key`'s material remap, as [`Scene::set_instance_materials`] stored it (sorted,
+    /// without pairs that change nothing); empty without one or without the instance.
+    pub fn instance_materials(&self, key: u64) -> Vec<(MaterialId, MaterialId)> {
+        let Some(gpu) = self.keys.get(&key).map(|&slot| &self.slots[slot as usize]) else {
+            return Vec::new();
+        };
+        let first = gpu.materials as usize;
+        self.remap_pairs[first..first + gpu.material_count as usize]
+            .iter()
+            .map(|p| (MaterialId(p[0]), MaterialId(p[1])))
+            .collect()
+    }
+
     /// Live instances of each mesh, in [`MeshId`] order.
     pub fn mesh_instances(&self) -> &[u32] {
         &self.mesh_instances
@@ -509,16 +587,23 @@ impl Scene {
             .copied()
             .unwrap_or_default()
             .transformed(&desc.transform);
-        let selected = self.keys.get(&key).map_or(0, |&slot| {
-            self.slots[slot as usize].flags & (INSTANCE_SELECTED | INSTANCE_HOVERED)
-        });
+        let (selected, materials, material_count) =
+            self.keys.get(&key).map_or((0, 0, 0), |&slot| {
+                let old = &self.slots[slot as usize];
+                (
+                    old.flags & (INSTANCE_SELECTED | INSTANCE_HOVERED),
+                    old.materials,
+                    old.material_count,
+                )
+            });
         let gpu = GpuInstance {
             transform: rows(&desc.transform),
             color: [desc.color[0], desc.color[1], desc.color[2], 1.0],
             bounds: bounds.to_array(),
             mesh: desc.mesh.0,
             flags: INSTANCE_ALIVE | selected,
-            reserved: [0; 2],
+            materials,
+            material_count,
         };
         let slot = match self.keys.get(&key) {
             Some(&slot) => {
@@ -739,6 +824,59 @@ mod tests {
         let mut out = Vec::new();
         scene.take_updates(usize::MAX, &mut out);
         out
+    }
+
+    #[test]
+    fn instance_material_remaps_are_shared_kept_and_uploaded() {
+        let mut scene = Scene::new();
+        let red = scene.add_material(MaterialData::default_material());
+        let blue = scene.add_material(MaterialData::default_material());
+        let d = MaterialId::DEFAULT;
+        scene.set(1, &desc(0.0));
+        scene.set(2, &desc(1.0));
+        drain(&mut scene);
+        assert!(
+            !scene.set_instance_materials(9, &[(d, red)]),
+            "no such instance"
+        );
+
+        let version = scene.materials().1;
+        assert!(scene.set_instance_materials(1, &[(d, red), (blue, blue)]));
+        assert_eq!(
+            scene.instance_materials(1),
+            [(d, red)],
+            "pairs that change nothing are dropped"
+        );
+        assert_eq!(scene.material_remaps(), [[d.0, red.0]]);
+        assert!(
+            scene.materials().1 > version,
+            "the table gets the new remap"
+        );
+        let updates = drain(&mut scene);
+        assert_eq!(updates.len(), 1);
+        assert_eq!((updates[0].materials, updates[0].material_count), (0, 1));
+
+        // The same pairs share the remap; the last pair for a material wins.
+        let version = scene.materials().1;
+        assert!(scene.set_instance_materials(2, &[(d, blue), (d, red)]));
+        assert_eq!(scene.material_remaps().len(), 1);
+        assert_eq!(scene.materials().1, version);
+        assert_eq!(scene.slot(1).materials, scene.slot(0).materials);
+
+        // Setting the instance again keeps its remap; setting the same remap is free.
+        drain(&mut scene);
+        scene.set(1, &desc(5.0));
+        assert_eq!(scene.instance_materials(1), [(d, red)]);
+        drain(&mut scene);
+        assert!(scene.set_instance_materials(1, &[(d, red)]));
+        assert_eq!(scene.pending_updates(), 0);
+
+        // An empty remap renders the mesh's own materials; a removed instance has none.
+        assert!(scene.set_instance_materials(1, &[]));
+        assert!(scene.instance_materials(1).is_empty());
+        assert_eq!(scene.slot(0).material_count, 0);
+        scene.remove(2);
+        assert!(scene.instance_materials(2).is_empty());
     }
 
     #[test]

@@ -64,7 +64,8 @@ struct GpuInstance
     float4 bounds; // offset 64
     uint mesh; // offset 80
     uint flags; // offset 84
-    uint2 reserved; // offset 88
+    uint materials; // offset 88
+    uint material_count; // offset 92
 };
 
 // 112 bytes
@@ -77,7 +78,8 @@ struct InstanceUpdate
     float4 bounds; // offset 80
     uint mesh; // offset 96
     uint flags; // offset 100
-    uint2 reserved2; // offset 104
+    uint materials; // offset 104
+    uint material_count; // offset 108
 };
 
 // 32 bytes

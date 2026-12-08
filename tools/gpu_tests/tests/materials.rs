@@ -9,7 +9,8 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{assert_clean, device, presenter, scene_library};
+use common::rt::{capture, rt_presenter};
+use common::{assert_clean, device, presenter, scene_library, visibility_library};
 use fe_asset::Guid;
 use fe_asset::material::TextureSlot;
 use fe_asset::texture::{PixelFormat, TextureAsset};
@@ -20,6 +21,7 @@ use fe_render::mesh::{
     MaterialData, MaterialId, MaterialParam, MeshData, MeshId, Submesh, TextureId,
 };
 use fe_render::scene::{InstanceDesc, Scene};
+use fe_render::scene_gpu::{DebugView, ScenePath};
 use fe_render::types::SceneVertex;
 use fe_render::{GpuPresenter, PresentTarget};
 
@@ -91,9 +93,20 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
+        Rig::on(ScenePath::Forward)
+    }
+
+    fn on(path: ScenePath) -> Rig {
         let device = Arc::new(device());
         let mut presenter = presenter(&device, PresentTarget::Offscreen, SIZE);
         presenter.enable_scene(&scene_library()).expect("scene");
+        if path == ScenePath::Visibility {
+            presenter
+                .enable_visibility(&visibility_library())
+                .expect("visibility");
+            presenter.set_scene_path(path).expect("path");
+            presenter.set_taa(false);
+        }
         let mut scene = Scene::new();
         scene.background = [0.0; 3];
         scene.camera = Camera {
@@ -316,4 +329,111 @@ fn material_instances_override_their_parent_and_upload_only_their_block() {
     rig.scene.set_material(parent, material(Vec::new()));
     assert_eq!(rig.centre(Vec3::Z), white);
     rig.finish();
+}
+
+/// Per-instance material remaps (D-031: a placement's material overrides) on both scene paths:
+/// the instance renders its mesh's material as the remapped one, a remap to an alpha-tested
+/// material cuts out geometry whose own material is opaque (the visibility path keeps such
+/// clusters off the software rasterizer, which does not alpha test), and an empty remap
+/// renders the mesh's own material again.
+#[test]
+fn instance_material_remaps_render_on_both_scene_paths() {
+    for path in [ScenePath::Forward, ScenePath::Visibility] {
+        let mut rig = Rig::on(path);
+        let grey = rig.scene.add_material(MaterialData {
+            base_color: [0.5, 0.5, 0.5, 1.0],
+            ..material(Vec::new())
+        });
+        let white = rig.scene.add_material(MaterialData {
+            base_color: [1.0; 4],
+            ..material(Vec::new())
+        });
+        let cutout = rig.scene.add_material(MaterialData {
+            base_color: [1.0, 1.0, 1.0, 0.0],
+            alpha_cutoff: 0.5,
+            ..material(Vec::new())
+        });
+        let mesh = rig.scene.add_mesh(quad(grey));
+        // Small on screen (about 9 pixels): the software rasterizer's on the visibility path.
+        rig.scene.set(
+            1,
+            &InstanceDesc {
+                mesh,
+                transform: Affine3A::from_scale(Vec3::splat(0.25)),
+                color: [1.0; 3],
+            },
+        );
+        let grey_lit = rig.centre(Vec3::Z);
+        assert!(grey_lit > 60 && grey_lit < 250, "{path:?}: {grey_lit}");
+        assert!(rig.scene.set_instance_materials(1, &[(grey, white)]));
+        let white_lit = rig.centre(Vec3::Z);
+        assert!(
+            white_lit > grey_lit + 20,
+            "{path:?}: {white_lit} vs {grey_lit}"
+        );
+        assert!(rig.scene.set_instance_materials(1, &[(grey, cutout)]));
+        assert_eq!(
+            rig.centre(Vec3::Z),
+            0,
+            "{path:?}: cut out, the background shows"
+        );
+        assert!(rig.scene.set_instance_materials(1, &[]));
+        assert_eq!(
+            rig.centre(Vec3::Z),
+            grey_lit,
+            "{path:?}: its own material again"
+        );
+        rig.finish();
+    }
+}
+
+/// Ray queries see an instance's material remap: a remap to an alpha-tested material makes
+/// the instance's opaque geometry testable (`FORCE_NON_OPAQUE`), so rays pass through where it
+/// cuts out, and clearing the remap makes it opaque again.
+#[test]
+fn ray_queries_alpha_test_remapped_materials() {
+    let device = Arc::new(device());
+    let mut p = rt_presenter(&device, SIZE, DebugView::RayTraced);
+    let mut scene = Scene::new();
+    scene.background = [0.0; 3];
+    scene.camera = Camera {
+        position: Vec3::new(0.0, 0.0, 3.0),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    let opaque = scene.add_material(material(Vec::new()));
+    let cutout = scene.add_material(MaterialData {
+        base_color: [1.0, 1.0, 1.0, 0.0],
+        alpha_cutoff: 0.5,
+        ..material(Vec::new())
+    });
+    let mesh = scene.add_mesh(quad(opaque));
+    scene.set(
+        1,
+        &InstanceDesc {
+            mesh,
+            transform: Affine3A::IDENTITY,
+            color: [1.0; 3],
+        },
+    );
+    // The view's alpha is the hit instance's slot + 1 (0: a miss).
+    let mut centre = |scene: &mut Scene| {
+        let images = capture(&mut p, scene, &["rt_view"]);
+        images[0][(SIZE.1 / 2 * SIZE.0 + SIZE.0 / 2) as usize][3].round() as u32
+    };
+    // A few frames: the mesh's BLAS builds once the TLAS selects the instance.
+    for _ in 0..3 {
+        centre(&mut scene);
+    }
+    assert_eq!(centre(&mut scene), 1, "the quad is hit");
+    assert!(scene.set_instance_materials(1, &[(opaque, cutout)]));
+    assert_eq!(
+        centre(&mut scene),
+        0,
+        "the ray passes where the remap cuts out"
+    );
+    assert!(scene.set_instance_materials(1, &[]));
+    assert_eq!(centre(&mut scene), 1, "opaque again");
+    drop(p);
+    assert_clean(&device);
 }

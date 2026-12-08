@@ -10,7 +10,7 @@
 
 import "./inspector.css";
 
-import { createContext, type ReactNode, useContext, useMemo, useState } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useMemo, useState } from "react";
 import type { DocumentState, Item, JsonValue } from "../../../schema/ipc";
 import { useClient } from "../editor.ts";
 import { useWorkbench } from "../workbench.ts";
@@ -41,6 +41,7 @@ import {
   fieldControl,
   fieldDefault,
   fieldWords,
+  type FirstAsset,
   groupFields,
   type Json,
   labelOf,
@@ -411,6 +412,7 @@ function FieldView(props: { field: FieldDef; value: JsonValue | undefined; path:
 
 function FieldValue({ field, value, path, depth }: { field: FieldDef; value: JsonValue | undefined; path: string; depth: number }) {
   const ctx = useCtx();
+  const firstAsset = useFirstAsset();
   const { type, optional } = unwrapOption(field.type, field.optional);
   const label = labelOf(field.name);
   const doc = field.doc || undefined;
@@ -442,7 +444,7 @@ function FieldValue({ field, value, path, depth }: { field: FieldDef; value: Jso
             icon="add"
             label={`Add ${label}`}
             id={`add:${path}`}
-            onClick={() => ctx.set(path, fieldDefault(ctx.schema, field, type))}
+            onClick={() => ctx.set(path, fieldDefault(ctx.schema, field, type, firstAsset))}
           />
         }
       >
@@ -718,15 +720,22 @@ function ListEntries({ of, value, path, depth }: { of: SchemaType; value: JsonVa
   );
 }
 
+/** The first content asset of a kind, for references in values "Add" puts in. */
+function useFirstAsset(): FirstAsset {
+  const wb = useWorkbench();
+  return useCallback((kind: string) => assetChoices(wb.files, kind)?.[0]?.guid, [wb.files]);
+}
+
 function AddToList({ of, path, absent }: { of: SchemaType; path: string; absent?: boolean }) {
   const ctx = useCtx();
+  const firstAsset = useFirstAsset();
   return (
     <IconButton
       icon="add"
       label="Add an item"
       id={`add:${path}`}
       onClick={() => {
-        const item = defaultFor(ctx.schema, of);
+        const item = defaultFor(ctx.schema, of, {}, 0, firstAsset);
         if (absent) ctx.set(path, [item]);
         else ctx.insert(childPointer(path, "-"), item);
       }}
@@ -768,6 +777,7 @@ function MapEntries({ control, value, path, depth }: { control: MapControl; valu
 /** With enum keys: a menu of the keys not yet present. */
 function AddToMap({ control, value, path, absent }: { control: MapControl; value: { [key: string]: JsonValue }; path: string; absent?: boolean }) {
   const ctx = useCtx();
+  const firstAsset = useFirstAsset();
   const free = (control.keys ?? []).filter((k) => !(k.value in value));
   if (free.length === 0) return null;
   return (
@@ -778,7 +788,7 @@ function AddToMap({ control, value, path, absent }: { control: MapControl; value
         id={`add:${path}`}
         onEdit={(key) => {
           if (key === "") return;
-          const entry = defaultFor(ctx.schema, control.value);
+          const entry = defaultFor(ctx.schema, control.value, {}, 0, firstAsset);
           if (absent) ctx.set(path, { ...value, [key]: entry });
           else ctx.set(childPointer(path, key), entry);
         }}

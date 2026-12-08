@@ -191,6 +191,23 @@ impl Added {
         Ok(id)
     }
 
+    /// The scene's form of material overrides `(from, to)`: `from` as the meshes added so far
+    /// use it (one they do not use changes nothing), `to` added as needed.
+    fn remap(
+        &mut self,
+        loader: &AssetLoader,
+        scene: &mut Scene,
+        overrides: &[(Guid, Guid)],
+    ) -> Result<Vec<(MaterialId, MaterialId)>, IoError> {
+        let mut remap = Vec::new();
+        for &(from, to) in overrides {
+            if let Some(&from) = self.materials.get(&from) {
+                remap.push((from, self.material(loader, scene, to)?));
+            }
+        }
+        Ok(remap)
+    }
+
     fn mesh(
         &mut self,
         loader: &AssetLoader,
@@ -336,6 +353,8 @@ pub struct PlacedNode {
 struct PlacedScene {
     guid: Guid,
     root: Affine3A,
+    /// The placement's material overrides (`ScenePlacement::materials`), on every instance.
+    materials: Vec<(Guid, Guid)>,
     instances: Vec<PlacedInstance>,
 }
 
@@ -402,6 +421,7 @@ impl Placement {
             let mut placed_scene = PlacedScene {
                 guid: p.scene,
                 root: placement_transform(p),
+                materials: p.materials.clone(),
                 instances: Vec::new(),
             };
             placement.loaded.insert(p.scene, Arc::clone(&asset));
@@ -444,6 +464,15 @@ impl Placement {
             if let Some(placed) = self.scenes.get_mut(i)
                 && placed.guid == p.scene
             {
+                if placed.materials != p.materials {
+                    let remap = self.added.remap(loader, scene, &p.materials)?;
+                    let placed = &mut self.scenes[i];
+                    for instance in &placed.instances {
+                        scene.set_instance_materials(instance.key, &remap);
+                    }
+                    placed.materials = p.materials.clone();
+                }
+                let placed = &mut self.scenes[i];
                 if placed.root != root {
                     placed.root = root;
                     for instance in &mut placed.instances {
@@ -473,6 +502,7 @@ impl Placement {
             let mut placed = PlacedScene {
                 guid: p.scene,
                 root,
+                materials: p.materials.clone(),
                 instances: Vec::new(),
             };
             if let Err(e) = self.instantiate(loader, scene, &mut placed, &asset) {
@@ -526,7 +556,8 @@ impl Placement {
         enclosing(&spheres)
     }
 
-    /// Adds an instance for every node of `asset` that has a mesh.
+    /// Adds an instance for every node of `asset` that has a mesh, with the placement's
+    /// material overrides.
     fn instantiate(
         &mut self,
         loader: &AssetLoader,
@@ -559,6 +590,12 @@ impl Placement {
                 name: node.name.clone(),
                 mesh_id: mesh,
             });
+        }
+        let remap = self.added.remap(loader, scene, &placed.materials)?;
+        if !remap.is_empty() {
+            for instance in &placed.instances {
+                scene.set_instance_materials(instance.key, &remap);
+            }
         }
         Ok(())
     }
@@ -782,8 +819,12 @@ mod tests {
     }
 
     fn material(source: &Source, base_color: [f32; 4]) {
+        material_as(source, MATERIAL, base_color);
+    }
+
+    fn material_as(source: &Source, guid: u128, base_color: [f32; 4]) {
         let m = MaterialAsset {
-            guid: g(MATERIAL),
+            guid: g(guid),
             name: "m".into(),
             base_color,
             metallic: 0.0,
@@ -798,11 +839,7 @@ mod tests {
                 uv: 0,
             }],
         };
-        source.put(
-            g(MATERIAL),
-            AssetKind::Material,
-            fe_asset::material::encode(&m),
-        );
+        source.put(g(guid), AssetKind::Material, fe_asset::material::encode(&m));
     }
 
     fn mesh(source: &Source, size: f32) {
@@ -871,6 +908,7 @@ mod tests {
             translation: [x, 0.0, 0.0],
             rotation: [0.0, 0.0, 0.0, 1.0],
             scale,
+            materials: Vec::new(),
         };
         let map = MapAsset {
             guid: g(100),
@@ -951,6 +989,82 @@ mod tests {
         assert_eq!(placement.scene_keys(), keys);
     }
 
+    /// A placement's material overrides (D-031) remap every instance it places, follow edits
+    /// of the placement, and survive its scene's reload.
+    #[test]
+    fn placements_override_materials_on_every_instance() {
+        const OTHER: u128 = 21;
+        let source = Arc::new(Source::default());
+        texture(&source, 10);
+        material(&source, [1.0; 4]);
+        material_as(&source, OTHER, [1.0, 0.0, 0.0, 1.0]);
+        mesh(&source, 1.0);
+        scene_asset(&source, 2);
+        let jobs = Arc::new(fe_core::jobs::JobSystem::new(2));
+        let loader = AssetLoader::new(Arc::clone(&source) as Arc<dyn AssetSource>, jobs);
+        let at = |materials: Vec<(Guid, Guid)>| ScenePlacement {
+            scene: g(SCENE),
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: 1.0,
+            materials,
+        };
+        let overridden = vec![(g(MATERIAL), g(OTHER))];
+        let map = MapAsset {
+            guid: g(100),
+            name: "map".into(),
+            settings: MapSettings {
+                clear_color: [0.0; 3],
+                instance_field: None,
+                scenes: vec![at(overridden.clone())],
+                lighting: Default::default(),
+            },
+        };
+        let mut scene = Scene::new();
+        let (mut placement, placed) = Placement::place(&loader, &map, &mut scene).expect("place");
+        assert_eq!(placed.materials, 2, "the override's material is added");
+        let own = placement.added.materials[&g(MATERIAL)];
+        let other = placement.added.materials[&g(OTHER)];
+        let keys = placement.scene_keys();
+        let remaps = |scene: &Scene, keys: &[u64]| -> Vec<Vec<(MaterialId, MaterialId)>> {
+            keys.iter().map(|&k| scene.instance_materials(k)).collect()
+        };
+        assert_eq!(remaps(&scene, &keys[0]), vec![vec![(own, other)]; 2]);
+        assert!(
+            placement.uses(g(OTHER)),
+            "hot reload follows the override's material"
+        );
+
+        // Edited away and back: the same instances.
+        placement
+            .update(&loader, &mut scene, &[at(Vec::new())])
+            .expect("no overrides");
+        assert_eq!(placement.scene_keys(), keys);
+        assert_eq!(remaps(&scene, &keys[0]), vec![Vec::new(); 2]);
+        placement
+            .update(&loader, &mut scene, &[at(overridden.clone())])
+            .expect("overrides");
+        assert_eq!(remaps(&scene, &keys[0]), vec![vec![(own, other)]; 2]);
+
+        // The scene reloaded with another node: its new instances are overridden too.
+        scene_asset(&source, 3);
+        placement.reload(&loader, &mut scene, &[g(SCENE)]);
+        let keys = placement.scene_keys();
+        assert_eq!(remaps(&scene, &keys[0]), vec![vec![(own, other)]; 3]);
+
+        // An override of a material the scene does not use changes nothing (its replacement
+        // is not even loaded); a replacement that does not load is an error.
+        placement
+            .update(&loader, &mut scene, &[at(vec![(g(999), g(998))])])
+            .expect("unused");
+        assert_eq!(remaps(&scene, &keys[0]), vec![Vec::new(); 3]);
+        assert!(
+            placement
+                .update(&loader, &mut scene, &[at(vec![(g(MATERIAL), g(998))])])
+                .is_err()
+        );
+    }
+
     #[test]
     fn enclosing_spheres_hold_every_sphere_and_no_more() {
         assert!(enclosing(&[]).is_none());
@@ -984,6 +1098,7 @@ mod tests {
                     translation: [0.0; 3],
                     rotation: [0.0, 0.0, 0.0, 1.0],
                     scale: 1.0,
+                    materials: Vec::new(),
                 }],
                 lighting: Default::default(),
             },

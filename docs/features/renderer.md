@@ -63,7 +63,7 @@
 - **Simple shading** until M6: one directional light and a constant ambient, Lambert diffuse plus GGX specular (Smith-Schlick visibility, Schlick Fresnel), occlusion on the ambient term, emissive.
   - **Normal maps:** BC5 X and Y, Z reconstructed. Maps are green-up and texture coordinates start at the top left (D-016), so MikkTSpace's bitangent `w · (N × T)` points down the image and the map's +Y is its negation. A GPU test locks this in.
   - With no textures, no metal and specular 0 (the default material) the formula is exactly the M2.7 one, so instance fields look as before.
-- **Maps place scene assets:** `settings.scenes` lists scenes with a transform (uniform scale).
+- **Maps place scene assets:** `settings.scenes` lists scenes with a transform (uniform scale) and optional material overrides ([materials.md](materials.md#implemented-slice-1c-per-placement-material-overrides-2026-12-08)).
   - The map processor checks that each one resolves to a scene.
   - At map load the engine (`fe_game::placement`) loads every scene with its meshes, materials and textures, once each by GUID: packaged builds through the manifest (`ContentManifest::find_guid`), editor-standalone through `fe_cook::cook_asset_on_the_fly`.
   - Nodes become instances (keys from `PLACED_KEY_BASE`), and games get the placed bounds in `InitContext::placed_bounds`.

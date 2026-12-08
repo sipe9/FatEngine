@@ -89,6 +89,14 @@ test("defaults are valid starting values", () => {
   assert.deepEqual(Object.keys(light ?? {}).sort(), ["lumens", "position"]);
 });
 
+test("references in new values point at the first asset of their kind", () => {
+  const override = { kind: "named", name: "MaterialOverrideSource" } as const;
+  assert.deepEqual(defaultFor(schema, override), { from: "", to: "" }, "no assets: empty, for the core to refuse");
+  const first = (kind: string) => (kind === "material" ? "m1" : undefined);
+  assert.deepEqual(defaultFor(schema, override, {}, 0, first), { from: "m1", to: "m1" });
+  assert.deepEqual(defaultFor(schema, { kind: "list", of: override }, {}, 0, first), []);
+});
+
 test("a document's root type comes from its format field", () => {
   assert.equal(rootOf(schema, { format: "fe.map" }), schema.types.MapSource);
   assert.equal(rootOf(schema, { format: "fe.nope" }), undefined);

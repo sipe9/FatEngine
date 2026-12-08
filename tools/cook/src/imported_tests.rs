@@ -608,6 +608,35 @@ fn maps_place_scenes_and_reject_anything_else() {
             .to_string();
         assert!(err.contains(expected), "{err}");
     }
+
+    // Material overrides (D-031): GUID pairs in the cooked map; a missing material fails.
+    const GLOSSY: u128 = 0x6000;
+    project.instance("Glossy", GLOSSY, MATERIAL, |i| i.roughness = Some(0.25));
+    let overriding = |to: u128| {
+        boot_map().replace(
+            "\"clear_color\"",
+            &format!(
+                "\"scenes\": [{{\"scene\": \"{}\", \"materials\": [{{\"from\": \"{}\", \
+                 \"to\": \"{}\"}}]}}],\n    \"clear_color\"",
+                Guid::from_u128(SCENE),
+                Guid::from_u128(MATERIAL),
+                Guid::from_u128(to)
+            ),
+        )
+    };
+    project.write("Content/Maps/Boot.fmap", overriding(GLOSSY).as_bytes());
+    project.cook("out");
+    let map = fe_asset::map::decode(&project.output("out", "Maps/Boot.cmap")).expect("map");
+    assert_eq!(
+        map.settings.scenes[0].materials,
+        [(Guid::from_u128(MATERIAL), Guid::from_u128(GLOSSY))]
+    );
+    project.write("Content/Maps/Boot.fmap", overriding(0xDEAD).as_bytes());
+    let err = project
+        .cook_with("dangling-material", 1, &project.ddc())
+        .expect_err("missing material")
+        .to_string();
+    assert!(err.contains("not in the project"), "{err}");
 }
 
 /// Material instances (D-031) cook to their parent's values with their overrides, recook when

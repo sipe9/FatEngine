@@ -967,6 +967,47 @@ fn scenario() -> Vec<Step> {
         Step::Model("ImportedScene.fmap is as it was", |m, _| {
             expect_imported_clean(m)
         }),
+        // A material override on a placement (D-031): the stage's stone as RedGlossy.fmi.
+        Step::Click(
+            "select the stage in the Outliner",
+            "outliner:ImportedScene.fmap:/settings/scenes/0",
+        ),
+        Step::Click(
+            "add a material override in the inspector",
+            "add:/settings/scenes/0/materials",
+        ),
+        Step::Click(
+            "open the overridden material's list",
+            "value:/settings/scenes/0/materials/0/from",
+        ),
+        Step::Click(
+            "pick the stage's stone",
+            "value:/settings/scenes/0/materials/0/from:choice:Imported/Stage/Materials/Stone.fmat",
+        ),
+        Step::Click(
+            "open the replacement's list",
+            "value:/settings/scenes/0/materials/0/to",
+        ),
+        Step::Click(
+            "pick RedGlossy",
+            "value:/settings/scenes/0/materials/0/to:choice:Materials/RedGlossy.fmi",
+        ),
+        Step::Model("the placement overrides the stone", |m, _| {
+            expect_json(
+                m,
+                "Maps/ImportedScene.fmap",
+                "/settings/scenes/0/materials",
+                Some(&format!(
+                    r#"[{{"from":"{STAGE_STONE}","to":"{RED_GLOSSY}"}}]"#
+                )),
+            )
+        }),
+        Step::Click("undo the replacement", "toolbar:undo"),
+        Step::Click("undo the overridden material", "toolbar:undo"),
+        Step::Click("undo the new override", "toolbar:undo"),
+        Step::Model("ImportedScene.fmap is as it was again", |m, _| {
+            expect_imported_clean(m)
+        }),
         Step::ViewportClickAt("click the suit", SUIT_AT, 0),
         Step::ViewportSelected("the suit alone is selected again", &[SCENE[2]]),
         Step::WindowKey("press F", WM_KEYDOWN, b'F' as u16),
@@ -1696,6 +1737,9 @@ const SCENE: [&str; 3] = [
 const HELMET_AT: [f32; 3] = [-1.6, 1.51, 0.0];
 const SUIT_AT: [f32; 3] = [1.6, 1.5, 0.0];
 const SUIT: &str = "dcc53c6e-743c-4a2b-87ec-c55fb46ee6f2";
+/// The stage's imported stone material, and the SampleGame material instance RedGlossy.fmi.
+const STAGE_STONE: &str = "2201446d-fe0f-4b45-800b-cfa59019c714";
+const RED_GLOSSY: &str = "cc317be9-11ed-445d-84a5-19d39b20a0ef";
 
 /// ImportedScene.fmap's second placement holds `scene`, and the map is (or is not) dirty.
 fn expect_placed(m: &EditorModel, scene: &str, dirty: bool) -> Result<(), String> {

@@ -25,7 +25,8 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, D3D12_RAYTRACING_GEOMETRY_DESC,
     D3D12_RAYTRACING_GEOMETRY_DESC_0, D3D12_RAYTRACING_GEOMETRY_FLAG_NONE,
     D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE, D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC,
-    D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES, ID3D12Device5,
+    D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES, D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE,
+    ID3D12Device5,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_UNKNOWN,
@@ -71,6 +72,9 @@ pub struct TlasInstance {
     pub id: u32,
     /// Instance inclusion mask, ANDed with the ray's mask.
     pub mask: u8,
+    /// Every triangle is a candidate the ray query tests (`FORCE_NON_OPAQUE`), whatever its
+    /// geometry's flag says.
+    pub non_opaque: bool,
     /// GPU address of the instance's BLAS.
     pub blas: u64,
 }
@@ -92,8 +96,13 @@ impl TlasInstance {
         }
         let id_mask = (self.id & 0x00FF_FFFF) | (u32::from(self.mask) << 24);
         out[48..52].copy_from_slice(&id_mask.to_le_bytes());
-        // Hit group contribution 0, flags 0 (inline ray queries use no hit groups).
-        out[52..56].copy_from_slice(&0u32.to_le_bytes());
+        // Hit group contribution 0 (inline ray queries use no hit groups), then the flags.
+        let flags = if self.non_opaque {
+            D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE.0 as u32
+        } else {
+            0
+        };
+        out[52..56].copy_from_slice(&(flags << 24).to_le_bytes());
         out[56..64].copy_from_slice(&self.blas.to_le_bytes());
         out
     }
@@ -346,9 +355,15 @@ mod tests {
             ],
             id: 0x0012_3456,
             mask: 0xAB,
+            non_opaque: true,
             blas: 0x1122_3344_5566_7788,
         };
         let bytes = instance.to_bytes();
+        // Contribution 0, flags FORCE_NON_OPAQUE (8) in the top byte.
+        assert_eq!(
+            u32::from_le_bytes(bytes[52..56].try_into().unwrap()),
+            0x0800_0000
+        );
         assert_eq!(f32::from_le_bytes(bytes[12..16].try_into().unwrap()), 5.0);
         assert_eq!(
             u32::from_le_bytes(bytes[48..52].try_into().unwrap()),

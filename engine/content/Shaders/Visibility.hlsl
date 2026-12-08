@@ -298,11 +298,12 @@ bool small_on_screen(float3 center, float radius)
     return max(extent.x, extent.y) <= limit;
 }
 
-// Alpha-tested materials stay on the hardware rasterizer (its pixel shader samples them).
-bool alpha_tested(uint material)
+// Alpha-tested materials stay on the hardware rasterizer (its pixel shader samples them):
+// `material` as instance `inst` renders it.
+bool alpha_tested(GpuInstance inst, uint material)
 {
     ByteAddressBuffer materials = ResourceDescriptorHeap[params.materials];
-    return material_masked(materials, material);
+    return material_masked(materials, instance_material(materials, inst, material));
 }
 
 // Appends to the hardware region of the visible cluster list, or the software one.
@@ -390,7 +391,7 @@ void cull_clusters(uint3 id : SV_DispatchThreadID)
     {
         for (uint c = 0; c < m.chunk_count; c++)
         {
-            software += alpha_tested(chunks[m.first_chunk + c].material) ? 0 : 1;
+            software += alpha_tested(i, chunks[m.first_chunk + c].material) ? 0 : 1;
         }
     }
     uint hardware = m.chunk_count - software;
@@ -407,7 +408,7 @@ void cull_clusters(uint3 id : SV_DispatchThreadID)
     for (uint k = 0; k < m.chunk_count; k++)
     {
         uint chunk = m.first_chunk + k;
-        bool sw = small && !alpha_tested(chunks[chunk].material);
+        bool sw = small && !alpha_tested(i, chunks[chunk].material);
         uint at = sw ? first_software++ : first_hardware++;
         if (at < cluster_capacity())
         {
@@ -519,7 +520,8 @@ void test_cluster(uint slot, uint c, float3x4 t, float scale, float tau)
         }
         return;
     }
-    append_cluster(slot, VGEO_CLUSTER | c, small_on_screen(center, radius) && !alpha_tested(v.material));
+    StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
+    append_cluster(slot, VGEO_CLUSTER | c, small_on_screen(center, radius) && !alpha_tested(instances[slot], v.material));
 }
 
 groupshared uint g_queue[2][QUEUE];
@@ -637,7 +639,7 @@ void retest_clusters(uint3 id : SV_DispatchThreadID)
     float radius = v.bounds.w * scale;
     if (!occluded(center, radius, false))
     {
-        append_cluster(e.instance, VGEO_CLUSTER | e.chunk, small_on_screen(center, radius) && !alpha_tested(v.material));
+        append_cluster(e.instance, VGEO_CLUSTER | e.chunk, small_on_screen(center, radius) && !alpha_tested(inst, v.material));
     }
 }
 
@@ -759,6 +761,8 @@ void vis_ms(
             tri = uint3(thread * 3, thread * 3 + 1, thread * 3 + 2);
         }
     }
+    ByteAddressBuffer materials = ResourceDescriptorHeap[params.materials];
+    material = instance_material(materials, inst, material);
     SetMeshOutputCounts(vertex_count, triangle_count);
     [unroll]
     for (uint k = 0; k < 3; k++)
@@ -1054,6 +1058,8 @@ VisTriangle vis_triangle(uint payload)
         }
         o.material = chunk.material;
     }
+    ByteAddressBuffer materials = ResourceDescriptorHeap[params.materials];
+    o.material = instance_material(materials, o.inst, o.material);
     [unroll]
     for (uint k = 0; k < 3; k++)
     {

@@ -158,10 +158,14 @@ export function groupFields(def: StructDef): { category?: string; fields: FieldD
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
+/** The first asset of a kind (its GUID), for references in new values; `undefined`: none. */
+export type FirstAsset = (kind: string) => string | undefined;
+
 /** A valid starting value for `type` (what "Add" puts in): the range's nearest point to zero,
- *  white for colours, the first variant, required struct fields only. The core still checks
- *  it against the cooker's rules. */
-export function defaultFor(schema: Schema, type: SchemaType, hints: Hints = {}, depth = 0): Json {
+ *  white for colours, the first variant, required struct fields only, references to
+ *  `firstAsset` of their kind (an empty reference is no GUID, so the core would refuse it).
+ *  The core still checks it against the cooker's rules. */
+export function defaultFor(schema: Schema, type: SchemaType, hints: Hints = {}, depth = 0, firstAsset?: FirstAsset): Json {
   const nearZero = () => Math.min(hints.max ?? 0, Math.max(hints.min ?? 0, 0));
   switch (type.kind) {
     case "bool":
@@ -173,25 +177,25 @@ export function defaultFor(schema: Schema, type: SchemaType, hints: Hints = {}, 
     case "string":
       return type.format === "guid" ? crypto.randomUUID() : "";
     case "asset_ref":
-      return "";
+      return firstAsset?.(type.asset) ?? "";
     case "array":
       if (hints.widget === "color") return Array.from({ length: type.len }, () => hints.max ?? 1);
       if (hints.widget === "quaternion" && type.len === 4) return [0, 0, 0, 1];
       if (hints.widget === "direction" && type.len === 3) return [0, -1, 0];
-      return Array.from({ length: type.len }, () => defaultFor(schema, type.of, hints, depth + 1));
+      return Array.from({ length: type.len }, () => defaultFor(schema, type.of, hints, depth + 1, firstAsset));
     case "list":
       return [];
     case "map":
       return {};
     case "option":
-      return defaultFor(schema, type.of, hints, depth);
+      return defaultFor(schema, type.of, hints, depth, firstAsset);
     case "named": {
       const def = schema.types[type.name];
       if (def === undefined || depth > 16) return null;
       if (def.kind === "enum") return def.variants[0]?.name ?? null;
       const out: { [key: string]: Json } = {};
       for (const f of def.fields) {
-        if (!f.optional) out[f.name] = defaultFor(schema, f.type, f.hints, depth + 1);
+        if (!f.optional) out[f.name] = defaultFor(schema, f.type, f.hints, depth + 1, firstAsset);
       }
       return out;
     }
@@ -210,8 +214,8 @@ export function labelOf(name: string): string {
 }
 
 /** What "Add" puts in: the schema's default, else a valid starting value. */
-export function fieldDefault(schema: Schema, field: FieldDef, type: SchemaType): Json {
-  return field.default !== undefined ? (field.default as Json) : defaultFor(schema, type, field.hints);
+export function fieldDefault(schema: Schema, field: FieldDef, type: SchemaType, firstAsset?: FirstAsset): Json {
+  return field.default !== undefined ? (field.default as Json) : defaultFor(schema, type, field.hints, 0, firstAsset);
 }
 
 /** Equal as JSON (key order ignored). */

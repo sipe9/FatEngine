@@ -10,7 +10,7 @@ pub const COOKED_EXTENSION: &str = "cmap";
 /// Cooked map magic.
 pub const MAGIC: Magic = *b"FEMAP\0\0\0";
 /// Cooked map format version. Bump on any change to [`MapAsset`]'s layout.
-pub const COOKED_VERSION: u32 = 9;
+pub const COOKED_VERSION: u32 = 10;
 
 /// A map as the runtime sees it, identical in every run mode.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -155,7 +155,7 @@ pub struct LightFieldSettings {
 }
 
 /// A scene asset (`fe_asset::scene`) placed in a map.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScenePlacement {
     pub scene: Guid,
     pub translation: [f32; 3],
@@ -163,6 +163,9 @@ pub struct ScenePlacement {
     pub rotation: [f32; 4],
     /// Uniform scale (the renderer transforms normals by the linear part).
     pub scale: f32,
+    /// Material overrides (D-031): `(from, to)` material GUIDs, each `from` once; the scene's
+    /// submeshes of `from` render with `to`.
+    pub materials: Vec<(Guid, Guid)>,
 }
 
 /// A procedural instance field: `count` instances placed from `seed`, `spacing` metres apart
@@ -205,6 +208,7 @@ mod tests {
                     translation: [1.0, 2.0, 3.0],
                     rotation: [0.0, 0.0, 0.0, 1.0],
                     scale: 2.0,
+                    materials: vec![(Guid::from_u128(4), Guid::from_u128(5))],
                 }],
                 lighting: MapLighting {
                     sun_lux: Some(50_000.0),
