@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ViewportStats } from "../../../schema/ipc";
-import { DEFAULT_GIZMO, DEFAULT_SNAP, gizmoOptions, snapLabel, statsLines, VIEW_MODES, viewMode } from "./viewportView.ts";
+import { DEFAULT_GIZMO, DEFAULT_SHOW, DEFAULT_SNAP, gizmoOptions, SHOW_LINES, showOptions, snapLabel, statsLines, VIEW_MODES, viewMode } from "./viewportView.ts";
 
 const stats: ViewportStats = {
   fps: 0,
@@ -34,6 +34,17 @@ test("stats name the map, or the selection, then counts, size, GPU time and fram
   });
   assert.equal(statsLines(stats, ["A", "B"], "Sky", true).title, "2 selected");
   assert.equal(statsLines(stats, [], "Sky", true).lines.at(-1), "0 fps");
+});
+
+test("show options keep flags and fall back to the defaults", () => {
+  assert.deepEqual(showOptions(null), DEFAULT_SHOW);
+  assert.deepEqual(DEFAULT_SHOW, { grid: true, bounds: true, lights: false }, "the core's defaults");
+  assert.deepEqual(showOptions({ grid: false, lights: true }), { grid: false, bounds: true, lights: true });
+  assert.deepEqual(showOptions({ grid: "no", bounds: 0 }), DEFAULT_SHOW);
+  assert.deepEqual(
+    SHOW_LINES.map((l) => l.id),
+    ["grid", "bounds", "lights"],
+  );
 });
 
 test("gizmo options keep known choices and fall back to the defaults", () => {

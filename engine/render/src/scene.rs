@@ -46,6 +46,8 @@ pub struct Scene {
     dirty_next: usize,
     dirty_mark: Vec<bool>,
     mesh_bounds: Vec<Sphere>,
+    /// Object-space boxes (min, max) of each mesh's vertices (a virtual mesh's proxy).
+    mesh_boxes: Vec<(Vec3, Vec3)>,
     /// Live instances per mesh (the GPU scene sizes each draw's visible list by it).
     mesh_instances: Vec<u32>,
     /// Draws (submeshes) per mesh.
@@ -121,6 +123,7 @@ impl Scene {
             dirty_next: 0,
             dirty_mark: Vec::new(),
             mesh_bounds: Vec::new(),
+            mesh_boxes: Vec::new(),
             mesh_instances: Vec::new(),
             mesh_draws: Vec::new(),
             mesh_triangles: Vec::new(),
@@ -154,6 +157,20 @@ impl Scene {
     pub fn add_mesh(&mut self, mesh: MeshData) -> MeshId {
         let id = MeshId(self.mesh_bounds.len() as u32);
         self.mesh_bounds.push(mesh.bounds);
+        // The vertices' box; a mesh with none (a virtual mesh without a proxy) gets its
+        // sphere's.
+        let mesh_box = mesh
+            .vertices
+            .iter()
+            .map(|v| Vec3::from_array(v.position))
+            .fold(None, |b: Option<(Vec3, Vec3)>, p| {
+                Some(b.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p))))
+            })
+            .unwrap_or_else(|| {
+                let r = Vec3::splat(mesh.bounds.radius);
+                (mesh.bounds.center - r, mesh.bounds.center + r)
+            });
+        self.mesh_boxes.push(mesh_box);
         self.mesh_instances.push(0);
         self.mesh_draws.push(mesh.submeshes.len() as u32);
         self.mesh_triangles.push(
@@ -258,6 +275,12 @@ impl Scene {
     /// Bounds of mesh `mesh` (object space).
     pub fn mesh_bounds(&self, mesh: MeshId) -> Option<Sphere> {
         self.mesh_bounds.get(mesh.0 as usize).copied()
+    }
+
+    /// The box (min, max) of mesh `mesh`'s vertices in object space; for a virtual mesh, its
+    /// proxy's.
+    pub fn mesh_box(&self, mesh: MeshId) -> Option<(Vec3, Vec3)> {
+        self.mesh_boxes.get(mesh.0 as usize).copied()
     }
 
     /// Triangles of each mesh at full detail (a virtual mesh's source triangles), in
@@ -694,19 +717,42 @@ mod tests {
         assert!(!scene.set_material(MaterialId(9), red));
         let mut quad = builtin_meshes().remove(0);
         quad.submeshes.push(quad.submeshes[0]);
+        let corners = quad.vertices.iter().fold(
+            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+            |(lo, hi), v| {
+                let p = Vec3::from_array(v.position);
+                (lo.min(p), hi.max(p))
+            },
+        );
         let mesh = scene.add_mesh(quad);
         assert_eq!(mesh, MeshId(3));
-        assert_eq!(scene.mesh_draws(), [1, 1, 1, 2]);
-        assert_eq!(scene.take_new_meshes().len(), 1);
+        assert_eq!(scene.mesh_box(mesh), Some(corners), "the vertices' box");
+        // No vertices (a virtual mesh without a proxy): its sphere's box.
+        let empty = scene.add_mesh(MeshData {
+            name: "empty".into(),
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            submeshes: Vec::new(),
+            bounds: Sphere::new(Vec3::new(1.0, 2.0, 3.0), 0.5),
+            virtual_geometry: None,
+            page_source: None,
+        });
+        assert_eq!(
+            scene.mesh_box(empty),
+            Some((Vec3::new(0.5, 1.5, 2.5), Vec3::new(1.5, 2.5, 3.5)))
+        );
+        assert_eq!(scene.mesh_box(MeshId(99)), None);
+        assert_eq!(scene.mesh_draws(), [1, 1, 1, 2, 0]);
+        assert_eq!(scene.take_new_meshes().len(), 2);
         // Instance counts per mesh follow set, re-set to another mesh and remove.
         scene.set(1, &InstanceDesc { mesh, ..desc(0.0) });
         scene.set(2, &InstanceDesc { mesh, ..desc(1.0) });
         scene.set(3, &desc(2.0));
-        assert_eq!(scene.mesh_instances(), [1, 0, 0, 2]);
+        assert_eq!(scene.mesh_instances(), [1, 0, 0, 2, 0]);
         scene.set(2, &desc(1.0));
-        assert_eq!(scene.mesh_instances(), [2, 0, 0, 1]);
+        assert_eq!(scene.mesh_instances(), [2, 0, 0, 1, 0]);
         scene.remove(1);
-        assert_eq!(scene.mesh_instances(), [2, 0, 0, 0]);
+        assert_eq!(scene.mesh_instances(), [2, 0, 0, 0, 0]);
     }
 
     #[test]

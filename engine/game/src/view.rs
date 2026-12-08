@@ -30,6 +30,8 @@ use crate::data::DataRoots;
 use crate::gpu::{self, Gpu, GpuArg};
 use crate::placement::Placement;
 
+/// The 3D lines a view draws, for [`MapView::set_lines`].
+pub use crate::view_lines::ViewLines;
 /// The renderer's debug views, for a view's [`MapView::set_debug_view`].
 pub use fe_render::scene_gpu::DebugView;
 
@@ -253,6 +255,31 @@ impl MapWorld {
         crate::placement::enclosing(&spheres)
     }
 
+    /// Fills the scene's debug lines for a frame from `camera`: what `lines` asks for.
+    fn draw_lines(&mut self, lines: ViewLines, camera: &Camera) {
+        let boxes: Vec<_> = match (&self.placement, lines.selection) {
+            (Some(placement), true) => self
+                .selected
+                .iter()
+                .filter_map(|&i| placement.placed_box(i, &self.scene))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let debug = &mut self.scene.debug;
+        debug.clear();
+        if lines.grid {
+            crate::view_lines::grid(debug, camera);
+        }
+        for (transform, lo, hi) in boxes {
+            crate::view_lines::placement_box(debug, &transform, lo, hi);
+        }
+        if lines.lights {
+            for light in &self.scene.lights {
+                crate::view_lines::light(debug, light);
+            }
+        }
+    }
+
     pub fn map(&self) -> &MapAsset {
         &self.map
     }
@@ -371,6 +398,7 @@ pub fn framing_camera(bounds: Option<Sphere>) -> Camera {
 #[derive(Debug)]
 pub struct MapView {
     presenter: Presenter,
+    lines: ViewLines,
 }
 
 impl MapView {
@@ -415,7 +443,10 @@ impl MapView {
         {
             tracing::error!("viewport picking unavailable: {e}");
         }
-        Ok(MapView { presenter })
+        Ok(MapView {
+            presenter,
+            lines: ViewLines::default(),
+        })
     }
 
     /// Shows `view` instead of the lit picture ([`DebugView::Off`]: the lit picture again).
@@ -495,9 +526,18 @@ impl MapView {
         }
     }
 
+    /// Draws `lines` in 3D over the frames from now on (none at first).
+    pub fn set_lines(&mut self, lines: ViewLines) {
+        self.lines = lines;
+    }
+
+    pub fn lines(&self) -> ViewLines {
+        self.lines
+    }
+
     /// Renders `world` from `camera` at `size` pixels (the swapchain follows the size), with
-    /// `overlay` drawn over it (the editor's gizmos). Waits for a frame slot, so a visible view
-    /// paces the loop to the display.
+    /// the view's 3D lines ([`MapView::set_lines`]) and `overlay` drawn over it (the editor's
+    /// gizmos). Waits for a frame slot, so a visible view paces the loop to the display.
     pub fn render(
         &mut self,
         world: &mut MapWorld,
@@ -506,6 +546,7 @@ impl MapView {
         overlay: &DrawList,
     ) -> Result<(), RunError> {
         world.scene.camera = camera;
+        world.draw_lines(self.lines, &camera);
         match &mut self.presenter {
             Presenter::Gpu(p) => p
                 .present_scene(

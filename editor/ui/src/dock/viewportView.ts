@@ -2,7 +2,7 @@
 // transform gizmo's choices and its on-screen stats as lines of text. Plain functions, so Node
 // tests them.
 
-import type { ActionCenter, GizmoOptions, GizmoSnap, GizmoSpace, GizmoTool, ViewportStats } from "../../../schema/ipc";
+import type { ActionCenter, GizmoOptions, GizmoSnap, GizmoSpace, GizmoTool, ViewportShow, ViewportStats } from "../../../schema/ipc";
 
 export interface ViewMode {
   /** The renderer's name for it ("" for the lit picture). */
@@ -129,6 +129,25 @@ export interface Gizmo {
 export const DEFAULT_SNAP: Snap = { move_on: false, move_step: 0.25, rotate_on: false, rotate_step: 15, scale_on: false, scale_step: 0.1 };
 
 export const DEFAULT_GIZMO: Gizmo = { tool: "move", space: "world", center: "selection", snap: DEFAULT_SNAP };
+
+/** The 3D lines a viewport draws over its picture, as the core's defaults have them. */
+export type Show = Required<ViewportShow>;
+
+export const DEFAULT_SHOW: Show = { grid: true, bounds: true, lights: false };
+
+/** The Show menu's lines, in its order. */
+export const SHOW_LINES: readonly { id: keyof Show; label: string }[] = [
+  { id: "grid", label: "Grid" },
+  { id: "bounds", label: "Selection bounds" },
+  { id: "lights", label: "Lights" },
+];
+
+/** Lines from storage: a missing or unknown value is the default. */
+export function showOptions(saved: unknown): Show {
+  const o = (typeof saved === "object" && saved !== null ? saved : {}) as Partial<Record<keyof Show, unknown>>;
+  const flag = (key: keyof Show) => (typeof o[key] === "boolean" ? (o[key] as boolean) : DEFAULT_SHOW[key]);
+  return { grid: flag("grid"), bounds: flag("bounds"), lights: flag("lights") };
+}
 
 /** Options from storage or the core: unknown or missing values are the defaults. */
 export function gizmoOptions(saved: unknown): Gizmo {

@@ -447,6 +447,34 @@ export interface ViewportRect {
    * @default {"center":"selection","snap":{"move_on":false,"move_step":0.25,"rotate_on":false,"rotate_step":15.0,"scale_on":false,"scale_step":0.10000000149011612},"space":"world","tool":"move"}
    */
   gizmo?: GizmoOptions;
+  /**
+   * The 3D lines drawn over the picture.
+   *
+   * @default {"bounds":true,"grid":true,"lights":false}
+   */
+  show?: ViewportShow;
+}
+
+/** The 3D lines a viewport draws over its picture (`fe_game::view_lines`). */
+export interface ViewportShow {
+  /**
+   * A grid on the ground plane (y = 0) around the camera, with the world's X and Z axes.
+   *
+   * @default true
+   */
+  grid?: boolean;
+  /**
+   * A box around each selected placement, in its own axes.
+   *
+   * @default true
+   */
+  bounds?: boolean;
+  /**
+   * The map's point and spot lights: where each is and how far it reaches.
+   *
+   * @default false
+   */
+  lights?: boolean;
 }
 
 /** What a viewport shows and how fast, for its on-screen stats. */

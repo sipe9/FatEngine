@@ -3,8 +3,8 @@
 //
 // Over the picture: the transform gizmo's toolbar at the top left (its tool, axes, action
 // centre and snapping), the view's at the top right (stats on or off, render every frame, the
-// view mode: the lit picture or one of the renderer's debug views) and the stats at the bottom
-// right
+// 3D lines shown: grid, selection bounds, lights; the view mode: the lit picture or one of the
+// renderer's debug views) and the stats at the bottom right
 // (the selection's or the map's triangles and instances, the size, the GPU's time, the frame
 // rate). The toolbar and its menu are marked `data-fe-overlay` so the host gives the mouse to
 // the page there; the stats let the mouse through to the viewport. The choices are kept
@@ -26,8 +26,10 @@ import {
   GIZMO_TOOLS,
   type Gizmo,
   gizmoOptions,
+  SHOW_LINES,
   SNAP_STEPS,
   type Snap,
+  showOptions,
   snapLabel,
   statsLines,
   VIEW_MODES,
@@ -54,6 +56,7 @@ function loadView(): ViewOptions {
       realtime: saved?.realtime === true,
       stats: saved?.stats === true,
       gizmo: gizmoOptions(saved?.gizmo),
+      show: showOptions(saved?.show),
     };
   } catch {
     return DEFAULT_VIEW;
@@ -139,6 +142,14 @@ export function ViewportPanel() {
     ),
   ]);
 
+  const showEntries: MenuEntry[] = SHOW_LINES.map((l) => ({
+    kind: "check",
+    id: l.id,
+    label: l.label,
+    checked: view.show[l.id],
+    onToggle: (on) => setView((v) => ({ ...v, show: { ...v.show, [l.id]: on } })),
+  }));
+
   const setGizmo = (change: Partial<Gizmo>) => setView((v) => ({ ...v, gizmo: { ...v.gizmo, ...change } }));
   const choices = <T extends string>(list: readonly { id: T; label: string }[], current: T, onPick: (id: T) => void): MenuEntry[] =>
     list.map((c) => ({ kind: "item", id: c.id, label: c.label, checked: c.id === current, onSelect: () => onPick(c.id) }));
@@ -201,6 +212,7 @@ export function ViewportPanel() {
             id="viewport:realtime"
             onToggle={() => setView((v) => ({ ...v, realtime: !v.realtime }))}
           />
+          <MenuButton label="Show" entries={showEntries} id="viewport:show" title="3D lines over the picture" />
           <MenuButton label={mode.label} entries={modeEntries} id="viewport:mode" title="View mode" />
         </div>
       )}

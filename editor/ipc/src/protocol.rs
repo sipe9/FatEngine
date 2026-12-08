@@ -184,6 +184,38 @@ pub struct ViewportRect {
     /// the core too (`viewport_gizmo`).
     #[serde(default)]
     pub gizmo: GizmoOptions,
+    /// The 3D lines drawn over the picture.
+    #[serde(default)]
+    pub show: ViewportShow,
+}
+
+/// The 3D lines a viewport draws over its picture (`fe_game::view_lines`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+pub struct ViewportShow {
+    /// A grid on the ground plane (y = 0) around the camera, with the world's X and Z axes.
+    #[serde(default = "yes")]
+    pub grid: bool,
+    /// A box around each selected placement, in its own axes.
+    #[serde(default = "yes")]
+    pub bounds: bool,
+    /// The map's point and spot lights: where each is and how far it reaches.
+    #[serde(default)]
+    pub lights: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for ViewportShow {
+    fn default() -> ViewportShow {
+        ViewportShow {
+            grid: true,
+            bounds: true,
+            lights: false,
+        }
+    }
 }
 
 /// How a viewport's transform gizmo works (editor/app/src/gizmo.rs).

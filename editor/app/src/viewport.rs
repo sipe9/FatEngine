@@ -47,7 +47,7 @@ use fe_cook::map_source::EditorEntitySource;
 use fe_editor_ipc::{GizmoOptions, GizmoSpace, RendererState, ViewportLayout, ViewportStats};
 use fe_editor_model::{DocId, EditorModel, Item, Path as JsonPath};
 use fe_game::GpuArg;
-use fe_game::view::{DebugView, MapView, MapWorld, ViewEngine, framing_camera};
+use fe_game::view::{DebugView, MapView, MapWorld, ViewEngine, ViewLines, framing_camera};
 use fe_math::{Camera, Vec2, Vec3};
 use fe_platform::DrawList;
 
@@ -148,6 +148,8 @@ struct Viewport {
     debug: DebugView,
     /// Renders every frame (the UI's choice).
     realtime: bool,
+    /// The 3D lines over the picture (the UI's choice).
+    lines: ViewLines,
     /// Sends its stats to the UI, the last ones sent, and when they were last worked out.
     stats: bool,
     sent: Option<ViewportStats>,
@@ -510,6 +512,7 @@ impl Viewports {
                         hover_pending: false,
                         debug: DebugView::Off,
                         realtime: false,
+                        lines: ViewLines::default(),
                         stats: false,
                         sent: None,
                         stats_at: None,
@@ -535,6 +538,18 @@ impl Viewports {
                 v.changed();
             }
             v.realtime = r.realtime;
+            let lines = ViewLines {
+                grid: r.show.grid,
+                selection: r.show.bounds,
+                lights: r.show.lights,
+            };
+            if v.lines != lines {
+                v.lines = lines;
+                if let Some(shown) = v.shown.as_mut() {
+                    shown.view.set_lines(lines);
+                }
+                v.settle_until = Some(Instant::now() + REDRAW);
+            }
             // The UI's choice changed (a toolbar button, or the UI took a key's change).
             if r.gizmo != v.ui_gizmo {
                 v.ui_gizmo = r.gizmo;
@@ -610,6 +625,11 @@ impl Viewports {
     /// What viewport `id` shows instead of the lit picture (`None`: no such viewport).
     pub(crate) fn debug_view(&self, id: &str) -> Option<DebugView> {
         self.views.get(id).map(|v| v.debug)
+    }
+
+    /// The 3D lines viewport `id`'s view draws (`None`: no view yet).
+    pub(crate) fn lines(&self, id: &str) -> Option<ViewLines> {
+        self.views.get(id)?.shown.as_ref().map(|s| s.view.lines())
     }
 
     /// Where viewport `id`'s gizmo has axis `axis`'s handle (client pixels, at 60 % of its
@@ -1113,6 +1133,7 @@ fn follow(
     let (_, _, w, h) = v.rect;
     let mut view = MapView::new(engine, &world, w.max(1), h.max(1)).map_err(|e| e.to_string())?;
     view.set_debug_view(v.debug);
+    view.set_lines(v.lines);
     let swapchain = view
         .swapchain()
         .ok_or("the view has no swapchain")?

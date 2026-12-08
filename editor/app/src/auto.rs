@@ -142,6 +142,9 @@ enum Step {
     /// Waits until the main viewport shows this debug view (`off`: the lit picture). Passes at
     /// once when the viewports are turned off.
     ViewportDebug(&'static str, &'static str),
+    /// Waits until the main viewport's view draws these 3D lines: grid, selection bounds,
+    /// lights. Passes at once when the viewports are turned off.
+    ViewportLines(&'static str, [bool; 3]),
     /// Waits until the model passes the check, a check on what viewport input did. Passes at
     /// once when the viewports are turned off.
     ViewportModel(&'static str, Check),
@@ -185,6 +188,7 @@ impl Step {
             | Step::ViewportHoverAt(w, _)
             | Step::ViewportHovered(w, _)
             | Step::ViewportDebug(w, _)
+            | Step::ViewportLines(w, _)
             | Step::ViewportModel(w, _)
             | Step::DragTo(w, ..)
             | Step::ViewportClick(w, _)
@@ -1244,6 +1248,17 @@ fn scenario() -> Vec<Step> {
         Step::Click("open the view modes again", "viewport:mode"),
         Step::Click("back to the lit picture", "viewport:mode:menu:lit"),
         Step::ViewportDebug("the viewport is lit again", "off"),
+        // The 3D lines over the picture: the grid and selection bounds at first.
+        Step::ViewportLines("the grid and selection bounds show", [true, true, false]),
+        Step::Click("open the Show menu", "viewport:show"),
+        Step::Click("show lights", "viewport:show:menu:lights"),
+        Step::ViewportLines("lights show too", [true, true, true]),
+        Step::Click("hide the grid", "viewport:show:menu:grid"),
+        Step::ViewportLines("the grid is gone", [false, true, true]),
+        Step::Click("show the grid again", "viewport:show:menu:grid"),
+        Step::Click("hide lights again", "viewport:show:menu:lights"),
+        Step::Click("close the Show menu", "viewport:show"),
+        Step::ViewportLines("back to the grid and bounds", [true, true, false]),
         Step::Click("hide the stats", "viewport:stats"),
         Step::Page(
             "the stats are gone",
@@ -2064,6 +2079,20 @@ impl Auto {
                 match host.viewports.debug_view(VIEWPORT) {
                     got if got == want => Tick::Done,
                     got => Tick::Retry(format!("showing {got:?}")),
+                }
+            }
+            Step::ViewportLines(_, [grid, selection, lights]) => {
+                if !host.viewports.enabled() {
+                    return Tick::Done;
+                }
+                let want = fe_game::view::ViewLines {
+                    grid,
+                    selection,
+                    lights,
+                };
+                match host.viewports.lines(VIEWPORT) {
+                    Some(got) if got == want => Tick::Done,
+                    got => Tick::Retry(format!("drawing {got:?}")),
                 }
             }
             Step::ViewportHovered(_, want) => {

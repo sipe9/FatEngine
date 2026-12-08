@@ -492,6 +492,29 @@ impl Placement {
         Ok(())
     }
 
+    /// Placed scene `index`'s box in its own frame: the placement's transform, and the box
+    /// (min, max) around its instances' meshes in the scene's space (`None`: no such
+    /// placement, or it has no instances). The box turns and scales with the placement.
+    pub fn placed_box(&self, index: usize, scene: &Scene) -> Option<(Affine3A, Vec3, Vec3)> {
+        let placed = self.scenes.get(index)?;
+        let mut bounds: Option<(Vec3, Vec3)> = None;
+        for instance in &placed.instances {
+            let Some((lo, hi)) = scene.mesh_box(instance.mesh_id) else {
+                continue;
+            };
+            for i in 0..8 {
+                let corner = Vec3::new(
+                    if i & 1 == 0 { lo.x } else { hi.x },
+                    if i & 2 == 0 { lo.y } else { hi.y },
+                    if i & 4 == 0 { lo.z } else { hi.z },
+                );
+                let p = instance.local.transform_point3(corner);
+                bounds = Some(bounds.map_or((p, p), |(a, b)| (a.min(p), b.max(p))));
+            }
+        }
+        bounds.map(|(lo, hi)| (placed.root, lo, hi))
+    }
+
     /// World bounds of every placed instance (`None`: nothing placed).
     pub fn bounds(&self, scene: &Scene) -> Option<Sphere> {
         let spheres: Vec<Sphere> = self

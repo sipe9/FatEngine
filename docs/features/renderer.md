@@ -20,6 +20,7 @@
 - **The `debug-lines` pass** (library `Engine/Shaders/Debug`) runs after the scene resolve and before the selection outline, as one instanced draw with six vertices per line. Each segment is cut at the near plane, then widened in screen space into a quad of constant pixel width (1.5 px by default) with an anti-aliased edge, and alpha blended over the resolved frame at output size. It projects with the frame's view-projection minus TAA's jitter, so lines stand still.
 - **X-ray:** in the visibility path each pixel of a line compares its depth with the visibility buffer's. Behind a surface it is drawn at a quarter of its alpha (`DebugDraw::HIDDEN_ALPHA`); a small relative bias keeps lines lying on a surface solid. The forward path has no depth to compare and draws every line in full.
 - **Colour** is linear RGB, encoded to sRGB for SDR output and scaled to paper white for HDR output.
+- **Editor:** the viewport's Show menu (grid, selection bounds, lights) draws with them ([editor.md](editor.md#implemented-twenty-first-slice-3d-lines-in-the-viewport)).
 - **Physics:** `fe_game::physics_debug::draw_world` outlines a `PhysicsWorld`'s bodies coloured by how they move (static grey, kinematic orange, awake green, asleep blue), with optional velocity arrows ([physics.md](physics.md#implemented-debug-draw-of-bodies-2026-12-08)).
 - **Not yet:** the lines are always compiled in, not behind `dev_tools` ([build-targets.md](build-targets.md)); there are no depth-tested-only or screen-space (2D) variants, and no text labels in 3D.
 

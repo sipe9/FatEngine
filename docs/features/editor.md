@@ -508,6 +508,16 @@ Fixes from hand tests of the level layout.
 - **Checked:** unit tests for projection, placement by action centre and axes, hit testing, moves along world and local axes, turns about the action centre (whole turns, typed angles), snapping (grid positions on World axes, Ctrl the other way, local moves, turns, scale), uniform scale and drawing; Node tests for the options, snap labels, and copy and paste (70 UI tests); `fe-editor --auto` switches to the select tool with Q before picking, then W, drags the suit's x arrow 60 px (it moves along x alone, one "Move" step), checks E and Q reach the toolbar, undoes the move in one step, and cuts the helmet and pastes it back from the Edit menu.
 - **Not yet:** per-axis scale (placements have one scale), Escape to cancel a drag, gizmos for lights, the Element and Automatic action centres, and the system clipboard (pasting into another editor instance).
 
+## Implemented (twenty-first slice): 3D lines in the viewport
+- **A Show menu** in the view's toolbar (`dock/ViewportPanel.tsx`), with checkboxes that keep the menu open, kept with the other choices (`fe:viewport`):
+  - **Grid** (on by default): a grid on the ground plane (y = 0) around the point under the camera, fading out towards its edge. Cells are 1 m with a stronger line every 10 m, and grow tenfold for every tenfold of height past 50 m. The world's X axis is red and its Z axis blue. Its centre snaps to the 10-cell lines, so the lines stay put while the camera moves.
+  - **Selection bounds** (on by default): a box in the editor's accent colour around each selected placement, in the placement's own axes, so it turns and scales with the gizmo. It is the box of the placed scene's meshes in the scene's space (`Placement::placed_box`, `Scene::mesh_box`: the vertices' box; a virtual mesh's proxy's).
+  - **Lights** (off by default): each point and spot light as a cross in its colour, with its range: three circles for a point light, the cone out to the range for a spot light (2 m when the range is unlimited).
+- **Drawn by the renderer's 3D debug lines** ([renderer.md](renderer.md#implemented-3d-debug-lines-2026-12-08)): anti-aliased at a constant pixel width, faint behind surfaces, so the grid shows through a raised floor and a box's far edges read through its placement.
+- **Protocol and engine:** `ViewportRect.show` (`ViewportShow`: `grid`, `bounds`, `lights`; the defaults are the core's); `fe_game::view_lines` (`ViewLines`, the grid, boxes and lights), `MapView::set_lines`, and `MapView::render` fills the scene's lines before each frame.
+- **Checked:** unit tests for the grid (on the ground, the axes at x = 0 and z = 0, the cell by height, staying put for small camera moves), a box turned with its placement, lights' ranges, and `Scene::mesh_box`; a Node test for the options (71 UI tests); `fe-editor --auto` (312 steps) checks the grid and bounds show at first, turns lights on and the grid off from the Show menu, checking what the view draws after each, and turns them back.
+- **Not yet:** clicking a light to select it, a cone only for the selected spot, and a grid on the other planes (for orthographic views).
+
 ## Fix rounds
 - **Placements update in place** (`Placement::update`, `MapWorld::update`): moving, rotating, scaling, hiding, adding or removing a placement used to rebuild the viewport's world, which loads every placed scene again (about 3 seconds each time, also for each step of a drag in Details). Now a placement of the same scene moves its instances, keeping their keys, and one of another scene is placed again from the scenes kept loaded (every scene placed so far stays loaded, so restoring or showing one does not cook it again). Only a change to the instance field or GI, or a first placement in a map that had none, rebuilds. In `fe-editor --auto`, hiding a folder went from about 5.8 s to 0.2 s.
 - **New assets are written, not opened** (`EditorModel::write_new`): the content browser's Add used to open, save and close a document, and the open and close could reach the UI in separate batches, which once lost the name field of the new asset in `fe-editor --auto`.
@@ -516,7 +526,7 @@ Fixes from hand tests of the level layout.
 ## Next steps
 In order; each is a slice with its own `fe ci --quick` and commit.
 
-1. **Lights in the viewport:** markers for point and spot lights (and the spot's cone when selected), selected by a click like placements.
+1. **Lights in the viewport:** the Show menu draws every light as lines; still to do are selecting a light by a click like placements and showing only the selected spot's cone.
 2. **More views** (and the menu bar's View menu): quad view with orthographic views, views of one map sharing its world (a renderer change), preview panels with worlds of their own (a mesh, a material), and a render thread.
 3. **Settings, the command palette and themes:** commands listed from the model's `commands`, with their shortcuts; a light and a high-contrast token set.
 4. **The content browser, later:** thumbnails rendered by the runtime renderer, import from the browser, and drag and drop from the system's file manager.

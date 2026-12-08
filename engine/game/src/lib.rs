@@ -35,6 +35,7 @@ mod shaders;
 mod stability;
 #[cfg(all(windows, feature = "editor"))]
 pub mod view;
+pub mod view_lines;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
