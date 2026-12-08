@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design (2026-12-08). Nothing here is implemented. Today's material is the M3.4/M6.2 metallic-roughness `.fmat` ([renderer.md](renderer.md#implemented-m34-meshes-from-assets-materials-simple-shading)) |
+| **Status** | In progress: design (2026-12-08); the material table and runtime instances ([slice 1a](#implemented-slice-1a-the-material-table-and-runtime-instances-2026-12-08)). Materials are still the M3.4/M6.2 metallic-roughness `.fmat` ([renderer.md](renderer.md#implemented-m34-meshes-from-assets-materials-simple-shading)) |
 | **Milestone** | M6 (instances, shading bins, cooked stacks) · M8 (on-demand composition shared with terrain RVT) |
 | **Crates** | `fe_material` (new: recipe model, graph compiler, CPU reference evaluator), `fe_render` (instance tables, classification, compose passes), `fe_cook` (material processor), editor (stack panel, graph editor) |
 | **Depends on** | [Renderer](renderer.md) (visibility buffer, `vis-shade`), [Virtual texturing](virtual-texturing.md), [Shader pipeline](shader-pipeline.md), [Virtual geometry](virtual-geometry.md) (per-cluster materials, masked raster), [Terrain](terrain.md) (RVT layers) |
@@ -168,9 +168,9 @@ Rules that keep the live part fast in the visibility buffer:
 
 ### Instances are data
 
-- A **material instance** is a row in a GPU **instance table**: `{ bin: u16, flags: u16, param_offset: u32, vt_stack: u32 }`. Its exposed-parameter values are a block in one **parameter buffer** (`ByteAddressBuffer`), laid out by the material's compiled parameter layout. Today's `GpuMaterial` becomes the parameter block of the standard program. Its fields move into the blob, and the struct goes away.
+- A **material instance** is a row in the **material table**: `{ program: u16, flags: u16, params: u32 }` (8 bytes; a `vt_stack` field joins it with composed tiles). Its parameter values are a block in the same raw buffer, after the rows, laid out by its program's parameter layout. The standard program's block is today's `GpuMaterial`.
 - An `.fmi` instance asset names a parent material and its overrides. Instances of instances flatten at cook.
-- **Live-parameter overrides are free.** They change bytes in the parameter buffer, through the `scene-tables` copy that already re-uploads changed tables. There is no compile, no PSO, and no per-draw state. Gameplay can animate them per entity through the same path as instance transforms.
+- **Live-parameter overrides are free.** They change bytes in the material table, through the `scene-tables` copy, which uploads only the changed span. There is no compile, no PSO, and no per-draw state. Materials are chosen per submesh, so an override per entity also needs a per-placement material remap (an entity's instance pointing its submeshes at other material instances); that is later work.
 - **Composed-parameter overrides cost memory.** An instance that changes a composed parameter (a layer colour, a mask threshold) composes its own tiles, so it gets its own virtual texture: a new VT stack, not a new shader. The editor shows that on the parameter's badge, so artists can see when an override multiplies texture memory. Forcing the parameter live trades that memory for live cost.
 - Virtual geometry already resolves every cluster's submesh to a scene material (M4.3). That index becomes an instance index, and nothing in the raster changes.
 
@@ -240,11 +240,19 @@ Presentation only. Materials and instances are content; nothing replicates. Game
   - GPU (WARP): compose program against the CPU evaluator per tile; classification against a CPU reference; a cooked and a composed stack render identically; v1 `.fmat` files upgrade and render as before; parity with the reference path tracer;
   - Editor auto steps: build a stack, change a layer, see the tiles recompose.
 
+## Implemented (slice 1a: the material table and runtime instances, 2026-12-08)
+
+- **The material table** (`fe_render::scene_gpu::MaterialTable`): one raw buffer, a `GpuMaterialInstance` row per material id (program in the low 16 bits, flags in the high 16, then the byte offset of its parameter block), then the blocks. The standard program's block is `GpuMaterial`, unchanged. Rows are reserved in powers of two (at least 64), so adding materials moves no blocks until the reserve grows.
+- **Shaders** read materials through `load_material(table, id)` (`SceneShading.hlsli`) on the forward path, the visibility raster and material pass, and ray-tracing hits. The rasters' alpha-tested check reads the row's `MATERIAL_FLAG_MASKED` flag instead of the block. Every pass still takes one descriptor; only its view is raw.
+- **Runtime instances** (`Scene::add_material_instance`, `Scene::set_material_param`, `MaterialParam`): an instance renders as its parent with its overrides applied and follows the parent's other changes, including hot reload (`Scene::set_material`). An instance of an instance becomes another instance of the same parent, overrides copied. The standard program's parameters are base colour, metallic, roughness, emissive, specular and each texture slot; alpha cutoff stays the parent's (it decides the masked flag).
+- **Uploads follow changes:** the scene stamps each material with the version that last changed it, so the renderer rebuilds only those rows and blocks (all of them when the row reserve grows or textures arrive). The table is compared and staged only when it changed, and `GpuTable` (every scene table) uploads only the span from the first to the last changed byte when the buffer keeps its size. `SceneRenderer::table_upload_bytes` counts the bytes.
+- **Verified:** golden images unchanged (`fe ci`). Unit: overrides, following the parent, instances of instances, hot reload, texture overrides. GPU (WARP, `tests/materials.rs`): among 202 materials, an instance follows its parent's colour, an override changes it on screen and uploads at most one block (16 bytes in the test), and the override survives the parent's later changes and its reload.
+
 ## Work breakdown
 
 Each slice ends with its exit test and, where it touches shading speed, an `fe perf` A/B.
 
-1. **Instances as data.** `.fmat` v2 with the one-layer upgrade, `.fmi`, the instance table and parameter buffer, `GpuMaterial` turned into the standard parameter block. No visual change (golden images unchanged).
+1. **Instances as data.** (a) ✅ The material table (rows and parameter blocks), runtime instances with overrides, uploads of the changed span only; no visual change. (b) `.fmi` instance assets: cook, editor, hot reload. `.fmat` v2 with the one-layer upgrade moves to slice 3, where layers first mean something.
 2. **Classification and bins.** `vis-classify` and indirect shading per bin, with `standard`, `standard-coat` (the coat lobe) and `unlit`. Measured against the uber-shader.
 3. **Cooked stacks.** `fe_material`'s recipe model and compiler; compose programs; the cooker composes stacks into cooked virtual textures; the calibrated library. Stack materials in SampleGame.
 4. **Composed tiles.** The `vt-compose` pass, compose scheduling in the streamer, uncompressed composed atlases, generation-based invalidation; live edits in the editor. The material editor panel and preview.

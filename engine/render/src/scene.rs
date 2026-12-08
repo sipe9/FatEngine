@@ -13,8 +13,8 @@ use fe_math::{Affine3A, Camera, Quat, Sphere, SplitMix64, Vec3};
 use fe_asset::texture::TextureAsset;
 
 use crate::mesh::{
-    BuiltinMesh, MaterialData, MaterialId, MeshData, MeshId, PageSourceRef, TextureData, TextureId,
-    builtin_meshes,
+    BuiltinMesh, MaterialData, MaterialId, MaterialParam, MeshData, MeshId, PageSourceRef,
+    TextureData, TextureId, builtin_meshes,
 };
 use crate::types::{
     GpuInstance, INSTANCE_ALIVE, INSTANCE_HOVERED, INSTANCE_SELECTED, InstanceUpdate,
@@ -60,8 +60,14 @@ pub struct Scene {
     texture_count: u32,
     /// Virtual texture stacks made so far (their keys).
     stack_count: u64,
+    /// Every material as it renders: an instance's parent with its overrides applied.
     materials: Vec<MaterialData>,
-    /// Bumped on every material change (the GPU scene re-uploads the table).
+    /// Per material: its parent and overrides if it is an instance (D-031).
+    material_instances: Vec<Option<(MaterialId, Vec<MaterialParam>)>>,
+    /// Per material: the [`Scene::materials`] version that last changed it, so the GPU scene
+    /// rebuilds only those.
+    material_stamps: Vec<u64>,
+    /// Bumped on every material change.
     materials_version: u64,
     pub camera: Camera,
     /// This frame's debug lines ([`crate::debug`]); the game loop empties it before each
@@ -132,6 +138,8 @@ impl Scene {
             texture_count: 0,
             stack_count: 0,
             materials: vec![MaterialData::default_material()],
+            material_instances: vec![None],
+            material_stamps: vec![1],
             materials_version: 1,
             camera: Camera::default(),
             debug: crate::debug::DebugDraw::new(),
@@ -184,20 +192,93 @@ impl Scene {
 
     /// Adds a material. Texture references must exist ([`Scene::add_texture`]).
     pub fn add_material(&mut self, material: MaterialData) -> MaterialId {
-        self.materials.push(material);
+        self.push_material(material, None)
+    }
+
+    /// Adds an instance of material `parent` (D-031): it renders as its parent until
+    /// [`Scene::set_material_param`] overrides a value, and follows its parent's other changes.
+    /// An instance of an instance becomes another instance of the same parent, with the same
+    /// overrides. Instances cost a row and a parameter block in the material table: no shader,
+    /// pipeline or per-frame work. `None` if `parent` does not exist.
+    pub fn add_material_instance(&mut self, parent: MaterialId) -> Option<MaterialId> {
+        let material = self.materials.get(parent.0 as usize)?.clone();
+        let instance = match &self.material_instances[parent.0 as usize] {
+            Some((root, overrides)) => (*root, overrides.clone()),
+            None => (parent, Vec::new()),
+        };
+        Some(self.push_material(material, Some(instance)))
+    }
+
+    fn push_material(
+        &mut self,
+        material: MaterialData,
+        instance: Option<(MaterialId, Vec<MaterialParam>)>,
+    ) -> MaterialId {
         self.materials_version += 1;
+        self.materials.push(material);
+        self.material_instances.push(instance);
+        self.material_stamps.push(self.materials_version);
         MaterialId((self.materials.len() - 1) as u32)
     }
 
-    /// Replaces material `id` (hot reload): every mesh using it follows. Texture references must
-    /// exist. `false` if there is no such material.
+    /// Replaces material `id` (hot reload): every mesh using it follows, and so do its
+    /// instances (their overrides kept). An instance given new data this way stops being an
+    /// instance. Texture references must exist. `false` if there is no such material.
     pub fn set_material(&mut self, id: MaterialId, material: MaterialData) -> bool {
         let Some(slot) = self.materials.get_mut(id.0 as usize) else {
             return false;
         };
         *slot = material;
-        self.materials_version += 1;
+        self.material_instances[id.0 as usize] = None;
+        self.material_changed(id);
         true
+    }
+
+    /// Sets one parameter of material `id`. On an instance it is an override (replacing an
+    /// earlier override of the same parameter); on any other material it changes the material
+    /// and every instance that does not override it. `false` if there is no such material.
+    pub fn set_material_param(&mut self, id: MaterialId, param: MaterialParam) -> bool {
+        let Some(material) = self.materials.get_mut(id.0 as usize) else {
+            return false;
+        };
+        param.apply(material);
+        if let Some((_, overrides)) = &mut self.material_instances[id.0 as usize] {
+            overrides.retain(|p| !p.same_param(&param));
+            overrides.push(param);
+            self.materials_version += 1;
+            self.material_stamps[id.0 as usize] = self.materials_version;
+        } else {
+            self.material_changed(id);
+        }
+        true
+    }
+
+    /// The parent of material `id` if it is an instance.
+    pub fn material_parent(&self, id: MaterialId) -> Option<MaterialId> {
+        self.material_instances
+            .get(id.0 as usize)?
+            .as_ref()
+            .map(|(parent, _)| *parent)
+    }
+
+    /// Stamps material `id` and re-applies its instances' overrides on its new values.
+    fn material_changed(&mut self, id: MaterialId) {
+        self.materials_version += 1;
+        let version = self.materials_version;
+        self.material_stamps[id.0 as usize] = version;
+        let parent = self.materials[id.0 as usize].clone();
+        for (i, instance) in self.material_instances.iter().enumerate() {
+            if let Some((p, overrides)) = instance
+                && *p == id
+            {
+                let mut material = parent.clone();
+                for o in overrides {
+                    o.apply(&mut material);
+                }
+                self.materials[i] = material;
+                self.material_stamps[i] = version;
+            }
+        }
     }
 
     /// Adds a cooked texture (uploaded with all its mips by the GPU scene). A virtual texture
@@ -265,6 +346,12 @@ impl Scene {
     /// Every material, in [`MaterialId`] order, and a version that changes with them.
     pub fn materials(&self) -> (&[MaterialData], u64) {
         (&self.materials, self.materials_version)
+    }
+
+    /// Per material, in [`MaterialId`] order: the [`Scene::materials`] version that last
+    /// changed it.
+    pub fn material_stamps(&self) -> &[u64] {
+        &self.material_stamps
     }
 
     /// Live instances of each mesh, in [`MeshId`] order.
@@ -573,6 +660,72 @@ fn pastel(hue: f32) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_instances_override_their_parent_and_follow_the_rest() {
+        use fe_asset::material::TextureSlot;
+        let mut scene = Scene::new();
+        let mut grey = MaterialData::default_material();
+        grey.base_color = [0.5, 0.5, 0.5, 1.0];
+        let parent = scene.add_material(grey.clone());
+        let a = scene.add_material_instance(parent).unwrap();
+        assert_eq!(scene.material_parent(a), Some(parent));
+        assert_eq!(scene.material_parent(parent), None);
+        assert_eq!(
+            scene.materials().0[a.0 as usize],
+            grey,
+            "renders as its parent"
+        );
+        assert!(scene.add_material_instance(MaterialId(99)).is_none());
+
+        // An override changes the instance and stamps only it.
+        let before = scene.materials().1;
+        assert!(scene.set_material_param(a, MaterialParam::Roughness(0.25)));
+        assert!(scene.set_material_param(a, MaterialParam::Roughness(0.3)));
+        let stamps = scene.material_stamps();
+        assert!(stamps[a.0 as usize] > before);
+        assert!(
+            stamps[parent.0 as usize] <= before,
+            "the parent did not change"
+        );
+        assert_eq!(scene.materials().0[a.0 as usize].roughness, 0.3);
+
+        // The parent's other values reach the instance; its override stays.
+        assert!(scene.set_material_param(parent, MaterialParam::Metallic(1.0)));
+        assert!(scene.set_material_param(parent, MaterialParam::Roughness(0.9)));
+        let m = &scene.materials().0[a.0 as usize];
+        assert_eq!((m.metallic, m.roughness), (1.0, 0.3));
+
+        // An instance of an instance is another instance of the parent, overrides copied.
+        let b = scene.add_material_instance(a).unwrap();
+        assert_eq!(scene.material_parent(b), Some(parent));
+        assert_eq!(scene.materials().0[b.0 as usize].roughness, 0.3);
+
+        // Hot reload of the parent: instances follow with their overrides.
+        let mut reloaded = grey.clone();
+        reloaded.base_color = [0.1, 0.2, 0.3, 1.0];
+        assert!(scene.set_material(parent, reloaded));
+        let m = &scene.materials().0[b.0 as usize];
+        assert_eq!(
+            (m.base_color, m.roughness, m.metallic),
+            ([0.1, 0.2, 0.3, 1.0], 0.3, 0.0)
+        );
+
+        // Texture overrides set or clear one slot.
+        let t = TextureId(4);
+        assert!(scene.set_material_param(b, MaterialParam::Texture(TextureSlot::Normal, Some(t))));
+        assert_eq!(
+            scene.materials().0[b.0 as usize].textures,
+            [(TextureSlot::Normal, t)]
+        );
+        assert!(scene.set_material_param(b, MaterialParam::Texture(TextureSlot::Normal, None)));
+        assert!(scene.materials().0[b.0 as usize].textures.is_empty());
+
+        // New data for an instance makes it a plain material.
+        assert!(scene.set_material(a, grey));
+        assert_eq!(scene.material_parent(a), None);
+        assert!(!scene.set_material_param(MaterialId(99), MaterialParam::Metallic(0.0)));
+    }
 
     fn desc(x: f32) -> InstanceDesc {
         InstanceDesc {

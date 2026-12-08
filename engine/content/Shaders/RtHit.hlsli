@@ -223,8 +223,8 @@ struct RtHit
 bool rt_alpha_passes(uint slot, uint geometry, uint primitive, float2 b, float3 direction, float width)
 {
     RtTriangle t = rt_triangle(slot, geometry, primitive);
-    StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[rt_params.materials];
-    GpuMaterial m = materials[t.material];
+    ByteAddressBuffer materials = ResourceDescriptorHeap[rt_params.materials];
+    GpuMaterial m = load_material(materials, t.material);
     if (m.alpha_cutoff <= 0.0)
     {
         return true;
@@ -294,8 +294,8 @@ bool rt_occluded(float3 origin, float3 direction, float t_max)
 // (hit shading) rather than the resident tiles (the reference's primary hits).
 SurfaceMaterial rt_material(RtSurface s, bool tail_only)
 {
-    StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[rt_params.materials];
-    GpuMaterial m = materials[s.material];
+    ByteAddressBuffer materials = ResourceDescriptorHeap[rt_params.materials];
+    GpuMaterial m = load_material(materials, s.material);
     g_vt_tail_only = tail_only;
     float4 base = material_base<true>(m, s.tint, s.uv);
     SurfaceMaterial sm = surface_material<true>(m, base, s.normal, s.tangent, s.uv);

@@ -219,6 +219,52 @@ impl MaterialData {
     }
 }
 
+/// One parameter of the standard material program (D-031). A material instance
+/// ([`crate::scene::Scene::add_material_instance`]) overrides its parent's values with these;
+/// changing one is a few bytes in the material table, never a shader or pipeline change.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MaterialParam {
+    /// Linear RGBA.
+    BaseColor([f32; 4]),
+    Metallic(f32),
+    Roughness(f32),
+    /// Linear RGB.
+    Emissive([f32; 3]),
+    /// Scales the dielectric F0 of 0.04.
+    Specular(f32),
+    /// The texture in a slot (`None`: no texture; the factor applies alone). The texture must
+    /// exist ([`crate::scene::Scene::add_texture`]).
+    Texture(TextureSlot, Option<TextureId>),
+}
+
+impl MaterialParam {
+    /// Writes this value into `material`.
+    pub fn apply(&self, material: &mut MaterialData) {
+        match *self {
+            MaterialParam::BaseColor(v) => material.base_color = v,
+            MaterialParam::Metallic(v) => material.metallic = v,
+            MaterialParam::Roughness(v) => material.roughness = v,
+            MaterialParam::Emissive(v) => material.emissive = v,
+            MaterialParam::Specular(v) => material.specular = v,
+            MaterialParam::Texture(slot, texture) => {
+                material.textures.retain(|(s, _)| *s != slot);
+                if let Some(id) = texture {
+                    material.textures.push((slot, id));
+                    material.textures.sort_by_key(|(s, _)| *s);
+                }
+            }
+        }
+    }
+
+    /// Whether `other` sets the same parameter (a later override replaces an earlier one).
+    pub fn same_param(&self, other: &MaterialParam) -> bool {
+        match (self, other) {
+            (MaterialParam::Texture(a, _), MaterialParam::Texture(b, _)) => a == b,
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
+}
+
 fn vertex(position: Vec3, normal: Vec3) -> SceneVertex {
     SceneVertex {
         position: position.to_array(),

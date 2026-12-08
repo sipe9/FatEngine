@@ -13,9 +13,12 @@ use common::{assert_clean, device, presenter, scene_library};
 use fe_asset::Guid;
 use fe_asset::material::TextureSlot;
 use fe_asset::texture::{PixelFormat, TextureAsset};
+use fe_gpu_types::GpuType;
 use fe_math::{Affine3A, Camera, Sphere, Vec3};
 use fe_platform::DrawList;
-use fe_render::mesh::{MaterialData, MaterialId, MeshData, MeshId, Submesh, TextureId};
+use fe_render::mesh::{
+    MaterialData, MaterialId, MaterialParam, MeshData, MeshId, Submesh, TextureId,
+};
 use fe_render::scene::{InstanceDesc, Scene};
 use fe_render::types::SceneVertex;
 use fe_render::{GpuPresenter, PresentTarget};
@@ -264,5 +267,53 @@ fn draw_and_material_tables_upload_only_when_they_change() {
         rig.presenter.scene_renderer().unwrap().table_uploads(),
         first + 1
     );
+    rig.finish();
+}
+
+/// Material instances (D-031): an instance renders as its parent with its overrides, follows
+/// the parent's other changes, and changing one uploads only the bytes that changed in its
+/// parameter block, never the table.
+#[test]
+fn material_instances_override_their_parent_and_upload_only_their_block() {
+    let mut rig = Rig::new();
+    let grey = MaterialData {
+        base_color: [0.5, 0.5, 0.5, 1.0],
+        ..material(Vec::new())
+    };
+    let parent = rig.scene.add_material(grey);
+    // Other materials around it, so the table is bigger than the change.
+    for _ in 0..200 {
+        rig.scene.add_material_instance(parent).unwrap();
+    }
+    let instance = rig.scene.add_material_instance(parent).unwrap();
+    let mesh = rig.scene.add_mesh(quad(instance));
+    rig.place(mesh);
+    let grey_lit = rig.centre(Vec3::Z);
+    assert!(grey_lit > 60 && grey_lit < 250, "{grey_lit}");
+
+    // The parent's change reaches the instance.
+    rig.scene
+        .set_material_param(parent, MaterialParam::BaseColor([0.25, 0.25, 0.25, 1.0]));
+    let darker = rig.centre(Vec3::Z);
+    assert!(darker + 20 < grey_lit, "{darker} vs {grey_lit}");
+
+    // An override: one block's changed bytes, not the table.
+    let renderer = |rig: &Rig| rig.presenter.scene_renderer().unwrap().table_upload_bytes();
+    let bytes = renderer(&rig);
+    rig.scene
+        .set_material_param(instance, MaterialParam::BaseColor([1.0, 1.0, 1.0, 1.0]));
+    let white = rig.centre(Vec3::Z);
+    assert!(white > grey_lit + 20, "{white} vs {grey_lit}");
+    let uploaded = renderer(&rig) - bytes;
+    // Base colour is the block's first 16 bytes (its alpha unchanged): one aligned span.
+    assert!(uploaded <= fe_render::types::GpuMaterial::SIZE as u64);
+    assert_eq!(uploaded, 16, "bytes uploaded for one override");
+
+    // The parent changes again, and hot reload replaces it: the override stays.
+    rig.scene
+        .set_material_param(parent, MaterialParam::BaseColor([0.1, 0.1, 0.1, 1.0]));
+    assert_eq!(rig.centre(Vec3::Z), white);
+    rig.scene.set_material(parent, material(Vec::new()));
+    assert_eq!(rig.centre(Vec3::Z), white);
     rig.finish();
 }

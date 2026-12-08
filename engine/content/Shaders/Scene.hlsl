@@ -218,8 +218,8 @@ float3 linear_to_srgb(float3 c)
 // The forward path's material shading (SceneShading.hlsli, implicit derivatives).
 float4 forward_shade(VsOut input)
 {
-    StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[draw_params.materials];
-    GpuMaterial m = materials[input.material];
+    ByteAddressBuffer materials = ResourceDescriptorHeap[draw_params.materials];
+    GpuMaterial m = load_material(materials, input.material);
     SurfaceUv uv = { input.uv, ddx(input.uv), ddy(input.uv) };
     // The geometric normal's derivatives (specular antialiasing), before any discard.
     float variance = normal_variance(ddx(input.normal), ddy(input.normal));

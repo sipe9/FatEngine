@@ -8,6 +8,26 @@
 #include "Atmosphere.hlsli"
 
 static const uint NO_TEXTURE = 0xFFFFFFFF;
+
+// The material table (D-031): a GpuMaterialInstance row per material id, then the parameter
+// blocks the rows point at. The standard program's block is a GpuMaterial.
+static const uint MATERIAL_ROW_SIZE = 8;
+static const uint MATERIAL_FLAG_MASKED = 1u << 16;
+
+GpuMaterialInstance material_row(ByteAddressBuffer table, uint material)
+{
+    return table.Load<GpuMaterialInstance>(material * MATERIAL_ROW_SIZE);
+}
+
+bool material_masked(ByteAddressBuffer table, uint material)
+{
+    return (material_row(table, material).program & MATERIAL_FLAG_MASKED) != 0;
+}
+
+GpuMaterial load_material(ByteAddressBuffer table, uint material)
+{
+    return table.Load<GpuMaterial>(material_row(table, material).params);
+}
 static const float PI = 3.14159265358979;
 
 // Texture coordinates and their screen-space derivatives (pixel shaders fill them with

@@ -56,10 +56,11 @@ use crate::types::{
     ATMOSPHERE_FOG, ATMOSPHERE_ON, AtmosphereParams, CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE,
     ClearParams, CompositeParams, CullParams, DebugLineParams, DrawArgs, DrawParams,
     ExposureParams, GI_CACHE, GI_DEBUG, GI_HISTORY, GI_ON, GI_RESTART, GpuBvhNode, GpuCacheEntry,
-    GpuChunk, GpuDebugLine, GpuDraw, GpuGiCascade, GpuInstance, GpuLight, GpuMaterial, GpuMesh,
-    GpuMotion, GpuProbe, GpuScreenProbe, GpuShadowView, GpuVCluster, GpuVirtualTexture,
-    InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, LightCullParams, MAX_HZB_LEVELS,
-    MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED,
+    GpuChunk, GpuDebugLine, GpuDraw, GpuGiCascade, GpuInstance, GpuLight, GpuMaterial,
+    GpuMaterialInstance, GpuMesh, GpuMotion, GpuProbe, GpuScreenProbe, GpuShadowView, GpuVCluster,
+    GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, LightCullParams,
+    MATERIAL_FLAG_MASKED, MATERIAL_PROGRAM_STANDARD, MAX_HZB_LEVELS, MAX_SHADOW_VIEWS,
+    MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED,
     RT_REFERENCE_PIXEL_CENTER, ResolveParams, RtParams, SCREEN_PROBES_HISTORY, SCREEN_PROBES_ON,
     SHADOW_VIEW_RESET, ScatterParams, SceneFrame, SceneVertex, SelectParams, ShadowParams,
     StabilityParams, TaaParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster,
@@ -1672,31 +1673,63 @@ struct GpuTable {
     srv: Option<Descriptor>,
 }
 
+/// A staged table upload: `size` bytes from the ring at `src` to the table at `dst`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TableCopy {
+    dst: u64,
+    src: u64,
+    size: u64,
+}
+
 impl GpuTable {
     /// If `bytes` differ from what the buffer holds: stages them in the ring (growing the buffer
-    /// if needed) and returns the ring range to copy.
+    /// if needed) and returns the copy. When the buffer keeps its size, only the span from the
+    /// first to the last changed byte (16-byte aligned) is staged, so changing one material
+    /// uploads its block rather than the table.
     fn stage(
         &mut self,
         device: &Device,
         ring: &mut UploadRing,
         bytes: &[u8],
         name: &str,
-    ) -> Result<Option<(u64, u64)>> {
+    ) -> Result<Option<TableCopy>> {
         if self.buffer.is_some() && self.uploaded == bytes {
             return Ok(None);
         }
         let size = (bytes.len() as u64).max(16);
+        let mut span = 0..bytes.len();
         if self.buffer.as_ref().is_none_or(|b| b.size() < size) {
             // The old buffer retires itself after the GPU is done with it.
             self.buffer =
                 Some(device.create_buffer(size.next_power_of_two(), MemoryKind::Gpu, name)?);
             self.state = None;
             self.srv = None;
+        } else if self.uploaded.len() == bytes.len() {
+            let first = bytes
+                .iter()
+                .zip(&self.uploaded)
+                .position(|(a, b)| a != b)
+                .unwrap_or(0);
+            let last = bytes
+                .iter()
+                .zip(&self.uploaded)
+                .rposition(|(a, b)| a != b)
+                .map_or(bytes.len(), |i| i + 1);
+            span = first / 16 * 16..last.next_multiple_of(16).min(bytes.len());
         }
-        let slice = ring.alloc(device, size, 16)?;
-        slice.bytes[..bytes.len()].copy_from_slice(bytes);
+        let copy_size = if span.start == 0 && span.end == bytes.len() {
+            size
+        } else {
+            (span.end - span.start) as u64
+        };
+        let slice = ring.alloc(device, copy_size, 16)?;
+        slice.bytes[..span.end - span.start].copy_from_slice(&bytes[span.clone()]);
         self.uploaded = bytes.to_vec();
-        Ok(Some((slice.offset, size)))
+        Ok(Some(TableCopy {
+            dst: span.start as u64,
+            src: slice.offset,
+            size: copy_size,
+        }))
     }
 
     fn buffer(&self) -> &Buffer {
@@ -1858,6 +1891,77 @@ fn gpu_material(material: &MaterialData, textures: &[GpuTexture]) -> GpuMaterial
     }
 }
 
+/// The material table (D-031) as the shaders read it: a [`GpuMaterialInstance`] row per
+/// material (`rows` reserved, so adding materials rarely moves the blocks), then a
+/// [`GpuMaterial`] parameter block per material. Kept between frames and rebuilt only for the
+/// materials that changed.
+#[derive(Debug, Default)]
+struct MaterialTable {
+    /// Every material's parameter block (also read on the CPU: ray tracing opacity).
+    blocks: Vec<GpuMaterial>,
+    bytes: Vec<u8>,
+    rows: usize,
+    /// Textures on the GPU when the table was last built (a material's views may change when
+    /// textures arrive).
+    textures: usize,
+    /// The scene's material version the table holds.
+    version: u64,
+}
+
+impl MaterialTable {
+    /// Brings the table up to the scene's `materials` at `version`, rebuilding those whose
+    /// stamp is newer than the table (all of them when the row reserve grows or textures
+    /// arrived). `true` if anything changed.
+    fn update(
+        &mut self,
+        materials: &[MaterialData],
+        stamps: &[u64],
+        version: u64,
+        textures: &[GpuTexture],
+    ) -> bool {
+        if version == self.version && textures.len() == self.textures {
+            return false;
+        }
+        let rows = materials.len().next_power_of_two().max(64);
+        let all = rows != self.rows || textures.len() != self.textures;
+        let row_bytes = rows * GpuMaterialInstance::SIZE;
+        self.bytes
+            .resize(row_bytes + materials.len() * GpuMaterial::SIZE, 0);
+        self.blocks.truncate(materials.len());
+        for (i, material) in materials.iter().enumerate() {
+            let new = i >= self.blocks.len();
+            if !(all || new || stamps[i] > self.version) {
+                continue;
+            }
+            let block = gpu_material(material, textures);
+            let masked = if block.alpha_cutoff > 0.0 {
+                MATERIAL_FLAG_MASKED
+            } else {
+                0
+            };
+            let row = GpuMaterialInstance {
+                program: MATERIAL_PROGRAM_STANDARD | masked,
+                params: (row_bytes + i * GpuMaterial::SIZE) as u32,
+            };
+            let at = i * GpuMaterialInstance::SIZE;
+            self.bytes[at..at + GpuMaterialInstance::SIZE]
+                .copy_from_slice(bytes_of(std::slice::from_ref(&row)));
+            let at = row_bytes + i * GpuMaterial::SIZE;
+            self.bytes[at..at + GpuMaterial::SIZE]
+                .copy_from_slice(bytes_of(std::slice::from_ref(&block)));
+            if new {
+                self.blocks.push(block);
+            } else {
+                self.blocks[i] = block;
+            }
+        }
+        self.rows = rows;
+        self.textures = textures.len();
+        self.version = version;
+        true
+    }
+}
+
 /// What [`SceneRenderer::prepare`] uploaded for this frame.
 #[derive(Debug, Clone, Copy)]
 pub struct SceneFrameData {
@@ -1878,11 +1982,11 @@ pub struct SceneFrameData {
     /// Render size.
     size: (u32, u32),
     /// Ring ranges of table updates this frame (draws, materials).
-    draws_copy: Option<(u64, u64)>,
-    materials_copy: Option<(u64, u64)>,
+    draws_copy: Option<TableCopy>,
+    materials_copy: Option<TableCopy>,
     /// Ring ranges of the virtual texture tables' updates (records, page table).
-    vt_records_copy: Option<(u64, u64)>,
-    vt_pages_copy: Option<(u64, u64)>,
+    vt_records_copy: Option<TableCopy>,
+    vt_pages_copy: Option<TableCopy>,
     /// Sun shadows this frame (visibility path, pipelines, a sun) and their physical pages.
     shadows: bool,
     shadow_pool: u32,
@@ -1890,8 +1994,8 @@ pub struct SceneFrameData {
     shadow_flags: u32,
     shadow_frame: u32,
     /// Ring ranges of the streaming tables' updates (page table, group residency).
-    page_table_copy: Option<(u64, u64)>,
-    group_resident_copy: Option<(u64, u64)>,
+    page_table_copy: Option<TableCopy>,
+    group_resident_copy: Option<TableCopy>,
     /// An atmosphere this frame (M6.7), and whether its transmittance and multiple scattering
     /// tables are made again.
     atmosphere: bool,
@@ -1951,8 +2055,8 @@ pub struct SceneRenderer {
     signature: CommandSignature,
     geometry: Geometry,
     textures: Vec<GpuTexture>,
-    materials: Vec<GpuMaterial>,
-    materials_version: u64,
+    /// The material table (D-031) as last built from the scene.
+    material_table: MaterialTable,
     sampler: Descriptor,
     instances: Option<Buffer>,
     instances_state: BufferAccess,
@@ -2008,6 +2112,8 @@ pub struct SceneRenderer {
     vt_pages_gpu: GpuTable,
     /// Table uploads so far (draws and materials counted separately).
     table_uploads: u64,
+    /// Bytes of those uploads.
+    table_upload_bytes: u64,
     /// Per frame-in-flight slot: visible counts per draw, read when the slot comes around.
     stats: Vec<(Buffer, bool)>,
     visible: u64,
@@ -2564,8 +2670,7 @@ impl SceneRenderer {
             signature,
             geometry: Geometry::default(),
             textures: Vec::new(),
-            materials: Vec::new(),
-            materials_version: 0,
+            material_table: MaterialTable::default(),
             sampler: device.create_sampler(Filter::Anisotropic, AddressMode::Wrap)?,
             instances: None,
             instances_state: BufferAccess::None,
@@ -2600,6 +2705,7 @@ impl SceneRenderer {
             vt_records_gpu: GpuTable::default(),
             vt_pages_gpu: GpuTable::default(),
             table_uploads: 0,
+            table_upload_bytes: 0,
             stats: (0..frames_in_flight.max(1))
                 .map(|_| Ok((stats_buffer(device, 1)?, false)))
                 .collect::<Result<Vec<_>>>()?,
@@ -3337,6 +3443,12 @@ impl SceneRenderer {
         self.table_uploads
     }
 
+    /// Bytes of the draw and material table uploads so far (only the changed span of a table
+    /// that kept its size is uploaded).
+    pub fn table_upload_bytes(&self) -> u64 {
+        self.table_upload_bytes
+    }
+
     /// Textures on the GPU.
     pub fn texture_count(&self) -> usize {
         self.textures.len()
@@ -3442,14 +3554,9 @@ impl SceneRenderer {
         self.read_vt_feedback(slot);
         self.vtex.update(device)?;
         let (materials, version) = scene.materials();
-        let materials_changed = version != self.materials_version;
-        if materials_changed {
-            self.materials = materials
-                .iter()
-                .map(|m| gpu_material(m, &self.textures))
-                .collect();
-            self.materials_version = version;
-        }
+        let materials_changed =
+            self.material_table
+                .update(materials, scene.material_stamps(), version, &self.textures);
         // Ray tracing (M7.2): submeshes of alpha-tested materials are not opaque in their BLAS;
         // a mesh whose flags change builds its BLAS again.
         if materials_changed || self.geometry.draws.len() != draws_before {
@@ -3458,7 +3565,8 @@ impl SceneRenderer {
                     .materials
                     .iter()
                     .map(|&m| {
-                        self.materials
+                        self.material_table
+                            .blocks
                             .get(m as usize)
                             .is_none_or(|m| m.alpha_cutoff <= 0.0)
                     })
@@ -3574,13 +3682,24 @@ impl SceneRenderer {
             bytes_of(&self.draw_table),
             "fe.scene.draws",
         )?;
-        let materials_copy = self.materials_gpu.stage(
-            device,
-            &mut self.ring,
-            bytes_of(&self.materials),
-            "fe.scene.materials",
-        )?;
+        // The material table is compared only when it changed (it can be large: a block per
+        // material instance).
+        let materials_copy = if materials_changed || self.materials_gpu.buffer.is_none() {
+            self.materials_gpu.stage(
+                device,
+                &mut self.ring,
+                &self.material_table.bytes,
+                "fe.scene.materials",
+            )?
+        } else {
+            None
+        };
         self.table_uploads += u64::from(draws_copy.is_some()) + u64::from(materials_copy.is_some());
+        self.table_upload_bytes += [draws_copy, materials_copy]
+            .iter()
+            .flatten()
+            .map(|c| c.size)
+            .sum::<u64>();
         let vt_records_copy = self.vt_records_gpu.stage(
             device,
             &mut self.ring,
@@ -4491,7 +4610,7 @@ impl SceneRenderer {
                 &frame,
                 &lights,
                 &settings,
-                self.materials_version,
+                self.material_table.version,
                 self.rt.stats(),
             );
             if key != accumulation.key || update_count > 0 {
@@ -4885,13 +5004,13 @@ impl SceneRenderer {
                         (vt.records, frame.vt_records_copy),
                         (vt.pages, frame.vt_pages_copy),
                     ] {
-                        if let Some((offset, size)) = copy {
+                        if let Some(c) = copy {
                             ctx.cmd.copy_buffer_region(
                                 ctx.res.buffer(table),
-                                0,
+                                c.dst,
                                 ring,
-                                offset,
-                                size,
+                                c.src,
+                                c.size,
                             );
                         }
                     }
@@ -4949,9 +5068,7 @@ impl SceneRenderer {
         const ARGS: BufferView = BufferView::Structured {
             stride: DrawArgs::SIZE as u32,
         };
-        const MATERIAL: BufferView = BufferView::Structured {
-            stride: GpuMaterial::SIZE as u32,
-        };
+        const MATERIAL: BufferView = BufferView::Raw;
 
         let capacity = self.capacity;
         let pipelines = &self.pipelines;
@@ -4968,13 +5085,13 @@ impl SceneRenderer {
                     for (table, copy) in
                         [(draws, frame.draws_copy), (materials, frame.materials_copy)]
                     {
-                        if let Some((offset, size)) = copy {
+                        if let Some(c) = copy {
                             ctx.cmd.copy_buffer_region(
                                 ctx.res.buffer(table),
-                                0,
+                                c.dst,
                                 ring,
-                                offset,
-                                size,
+                                c.src,
+                                c.size,
                             );
                         }
                     }
@@ -5727,13 +5844,13 @@ impl SceneRenderer {
                             (page_table, frame.page_table_copy),
                             (group_resident, frame.group_resident_copy),
                         ] {
-                            if let Some((offset, size)) = copy {
+                            if let Some(c) = copy {
                                 ctx.cmd.copy_buffer_region(
                                     ctx.res.buffer(table),
-                                    0,
+                                    c.dst,
                                     ring,
-                                    offset,
-                                    size,
+                                    c.src,
+                                    c.size,
                                 );
                             }
                         }
@@ -6770,9 +6887,8 @@ const MOTION: BufferView = BufferView::Structured {
 const SLOT_INFO: BufferView = BufferView::Structured { stride: 16 };
 /// 64-bit unsigned integers (the cache's claims, 64-bit atomics).
 const U64: BufferView = BufferView::Structured { stride: 8 };
-const MATERIAL: BufferView = BufferView::Structured {
-    stride: GpuMaterial::SIZE as u32,
-};
+/// The material table (raw: rows, then parameter blocks).
+const MATERIAL: BufferView = BufferView::Raw;
 const CHUNK: BufferView = BufferView::Structured {
     stride: GpuChunk::SIZE as u32,
 };

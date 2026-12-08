@@ -226,6 +226,13 @@ struct GpuMaterial
     uint2 reserved; // offset 88
 };
 
+// 8 bytes
+struct GpuMaterialInstance
+{
+    uint program; // offset 0
+    uint params; // offset 4
+};
+
 // 32 bytes
 struct GpuVirtualTexture
 {

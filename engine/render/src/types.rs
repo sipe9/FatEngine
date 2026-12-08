@@ -415,6 +415,26 @@ pub struct GpuMaterial {
     pub reserved: [u32; 2],
 }
 
+/// A material instance's row in the material table (D-031, docs/features/materials.md): the
+/// table is one raw buffer holding a row per [`crate::mesh::MaterialId`], then the parameter
+/// blocks the rows point at. The standard program's block is a [`GpuMaterial`]. Shaders read a
+/// material with `load_material` (`SceneShading.hlsli`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
+#[repr(C)]
+pub struct GpuMaterialInstance {
+    /// The program (low 16 bits, [`MATERIAL_PROGRAM_STANDARD`]) and flags (high 16 bits,
+    /// [`MATERIAL_FLAG_MASKED`]).
+    pub program: u32,
+    /// Byte offset of the instance's parameter block in the table.
+    pub params: u32,
+}
+
+/// The program every material uses until layered and graph materials arrive: today's
+/// metallic-roughness shading, its parameters a [`GpuMaterial`].
+pub const MATERIAL_PROGRAM_STANDARD: u32 = 0;
+/// Flag (in [`GpuMaterialInstance::program`]): the material is alpha tested.
+pub const MATERIAL_FLAG_MASKED: u32 = 1 << 16;
+
 /// One indexed indirect draw: the `draw` root constant (draw index) and
 /// `D3D12_DRAW_INDEXED_ARGUMENTS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
@@ -1304,6 +1324,7 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<GpuDraw>(),
         info::<SceneVertex>(),
         info::<GpuMaterial>(),
+        info::<GpuMaterialInstance>(),
         info::<GpuVirtualTexture>(),
         info::<DrawArgs>(),
         info::<ScatterParams>(),

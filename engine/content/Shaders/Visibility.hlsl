@@ -301,8 +301,8 @@ bool small_on_screen(float3 center, float radius)
 // Alpha-tested materials stay on the hardware rasterizer (its pixel shader samples them).
 bool alpha_tested(uint material)
 {
-    StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[params.materials];
-    return materials[material].alpha_cutoff > 0.0;
+    ByteAddressBuffer materials = ResourceDescriptorHeap[params.materials];
+    return material_masked(materials, material);
 }
 
 // Appends to the hardware region of the visible cluster list, or the software one.
@@ -780,8 +780,8 @@ void vis_ms(
 // Keeps the nearest surface per pixel: (depth bits << 32 | payload), largest wins.
 void vis_ps(VisVertex v, VisPrimitive p)
 {
-    StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[params.materials];
-    GpuMaterial m = materials[p.material];
+    ByteAddressBuffer materials = ResourceDescriptorHeap[params.materials];
+    GpuMaterial m = load_material(materials, p.material);
     float2 uv_dx = ddx(v.uv);
     float2 uv_dy = ddy(v.uv);
     if (m.alpha_cutoff > 0.0)
@@ -1189,8 +1189,8 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
     if (debug == DEBUG_VT_MIP || debug == DEBUG_VT_RESIDENCY)
     {
         // Sample the material for what its first virtual texture records; gray without one.
-        StructuredBuffer<GpuMaterial> debug_materials = ResourceDescriptorHeap[params.materials];
-        material_base<true>(debug_materials[material], inst.color.rgb, uv);
+        ByteAddressBuffer debug_materials = ResourceDescriptorHeap[params.materials];
+        material_base<true>(load_material(debug_materials, material), inst.color.rgb, uv);
         float3 color = float3(0.5, 0.5, 0.5);
         if (g_vt_debug_valid)
         {
@@ -1229,8 +1229,8 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
         scene_color[id.xy] = float4(color * (0.35 + 0.65 * ndl), 1.0);
         return;
     }
-    StructuredBuffer<GpuMaterial> materials = ResourceDescriptorHeap[params.materials];
-    GpuMaterial m = materials[material];
+    ByteAddressBuffer materials = ResourceDescriptorHeap[params.materials];
+    GpuMaterial m = load_material(materials, material);
     float4 base = material_base<true>(m, inst.color.rgb, uv);
     SunShadow sun_shadow = { params.shadow_atlas, params.shadow_pages, params.vis };
     scene_color[id.xy] = float4(shade<true, true>(m, base, world, normal, tangent, uv, variance, centre, sun_shadow), 1.0);
