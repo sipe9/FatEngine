@@ -10,8 +10,14 @@
 // the page there; the stats let the mouse through to the viewport. The choices are kept
 // between sessions (`localStorage`, `fe:viewport`). The viewport's keys (Q W E R, X) change
 // the gizmo in the core, which tells the page (`viewport_gizmo`).
+//
+// G in the viewport (the core passes it on as `fe-viewport-key`) toggles game view: the
+// picture without the editor's lines, gizmo and outlines, and without the gizmo bar. F11, in
+// the viewport or anywhere on the page, toggles fullscreen: the viewport fills the window,
+// the rest of the page hidden, and the window fills its monitor.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { ViewportStats } from "../../../schema/ipc";
 import { useClient } from "../editor.ts";
 import type { Json } from "../inspector/controls.ts";
@@ -57,6 +63,7 @@ function loadView(): ViewOptions {
       stats: saved?.stats === true,
       gizmo: gizmoOptions(saved?.gizmo),
       show: showOptions(saved?.show),
+      game_view: false,
     };
   } catch {
     return DEFAULT_VIEW;
@@ -70,13 +77,15 @@ export function ViewportPanel() {
   const map = wb.map;
   const [view, setView] = useState<ViewOptions>(loadView);
   const [stats, setStats] = useState<ViewportStats | null>(null);
+  const [full, setFull] = useState(false);
 
   useEffect(() => {
     const element = hole.current;
     if (element === null) return;
     registerViewport(MAIN_VIEWPORT, element, map, view);
     return () => unregisterViewport(MAIN_VIEWPORT);
-  }, [map, view]);
+    // `full` moves the element (into the body and back).
+  }, [map, view, full]);
 
   useEffect(() => {
     try {
@@ -103,6 +112,38 @@ export function ViewportPanel() {
       }),
     [client],
   );
+
+  // G and F11 from the viewport (the core passes them on), and F11 anywhere on the page.
+  useEffect(() => {
+    const onViewportKey = (e: Event) => {
+      const { viewport, key } = (e as CustomEvent<{ viewport: string; key: string }>).detail;
+      if (viewport !== MAIN_VIEWPORT) return;
+      if (key === "g") setView((v) => ({ ...v, game_view: !v.game_view }));
+      if (key === "F11") setFull((f) => !f);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "F11" || e.repeat) return;
+      e.preventDefault();
+      setFull((f) => !f);
+    };
+    window.addEventListener("fe-viewport-key", onViewportKey);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("fe-viewport-key", onViewportKey);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
+  // Fullscreen: the page hides all but this viewport and the window fills its monitor.
+  useEffect(() => {
+    if (!full) return;
+    globalThis.document.body.classList.add("fe-viewport-full");
+    client.setFullscreen(true).catch(() => {});
+    return () => {
+      globalThis.document.body.classList.remove("fe-viewport-full");
+      client.setFullscreen(false).catch(() => {});
+    };
+  }, [full, client]);
 
   const document = wb.documents.find((d) => d.doc === map);
   const file = document?.file;
@@ -164,10 +205,10 @@ export function ViewportPanel() {
 
   const shown = view.stats && stats !== null && live ? statsLines(stats, selected, file === undefined ? "" : baseName(file).replace(/\.fmap$/i, ""), view.realtime) : null;
 
-  return (
-    <div className={live ? "viewport live" : "viewport"} ref={hole} data-fe-id="viewport:main" data-fe-map={file === undefined ? undefined : baseName(file)} data-fe-renderer={r.state}>
+  const panel = (
+    <div className={`viewport${live ? " live" : ""}${full ? " full" : ""}`} ref={hole} data-fe-id="viewport:main" data-fe-map={file === undefined ? undefined : baseName(file)} data-fe-renderer={r.state}>
       {message !== null && <p className="viewport-message">{message}</p>}
-      {live && (
+      {live && !view.game_view && (
         <div className="viewport-bar left" data-fe-overlay="" data-fe-id="viewport:gizmo-bar">
           <div className="viewport-tools" role="group" aria-label="Transform tool">
             {GIZMO_TOOLS.map((t) => (
@@ -204,6 +245,14 @@ export function ViewportPanel() {
       )}
       {live && (
         <div className="viewport-bar" data-fe-overlay="" data-fe-id="viewport:bar">
+          <ToggleButton
+            glyph="game"
+            label="Game view: the picture without the editor's lines, gizmo and outlines (G)"
+            on={view.game_view}
+            id="viewport:game-view"
+            onToggle={() => setView((v) => ({ ...v, game_view: !v.game_view }))}
+          />
+          <ToggleButton glyph="fullscreen" label="Fullscreen (F11)" on={full} id="viewport:fullscreen" onToggle={() => setFull((f) => !f)} />
           <ToggleButton glyph="stats" label="Stats" on={view.stats} id="viewport:stats" onToggle={() => setView((v) => ({ ...v, stats: !v.stats }))} />
           <ToggleButton
             glyph="realtime"
@@ -226,6 +275,8 @@ export function ViewportPanel() {
       )}
     </div>
   );
+  // Fullscreen renders into the body: dockview's containers would hold a fixed element in.
+  return full ? createPortal(panel, globalThis.document.body) : panel;
 }
 
 function ToggleButton({ glyph, label, on, id, onToggle }: { glyph: Glyph; label: string; on: boolean; id: string; onToggle: () => void }) {

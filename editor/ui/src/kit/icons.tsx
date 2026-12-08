@@ -15,7 +15,9 @@ export type Glyph =
   | "move"
   | "rotate"
   | "scale"
-  | "angle";
+  | "angle"
+  | "game"
+  | "fullscreen";
 
 const PATHS: Record<Glyph, string> = {
   add: "M8 3.5v9M3.5 8h9",
@@ -32,6 +34,8 @@ const PATHS: Record<Glyph, string> = {
   rotate: "M3.5 8a4.5 4.5 0 0 1 8.1-2.7M12 2.5v3H9M12.5 8a4.5 4.5 0 0 1-8.1 2.7M4 13.5v-3h3",
   scale: "M2.5 7.5h6v6h-6zM8.5 7.5l5-5M10 2.5h3.5V6",
   angle: "M2.5 13.5h11M2.5 13.5l8-9M8.5 13.5a6 6 0 0 0-1.8-4.3",
+  game: "M5 5h6a3.5 3.5 0 0 1 3 5.3l-.8 1.5a1.5 1.5 0 0 1-2.5.2L9.5 10.5h-3L5.3 12a1.5 1.5 0 0 1-2.5-.2L2 10.3A3.5 3.5 0 0 1 5 5zM5.5 7v2.5M4.25 8.25h2.5M10.5 7.5h1M11 8.5v0",
+  fullscreen: "M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10",
 };
 
 export function Icon({ glyph, size = 13 }: { glyph: Glyph; size?: number }) {

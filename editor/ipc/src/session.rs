@@ -50,6 +50,8 @@ pub enum WindowRequest {
     Close,
     /// Close now (what was unsaved was saved or discarded on purpose).
     Quit,
+    /// Fill the monitor without a frame (`true`), or go back to the window as it was.
+    Fullscreen(bool),
 }
 
 /// One UI's session.
@@ -302,7 +304,8 @@ impl Session {
         self.viewports.take()
     }
 
-    /// What the UI asked of the window since the last call (`close_window`, `quit`).
+    /// What the UI asked of the window since the last call (`close_window`, `quit`,
+    /// `set_fullscreen`).
     pub fn take_window(&mut self) -> Option<WindowRequest> {
         self.window.take()
     }
@@ -397,6 +400,10 @@ impl Session {
                 self.window = Some(WindowRequest::Close);
                 Ok(Reply::Done)
             }
+            Request::SetFullscreen { on } => {
+                self.window = Some(WindowRequest::Fullscreen(on));
+                Ok(Reply::Done)
+            }
             Request::Quit { save } => if save {
                 model.save_all().map(|_| ()).map_err(|e| ipc_error(&e))
             } else {
@@ -469,6 +476,7 @@ fn run(model: &mut EditorModel, request: Request) -> Result<Reply, EditError> {
         | Request::KeepChanges { .. }
         | Request::Viewports { .. }
         | Request::CloseWindow
+        | Request::SetFullscreen { .. }
         | Request::Quit { .. }
         | Request::CreateFolder { .. }
         | Request::NewAsset { .. }

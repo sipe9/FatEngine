@@ -172,6 +172,19 @@
   background: transparent;
 }
 
+/* Fullscreen (F11): the viewport, rendered into the body, fills the window and the rest of
+   the page is hidden, so the picture under the page shows everywhere. Menus and dialogs
+   (portals outside #root) stay. */
+body.fe-viewport-full #root {
+  visibility: hidden;
+}
+
+.viewport.full {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+}
+
 .viewport-message {
   margin: 0;
   color: var(--text-dim);

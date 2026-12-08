@@ -150,6 +150,8 @@ struct Viewport {
     realtime: bool,
     /// The 3D lines over the picture (the UI's choice).
     lines: ViewLines,
+    /// Game view (the UI's choice, G): no lines, gizmo or outlines.
+    game_view: bool,
     /// Sends its stats to the UI, the last ones sent, and when they were last worked out.
     stats: bool,
     sent: Option<ViewportStats>,
@@ -367,6 +369,10 @@ fn current_gizmo(
     v: &Viewport,
     dpr: f32,
 ) -> Option<(gizmo::Gizmo, gizmo::View, Vec<usize>, Vec<gizmo::Transform>)> {
+    // A game view has none.
+    if v.game_view {
+        return None;
+    }
     let shown = v.shown.as_ref()?;
     let camera = v.camera?.camera();
     let view = gizmo::View::new(&camera, (v.rect.2, v.rect.3), dpr);
@@ -374,6 +380,17 @@ fn current_gizmo(
     let center = shown.world.selection_bounds().map(|b| b.center);
     let g = gizmo::place(&v.gizmo, &transforms, center, &view)?;
     Some((g, view, indices, transforms))
+}
+
+/// What the editor draws over `shown`'s picture: `lines`, and the selection's and hover's
+/// outlines, or none of it in a game view.
+fn show_editor_marks(lines: ViewLines, game_view: bool, shown: &mut Shown) {
+    shown.view.set_lines(if game_view {
+        ViewLines::default()
+    } else {
+        lines
+    });
+    shown.world.show_marks(!game_view);
 }
 
 /// Writes a gizmo drag's transforms to the document (merged into the drag's undo step).
@@ -513,6 +530,7 @@ impl Viewports {
                         debug: DebugView::Off,
                         realtime: false,
                         lines: ViewLines::default(),
+                        game_view: false,
                         stats: false,
                         sent: None,
                         stats_at: None,
@@ -543,10 +561,12 @@ impl Viewports {
                 selection: r.show.bounds,
                 lights: r.show.lights,
             };
-            if v.lines != lines {
+            if v.lines != lines || v.game_view != r.game_view {
                 v.lines = lines;
+                v.game_view = r.game_view;
+                v.gizmo_hover = None;
                 if let Some(shown) = v.shown.as_mut() {
-                    shown.view.set_lines(lines);
+                    show_editor_marks(v.lines, v.game_view, shown);
                 }
                 v.settle_until = Some(Instant::now() + REDRAW);
             }
@@ -625,6 +645,21 @@ impl Viewports {
     /// What viewport `id` shows instead of the lit picture (`None`: no such viewport).
     pub(crate) fn debug_view(&self, id: &str) -> Option<DebugView> {
         self.views.get(id).map(|v| v.debug)
+    }
+
+    /// Whether viewport `id` is in game view, checked against what it draws: in game view no
+    /// lines and no outlines, else the UI's lines and outlines (`None`: no view yet, or what
+    /// it draws does not match).
+    pub(crate) fn game_view(&self, id: &str) -> Option<bool> {
+        let v = self.views.get(id)?;
+        let shown = v.shown.as_ref()?;
+        let lines = shown.view.lines();
+        let marks = shown.world.marks_shown();
+        match v.game_view {
+            true if lines == ViewLines::default() && !marks => Some(true),
+            false if lines == v.lines && marks => Some(false),
+            _ => None,
+        }
     }
 
     /// The 3D lines viewport `id`'s view draws (`None`: no view yet).
@@ -1133,7 +1168,6 @@ fn follow(
     let (_, _, w, h) = v.rect;
     let mut view = MapView::new(engine, &world, w.max(1), h.max(1)).map_err(|e| e.to_string())?;
     view.set_debug_view(v.debug);
-    view.set_lines(v.lines);
     let swapchain = view
         .swapchain()
         .ok_or("the view has no swapchain")?
@@ -1151,12 +1185,14 @@ fn follow(
     v.hover_at = None;
     v.hover_pending = false;
     v.changed();
-    v.shown = Some(Shown {
+    let mut shown = Shown {
         doc,
         text,
         world,
         view,
         placements,
-    });
+    };
+    show_editor_marks(v.lines, v.game_view, &mut shown);
+    v.shown = Some(shown);
     Ok(())
 }

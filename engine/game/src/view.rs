@@ -147,6 +147,8 @@ pub struct MapWorld {
     selected: Vec<usize>,
     /// The placement under the cursor.
     hovered: Option<usize>,
+    /// Whether the selected and hovered placements are outlined ([`MapWorld::show_marks`]).
+    marks: bool,
 }
 
 impl MapWorld {
@@ -181,6 +183,7 @@ impl MapWorld {
             placed: keys,
             selected: Vec::new(),
             hovered: None,
+            marks: true,
         })
     }
 
@@ -204,7 +207,7 @@ impl MapWorld {
             return false;
         }
         for (i, keys) in self.placed.iter().enumerate() {
-            let on = wanted.binary_search(&i).is_ok();
+            let on = self.marks && wanted.binary_search(&i).is_ok();
             for &key in keys {
                 self.scene.set_selected(key, on);
             }
@@ -226,7 +229,7 @@ impl MapWorld {
         if hovered == self.hovered {
             return false;
         }
-        for (index, on) in [(self.hovered, false), (hovered, true)] {
+        for (index, on) in [(self.hovered, false), (hovered, self.marks)] {
             for &key in index.map_or(&[][..], |i| &self.placed[i]) {
                 self.scene.set_hovered(key, on);
             }
@@ -238,6 +241,22 @@ impl MapWorld {
     /// The placement under the cursor.
     pub fn hovered(&self) -> Option<usize> {
         self.hovered
+    }
+
+    /// Whether the selected and hovered placements are outlined ([`MapWorld::show_marks`]).
+    pub fn marks_shown(&self) -> bool {
+        self.marks
+    }
+
+    /// Outlines the selected and hovered placements (`true`, at first) or not (a game view):
+    /// the selection and hover are kept either way. `false` if that was already so.
+    pub fn show_marks(&mut self, on: bool) -> bool {
+        if on == self.marks {
+            return false;
+        }
+        self.marks = on;
+        self.remark();
+        true
     }
 
     /// What the selected placements hold, for framing a camera on them.
@@ -350,8 +369,8 @@ impl MapWorld {
         self.selected.retain(|&i| i < count);
         self.hovered = self.hovered.filter(|&i| i < count);
         for (i, keys) in self.placed.iter().enumerate() {
-            let selected = self.selected.binary_search(&i).is_ok();
-            let hovered = self.hovered == Some(i);
+            let selected = self.marks && self.selected.binary_search(&i).is_ok();
+            let hovered = self.marks && self.hovered == Some(i);
             for &key in keys {
                 self.scene.set_selected(key, selected);
                 self.scene.set_hovered(key, hovered);

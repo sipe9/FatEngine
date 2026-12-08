@@ -145,6 +145,12 @@ enum Step {
     /// Waits until the main viewport's view draws these 3D lines: grid, selection bounds,
     /// lights. Passes at once when the viewports are turned off.
     ViewportLines(&'static str, [bool; 3]),
+    /// Waits until the main viewport is in game view (`true`: no lines or outlines) or not.
+    /// Passes at once when the viewports are turned off.
+    ViewportGame(&'static str, bool),
+    /// Waits until the window is fullscreen (`true`) or not. Passes at once when the
+    /// viewports are turned off (F11 in a viewport needs one).
+    Fullscreen(&'static str, bool),
     /// Waits until the model passes the check, a check on what viewport input did. Passes at
     /// once when the viewports are turned off.
     ViewportModel(&'static str, Check),
@@ -189,6 +195,8 @@ impl Step {
             | Step::ViewportHovered(w, _)
             | Step::ViewportDebug(w, _)
             | Step::ViewportLines(w, _)
+            | Step::ViewportGame(w, _)
+            | Step::Fullscreen(w, _)
             | Step::ViewportModel(w, _)
             | Step::DragTo(w, ..)
             | Step::ViewportClick(w, _)
@@ -663,6 +671,48 @@ fn scenario() -> Vec<Step> {
                 return document.querySelector('[data-fe-id="viewport:tool:select"]')?.getAttribute("aria-pressed") === "true";
             })()"#,
         ),
+        // G: game view, the picture without the editor's lines, gizmo and outlines.
+        Step::WindowKey("press G in the viewport", WM_KEYDOWN, b'G' as u16),
+        Step::WindowKey("release G", WM_KEYUP, b'G' as u16),
+        Step::ViewportGame("game view: no lines and no outlines", true),
+        Step::Page(
+            "the toolbar shows game view and the gizmo bar is gone",
+            r#"(() => {
+                const v = document.querySelector('[data-fe-id="viewport:main"]');
+                if (v?.dataset.feRenderer !== "ready") return true;
+                return document.querySelector('[data-fe-id="viewport:game-view"]')?.getAttribute("aria-pressed") === "true"
+                    && !document.querySelector('[data-fe-id="viewport:gizmo-bar"]');
+            })()"#,
+        ),
+        Step::WindowKey("press G again", WM_KEYDOWN, b'G' as u16),
+        Step::WindowKey("release G again", WM_KEYUP, b'G' as u16),
+        Step::ViewportGame("the editor's lines and outlines are back", false),
+        // F11: the viewport fills the window and the window its monitor; F11 on the page too.
+        Step::WindowKey("press F11 in the viewport", WM_KEYDOWN, 0x7A),
+        Step::WindowKey("release F11", WM_KEYUP, 0x7A),
+        Step::Fullscreen("the window is fullscreen", true),
+        Step::Page(
+            "the viewport fills the page",
+            r#"(() => {
+                const v = document.querySelector('[data-fe-id="viewport:main"]');
+                if (v?.dataset.feRenderer !== "ready") return true;
+                const r = v.getBoundingClientRect();
+                return document.body.classList.contains("fe-viewport-full")
+                    && r.left === 0 && r.top === 0
+                    && Math.abs(r.width - innerWidth) < 1 && Math.abs(r.height - innerHeight) < 1;
+            })()"#,
+        ),
+        Step::WindowKey("press F11 in the viewport again", WM_KEYDOWN, 0x7A),
+        Step::WindowKey("release F11 again", WM_KEYUP, 0x7A),
+        Step::Fullscreen("the window is back", false),
+        Step::Page(
+            "the page is back",
+            r#"!document.body.classList.contains("fe-viewport-full")"#,
+        ),
+        Step::Key("press F11 on the page", "F11", 0x7A),
+        Step::Fullscreen("fullscreen from the page too", true),
+        Step::Key("press F11 on the page again", "F11", 0x7A),
+        Step::Fullscreen("and back", false),
         Step::ViewportClick("undo the move", "toolbar:undo"),
         Step::ViewportModel("one undo put the suit back", |m, _| {
             let t = placement_translation(m, SCENE[2])?;
@@ -2079,6 +2129,22 @@ impl Auto {
                 match host.viewports.debug_view(VIEWPORT) {
                     got if got == want => Tick::Done,
                     got => Tick::Retry(format!("showing {got:?}")),
+                }
+            }
+            Step::ViewportGame(_, want) => {
+                if !host.viewports.enabled() {
+                    return Tick::Done;
+                }
+                match host.viewports.game_view(VIEWPORT) {
+                    Some(got) if got == want => Tick::Done,
+                    got => Tick::Retry(format!("game view {got:?}")),
+                }
+            }
+            Step::Fullscreen(_, want) => {
+                if !host.viewports.enabled() || crate::host::fullscreen() == want {
+                    Tick::Done
+                } else {
+                    Tick::Retry(format!("fullscreen {}", !want))
                 }
             }
             Step::ViewportLines(_, [grid, selection, lights]) => {

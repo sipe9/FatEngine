@@ -320,6 +320,7 @@ export type Reply =
  * - `discard_recovery`: Throws away what is left to recover (`done`).
  * - `keep_changes`: Keeps the editor's version of a document whose file changed on disk (`done`): the notice goes, and saving writes over the file.
  * - `close_window`: Closes the editor's window as its close button does (`done`): with unsaved changes the core asks the UI first (`confirm_close`).
+ * - `set_fullscreen`: Makes the editor's window fill its monitor without a frame (`on`), or puts it back as it was (`done`): F11's fullscreen viewport.
  * - `quit`: Closes the editor (`done`), after saving every dirty document when `save`. Refused when saving fails: the editor stays open.
  * - `create_folder`: Makes a folder under the content folder, with its parents (`done`). Names here are relative to the content folder, with `/` separators (`Maps/Caves`).
  * - `new_asset`: Writes a new asset (`names`: its name): `root` with a fresh `guid` and a `name` from the file name, checked by its kind and saved.
@@ -347,6 +348,7 @@ export type Request =
   | { type: "discard_recovery" }
   | { type: "keep_changes"; doc: number }
   | { type: "close_window" }
+  | { type: "set_fullscreen"; on: boolean }
   | { type: "quit"; save: boolean }
   | { type: "create_folder"; name: string }
   | { type: "new_asset"; name: string; root: JsonValue }
@@ -453,6 +455,13 @@ export interface ViewportRect {
    * @default {"bounds":true,"grid":true,"lights":false}
    */
   show?: ViewportShow;
+  /**
+   * Game view (G in the viewport): the picture as the game shows it, without the editor's
+   * lines, gizmo, and selection and hover outlines (`show` is kept for when it ends).
+   *
+   * @default false
+   */
+  game_view?: boolean;
 }
 
 /** The 3D lines a viewport draws over its picture (`fe_game::view_lines`). */

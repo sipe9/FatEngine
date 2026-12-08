@@ -22,7 +22,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_CONTROL, VK_DELETE, VK_MENU, VK_SHIFT,
+    VK_CONTROL, VK_DELETE, VK_F11, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     SetCursorPos, ShowCursor, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
@@ -479,7 +479,7 @@ pub(crate) fn focus_lost() {
 }
 
 /// What became of a key message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum KeyRouted {
     /// Not a viewport's: the window's default handling.
     Window,
@@ -489,6 +489,11 @@ pub(crate) enum KeyRouted {
     Shortcut(char, bool),
     /// Delete (the selection) for the page's shortcut handler.
     Delete,
+    /// A key the page handles for this viewport: `g` (game view) or `F11` (fullscreen).
+    PageKey {
+        viewport: String,
+        key: &'static str,
+    },
 }
 
 /// Routes a key message while the window has the keyboard.
@@ -508,6 +513,24 @@ pub(crate) fn route_key(msg: u32, wparam: WPARAM) -> KeyRouted {
                 )
             }
             WM_KEYDOWN if vk == VK_DELETE.0 && !ctrl => KeyRouted::Delete,
+            // Game view and fullscreen, the page's (it keeps the viewport's choices). Not while
+            // looking around (G is not a flying key, but a stray press should not change the
+            // view), nor for the key's repeats.
+            WM_KEYDOWN if vk == u16::from(b'G') || vk == VK_F11.0 => {
+                let looking = r
+                    .gesture
+                    .as_ref()
+                    .is_some_and(|g| g.drag == Some(Drag::Look));
+                let repeat = !r.keys.insert(vk);
+                if repeat || (looking && vk != VK_F11.0) {
+                    KeyRouted::Viewport
+                } else {
+                    KeyRouted::PageKey {
+                        viewport,
+                        key: if vk == VK_F11.0 { "F11" } else { "g" },
+                    }
+                }
+            }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let looking = r
                     .gesture

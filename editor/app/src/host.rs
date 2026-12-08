@@ -30,6 +30,9 @@ use windows::Win32::Graphics::DirectComposition::{
     IDCompositionVisual2,
 };
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -38,15 +41,17 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, GetClientRect, HTCLIENT, IDC_ARROW, IDNO, IDYES, LoadCursorW,
-    MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNOCANCEL, MSG, MessageBoxW,
-    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT,
-    RegisterClassExW, SM_CXICON, SM_CXSMICON, SW_SHOW, SetCursor, SetForegroundWindow, ShowWindow,
-    TranslateMessage, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW,
+    DestroyWindow, DispatchMessageW, GWL_STYLE, GetClientRect, GetWindowLongPtrW,
+    GetWindowPlacement, HTCLIENT, HWND_TOP, IDC_ARROW, IDNO, IDYES, LoadCursorW, MB_ICONERROR,
+    MB_ICONWARNING, MB_OK, MB_YESNOCANCEL, MSG, MessageBoxW, MsgWaitForMultipleObjects, PM_REMOVE,
+    PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassExW, SM_CXICON, SM_CXSMICON, SW_SHOW,
+    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetCursor,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow,
+    TranslateMessage, WINDOWPLACEMENT, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_KEYDOWN,
+    WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
+    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
@@ -76,6 +81,8 @@ thread_local! {
     static CLOSE_REQUESTED: Cell<bool> = const { Cell::new(false) };
     /// An automated run: real mouse input is ignored (see [`WM_AUTO_MOUSE`]).
     static AUTOMATED: Cell<bool> = const { Cell::new(false) };
+    /// The window's style and placement before it went fullscreen (`None`: it is not).
+    static WINDOWED: Cell<Option<(isize, WINDOWPLACEMENT)>> = const { Cell::new(None) };
 }
 
 /// The result of an asynchronous WebView2 call: `None` until it completes.
@@ -274,6 +281,10 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
                 false
             }
             Some(WindowRequest::Quit) => true,
+            Some(WindowRequest::Fullscreen(on)) => {
+                set_fullscreen(host.hwnd, on);
+                false
+            }
             None => false,
         };
         if quit || (CLOSE_REQUESTED.with(|c| c.replace(false)) && host.confirm_close()) {
@@ -365,6 +376,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     page_key("Delete", false, false);
                     LRESULT(0)
                 }
+                KeyRouted::PageKey { viewport, key } => {
+                    viewport_key(&viewport, key);
+                    LRESULT(0)
+                }
                 // SAFETY: default handling.
                 KeyRouted::Window => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
             }
@@ -409,9 +424,87 @@ fn route_mouse(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, automated: 
 /// Hands a shortcut pressed in a viewport (a Ctrl letter, Delete) to the page's shortcut
 /// handler (it listens for `keydown` on the window).
 fn page_key(key: &str, ctrl: bool, shift: bool) {
-    let script = format!(
+    run_script(&format!(
         "window.dispatchEvent(new KeyboardEvent('keydown', {{key: '{key}', ctrlKey: {ctrl}, shiftKey: {shift}}}))"
-    );
+    ));
+}
+
+/// Tells the page that viewport `viewport` had key `key` (`fe-viewport-key`: G and F11, which
+/// the page handles for its viewports).
+fn viewport_key(viewport: &str, key: &str) {
+    let detail = serde_json::json!({ "viewport": viewport, "key": key });
+    run_script(&format!(
+        "window.dispatchEvent(new CustomEvent('fe-viewport-key', {{detail: {detail}}}))"
+    ));
+}
+
+/// Makes the window fill its monitor without a frame (`on`), keeping its style and placement,
+/// or puts them back. Asking for what it already is changes nothing.
+pub(crate) fn set_fullscreen(hwnd: HWND, on: bool) {
+    match (on, WINDOWED.with(Cell::get)) {
+        (true, None) => {
+            let mut placement = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: our window, on its thread; `monitor` is filled in by the call.
+            unsafe {
+                let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                let mut monitor = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetWindowPlacement(hwnd, &mut placement).is_err()
+                    || !GetMonitorInfoW(
+                        MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                        &mut monitor,
+                    )
+                    .as_bool()
+                {
+                    return;
+                }
+                WINDOWED.with(|w| w.set(Some((style, placement))));
+                SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_OVERLAPPEDWINDOW.0 as isize));
+                let r = monitor.rcMonitor;
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOP),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+                );
+            }
+        }
+        (false, Some((style, placement))) => {
+            WINDOWED.with(|w| w.set(None));
+            // SAFETY: our window, on its thread.
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+                let _ = SetWindowPlacement(hwnd, &placement);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether the window is fullscreen ([`set_fullscreen`]).
+pub(crate) fn fullscreen() -> bool {
+    WINDOWED.with(Cell::get).is_some()
+}
+
+/// Runs `script` in the page, not waiting for its result.
+fn run_script(script: &str) {
     COMPOSITION.with(|c| {
         let webview = c
             .borrow()

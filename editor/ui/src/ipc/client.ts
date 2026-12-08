@@ -193,6 +193,11 @@ export class Client {
     expect(await this.request({ type: "close_window" }), "done");
   }
 
+  /** Makes the window fill its monitor without a frame, or puts it back (F11). */
+  async setFullscreen(on: boolean): Promise<void> {
+    expect(await this.request({ type: "set_fullscreen", on }), "done");
+  }
+
   /** Closes the editor, saving every dirty document first when `save`. */
   async quit(save: boolean): Promise<void> {
     expect(await this.request({ type: "quit", save }), "done");

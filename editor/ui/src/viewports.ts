@@ -16,9 +16,11 @@ export interface ViewOptions {
   stats: boolean;
   gizmo: Gizmo;
   show: Show;
+  /** Game view (G in the viewport): no lines, gizmo or outlines. Not kept between sessions. */
+  game_view: boolean;
 }
 
-export const DEFAULT_VIEW: ViewOptions = { debug_view: "", realtime: false, stats: false, gizmo: DEFAULT_GIZMO, show: DEFAULT_SHOW };
+export const DEFAULT_VIEW: ViewOptions = { debug_view: "", realtime: false, stats: false, gizmo: DEFAULT_GIZMO, show: DEFAULT_SHOW, game_view: false };
 
 interface Entry {
   element: HTMLElement;
@@ -71,6 +73,8 @@ const OVERLAYS = "[data-fe-overlay], .dv-resize-container";
 
 export function measureOccluders(root: ParentNode): PageRect[] {
   return [...root.querySelectorAll(OVERLAYS)].flatMap((e) => {
+    // Hidden ones (the rest of the page, under a fullscreen viewport) cover nothing.
+    if (typeof e.checkVisibility === "function" && !e.checkVisibility({ visibilityProperty: true })) return [];
     const r = e.getBoundingClientRect();
     return r.width > 0 && r.height > 0 ? [{ x: r.left, y: r.top, width: r.width, height: r.height }] : [];
   });

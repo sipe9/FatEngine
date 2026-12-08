@@ -91,6 +91,11 @@ pub enum Request {
     /// Closes the editor's window as its close button does (`done`): with unsaved changes the
     /// core asks the UI first (`confirm_close`).
     CloseWindow,
+    /// Makes the editor's window fill its monitor without a frame (`on`), or puts it back as
+    /// it was (`done`): F11's fullscreen viewport.
+    SetFullscreen {
+        on: bool,
+    },
     /// Closes the editor (`done`), after saving every dirty document when `save`. Refused when
     /// saving fails: the editor stays open.
     Quit {
@@ -187,6 +192,10 @@ pub struct ViewportRect {
     /// The 3D lines drawn over the picture.
     #[serde(default)]
     pub show: ViewportShow,
+    /// Game view (G in the viewport): the picture as the game shows it, without the editor's
+    /// lines, gizmo, and selection and hover outlines (`show` is kept for when it ends).
+    #[serde(default)]
+    pub game_view: bool,
 }
 
 /// The 3D lines a viewport draws over its picture (`fe_game::view_lines`).
