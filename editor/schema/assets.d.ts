@@ -6,6 +6,7 @@ export interface AssetFormats {
   "fe.font": FontSource;
   "fe.map": MapSource;
   "fe.material": MaterialSource;
+  "fe.material_instance": MaterialInstanceSource;
   "fe.mesh": MeshSource;
   "fe.scene": SceneSource;
   "fe.shader": ShaderSource;
@@ -493,6 +494,54 @@ export interface MapSource {
   settings: MapSettingsSource;
   /** The editor's own state for the map (the Outliner's folders); the cooker ignores it. */
   editor?: MapEditorSource | null;
+}
+
+/**
+ * A material instance (D-031, materials.md): a parent material (`.fmat`) with some of its
+ * values overridden. An instance of an instance names that instance's parent and copies its
+ * overrides, as runtime instances do. Fields left out keep the parent's value, so an edit of
+ * the parent reaches every instance. It cooks to a plain material, and anything that takes a
+ * material takes an instance.
+ */
+export interface MaterialInstanceSource {
+  format: string;
+  schema_version: number;
+  /** @format guid */
+  guid: string;
+  name: string;
+  /** @asset material */
+  parent: string;
+  /**
+   * Linear RGBA.
+   *
+   * @minimum 0
+   * @maximum 1
+   * @widget color
+   */
+  base_color?: [number, number, number, number] | null;
+  /**
+   * @minimum 0
+   * @maximum 1
+   */
+  metallic?: number | null;
+  /**
+   * @minimum 0
+   * @maximum 1
+   */
+  roughness?: number | null;
+  /**
+   * Linear RGB.
+   *
+   * @minimum 0
+   * @widget color
+   */
+  emissive?: [number, number, number] | null;
+  /**
+   * Textures that replace the parent's, by slot; `null` removes the parent's texture.
+   *
+   * @default {}
+   */
+  textures?: Partial<Record<TextureSlot, TextureBinding | null>>;
 }
 
 /**

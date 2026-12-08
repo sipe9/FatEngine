@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { FileEntry } from "../../../schema/ipc";
-import { ancestors, badName, canMoveInto, childFolders, freshName, itemsOf, kindOf, movedPaths, renamed, takenNames } from "./content.ts";
+import { ancestors, badName, canMoveInto, childFolders, freshName, itemsOf, kindOf, movedPaths, newInstance, renamed, takenNames } from "./content.ts";
 
 const file = (name: string): FileEntry => ({ name, path: `C:/Content/${name}` });
 const files = [file("Maps/Boot.fmap"), file("Maps/Sky.fmap"), file("Imported/Helmet.fscene"), file("Imported/Helmet/Materials/Base.fmat"), file("Top.fmat")];
@@ -69,4 +69,17 @@ test("moved paths follow renamed folders and files; deleted ones go", () => {
       ["C:/Content/Top.fmat", null],
     ],
   );
+});
+
+test("a material makes a new instance beside it; other files do not", () => {
+  assert.equal(kindOf("Props/Red Glossy.fmi").id, "material_instance");
+  const red: FileEntry = { name: "Props/Red.fmat", path: "C:/Content/Props/Red.fmat", guid: "r" };
+  const made = newInstance(red);
+  assert.deepEqual(made, {
+    base: "Red Instance",
+    ext: "fmi",
+    root: { format: "fe.material_instance", schema_version: 1, guid: "", name: "", parent: "r" },
+  });
+  assert.equal(newInstance({ ...red, guid: null }), undefined, "no GUID to point at");
+  assert.equal(newInstance({ name: "Props/Red Instance.fmi", path: "x", guid: "i" }), undefined, "an instance is duplicated instead");
 });

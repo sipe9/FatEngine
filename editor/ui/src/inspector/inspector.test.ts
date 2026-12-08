@@ -250,4 +250,14 @@ test("every asset kind a reference names is a format, and its files are the choi
   ];
   assert.deepEqual(assetChoices(files, "scene"), [{ guid: "b", name: "Scenes/Stage.fscene" }]);
   assert.equal(assetChoices(null, "scene"), null);
+  // Material instances count as materials (D-031).
+  const materials = [
+    { name: "Red.fmat", path: "C:/c/Red.fmat", format: "fe.material", guid: "m" },
+    { name: "Red Glossy.fmi", path: "C:/c/Red Glossy.fmi", format: "fe.material_instance", guid: "i" },
+  ];
+  assert.deepEqual(assetChoices(materials, "material"), [
+    { guid: "m", name: "Red.fmat" },
+    { guid: "i", name: "Red Glossy.fmi" },
+  ]);
+  assert.deepEqual(assetChoices(materials, "material_instance"), [{ guid: "i", name: "Red Glossy.fmi" }]);
 });

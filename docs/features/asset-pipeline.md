@@ -60,6 +60,7 @@
 - **Intermediate formats** (`fe_cook::imported`, canonical JSON, checked by `fe-cook format` and the registry):
   - `.fmesh` plus a `.bulk` sidecar: tightly packed attribute streams and `u32` indices, 16-byte aligned, plus submeshes with material `AssetRef`s and bounds.
   - `.fmat`: metallic-roughness factors and texture slots `base_color`, `normal`, `metallic_roughness`, `roughness`, `metallic`, `occlusion`, `emissive`, `specular` and `height`.
+  - `.fmi` (D-031, [materials.md](materials.md)): a material instance, the `parent` material and optional overrides (base color, metallic, roughness, emissive, and texture slots, `null` removing the parent's). Written by the editor, not by importers.
   - `.ftex`: image info and cook settings (usage, sRGB, mips, normal green direction). The **source image itself** is the sidecar (`*.ftex.png`).
   - `.fscene`: nodes with a parent, TRS transform and optional mesh reference.
 - **Conventions (D-016):** importers convert into right-handed, Y up, metres, −Z forward, counter-clockwise, with texture coordinates from the top left.
@@ -108,6 +109,7 @@ Imported content now cooks into runtime formats (`fe_asset::{mesh, material, tex
   - 16-bit indices whenever every index fits; bounds per mesh and per submesh; every material reference must resolve.
   - **Virtual meshes** (M4, [virtual-geometry.md](virtual-geometry.md)): the cluster DAG goes into the cooked mesh, and from M4.6 (`.cmesh` v3) every page but the root pages is compressed on its own (GDeflate) into a page section after the payload, which the runtime streams page by page.
 - **Material** (`.fmat` → `.cmat`): parameters and texture references by GUID, sorted by slot. Each bound texture must exist, be a texture, and have the usage its slot needs (a normal map bound as base color is an error naming the slot and texture).
+- **Material instance** (`.fmi` → `.cmat`): the parent `.fmat`'s values with the overrides, cooked as a plain material, so everything that loads materials loads instances. The parent's file is a dependency (an edit recooks every instance); the instance's own texture overrides are checked like a material's. The parent must be a `.fmat`: an instance of an instance names that instance's parent and copies its overrides.
 - **Scene** (`.fscene` → `.cscene`): nodes keep their local TRS and get a world matrix and world bounds (from the mesh's bounds) at cook time, plus scene bounds, so loading needs no hierarchy math.
 - **Dependencies:** materials and scenes read the intermediate files of the textures and meshes they reference (tracked), so editing a referenced file recooks them; the expensive texture and mesh cooks happen once.
 - **Determinism helpers (`fe_cook::detmath`):** sRGB transfer tables built by bisection and an `acos` from range reduction and a series. Both use only correctly rounded IEEE operations, because `powf`/`acos` come from the platform CRT and may differ between machines sharing a DDC.

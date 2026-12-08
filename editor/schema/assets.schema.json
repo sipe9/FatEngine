@@ -4,6 +4,7 @@
     "fe.font": "FontSource",
     "fe.map": "MapSource",
     "fe.material": "MaterialSource",
+    "fe.material_instance": "MaterialInstanceSource",
     "fe.mesh": "MeshSource",
     "fe.scene": "SceneSource",
     "fe.shader": "ShaderSource",
@@ -1279,6 +1280,150 @@
             "of": {
               "kind": "named",
               "name": "MapEditorSource"
+            }
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "MaterialInstanceSource": {
+      "closed": true,
+      "doc": "A material instance (D-031, materials.md): a parent material (`.fmat`) with some of its\nvalues overridden. An instance of an instance names that instance's parent and copies its\noverrides, as runtime instances do. Fields left out keep the parent's value, so an edit of\nthe parent reaches every instance. It cooks to a plain material, and anything that takes a\nmaterial takes an instance.",
+      "fields": [
+        {
+          "doc": "",
+          "name": "format",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "schema_version",
+          "optional": false,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "doc": "",
+          "name": "guid",
+          "optional": false,
+          "type": {
+            "format": "guid",
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "name",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "parent",
+          "optional": false,
+          "type": {
+            "asset": "material",
+            "kind": "asset_ref"
+          }
+        },
+        {
+          "doc": "Linear RGBA.",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0,
+            "widget": "color"
+          },
+          "name": "base_color",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "array",
+              "len": 4,
+              "of": {
+                "bits": 32,
+                "kind": "float"
+              }
+            }
+          }
+        },
+        {
+          "doc": "",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0
+          },
+          "name": "metallic",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0
+          },
+          "name": "roughness",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "Linear RGB.",
+          "hints": {
+            "min": 0.0,
+            "widget": "color"
+          },
+          "name": "emissive",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "array",
+              "len": 3,
+              "of": {
+                "bits": 32,
+                "kind": "float"
+              }
+            }
+          }
+        },
+        {
+          "default": {},
+          "doc": "Textures that replace the parent's, by slot; `null` removes the parent's texture.",
+          "name": "textures",
+          "optional": true,
+          "type": {
+            "key": {
+              "kind": "named",
+              "name": "TextureSlot"
+            },
+            "kind": "map",
+            "value": {
+              "kind": "option",
+              "of": {
+                "kind": "named",
+                "name": "TextureBinding"
+              }
             }
           }
         }

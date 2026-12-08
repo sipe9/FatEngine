@@ -49,7 +49,7 @@ pub use map_source::MapSource;
 pub use mesh_cook::MeshProcessor;
 pub use output::LEDGER_FILE;
 pub use project::ProjectFile;
-pub use scene_cook::{MaterialProcessor, SceneProcessor};
+pub use scene_cook::{MaterialInstanceProcessor, MaterialProcessor, SceneProcessor};
 pub use session::{
     CookContext, CookJob, CookedAsset, InputSource, JobResult, LocalInput, Outcome, Processor,
     execute_job,

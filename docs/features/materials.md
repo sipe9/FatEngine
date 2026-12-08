@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In progress: design (2026-12-08); the material table and runtime instances ([slice 1a](#implemented-slice-1a-the-material-table-and-runtime-instances-2026-12-08)). Materials are still the M3.4/M6.2 metallic-roughness `.fmat` ([renderer.md](renderer.md#implemented-m34-meshes-from-assets-materials-simple-shading)) |
+| **Status** | In progress: design (2026-12-08); the material table and runtime instances ([slice 1a](#implemented-slice-1a-the-material-table-and-runtime-instances-2026-12-08)); `.fmi` instance assets ([slice 1b](#implemented-slice-1b-material-instance-assets-2026-12-08)). Materials are still the M3.4/M6.2 metallic-roughness `.fmat` ([renderer.md](renderer.md#implemented-m34-meshes-from-assets-materials-simple-shading)) |
 | **Milestone** | M6 (instances, shading bins, cooked stacks) · M8 (on-demand composition shared with terrain RVT) |
 | **Crates** | `fe_material` (new: recipe model, graph compiler, CPU reference evaluator), `fe_render` (instance tables, classification, compose passes), `fe_cook` (material processor), editor (stack panel, graph editor) |
 | **Depends on** | [Renderer](renderer.md) (visibility buffer, `vis-shade`), [Virtual texturing](virtual-texturing.md), [Shader pipeline](shader-pipeline.md), [Virtual geometry](virtual-geometry.md) (per-cluster materials, masked raster), [Terrain](terrain.md) (RVT layers) |
@@ -169,7 +169,7 @@ Rules that keep the live part fast in the visibility buffer:
 ### Instances are data
 
 - A **material instance** is a row in the **material table**: `{ program: u16, flags: u16, params: u32 }` (8 bytes; a `vt_stack` field joins it with composed tiles). Its parameter values are a block in the same raw buffer, after the rows, laid out by its program's parameter layout. The standard program's block is today's `GpuMaterial`.
-- An `.fmi` instance asset names a parent material and its overrides. Instances of instances flatten at cook.
+- An `.fmi` instance asset names a parent material and its overrides. An instance of an instance names that instance's parent and copies its overrides (the cooker resolves only an asset's direct references, so chains would need more than that).
 - **Live-parameter overrides are free.** They change bytes in the material table, through the `scene-tables` copy, which uploads only the changed span. There is no compile, no PSO, and no per-draw state. Materials are chosen per submesh, so an override per entity also needs a per-placement material remap (an entity's instance pointing its submeshes at other material instances); that is later work.
 - **Composed-parameter overrides cost memory.** An instance that changes a composed parameter (a layer colour, a mask threshold) composes its own tiles, so it gets its own virtual texture: a new VT stack, not a new shader. The editor shows that on the parameter's badge, so artists can see when an override multiplies texture memory. Forcing the parameter live trades that memory for live cost.
 - Virtual geometry already resolves every cluster's submesh to a scene material (M4.3). That index becomes an instance index, and nothing in the raster changes.
@@ -248,11 +248,20 @@ Presentation only. Materials and instances are content; nothing replicates. Game
 - **Uploads follow changes:** the scene stamps each material with the version that last changed it, so the renderer rebuilds only those rows and blocks (all of them when the row reserve grows or textures arrive). The table is compared and staged only when it changed, and `GpuTable` (every scene table) uploads only the span from the first to the last changed byte when the buffer keeps its size. `SceneRenderer::table_upload_bytes` counts the bytes.
 - **Verified:** golden images unchanged (`fe ci`). Unit: overrides, following the parent, instances of instances, hot reload, texture overrides. GPU (WARP, `tests/materials.rs`): among 202 materials, an instance follows its parent's colour, an override changes it on screen and uploads at most one block (16 bytes in the test), and the override survives the parent's later changes and its reload.
 
+## Implemented (slice 1b: material instance assets, 2026-12-08)
+
+- **Format** (`fe_cook::imported::MaterialInstanceSource`, `.fmi`, `fe.material_instance`): `parent` (a material) and optional overrides of base color, metallic, roughness, emissive and texture slots (`null` removes the parent's texture). Fields left out follow the parent. It is one of the editor's document kinds and in the generated schema (`editor/schema/assets.d.ts`).
+- **Cook** (`MaterialInstanceProcessor`): the parent `.fmat` with the overrides, cooked as a plain `.cmat` (kind material), so placements, the loader and packaging need no change. The parent's file is a tracked dependency, so editing it recooks every instance; the instance's own texture overrides are checked as a material's are. A parent that is not a `.fmat`, or not in the project, is an error naming it.
+- **Editor:** a material's context menu in Content has **New instance**, which writes `<Material> Instance.fmi` beside it pointing at it and starts a rename; Content shows instances as their own kind. Every material picker also offers instances. Duplicating an instance gives another instance of the same parent with the same overrides.
+- **Hot reload:** editing a parent in editor builds reports its instances as changed too, so a running map picks up both.
+- **SampleGame:** `Materials/RedGlossy.fmi`, the Cornell box's red with roughness 0.25. No map uses it yet: scene nodes and placements cannot override a mesh's materials (slice 1c).
+- **Verified:** cook (an instance takes its parent's values and textures with its overrides, a removed texture slot, a parent edit recooks it, its own bad texture override, a parent that is an instance and a dangling parent fail); reflection (the format agrees with serde, every `.fmi` fits its description and its hint ranges are the cooker's); hot reload (a parent's edit reports its instance and not an unrelated material); UI (New instance and the material picker); `fe-editor --auto` (336 steps) makes an instance from Rock's menu and checks its file and Details.
+
 ## Work breakdown
 
 Each slice ends with its exit test and, where it touches shading speed, an `fe perf` A/B.
 
-1. **Instances as data.** (a) ✅ The material table (rows and parameter blocks), runtime instances with overrides, uploads of the changed span only; no visual change. (b) `.fmi` instance assets: cook, editor, hot reload. `.fmat` v2 with the one-layer upgrade moves to slice 3, where layers first mean something.
+1. **Instances as data.** (a) ✅ The material table (rows and parameter blocks), runtime instances with overrides, uploads of the changed span only; no visual change. (b) ✅ `.fmi` instance assets: cook, editor, hot reload. (c) Per-placement material overrides, so a map can use an instance without editing the mesh. `.fmat` v2 with the one-layer upgrade moves to slice 3, where layers first mean something.
 2. **Classification and bins.** `vis-classify` and indirect shading per bin, with `standard`, `standard-coat` (the coat lobe) and `unlit`. Measured against the uber-shader.
 3. **Cooked stacks.** `fe_material`'s recipe model and compiler; compose programs; the cooker composes stacks into cooked virtual textures; the calibrated library. Stack materials in SampleGame.
 4. **Composed tiles.** The `vt-compose` pass, compose scheduling in the streamer, uncompressed composed atlases, generation-based invalidation; live edits in the editor. The material editor panel and preview.

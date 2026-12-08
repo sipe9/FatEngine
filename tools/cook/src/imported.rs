@@ -21,14 +21,17 @@ use crate::bulk::BulkRef;
 pub const MESH_EXTENSION: &str = "fmesh";
 /// Intermediate material file extension.
 pub const MATERIAL_EXTENSION: &str = "fmat";
+/// Material instance file extension (D-031: a parent material and overrides).
+pub const MATERIAL_INSTANCE_EXTENSION: &str = "fmi";
 /// Intermediate texture file extension.
 pub const TEXTURE_EXTENSION: &str = "ftex";
 /// Intermediate scene file extension.
 pub const SCENE_EXTENSION: &str = "fscene";
 /// Every extension of this module, for the registry and the canonical-format check.
-pub const EXTENSIONS: [&str; 4] = [
+pub const EXTENSIONS: [&str; 5] = [
     MESH_EXTENSION,
     MATERIAL_EXTENSION,
+    MATERIAL_INSTANCE_EXTENSION,
     TEXTURE_EXTENSION,
     SCENE_EXTENSION,
 ];
@@ -509,6 +512,116 @@ impl MaterialSource {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Material instance
+
+/// `format` of material instance files.
+pub const MATERIAL_INSTANCE_FORMAT: &str = "fe.material_instance";
+
+/// A material instance (D-031, materials.md): a parent material (`.fmat`) with some of its
+/// values overridden. An instance of an instance names that instance's parent and copies its
+/// overrides, as runtime instances do. Fields left out keep the parent's value, so an edit of
+/// the parent reaches every instance. It cooks to a plain material, and anything that takes a
+/// material takes an instance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialInstanceSource {
+    pub format: String,
+    pub schema_version: u32,
+    pub guid: Guid,
+    pub name: String,
+    pub parent: AssetRef<Material>,
+    /// Linear RGBA.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = 0.0, max = 1.0, widget = "color")]
+    pub base_color: Option<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = 0.0, max = 1.0)]
+    pub metallic: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = 0.0, max = 1.0)]
+    pub roughness: Option<f32>,
+    /// Linear RGB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = 0.0, widget = "color")]
+    pub emissive: Option<[f32; 3]>,
+    /// Textures that replace the parent's, by slot; `null` removes the parent's texture.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub textures: BTreeMap<TextureSlot, Option<TextureBinding>>,
+}
+
+impl MaterialInstanceSource {
+    /// An instance of `parent` overriding nothing.
+    pub fn new(guid: Guid, name: &str, parent: Guid) -> MaterialInstanceSource {
+        MaterialInstanceSource {
+            format: MATERIAL_INSTANCE_FORMAT.into(),
+            schema_version: SCHEMA_VERSION,
+            guid,
+            name: name.to_owned(),
+            parent: AssetRef::new(parent),
+            base_color: None,
+            metallic: None,
+            roughness: None,
+            emissive: None,
+            textures: BTreeMap::new(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        check_header(&self.format, MATERIAL_INSTANCE_FORMAT, self.schema_version)?;
+        if self.parent.guid() == self.guid {
+            return Err("a material instance cannot be its own parent".into());
+        }
+        // The overrides must make a valid material on any valid parent.
+        self.apply(&MaterialSource {
+            format: MATERIAL_FORMAT.into(),
+            schema_version: SCHEMA_VERSION,
+            guid: self.guid,
+            name: self.name.clone(),
+            base_color: [1.0; 4],
+            metallic: 0.0,
+            roughness: 1.0,
+            emissive: [0.0; 3],
+            alpha_mode: AlphaMode::Opaque,
+            alpha_cutoff: 0.5,
+            double_sided: false,
+            textures: BTreeMap::new(),
+        })
+        .validate()
+    }
+
+    /// The material this instance cooks to: `parent` (already flattened) with the overrides,
+    /// under this instance's GUID and name.
+    pub fn apply(&self, parent: &MaterialSource) -> MaterialSource {
+        let mut m = parent.clone();
+        m.guid = self.guid;
+        m.name = self.name.clone();
+        if let Some(v) = self.base_color {
+            m.base_color = v;
+        }
+        if let Some(v) = self.metallic {
+            m.metallic = v;
+        }
+        if let Some(v) = self.roughness {
+            m.roughness = v;
+        }
+        if let Some(v) = self.emissive {
+            m.emissive = v;
+        }
+        for (&slot, binding) in &self.textures {
+            match binding {
+                Some(b) => {
+                    m.textures.insert(slot, b.clone());
+                }
+                None => {
+                    m.textures.remove(&slot);
+                }
+            }
+        }
+        m
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Texture
 
 /// `format` of texture files.
@@ -735,6 +848,11 @@ pub fn canonicalize(extension: &str, text: &str, path: &Path) -> Result<String, 
         }
         MATERIAL_EXTENSION => {
             let v: MaterialSource = parse(text, path)?;
+            v.validate().map_err(invalid)?;
+            to_canonical_json(&v)
+        }
+        MATERIAL_INSTANCE_EXTENSION => {
+            let v: MaterialInstanceSource = parse(text, path)?;
             v.validate().map_err(invalid)?;
             to_canonical_json(&v)
         }

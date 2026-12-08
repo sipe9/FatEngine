@@ -4,7 +4,8 @@
 use fe_reflect::{Reflect, Registry, Type};
 
 use crate::imported::{
-    MATERIAL_EXTENSION, MATERIAL_FORMAT, MESH_EXTENSION, MESH_FORMAT, MaterialSource, MeshSource,
+    MATERIAL_EXTENSION, MATERIAL_FORMAT, MATERIAL_INSTANCE_EXTENSION, MATERIAL_INSTANCE_FORMAT,
+    MESH_EXTENSION, MESH_FORMAT, MaterialInstanceSource, MaterialSource, MeshSource,
     SCENE_EXTENSION, SCENE_FORMAT, SceneSource, TEXTURE_EXTENSION, TEXTURE_FORMAT, TextureSource,
 };
 use crate::{FONT_SOURCE_EXTENSION, FontSource, MapSource, SHADER_SOURCE_EXTENSION, ShaderSource};
@@ -18,7 +19,7 @@ pub struct Format {
 }
 
 /// Every intermediate format the cooker reads.
-pub fn formats() -> [Format; 7] {
+pub fn formats() -> [Format; 8] {
     let f = |extension, format, ty| Format {
         extension,
         format,
@@ -31,6 +32,11 @@ pub fn formats() -> [Format; 7] {
             MATERIAL_EXTENSION,
             MATERIAL_FORMAT,
             MaterialSource::reflect(),
+        ),
+        f(
+            MATERIAL_INSTANCE_EXTENSION,
+            MATERIAL_INSTANCE_FORMAT,
+            MaterialInstanceSource::reflect(),
         ),
         f(TEXTURE_EXTENSION, TEXTURE_FORMAT, TextureSource::reflect()),
         f(SCENE_EXTENSION, SCENE_FORMAT, SceneSource::reflect()),

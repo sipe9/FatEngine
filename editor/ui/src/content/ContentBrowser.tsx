@@ -12,7 +12,7 @@
 import "./content.css";
 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import type { FileEntry } from "../../../schema/ipc";
+import type { FileEntry, JsonValue } from "../../../schema/ipc";
 import { isMap } from "../dock/layout.ts";
 import { useClient } from "../editor.ts";
 import { confirmDanger, IconButton, type MenuEntry, MenuButton, useContextMenu } from "../kit/index.ts";
@@ -30,6 +30,7 @@ import {
   kindOf,
   movedPaths,
   NEW_ASSETS,
+  newInstance,
   parentOf,
   renamed,
   takenNames,
@@ -157,7 +158,7 @@ export function ContentBrowser() {
     setRenaming(name);
   };
 
-  const newAsset = async (parent: string, kind: (typeof NEW_ASSETS)[number]) => {
+  const newAsset = async (parent: string, kind: { base: string; ext: string; root: JsonValue }) => {
     const name = freshName(takenNames(files, wb.folders), parent, kind.base, kind.ext);
     const done = await run(() => client.newAsset(name, kind.root));
     if (done === undefined) return;
@@ -275,8 +276,12 @@ export function ContentBrowser() {
     const file = byName.get(name);
     const owned = names.map(managedIn).find((m) => m !== undefined);
     const ownedNote = owned === undefined ? "" : ` (made by ${owned})`;
+    const instance = names.length === 1 && file !== undefined ? newInstance(file) : undefined;
     return [
       { kind: "item", id: "open", label: file !== undefined && isMap(file.name) ? "Open as the level" : "Open", onSelect: () => file !== undefined && wb.open(file.path) },
+      ...(instance === undefined
+        ? []
+        : [{ kind: "item", id: "new-instance", label: "New instance", onSelect: () => void newAsset(parentOf(name), instance) } as const]),
       { kind: "separator" },
       { kind: "item", id: "rename", label: `Rename${ownedNote}`, shortcut: "F2", disabled: names.length !== 1 || owned !== undefined, onSelect: () => setRenaming(name) },
       { kind: "item", id: "duplicate", label: "Duplicate", shortcut: "Ctrl+D", onSelect: () => void duplicate(names) },

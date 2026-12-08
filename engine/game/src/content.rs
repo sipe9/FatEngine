@@ -251,7 +251,18 @@ impl AssetWatch {
                 // A save that does not parse drops the asset from the registry, so the fixed
                 // file comes back as added: both mean new content for a running game.
                 let delta = registry.refresh();
-                delta.modified.into_iter().chain(delta.added).collect()
+                let mut changed: Vec<Guid> =
+                    delta.modified.into_iter().chain(delta.added).collect();
+                // A material instance cooks from its parent's file (D-031): an edit of the
+                // parent is an edit of each of its instances.
+                let instances: Vec<Guid> = changed
+                    .iter()
+                    .flat_map(|&guid| registry.referencers(guid))
+                    .filter(|e| e.format == fe_cook::imported::MATERIAL_INSTANCE_FORMAT)
+                    .map(|e| e.guid)
+                    .collect();
+                changed.extend(instances);
+                changed
             }
             AssetWatch::Loose(files) => {
                 let mut changed = Vec::new();
@@ -381,5 +392,42 @@ mod tests {
         assert!(watch.changed().is_empty());
         std::fs::write(&a, "333").unwrap();
         assert_eq!(watch.changed(), [ga]);
+    }
+
+    /// A material instance cooks from its parent's file (D-031), so editing the parent reports
+    /// the instance too, and only instances of it.
+    #[cfg(feature = "editor")]
+    #[test]
+    fn an_edited_material_reports_its_instances() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = dir.path().join("Content");
+        std::fs::create_dir_all(&content).unwrap();
+        let (parent, instance, other) = (
+            Guid::from_u128(0x10),
+            Guid::from_u128(0x11),
+            Guid::from_u128(0x12),
+        );
+        let material = |roughness: &str| {
+            format!(
+                r#"{{"format": "fe.material", "schema_version": 1, "guid": "{parent}", "name": "Rock", "roughness": {roughness}}}"#
+            )
+        };
+        std::fs::write(content.join("Rock.fmat"), material("1.0")).unwrap();
+        std::fs::write(
+            content.join("Mossy.fmi"),
+            format!(
+                r#"{{"format": "fe.material_instance", "schema_version": 1, "guid": "{instance}", "name": "Mossy", "parent": "{parent}"}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            content.join("Sand.fmat"),
+            format!(r#"{{"format": "fe.material", "schema_version": 1, "guid": "{other}", "name": "Sand"}}"#),
+        )
+        .unwrap();
+        let mut watch = AssetWatch::Registry(Box::new(fe_cook::project_registry(dir.path(), None)));
+        assert!(watch.changed().is_empty());
+        std::fs::write(content.join("Rock.fmat"), material("0.25")).unwrap();
+        assert_eq!(watch.changed(), [parent, instance]);
     }
 }

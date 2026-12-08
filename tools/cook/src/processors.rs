@@ -87,6 +87,7 @@ pub fn default_processors() -> Vec<&'static dyn Processor> {
         &crate::FontProcessor,
         &crate::MeshProcessor,
         &crate::MaterialProcessor,
+        &crate::MaterialInstanceProcessor,
         &TEXTURE_PROCESSOR,
         &crate::SceneProcessor,
     ]

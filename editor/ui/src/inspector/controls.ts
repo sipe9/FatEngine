@@ -122,8 +122,9 @@ export function controlFor(schema: Schema, type: SchemaType, hints: Hints = {}):
  *  `fe.<kind>` (every asset kind names its format so), with a GUID; `null` while listing. */
 export function assetChoices(files: readonly FileEntry[] | null, kind: string): AssetChoice[] | null {
   if (files === null) return null;
-  const format = `fe.${kind}`;
-  return files.flatMap((f) => (f.format === format && f.guid ? [{ guid: f.guid, name: f.name }] : []));
+  // Anything that takes a material takes a material instance (D-031).
+  const formats = kind === "material" ? ["fe.material", "fe.material_instance"] : [`fe.${kind}`];
+  return files.flatMap((f) => (typeof f.format === "string" && formats.includes(f.format) && f.guid ? [{ guid: f.guid, name: f.name }] : []));
 }
 
 /** Fields the user must not change from the inspector: the format id says what the file is. */

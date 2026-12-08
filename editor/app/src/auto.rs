@@ -1434,6 +1434,35 @@ fn scenario() -> Vec<Step> {
                 .then_some(())
                 .ok_or_else(|| "Rock.fmat was deleted".to_owned())
         }),
+        // Material instances (D-031): made from a material's menu, pointing at it.
+        Step::RightClick("right-click Rock.fmat again", "file:Maps/Caves/Rock.fmat"),
+        Step::Click("make an instance of it", "content:menu:new-instance"),
+        Step::Type(
+            "name it Mossy Rock",
+            "file:Maps/Caves/Rock Instance.fmi:rename",
+            "Mossy Rock",
+        ),
+        Step::Model(
+            "Mossy Rock.fmi is an instance of Rock that overrides nothing yet",
+            |_, content| {
+                let rock = read_json(&content.join("Maps/Caves/Rock.fmat"))?;
+                let mossy = read_json(&content.join("Maps/Caves/Mossy Rock.fmi"))?;
+                if mossy["format"] == "fe.material_instance"
+                    && mossy["name"] == "Mossy Rock"
+                    && mossy["parent"] == rock["guid"]
+                    && mossy.get("roughness").is_none()
+                {
+                    Ok(())
+                } else {
+                    Err(format!("{mossy}"))
+                }
+            },
+        ),
+        Step::Page(
+            "Details shows the instance and its parent",
+            r#"document.querySelector('[data-fe-id="details"]')?.dataset.feScope === "file"
+                && !!document.querySelector('[data-fe-id="value:/parent"]')"#,
+        ),
         Step::Click("show Content as tiles", "content:view-grid"),
         Step::Page(
             "the items are tiles, sized by the slider",

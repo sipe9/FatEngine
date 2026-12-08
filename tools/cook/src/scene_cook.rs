@@ -2,6 +2,9 @@
 //!
 //! - **Material** (`.fmat` → `.cmat`): parameters and texture references by GUID. Every bound
 //!   texture must exist and suit its slot (a normal map in the base color slot is an error).
+//! - **Material instance** (`.fmi` → `.cmat`, D-031): its parent `.fmat` with the instance's
+//!   overrides, cooked as a plain material. Its own texture overrides are checked like a
+//!   material's; the parent's were checked by the parent's cook.
 //! - **Scene** (`.fscene` → `.cscene`): the node hierarchy with world transforms and world
 //!   bounds resolved, so loading a scene needs no hierarchy math.
 //!
@@ -16,8 +19,9 @@ use fe_asset::scene::{self, SceneAsset, SceneNode};
 
 use crate::CookError;
 use crate::imported::{
-    self, AlphaMode, MATERIAL_EXTENSION, MESH_EXTENSION, MaterialSource, MeshSource,
-    SCENE_EXTENSION, SceneSource, TEXTURE_EXTENSION, TextureSlot, TextureSource,
+    self, AlphaMode, MATERIAL_EXTENSION, MATERIAL_INSTANCE_EXTENSION, MESH_EXTENSION,
+    MaterialInstanceSource, MaterialSource, MeshSource, SCENE_EXTENSION, SceneSource,
+    TEXTURE_EXTENSION, TextureBinding, TextureSlot, TextureSource,
 };
 use crate::session::{CookContext, CookedAsset, Processor};
 
@@ -69,61 +73,152 @@ impl Processor for MaterialProcessor {
         source
             .validate()
             .map_err(|e| CookError::invalid(&display, e))?;
-        let mut textures = Vec::new();
         for (&slot, binding) in &source.textures {
-            let guid = binding.texture.guid();
-            let missing = || {
+            check_texture(ctx, &display, slot, binding)?;
+        }
+        let asset = material_asset(&source);
+        Ok(CookedAsset {
+            guid: asset.guid,
+            bytes: material::encode(&asset),
+        })
+    }
+}
+
+/// Checks that the texture bound to `slot` is in the project, is a texture and has the usage
+/// the slot needs (reading its intermediate file, so its settings are a dependency).
+fn check_texture(
+    ctx: &mut CookContext<'_>,
+    display: &std::path::Path,
+    slot: TextureSlot,
+    binding: &TextureBinding,
+) -> Result<(), CookError> {
+    let guid = binding.texture.guid();
+    let missing = || {
+        CookError::invalid(
+            display,
+            format!("{} texture {guid} is not in the project", slot.name()),
+        )
+    };
+    let texture_name = ctx.resolve(guid).map_err(|_| missing())?.to_owned();
+    let (texture, _): (TextureSource, _) = read_intermediate(ctx, &texture_name, TEXTURE_EXTENSION)
+        .map_err(|_| {
+            CookError::invalid(
+                display,
+                format!(
+                    "{} texture {guid} ('{texture_name}') is not a texture",
+                    slot.name()
+                ),
+            )
+        })?;
+    if texture.settings.usage != slot.usage() {
+        return Err(CookError::invalid(
+            display,
+            format!(
+                "{} texture '{texture_name}' has usage {:?}, the slot needs {:?} (fix \
+                 the texture's settings or bind another texture)",
+                slot.name(),
+                texture.settings.usage,
+                slot.usage()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The cooked form of a (checked) material source.
+fn material_asset(source: &MaterialSource) -> MaterialAsset {
+    let mut textures: Vec<MaterialTexture> = source
+        .textures
+        .iter()
+        .map(|(&slot, binding)| MaterialTexture {
+            slot: runtime_slot(slot),
+            texture: binding.texture.guid(),
+            uv: binding.uv,
+        })
+        .collect();
+    textures.sort_by_key(|t| t.slot);
+    MaterialAsset {
+        guid: source.guid,
+        name: source.name.clone(),
+        base_color: source.base_color,
+        metallic: source.metallic,
+        roughness: source.roughness,
+        emissive: source.emissive,
+        alpha_mode: match source.alpha_mode {
+            AlphaMode::Opaque => material::AlphaMode::Opaque,
+            AlphaMode::Mask => material::AlphaMode::Mask,
+            AlphaMode::Blend => material::AlphaMode::Blend,
+        },
+        alpha_cutoff: source.alpha_cutoff,
+        double_sided: source.double_sided,
+        textures,
+    }
+}
+
+/// Material instance (`.fmi`) → cooked material (`.cmat`): the parent material's values with
+/// the instance's overrides (D-031).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MaterialInstanceProcessor;
+
+impl Processor for MaterialInstanceProcessor {
+    fn id(&self) -> &'static str {
+        "fe.material_instance"
+    }
+
+    fn version(&self) -> u32 {
+        1
+    }
+
+    fn format_version(&self) -> u32 {
+        material::COOKED_VERSION
+    }
+
+    fn source_extension(&self) -> &'static str {
+        MATERIAL_INSTANCE_EXTENSION
+    }
+
+    fn cooked_extension(&self) -> &'static str {
+        material::COOKED_EXTENSION
+    }
+
+    fn kind(&self) -> AssetKind {
+        AssetKind::Material
+    }
+
+    fn cook(&self, ctx: &mut CookContext<'_>, name: &str) -> Result<CookedAsset, CookError> {
+        let (instance, display): (MaterialInstanceSource, _) =
+            read_intermediate(ctx, name, MATERIAL_INSTANCE_EXTENSION)?;
+        instance
+            .validate()
+            .map_err(|e| CookError::invalid(&display, e))?;
+        let guid = instance.parent.guid();
+        let parent_name = ctx
+            .resolve(guid)
+            .map_err(|_| {
+                CookError::invalid(&display, format!("parent {guid} is not in the project"))
+            })?
+            .to_owned();
+        // The parent's file is a dependency: editing it recooks every instance.
+        let (parent, _): (MaterialSource, _) =
+            read_intermediate(ctx, &parent_name, MATERIAL_EXTENSION).map_err(|_| {
                 CookError::invalid(
                     &display,
-                    format!("{} texture {guid} is not in the project", slot.name()),
-                )
-            };
-            let texture_name = ctx.resolve(guid).map_err(|_| missing())?.to_owned();
-            let (texture, _): (TextureSource, _) =
-                read_intermediate(ctx, &texture_name, TEXTURE_EXTENSION).map_err(|_| {
-                    CookError::invalid(
-                        &display,
-                        format!(
-                            "{} texture {guid} ('{texture_name}') is not a texture",
-                            slot.name()
-                        ),
-                    )
-                })?;
-            if texture.settings.usage != slot.usage() {
-                return Err(CookError::invalid(
-                    &display,
                     format!(
-                        "{} texture '{texture_name}' has usage {:?}, the slot needs {:?} (fix \
-                         the texture's settings or bind another texture)",
-                        slot.name(),
-                        texture.settings.usage,
-                        slot.usage()
+                        "parent '{parent_name}' is not a material (.fmat); an instance of an \
+                         instance names that instance's parent and copies its overrides"
                     ),
-                ));
+                )
+            })?;
+        for (&slot, binding) in &instance.textures {
+            if let Some(binding) = binding {
+                check_texture(ctx, &display, slot, binding)?;
             }
-            textures.push(MaterialTexture {
-                slot: runtime_slot(slot),
-                texture: guid,
-                uv: binding.uv,
-            });
         }
-        textures.sort_by_key(|t| t.slot);
-        let asset = MaterialAsset {
-            guid: source.guid,
-            name: source.name.clone(),
-            base_color: source.base_color,
-            metallic: source.metallic,
-            roughness: source.roughness,
-            emissive: source.emissive,
-            alpha_mode: match source.alpha_mode {
-                AlphaMode::Opaque => material::AlphaMode::Opaque,
-                AlphaMode::Mask => material::AlphaMode::Mask,
-                AlphaMode::Blend => material::AlphaMode::Blend,
-            },
-            alpha_cutoff: source.alpha_cutoff,
-            double_sided: source.double_sided,
-            textures,
-        };
+        let flattened = instance.apply(&parent);
+        flattened
+            .validate()
+            .map_err(|e| CookError::invalid(&display, e))?;
+        let asset = material_asset(&flattened);
         Ok(CookedAsset {
             guid: asset.guid,
             bytes: material::encode(&asset),

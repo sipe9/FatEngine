@@ -4,7 +4,7 @@
 
 import type { FileEntry, JsonValue } from "../../../schema/ipc";
 
-export type KindId = "map" | "scene" | "material" | "mesh" | "texture" | "font" | "shader" | "other";
+export type KindId = "map" | "scene" | "material" | "material_instance" | "mesh" | "texture" | "font" | "shader" | "other";
 
 export interface Kind {
   id: KindId;
@@ -21,6 +21,7 @@ export const KINDS: readonly Kind[] = [
   { id: "map", label: "Map", plural: "Maps", color: "#c98a3c", icon: "M2.5 4l3.5-1.5 4 1.5 3.5-1.5v9.5l-3.5 1.5-4-1.5-3.5 1.5zM6 2.5v9.5M10 4v9.5" },
   { id: "scene", label: "Scene", plural: "Scenes", color: "#5f9fd6", icon: "M8 2.5l5 2.75v5.5L8 13.5l-5-2.75v-5.5zM3 5.25L8 8l5-2.75M8 8v5.5" },
   { id: "material", label: "Material", plural: "Materials", color: "#7cb35a", icon: "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 1 0 0-11M4 6.5c2 1.2 6 1.2 8 0" },
+  { id: "material_instance", label: "Material instance", plural: "Material instances", color: "#7cb35a", icon: "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 1 0 0-11M8 5.5v5M5.5 8h5" },
   { id: "mesh", label: "Mesh", plural: "Meshes", color: "#4fb3a6", icon: "M2.5 12.5l5.5-9 5.5 9zM8 3.5v9M5.25 8h5.5" },
   { id: "texture", label: "Texture", plural: "Textures", color: "#c06a8e", icon: "M2.5 2.5h11v11h-11zM2.5 11l3.5-3.5 3 3 2-2 2.5 2.5M10.5 5.5a1 1 0 1 0 0 .01" },
   { id: "font", label: "Font", plural: "Fonts", color: "#a58bd1", icon: "M4 13l4-10 4 10M5.6 9h4.8" },
@@ -32,6 +33,7 @@ const BY_EXTENSION: Record<string, KindId> = {
   fmap: "map",
   fscene: "scene",
   fmat: "material",
+  fmi: "material_instance",
   fmesh: "mesh",
   ftex: "texture",
   ffont: "font",
@@ -186,6 +188,18 @@ export const NEW_ASSETS: readonly { kind: KindId; base: string; ext: string; roo
     root: { format: "fe.scene", schema_version: 1, guid: "", name: "", nodes: [] },
   },
 ];
+
+/** A new instance of `material` (a `.fmat` with its GUID, D-031): a `.fmi` beside it that
+ *  overrides nothing yet. An instance of an instance is a duplicate of it (same parent, same
+ *  overrides). */
+export function newInstance(material: FileEntry): { base: string; ext: string; root: JsonValue } | undefined {
+  if (extensionOf(material.name).toLowerCase() !== "fmat" || !material.guid) return undefined;
+  return {
+    base: `${stemOf(material.name)} Instance`,
+    ext: "fmi",
+    root: { format: "fe.material_instance", schema_version: 1, guid: "", name: "", parent: material.guid },
+  };
+}
 
 /** The files a move or rename (`[old name, new name]`, of files or folders) or a delete
  *  (`[old name, null]`) touched: each one's path in `before` and in `after` (`null`: gone). */

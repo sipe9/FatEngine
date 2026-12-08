@@ -1,0 +1,8 @@
+{
+  "format": "fe.material_instance",
+  "schema_version": 1,
+  "guid": "cc317be9-11ed-445d-84a5-19d39b20a0ef",
+  "name": "RedGlossy",
+  "parent": "f0c09a6c-7821-4dd8-9c03-f9b04fb5c61a",
+  "roughness": 0.25
+}

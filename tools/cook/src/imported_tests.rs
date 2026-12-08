@@ -257,6 +257,26 @@ impl Project {
         );
     }
 
+    /// `Mat/<name>.fmi`: an instance of `parent` with `edit` applied.
+    fn instance(
+        &self,
+        name: &str,
+        guid: u128,
+        parent: u128,
+        edit: impl FnOnce(&mut crate::imported::MaterialInstanceSource),
+    ) {
+        let mut source = crate::imported::MaterialInstanceSource::new(
+            Guid::from_u128(guid),
+            name,
+            Guid::from_u128(parent),
+        );
+        edit(&mut source);
+        self.write(
+            &format!("Content/Mat/{name}.fmi"),
+            to_canonical_json(&source).as_bytes(),
+        );
+    }
+
     fn request(&self, out: &str, jobs: usize) -> CookRequest {
         let mut request =
             CookRequest::new(&self.root(), &self.dir.path().join(out), "Win64", "test");
@@ -270,10 +290,11 @@ impl Project {
         jobs: usize,
         textures: &TextureProcessor,
     ) -> Result<CookReport, CookError> {
-        let processors: [&dyn Processor; 5] = [
+        let processors: [&dyn Processor; 6] = [
             &MapProcessor,
             &MeshProcessor,
             &MaterialProcessor,
+            &crate::MaterialInstanceProcessor,
             textures,
             &SceneProcessor,
         ];
@@ -587,4 +608,92 @@ fn maps_place_scenes_and_reject_anything_else() {
             .to_string();
         assert!(err.contains(expected), "{err}");
     }
+}
+
+/// Material instances (D-031) cook to their parent's values with their overrides, recook when
+/// the parent changes, and check their own texture overrides like a material does.
+#[test]
+fn material_instances_cook_to_their_parent_with_overrides() {
+    const GLOSSY: u128 = 0x6000;
+    let project = Project::new();
+    project.instance("Glossy", GLOSSY, MATERIAL, |i| {
+        i.roughness = Some(0.25);
+        i.base_color = Some([0.5, 0.25, 0.125, 1.0]);
+        i.textures.insert(TextureSlot::Roughness, None);
+    });
+    let report = project.cook("out");
+    let entry = report
+        .manifest
+        .assets
+        .iter()
+        .find(|e| e.name == "Mat/Glossy")
+        .expect("cooked");
+    assert_eq!(entry.kind, AssetKind::Material);
+    let cooked = |project: &Project| {
+        fe_asset::material::decode(&project.output("out", "Mat/Glossy.cmat")).expect("cmat")
+    };
+    let m = cooked(&project);
+    assert_eq!(
+        (m.guid, m.name.as_str()),
+        (Guid::from_u128(GLOSSY), "Glossy")
+    );
+    assert_eq!((m.roughness, m.metallic), (0.25, 0.0));
+    assert_eq!(m.base_color, [0.5, 0.25, 0.125, 1.0]);
+    let slots: Vec<_> = m.textures.iter().map(|t| (t.slot, t.texture)).collect();
+    assert_eq!(
+        slots,
+        [
+            (
+                fe_asset::material::TextureSlot::BaseColor,
+                Guid::from_u128(COLOR)
+            ),
+            (
+                fe_asset::material::TextureSlot::Normal,
+                Guid::from_u128(NORMAL)
+            ),
+        ],
+        "the parent's textures, the roughness map removed"
+    );
+
+    // Editing the parent recooks the instance, which takes the new value it does not override.
+    let text = fs::read_to_string(project.root().join("Content/Mat/Mat.fmat")).expect("mat");
+    project.write(
+        "Content/Mat/Mat.fmat",
+        text.replace("\"metallic\": 0.0", "\"metallic\": 1.0")
+            .as_bytes(),
+    );
+    assert_eq!(project.cook("out").cooked, ["Mat/Glossy", "Mat/Mat"]);
+    assert_eq!(
+        (cooked(&project).metallic, cooked(&project).roughness),
+        (1.0, 0.25)
+    );
+
+    // Its own texture overrides are checked; its parent must be a material.
+    project.instance("Glossy", GLOSSY, MATERIAL, |i| {
+        i.textures.insert(
+            TextureSlot::BaseColor,
+            Some(TextureBinding {
+                texture: AssetRef::new(Guid::from_u128(NORMAL)),
+                uv: 0,
+            }),
+        );
+    });
+    let err = project
+        .cook_with("out1", 1, &project.ddc())
+        .expect_err("usage")
+        .to_string();
+    assert!(err.contains("base_color") && err.contains("usage"), "{err}");
+    project.instance("Glossy", GLOSSY, MATERIAL, |_| {});
+    project.instance("Twice", 0x6001, GLOSSY, |_| {});
+    let err = project
+        .cook_with("out2", 1, &project.ddc())
+        .expect_err("parent")
+        .to_string();
+    assert!(err.contains("is not a material"), "{err}");
+    project.instance("Twice", 0x6001, 0xDEAD, |_| {});
+    let err = project
+        .cook_with("out3", 1, &project.ddc())
+        .expect_err("dangling")
+        .to_string();
+    assert!(err.contains("not in the project"), "{err}");
 }

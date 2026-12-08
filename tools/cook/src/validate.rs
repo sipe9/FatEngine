@@ -19,8 +19,9 @@ use fe_asset::Guid;
 use serde::{Deserialize, Serialize};
 
 use crate::imported::{
-    MATERIAL_FORMAT, MESH_FORMAT, MaterialSource, MeshSource, SCENE_FORMAT, SceneSource,
-    TEXTURE_FORMAT, TextureSlot, TextureSource, TextureUsage, parse,
+    MATERIAL_FORMAT, MATERIAL_INSTANCE_FORMAT, MESH_FORMAT, MaterialInstanceSource, MaterialSource,
+    MeshSource, SCENE_FORMAT, SceneSource, TEXTURE_FORMAT, TextureSlot, TextureSource,
+    TextureUsage, parse,
 };
 use crate::registry::Registry;
 
@@ -222,6 +223,27 @@ pub fn validate(registry: &Registry, config: &ValidationConfig) -> Report {
             }
             MATERIAL_FORMAT => {
                 if let Ok(m) = parse::<MaterialSource>(&text, &entry.path) {
+                    materials.push((entry.name.clone(), m));
+                }
+            }
+            MATERIAL_INSTANCE_FORMAT => {
+                // Its own texture overrides (the parent's are checked on the parent).
+                if let Ok(i) = parse::<MaterialInstanceSource>(&text, &entry.path) {
+                    let mut m = MaterialSource {
+                        format: MATERIAL_FORMAT.into(),
+                        schema_version: i.schema_version,
+                        guid: i.guid,
+                        name: i.name.clone(),
+                        base_color: [1.0; 4],
+                        metallic: 0.0,
+                        roughness: 1.0,
+                        emissive: [0.0; 3],
+                        alpha_mode: crate::imported::AlphaMode::Opaque,
+                        alpha_cutoff: 0.5,
+                        double_sided: false,
+                        textures: BTreeMap::new(),
+                    };
+                    m = i.apply(&m);
                     materials.push((entry.name.clone(), m));
                 }
             }

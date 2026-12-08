@@ -10,7 +10,9 @@
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 
-use fe_cook::imported::{MaterialSource, MeshSource, SceneSource, TextureSource};
+use fe_cook::imported::{
+    MaterialInstanceSource, MaterialSource, MeshSource, SceneSource, TextureSource,
+};
 use fe_cook::schema::{GENERATED_HEADER, format_for_extension, formats, registry};
 use fe_cook::{FontSource, MapSource, ShaderSource};
 use fe_reflect::{Hints, Reflect, Type, check, check_strict, maximal, minimal};
@@ -39,6 +41,7 @@ fn every_format_agrees_with_serde() {
     agrees::<MapSource>();
     agrees::<MeshSource>();
     agrees::<MaterialSource>();
+    agrees::<MaterialInstanceSource>();
     agrees::<TextureSource>();
     agrees::<SceneSource>();
     agrees::<FontSource>();
@@ -107,6 +110,7 @@ fn cooker(file: &Path, value: &Value) -> Result<(), String> {
             .map_err(|e| e.to_string()),
         "fmesh" => typed::<MeshSource>(value)?.validate(),
         "fmat" => typed::<MaterialSource>(value)?.validate(),
+        "fmi" => typed::<MaterialInstanceSource>(value)?.validate(),
         "ftex" => typed::<TextureSource>(value)?.validate(),
         "fscene" => typed::<SceneSource>(value)?.validate(),
         "ffont" => typed::<FontSource>(value)?

@@ -6,7 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use fe_cook::imported::{
-    MATERIAL_EXTENSION, MATERIAL_FORMAT, MESH_EXTENSION, MESH_FORMAT, MaterialSource, MeshSource,
+    MATERIAL_EXTENSION, MATERIAL_FORMAT, MATERIAL_INSTANCE_EXTENSION, MATERIAL_INSTANCE_FORMAT,
+    MESH_EXTENSION, MESH_FORMAT, MaterialInstanceSource, MaterialSource, MeshSource,
     SCENE_EXTENSION, SCENE_FORMAT, SceneSource, TEXTURE_EXTENSION, TEXTURE_FORMAT, TextureSource,
 };
 use fe_cook::{
@@ -31,6 +32,11 @@ pub fn editor_model() -> EditorModel {
     m.register_kind(Arc::new(TypedKind::<MaterialSource>::new(
         MATERIAL_EXTENSION,
         MATERIAL_FORMAT,
+        |s, _| s.validate(),
+    )));
+    m.register_kind(Arc::new(TypedKind::<MaterialInstanceSource>::new(
+        MATERIAL_INSTANCE_EXTENSION,
+        MATERIAL_INSTANCE_FORMAT,
         |s, _| s.validate(),
     )));
     m.register_kind(Arc::new(TypedKind::<TextureSource>::new(
