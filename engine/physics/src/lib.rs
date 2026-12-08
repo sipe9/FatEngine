@@ -13,6 +13,7 @@
 //! - Methods that change the world take `&mut self`; state reads and queries take `&self` and may
 //!   run on several threads at once.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -388,6 +389,8 @@ impl std::error::Error for RestoreError {}
 pub struct PhysicsWorld {
     raw: jolt::World,
     collision_steps: u32,
+    /// Every body's shape and motion, in handle order (debug drawing, tools).
+    bodies: BTreeMap<BodyHandle, (Shape, Motion)>,
 }
 
 impl PhysicsWorld {
@@ -403,6 +406,7 @@ impl PhysicsWorld {
         PhysicsWorld {
             raw: jolt::World::new(&desc, jobs),
             collision_steps: settings.collision_steps.max(1),
+            bodies: BTreeMap::new(),
         }
     }
 
@@ -443,12 +447,23 @@ impl PhysicsWorld {
             activate: desc.motion != Motion::Static,
             user_data: desc.user_data,
         };
-        self.raw.create_body(&raw).map(BodyHandle)
+        let handle = self.raw.create_body(&raw).map(BodyHandle)?;
+        self.bodies
+            .insert(handle, (desc.shape.clone(), desc.motion));
+        Some(handle)
     }
 
     /// Removes a body. A handle that names no body is ignored.
     pub fn remove_body(&mut self, body: BodyHandle) {
         self.raw.destroy_body(body.0);
+        self.bodies.remove(&body);
+    }
+
+    /// Every body with its shape and motion, in handle order.
+    pub fn bodies(&self) -> impl Iterator<Item = (BodyHandle, &Shape, Motion)> + '_ {
+        self.bodies
+            .iter()
+            .map(|(handle, (shape, motion))| (*handle, shape, *motion))
     }
 
     /// Rebuilds the broadphase for fast queries; call it after adding many bodies at once, such as

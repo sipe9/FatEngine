@@ -377,6 +377,30 @@ struct SelectParams
     uint2 reserved; // offset 72
 };
 
+// 48 bytes
+struct GpuDebugLine
+{
+    float4 a; // offset 0
+    float4 b; // offset 16
+    float4 color; // offset 32
+};
+
+// 64 bytes
+struct DebugLineParams
+{
+    uint lines; // offset 0
+    uint first; // offset 4
+    uint vis; // offset 8
+    float hidden; // offset 12
+    uint2 vis_size; // offset 16
+    uint2 target_size; // offset 24
+    float2 jitter; // offset 32
+    float linear_scale; // offset 40
+    float depth_bias; // offset 44
+    float near; // offset 48
+    uint3 reserved; // offset 52
+};
+
 // 1584 bytes
 struct SceneFrame
 {

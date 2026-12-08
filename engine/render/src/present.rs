@@ -501,6 +501,15 @@ impl GpuPresenter {
         }
     }
 
+    /// Adds debug lines (see [`crate::scene_gpu::SceneRenderer::enable_debug_lines`]);
+    /// `Ok(false)` if unchanged or there is no scene renderer.
+    pub fn enable_debug_lines(&mut self, library: &ShaderLibrary) -> Result<bool> {
+        match &mut self.scene {
+            Some(scene) => scene.enable_debug_lines(&self.device, library),
+            None => Ok(false),
+        }
+    }
+
     /// Adds tools' selection: picking and outlines (see
     /// [`crate::scene_gpu::SceneRenderer::enable_selection`]); `Ok(false)` if unchanged.
     pub fn enable_selection(&mut self, library: &ShaderLibrary) -> Result<bool> {

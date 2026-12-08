@@ -94,14 +94,14 @@ Findings:
   - triggers and contact events;
   - constraints;
   - the character controller;
-  - debug draw;
+  - contacts and the broadphase in debug draw (shapes are drawn);
   - a demo map.
 
 ## Implemented: the `PhysicsLab` demo map (2026-12-08)
 [`PhysicsLab`](../../projects/SampleGame/Content/Maps/README.md) is SampleGame's physics demo, built in code ([physics_lab.rs](../../projects/SampleGame/src/physics_lab.rs)) on `fe_game::physics`.
 
 - **Scene:** a pyramid and a tower of boxes, a hopper of balls on a kinematic sweeper, scripted cannonballs. It runs a 20-second cycle that rolls back to its first snapshot.
-- **Keys:** Space throws a ball; R rewinds 2 s from a quarter-second history of snapshots.
+- **Keys:** Space throws a ball; R rewinds 2 s from a quarter-second history of snapshots; G shows the physics lines (below).
 - **Engine side:** `fe_game` re-exports `fe_physics` as `fe_game::physics`, and `InitContext::jobs` hands the game the engine's job system, so the lab steps on `fe_core::jobs`.
 - **Cost:** a step takes 0.2–0.6 ms (release, 24 threads) with about 100 bodies in play.
 - **Tests** ([physics_lab.rs](../../projects/SampleGame/src/physics_lab.rs)):
@@ -115,10 +115,17 @@ Findings:
 
 The lab avoids it by creating every body once and keeping balls asleep in a pool until they are needed. Networking rollback (N9) will need the same guarantee when it re-creates a body that was removed after the snapshot. Jolt can create a body with a chosen id (`BodyInterface::CreateBodyWithID`); `fe_physics` does not offer that yet.
 
-## Work breakdown
+## Implemented: debug draw of bodies (2026-12-08)
+`fe_game::physics_debug::draw_world` adds every body of a `PhysicsWorld` (or those a filter accepts) to the frame's 3D debug lines ([renderer.md](renderer.md#implemented-3d-debug-lines-2026-12-08)).
+
+- **Shapes:** boxes as their edges, spheres as three great circles that turn with the body, capsules as end rings, side lines and arcs. Convex hulls are drawn as their points, each joined to its nearest neighbour.
+- **Colours** by motion: static grey, kinematic orange, dynamic green while awake and blue asleep. Optional yellow arrows show each moving body's velocity, as far as it goes in 0.1 s.
+- **Engine side:** `PhysicsWorld::bodies()` lists every body with its shape and motion.
+- **In PhysicsLab**, G toggles the lines, without the balls parked in the pool. Lines behind a surface show faintly, so the hopper's balls read through its walls.
+
 1. D-011 spike (Box3D vs Jolt): done 2026-12-08, Jolt chosen
 2. `fe_physics` API + Jolt backend: bodies, stepping on `fe_core::jobs`, queries, rollback state: done 2026-12-08
-3. A PhysicsLab demo map: done 2026-12-08. Next: shape cooking + body creation from ECS; debug draw
+3. A PhysicsLab demo map: done 2026-12-08; debug draw of shapes: done 2026-12-08. Next: shape cooking + body creation from ECS; contacts in debug draw
 4. Character controller
 5. Streaming integration (per-cell bodies, batched add/remove)
 6. Constraints + ragdolls

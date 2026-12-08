@@ -70,7 +70,8 @@ Intermediate map assets (`*.fmap`, canonical JSON per D-008). The cooker turns t
     into a pen with a kinematic sweeper.
   - **Timeline:** cannonballs hit the pyramid at 8 s and the tower at 12 s. At 20 s the lab
     rolls back to its first snapshot and starts over, the same every cycle.
-  - **Keys:** Space throws a ball from the camera; R rewinds 2 s.
+  - **Keys:** Space throws a ball from the camera; R rewinds 2 s; G outlines every body
+    (the physics debug lines).
   - **Display:** sleeping bodies are drawn greyed. The header shows the bodies in play, the
     awake ones and the step time.
   - **Bodies are never added or removed:** every ball waits asleep in a pool under the slab and

@@ -62,6 +62,9 @@ pub struct Scene {
     /// Bumped on every material change (the GPU scene re-uploads the table).
     materials_version: u64,
     pub camera: Camera,
+    /// This frame's debug lines ([`crate::debug`]); the game loop empties it before each
+    /// `present`.
+    pub debug: crate::debug::DebugDraw,
     /// Linear RGB behind everything, as displayed (not exposed), without an atmosphere.
     pub background: [f32; 3],
     /// The directional light (M6.1, [`crate::lighting`]).
@@ -128,6 +131,7 @@ impl Scene {
             materials: vec![MaterialData::default_material()],
             materials_version: 1,
             camera: Camera::default(),
+            debug: crate::debug::DebugDraw::new(),
             background: [0.0; 3],
             sun: Sun::default(),
             sky: [crate::lighting::default_sky_nits(); 3],

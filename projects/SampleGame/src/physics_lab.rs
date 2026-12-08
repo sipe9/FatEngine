@@ -25,7 +25,8 @@ use fe_game::physics::{
     BodyDesc, BodyHandle, BodyState, Motion, PhysicsSettings, PhysicsState, PhysicsWorld, Shape,
     ShapeKind, StateScope,
 };
-use fe_game::{BuiltinMesh, InputCommand, InstanceDesc, Key, LinearRgb, Scene};
+use fe_game::physics_debug::{PhysicsDebugOptions, draw_world};
+use fe_game::{BuiltinMesh, DebugDraw, InputCommand, InstanceDesc, Key, LinearRgb, Scene};
 
 /// The map's name.
 pub const PHYSICS_LAB_MAP: &str = "PhysicsLab";
@@ -407,6 +408,20 @@ impl PhysicsLab {
                 },
             );
         }
+    }
+
+    /// Every body in play outlined as debug lines, with velocity arrows.
+    pub fn draw_debug(&self, debug: &mut DebugDraw) {
+        draw_world(
+            &self.world,
+            debug,
+            PhysicsDebugOptions { velocities: true },
+            |handle| {
+                self.world
+                    .body(handle)
+                    .is_some_and(|s| s.position.y > POOL_Y + 1.0)
+            },
+        );
     }
 
     fn in_play(&self, body: &LabBody) -> Option<BodyState> {

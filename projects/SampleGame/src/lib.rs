@@ -59,6 +59,8 @@ pub struct SampleGame {
     pub interior: Option<InteriorProps>,
     /// `PhysicsLab`: the physics demo.
     pub lab: Option<PhysicsLab>,
+    /// `PhysicsLab`: its bodies outlined as debug lines (G; a view, not simulation state).
+    pub show_physics: bool,
     /// Fixed step length in seconds, from `init`.
     dt: f64,
     quit: bool,
@@ -513,6 +515,9 @@ impl Game for SampleGame {
         }
         if let Some(lab) = &mut self.lab {
             lab.simulate(ctx.dt, ctx.input, &lab_camera(ctx.tick.0));
+            if ctx.input.pressed(Key::G) {
+                self.show_physics = !self.show_physics;
+            }
         }
     }
 
@@ -561,6 +566,7 @@ impl Game for SampleGame {
                 "cycle_time": lab.cycle_time(self.dt),
                 "cycles": lab.cycles(),
                 "rewinds": lab.rewinds(),
+                "show_physics": self.show_physics,
                 "overflows": lab.overflows(),
                 "step_ms": lab.step_ms,
                 "state_hash": format!("{:016x}", lab.state_hash()),
@@ -739,6 +745,9 @@ impl SampleGame {
     fn present_lab(&self, lab: &PhysicsLab, ctx: &mut PresentContext<'_>) {
         ctx.scene.camera = lab_camera(ctx.tick.0);
         lab.present(ctx.scene);
+        if self.show_physics {
+            lab.draw_debug(&mut ctx.scene.debug);
+        }
         self.present_header(ctx);
         let scale = ctx.scale.max(1.0);
         let text_size = (16.0 * scale) as u32;
@@ -767,7 +776,7 @@ impl SampleGame {
             3 * line + margin,
             text_size,
             DIM,
-            "Space  throw a ball      R  rewind 2 s",
+            "Space  throw a ball      R  rewind 2 s      G  physics lines",
         );
     }
 

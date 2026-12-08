@@ -582,6 +582,45 @@ pub struct ResolveParams {
     pub tonemap: u32,
 }
 
+/// One world-space debug line (`crate::debug::DebugDraw`, `Engine/Shaders/Debug`).
+#[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
+#[repr(C)]
+pub struct GpuDebugLine {
+    /// The ends in world space (xyz); `a.w` is half the width in pixels, `b.w` unused.
+    pub a: [f32; 4],
+    pub b: [f32; 4],
+    /// Linear RGB and alpha.
+    pub color: [f32; 4],
+}
+
+/// Root constants of `Engine/Shaders/Debug`: the debug lines over the resolved frame.
+#[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
+#[repr(C)]
+pub struct DebugLineParams {
+    /// Structured buffer of `GpuDebugLine`s (bindless) and this draw's first line in it.
+    pub lines: u32,
+    pub first: u32,
+    /// The visibility buffer (SRV) whose depth hides lines behind surfaces; `u32::MAX`: none
+    /// (the forward path), every line is drawn in full.
+    pub vis: u32,
+    /// The alpha scale of the parts of a line behind a surface.
+    pub hidden: f32,
+    /// The visibility buffer's size and the target's, in pixels.
+    pub vis_size: [u32; 2],
+    pub target_size: [u32; 2],
+    /// TAA's jitter this frame in clip space units (x, y): taken back off the frame's
+    /// view-projection (`SceneFrame`, `b1`), since lines go over the resolved frame.
+    pub jitter: [f32; 2],
+    /// HDR targets: colours are written linear times this; 0: sRGB-encoded (SDR).
+    pub linear_scale: f32,
+    /// How much nearer than a surface's depth, as a fraction of it, a line must be to count as
+    /// in front (lines drawn on a surface stay visible).
+    pub depth_bias: f32,
+    /// The camera's near plane distance: segments are cut where they cross it.
+    pub near: f32,
+    pub reserved: [u32; 3],
+}
+
 /// Root constants of `Engine/Shaders/Select`: what a tool's click hits, and the outline of
 /// selected and hovered instances (visibility path).
 #[derive(Debug, Clone, Copy, PartialEq, Default, GpuStruct)]
@@ -1280,6 +1319,8 @@ pub fn gpu_types() -> Vec<GpuStructInfo> {
         info::<StabilityParams>(),
         info::<ResolveParams>(),
         info::<SelectParams>(),
+        info::<GpuDebugLine>(),
+        info::<DebugLineParams>(),
         info::<SceneFrame>(),
         info::<GpuLight>(),
         info::<GpuShadowView>(),

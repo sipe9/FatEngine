@@ -26,6 +26,7 @@ mod gpu;
 mod hot_reload;
 mod input;
 mod perf;
+pub mod physics_debug;
 pub mod placement;
 mod present;
 pub mod replay;
@@ -60,6 +61,7 @@ pub use fe_physics as physics;
 pub use fe_platform;
 pub use fe_platform::{DrawList, GamepadAxis, GamepadButton, Key, LinearRgb, MouseButton};
 pub use fe_render::atmosphere::TimeOfDay;
+pub use fe_render::debug::DebugDraw;
 pub use fe_render::mesh::{BuiltinMesh, MeshId};
 pub use fe_render::scene::{InstanceDesc, InstanceField, Scene};
 pub use gpu::GpuArg;
@@ -209,7 +211,8 @@ pub struct PresentContext<'a> {
     pub tick: Tick,
     /// The frame's 2D draw list, drawn over the scene.
     pub draw: &'a mut DrawList,
-    /// The 3D scene (persistent across frames; a map's `instance_field` populates it). Change
+    /// The 3D scene (persistent across frames; a map's `instance_field` populates it; its
+    /// `debug` lines are emptied before each call, so add them every frame). Change
     /// only what changed: per-frame cost follows the number of changes. Its background is the
     /// map's clear color; set the camera every frame you want it to move. While the scene is
     /// active, the draw list's clears are ignored.
@@ -727,6 +730,9 @@ impl Services<'_> {
                         if name == fe_render::scene_gpu::SHADOWS_LIBRARY {
                             self.presenter.reload_shadows(library);
                         }
+                        if name == fe_render::scene_gpu::DEBUG_LIBRARY {
+                            self.presenter.enable_debug_lines(Some(library));
+                        }
                         match cache.refresh(&name, library) {
                             Ok(0) => {}
                             Ok(count) => {
@@ -961,6 +967,7 @@ pub fn run_in_mode<G: Game>(
         shaders.get(fe_render::scene_gpu::SCENE_LIBRARY),
         scene.is_active(),
     );
+    presenter.enable_debug_lines(shaders.get(fe_render::scene_gpu::DEBUG_LIBRARY));
     // `--vt-debug mip` is the debug view `vt-mip` (and so on).
     #[cfg(windows)]
     let vt_debug_view = args
@@ -1426,6 +1433,8 @@ fn main_loop<G: Game>(
             {
                 fe_core::profile_scope!("present");
                 draw.reset();
+                // Debug lines are drawn for the frame that adds them (`fe_render::debug`).
+                services.scene.debug.clear();
                 G::present(
                     game,
                     &mut PresentContext {

@@ -15,6 +15,14 @@
 - Use a **visibility buffer** architecture: geometry is rasterized once and materials are shaded afterwards. This suits virtual geometry, where triangles are tiny.
 - Provide the frame features a modern renderer needs: HDR, physically based materials, temporal upscaling, post-processing and debug views.
 
+## Implemented (3D debug lines, 2026-12-08)
+- **`fe_render::debug::DebugDraw`** (`Scene::debug`): a list of world-space segments for one frame, with helpers for boxes, circles, spheres, capsules, arrows, crosses and axes. The game loop empties it before each `present`, so whatever is added there is drawn that frame: no handles, nothing to remove.
+- **The `debug-lines` pass** (library `Engine/Shaders/Debug`) runs after the scene resolve and before the selection outline, as one instanced draw with six vertices per line. Each segment is cut at the near plane, then widened in screen space into a quad of constant pixel width (1.5 px by default) with an anti-aliased edge, and alpha blended over the resolved frame at output size. It projects with the frame's view-projection minus TAA's jitter, so lines stand still.
+- **X-ray:** in the visibility path each pixel of a line compares its depth with the visibility buffer's. Behind a surface it is drawn at a quarter of its alpha (`DebugDraw::HIDDEN_ALPHA`); a small relative bias keeps lines lying on a surface solid. The forward path has no depth to compare and draws every line in full.
+- **Colour** is linear RGB, encoded to sRGB for SDR output and scaled to paper white for HDR output.
+- **Physics:** `fe_game::physics_debug::draw_world` outlines a `PhysicsWorld`'s bodies coloured by how they move (static grey, kinematic orange, awake green, asleep blue), with optional velocity arrows ([physics.md](physics.md#implemented-debug-draw-of-bodies-2026-12-08)).
+- **Not yet:** the lines are always compiled in, not behind `dev_tools` ([build-targets.md](build-targets.md)); there are no depth-tested-only or screen-space (2D) variants, and no text labels in 3D.
+
 ## Implemented (M2.2: presentation)
 - **`fe_render::GpuPresenter`:** each frame, it waits for its frame-in-flight slot (2 slots) and rasterizes the `DrawList` on the CPU canvas (temporary, until GPU 2D in M2.5). It writes the pixels into the slot's upload buffer, copies them into a persistent **frame texture**, and for windows copies the frame texture into the current swapchain back buffer and presents it.
 - **Screenshots** read the frame texture back from the GPU (with `FLIP_DISCARD`, a presented back buffer may not be read). So agents' and tests' screenshots are what the GPU produced.

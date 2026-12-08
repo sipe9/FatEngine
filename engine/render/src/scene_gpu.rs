@@ -54,15 +54,16 @@ use crate::mesh::{MaterialData, MeshData};
 use crate::scene::Scene;
 use crate::types::{
     ATMOSPHERE_FOG, ATMOSPHERE_ON, AtmosphereParams, CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE,
-    ClearParams, CompositeParams, CullParams, DrawArgs, DrawParams, ExposureParams, GI_CACHE,
-    GI_DEBUG, GI_HISTORY, GI_ON, GI_RESTART, GpuBvhNode, GpuCacheEntry, GpuChunk, GpuDraw,
-    GpuGiCascade, GpuInstance, GpuLight, GpuMaterial, GpuMesh, GpuMotion, GpuProbe, GpuScreenProbe,
-    GpuShadowView, GpuVCluster, GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION,
-    LightCullParams, MAX_HZB_LEVELS, MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE,
-    RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED, RT_REFERENCE_PIXEL_CENTER, ResolveParams, RtParams,
-    SCREEN_PROBES_HISTORY, SCREEN_PROBES_ON, SHADOW_VIEW_RESET, ScatterParams, SceneFrame,
-    SceneVertex, SelectParams, ShadowParams, StabilityParams, TaaParams, VSM_LEVELS, VSM_PAGE,
-    VSM_PAGES, VT_TEXTURE_FLAG, VisCluster, VisParams,
+    ClearParams, CompositeParams, CullParams, DebugLineParams, DrawArgs, DrawParams,
+    ExposureParams, GI_CACHE, GI_DEBUG, GI_HISTORY, GI_ON, GI_RESTART, GpuBvhNode, GpuCacheEntry,
+    GpuChunk, GpuDebugLine, GpuDraw, GpuGiCascade, GpuInstance, GpuLight, GpuMaterial, GpuMesh,
+    GpuMotion, GpuProbe, GpuScreenProbe, GpuShadowView, GpuVCluster, GpuVirtualTexture,
+    InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, LightCullParams, MAX_HZB_LEVELS,
+    MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED,
+    RT_REFERENCE_PIXEL_CENTER, ResolveParams, RtParams, SCREEN_PROBES_HISTORY, SCREEN_PROBES_ON,
+    SHADOW_VIEW_RESET, ScatterParams, SceneFrame, SceneVertex, SelectParams, ShadowParams,
+    StabilityParams, TaaParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster,
+    VisParams,
 };
 
 /// Shader library of the GPU scene.
@@ -71,6 +72,12 @@ pub const SCENE_LIBRARY: &str = "Engine/Shaders/Scene";
 pub const VISIBILITY_LIBRARY: &str = "Engine/Shaders/Visibility";
 /// The shader library of virtual shadow maps (M6.4).
 pub const SHADOWS_LIBRARY: &str = "Engine/Shaders/Shadows";
+/// The shader library of debug lines ([`crate::debug`]).
+pub const DEBUG_LIBRARY: &str = "Engine/Shaders/Debug";
+/// How much nearer than a surface, as a fraction of its depth, a debug line must be to show as
+/// in front of it (lines on a surface, such as a box's edges, stay solid).
+const DEBUG_DEPTH_BIAS: f32 = 0.004;
+
 /// The shader library of tools' selection: picking and outlines (editor viewports).
 pub const SELECT_LIBRARY: &str = "Engine/Shaders/Select";
 /// The selection outline's colour (sRGB, the editor's accent) and width in pixels.
@@ -327,6 +334,42 @@ fn entry<'a>(library: &'a ShaderLibrary, name: &str, stage: ShaderStage) -> Resu
         )));
     }
     Ok(&e.bytecode)
+}
+
+/// Debug lines (`Engine/Shaders/Debug`) over the resolved frame.
+#[derive(Debug)]
+struct DebugPipelines {
+    lines: GraphicsPipeline,
+    digest: [u8; 32],
+}
+
+impl DebugPipelines {
+    fn build(device: &Device, library: &ShaderLibrary, format: Format) -> Result<DebugPipelines> {
+        Ok(DebugPipelines {
+            lines: device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                name: "Engine/Shaders/Debug:lines",
+                shaders: GraphicsShaders::Vertex {
+                    vertex: entry(library, "lines_vs", ShaderStage::Vertex)?,
+                    pixel: entry(library, "lines_ps", ShaderStage::Pixel)?,
+                },
+                color_formats: &[format],
+                blend: fe_rhi::BlendMode::Alpha,
+                cull: CullMode::None,
+                depth: None,
+            })?,
+            digest: library.digest,
+        })
+    }
+}
+
+/// This frame's debug lines in the upload ring.
+#[derive(Debug, Clone, Copy)]
+struct DebugLinesFrame {
+    first: u32,
+    count: u32,
+    /// TAA's jitter in clip space units, taken back off the frame's view-projection.
+    jitter: [f32; 2],
+    near: f32,
 }
 
 /// Tools' selection (`Engine/Shaders/Select`): the pick and the outline over the frame.
@@ -1882,6 +1925,8 @@ pub struct SceneFrameData {
     /// Instances marked selected or hovered: the outline draws (visibility path, select
     /// pipelines).
     outline: bool,
+    /// The scene's debug lines (with the debug pipelines).
+    debug_lines: Option<DebugLinesFrame>,
 }
 
 /// Draws a [`Scene`] through the render graph.
@@ -1917,6 +1962,8 @@ pub struct SceneRenderer {
     updates_srv: Descriptor,
     /// The ring viewed as structured buffers of local lights (M6.1).
     lights_srv: Descriptor,
+    /// The ring viewed as structured buffers of debug lines.
+    debug_lines_srv: Descriptor,
     /// Local shadow views (M6.5) over the upload ring.
     views_srv: Descriptor,
     /// The ring as `uint` words (the light grid for ray hits, M7.2).
@@ -2002,6 +2049,8 @@ pub struct SceneRenderer {
     /// asked for (output pixels) with their tags, not drawn yet; per frame slot, the picks'
     /// readback and the tags a frame wrote there; the picks read and not yet taken.
     select: Option<SelectPipelines>,
+    /// Debug lines ([`SceneRenderer::enable_debug_lines`]).
+    debug_lines: Option<DebugPipelines>,
     pick_requests: Vec<((u32, u32), u32)>,
     pick_readback: Vec<(Buffer, Vec<u32>)>,
     picked: Vec<Picked>,
@@ -2473,6 +2522,12 @@ impl SceneRenderer {
                 stride: GpuLight::SIZE as u32,
             },
         )?;
+        let debug_lines_srv = device.create_buffer_srv(
+            ring.buffer(),
+            BufferView::Structured {
+                stride: GpuDebugLine::SIZE as u32,
+            },
+        )?;
         let views_srv = device.create_buffer_srv(
             ring.buffer(),
             BufferView::Structured {
@@ -2519,6 +2574,7 @@ impl SceneRenderer {
             updates_srv,
             words_srv,
             lights_srv,
+            debug_lines_srv,
             views_srv,
             dfg,
             dfg_srv,
@@ -2606,6 +2662,7 @@ impl SceneRenderer {
                 .collect(),
             stability_samples: Vec::new(),
             select: None,
+            debug_lines: None,
             pick_requests: Vec::new(),
             pick_readback: Vec::new(),
             picked: Vec::new(),
@@ -2740,6 +2797,20 @@ impl SceneRenderer {
             return Ok(false);
         }
         self.shadow_pipelines = Some(ShadowPipelines::build(device, library)?);
+        Ok(true)
+    }
+
+    /// Adds debug lines (`Engine/Shaders/Debug`): [`Scene::debug`] is drawn over the frame.
+    /// Rebuilds them from a reloaded library; `Ok(false)` if unchanged.
+    pub fn enable_debug_lines(&mut self, device: &Device, library: &ShaderLibrary) -> Result<bool> {
+        if self
+            .debug_lines
+            .as_ref()
+            .is_some_and(|p| p.digest == library.digest)
+        {
+            return Ok(false);
+        }
+        self.debug_lines = Some(DebugPipelines::build(device, library, self.format)?);
         Ok(true)
     }
 
@@ -4461,8 +4532,25 @@ impl SceneRenderer {
         let bytes = bytes_of(std::slice::from_ref(&frame));
         let slice = self.ring.alloc(device, bytes.len() as u64, 256)?;
         slice.bytes.copy_from_slice(bytes);
+        let frame_constants = slice.gpu_address;
+        // Debug lines: projected without TAA's jitter, onto the resolved frame.
+        let debug_lines = if self.debug_lines.is_some() && !scene.debug.is_empty() {
+            let lines = scene.debug.lines();
+            let first = self.ring_elements(device, bytes_of(lines), GpuDebugLine::SIZE)?;
+            Some(DebugLinesFrame {
+                first,
+                count: lines.len() as u32,
+                jitter: [
+                    2.0 * jitter[0] / size.0 as f32,
+                    -2.0 * jitter[1] / size.1 as f32,
+                ],
+                near: scene.camera.near,
+            })
+        } else {
+            None
+        };
         Ok(SceneFrameData {
-            frame_constants: slice.gpu_address,
+            frame_constants,
             update_first,
             update_count,
             clear,
@@ -4497,6 +4585,7 @@ impl SceneRenderer {
             reflections: reflection_settings.is_some(),
             fog: fog_frame,
             outline: scene.selected_count() + scene.hovered_count() > 0,
+            debug_lines,
         })
     }
 
@@ -6208,6 +6297,42 @@ impl SceneRenderer {
                 ctx.cmd.draw(3, 1);
                 Ok(())
             });
+        if let (Some(debug), Some(lines)) = (self.debug_lines.as_ref(), frame.debug_lines) {
+            let vis = vis_outputs.map(|o| o.vis);
+            let lines_srv = self.debug_lines_srv.index();
+            let linear_scale = if self.display.mode != crate::exposure::HdrOutput::Off {
+                self.display.paper_white / 80.0
+            } else {
+                0.0
+            };
+            let mut pass = graph.add_pass("debug-lines");
+            if let Some(vis) = vis {
+                pass = pass.texture(vis, TextureUse::Sampled);
+            }
+            pass.texture(target, TextureUse::RenderTarget)
+                .execute(move |ctx| {
+                    ctx.cmd.begin_render(&[ctx.res.rtv(target)], None);
+                    ctx.cmd.set_graphics_pipeline(&debug.lines);
+                    ctx.cmd.set_frame_constants(frame.frame_constants);
+                    ctx.cmd
+                        .set_constants(&DebugLineParams {
+                            lines: lines_srv,
+                            first: lines.first,
+                            vis: vis.map_or(u32::MAX, |v| ctx.res.srv(v)),
+                            hidden: crate::debug::DebugDraw::HIDDEN_ALPHA,
+                            vis_size: [size.0, size.1],
+                            target_size: [output.0, output.1],
+                            jitter: lines.jitter,
+                            linear_scale,
+                            depth_bias: DEBUG_DEPTH_BIAS,
+                            near: lines.near,
+                            reserved: [0; 3],
+                        })
+                        .map_err(|e| invalid(e.0))?;
+                    ctx.cmd.draw(6, lines.count);
+                    Ok(())
+                });
+        }
         if let (Some(select), Some(outputs)) = (self.select.as_ref(), vis_outputs) {
             let params = SelectParams {
                 vis_size: [size.0, size.1],

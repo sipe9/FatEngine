@@ -14,6 +14,7 @@
 //! The GPU scene arrives in M2.7.
 
 pub mod atmosphere;
+pub mod debug;
 pub mod exposure;
 pub mod fog;
 pub mod gi;

@@ -329,9 +329,24 @@ fn removed_bodies_are_gone() {
     assert!(w.body(g).is_none());
     assert!(w.cast_ray(DVec3::Y, -Vec3::Y, 5.0, None).is_none());
     w.remove_body(g); // a second time is ignored
+    assert_eq!(w.bodies().count(), 0);
     // A new body may reuse the slot; the old handle still names nothing.
     let again = ground(&mut w, DVec3::ZERO);
     assert_ne!(again, g);
+    let listed: Vec<_> = w
+        .bodies()
+        .map(|(h, s, m)| (h, s.kind().clone(), m))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![(
+            again,
+            fe_physics::ShapeKind::Cuboid {
+                half_extents: Vec3::new(50.0, 0.5, 50.0)
+            },
+            fe_physics::Motion::Static
+        )]
+    );
     assert!(w.body(g).is_none());
 }
 
