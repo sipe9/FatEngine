@@ -59,6 +59,7 @@ fe_import = { path = "tools/import" }
 fe_automation = { path = "engine/automation" }
 fe_game = { path = "engine/game" }
 fe_mcp = { path = "engine/mcp" }
+fe_physics = { path = "engine/physics" }
 fe_physics_jolt = { path = "engine/physics_jolt" }
 fe_cook = { path = "tools/cook" }
 fe_ddc = { path = "tools/ddc" }

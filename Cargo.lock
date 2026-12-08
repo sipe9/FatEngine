@@ -583,6 +583,7 @@ dependencies = [
  "fe_io",
  "fe_math",
  "fe_mcp",
+ "fe_physics",
  "fe_platform",
  "fe_render",
  "fe_rhi",

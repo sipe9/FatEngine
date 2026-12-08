@@ -461,6 +461,7 @@ dependencies = [
  "fe_io",
  "fe_math",
  "fe_mcp",
+ "fe_physics",
  "fe_platform",
  "fe_render",
  "fe_rhi",
@@ -525,6 +526,23 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "fe_physics"
+version = "0.1.0"
+dependencies = [
+ "fe_core",
+ "fe_math",
+ "fe_physics_jolt",
+]
+
+[[package]]
+name = "fe_physics_jolt"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "fe_core",
 ]
 
 [[package]]

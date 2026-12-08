@@ -97,10 +97,28 @@ Findings:
   - debug draw;
   - a demo map.
 
+## Implemented: the `PhysicsLab` demo map (2026-12-08)
+[`PhysicsLab`](../../projects/SampleGame/Content/Maps/README.md) is SampleGame's physics demo, built in code ([physics_lab.rs](../../projects/SampleGame/src/physics_lab.rs)) on `fe_game::physics`.
+
+- **Scene:** a pyramid and a tower of boxes, a hopper of balls on a kinematic sweeper, scripted cannonballs. It runs a 20-second cycle that rolls back to its first snapshot.
+- **Keys:** Space throws a ball; R rewinds 2 s from a quarter-second history of snapshots.
+- **Engine side:** `fe_game` re-exports `fe_physics` as `fe_game::physics`, and `InitContext::jobs` hands the game the engine's job system, so the lab steps on `fe_core::jobs`.
+- **Cost:** a step takes 0.2–0.6 ms (release, 24 threads) with about 100 bodies in play.
+- **Tests** ([physics_lab.rs](../../projects/SampleGame/src/physics_lab.rs)):
+  - the shots knock down the pyramid, then the tower;
+  - the second cycle is bit-identical to the first;
+  - the result is the same with and without workers;
+  - after a throw, R lands on exactly the state the first pass had, and a second R goes back past the throw.
+- **Packaged:** a packaged build gives the same picture as editor-standalone at the same tick.
+
+**Finding: a replay is bit-exact only with the same body ids.** Jolt orders contacts in the solver by a hash of the two bodies' ids, and an id carries its slot's sequence number. A body removed and added again gets a new sequence number, so a cycle that re-created its balls drifted from the first by an ULP within about 2 s.
+
+The lab avoids it by creating every body once and keeping balls asleep in a pool until they are needed. Networking rollback (N9) will need the same guarantee when it re-creates a body that was removed after the snapshot. Jolt can create a body with a chosen id (`BodyInterface::CreateBodyWithID`); `fe_physics` does not offer that yet.
+
 ## Work breakdown
 1. D-011 spike (Box3D vs Jolt): done 2026-12-08, Jolt chosen
 2. `fe_physics` API + Jolt backend: bodies, stepping on `fe_core::jobs`, queries, rollback state: done 2026-12-08
-3. Shape cooking + body creation from ECS; debug draw; a PhysicsLab demo map
+3. A PhysicsLab demo map: done 2026-12-08. Next: shape cooking + body creation from ECS; debug draw
 4. Character controller
 5. Streaming integration (per-cell bodies, batched add/remove)
 6. Constraints + ragdolls

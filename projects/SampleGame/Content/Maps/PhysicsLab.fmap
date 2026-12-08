@@ -1,0 +1,24 @@
+{
+  "format": "fe.map",
+  "schema_version": 2,
+  "guid": "fbe89398-b29f-48bc-b97b-7b70a6d8cdc3",
+  "name": "PhysicsLab",
+  "notes": "Physics demo (D-011): a pyramid and a tower of boxes, a hopper of balls on a kinematic sweeper, scripted cannonballs, a 20-second cycle that rolls back to its first snapshot. Space throws a ball, R rewinds two seconds.",
+  "settings": {
+    "clear_color": [
+      0.32,
+      0.45,
+      0.62
+    ],
+    "lighting": {
+      "ev100": 14.0,
+      "atmosphere": {},
+      "time_of_day": {
+        "latitude": 45.0,
+        "day": 172.0,
+        "hour": 15.0
+      },
+      "auto_exposure": {}
+    }
+  }
+}

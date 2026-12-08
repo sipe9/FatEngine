@@ -31,8 +31,17 @@ VTEX = "Virtual textures"
 INSTANCES = "Instances & culling"
 ASSETS = "Assets & basics"
 GI = "Global illumination"
+PHYSICS = "Physics"
 
 SCENARIOS: tuple[Scenario, ...] = (
+    # Physics (D-011).
+    Scenario(
+        "physicslab",
+        "PhysicsLab: boxes, balls and cannonballs on Jolt; Space throws, R rewinds 2 s",
+        "Maps/PhysicsLab",
+        group=PHYSICS,
+        frames=560,
+    ),
     # Global illumination (M7).
     Scenario(
         "gicornell",

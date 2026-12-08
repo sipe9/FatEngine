@@ -4,11 +4,14 @@
 //! state only advances in `simulate`, from the tick's `InputCommand` and tick time, never from
 //! devices or wall-clock time. `present` only reads state (rule N1).
 
+pub mod physics_lab;
+
 use fe_game::math::{Affine3A, Camera, Quat, Sphere, Vec3};
 use fe_game::{
     BuiltinMesh, Game, GamepadAxis, InitContext, InputCommand, InstanceDesc, InstanceField, Key,
     LinearRgb, PlacedNode, PresentContext, SimContext, TimeOfDay,
 };
+use physics_lab::{PHYSICS_LAB_MAP, PhysicsLab, lab_camera};
 
 /// Boot map layout constants, shared with screenshot tests (and agents, M1.5).
 pub mod boot_layout {
@@ -54,6 +57,10 @@ pub struct SampleGame {
     pub placed: Option<Sphere>,
     /// `GIInterior`: its door node and its lamp's power (the map's first light).
     pub interior: Option<InteriorProps>,
+    /// `PhysicsLab`: the physics demo.
+    pub lab: Option<PhysicsLab>,
+    /// Fixed step length in seconds, from `init`.
+    dt: f64,
     quit: bool,
 }
 
@@ -484,6 +491,10 @@ impl Game for SampleGame {
             spacing: f.spacing,
         });
         self.placed = ctx.placed_bounds;
+        self.dt = ctx.step.dt();
+        if self.map_name == PHYSICS_LAB_MAP {
+            self.lab = Some(PhysicsLab::new(Some(ctx.jobs.clone())));
+        }
         if self.map_name == GI_INTERIOR_MAP {
             let door = ctx.placed_nodes.iter().find(|n| n.name == "Door").cloned();
             let lamp = ctx.map.settings.lighting.lights.first().map(|l| l.lumens);
@@ -500,6 +511,9 @@ impl Game for SampleGame {
         if ctx.input.pressed(Key::Escape) {
             self.quit = true;
         }
+        if let Some(lab) = &mut self.lab {
+            lab.simulate(ctx.dt, ctx.input, &lab_camera(ctx.tick.0));
+        }
     }
 
     fn wants_quit(&self) -> bool {
@@ -508,7 +522,7 @@ impl Game for SampleGame {
 
     fn debug_state(&self) -> Option<fe_game::serde_json::Value> {
         let echo = &self.echo;
-        Some(fe_game::serde_json::json!({
+        let mut state = fe_game::serde_json::json!({
             "map": self.map_name,
             "mode": self.mode,
             "ticks": self.ticks_simulated,
@@ -538,14 +552,28 @@ impl Game for SampleGame {
                     "right_trigger": echo.pad_axis(GamepadAxis::RightTrigger),
                 },
             },
-        }))
+        });
+        if let Some(lab) = &self.lab {
+            state["physics"] = fe_game::serde_json::json!({
+                "bodies": lab.bodies_in_play(),
+                "awake": lab.active_count(),
+                "thrown": lab.thrown(),
+                "cycle_time": lab.cycle_time(self.dt),
+                "cycles": lab.cycles(),
+                "rewinds": lab.rewinds(),
+                "overflows": lab.overflows(),
+                "step_ms": lab.step_ms,
+                "state_hash": format!("{:016x}", lab.state_hash()),
+            });
+        }
+        Some(state)
     }
 
     fn checkpoint(&self) -> Option<fe_game::serde_json::Value> {
         // Simulation state only (no run mode, map metadata or presentation): replays recorded
         // in one run mode must verify in the others.
         let echo = &self.echo;
-        Some(fe_game::serde_json::json!({
+        let mut checkpoint = fe_game::serde_json::json!({
             "ticks": self.ticks_simulated,
             "sim_time": self.sim_time,
             "quit": self.quit,
@@ -559,10 +587,19 @@ impl Game for SampleGame {
             "wheel": echo.wheel,
             "pad_buttons": echo.pad_buttons,
             "pad_axes": echo.pad_axes,
-        }))
+        });
+        if let Some(lab) = &self.lab {
+            // Every body's exact state: replays verify the physics bit for bit.
+            checkpoint["physics"] = format!("{:016x}", lab.state_hash()).into();
+        }
+        Some(checkpoint)
     }
 
     fn present(&self, ctx: &mut PresentContext<'_>) {
+        if let Some(lab) = &self.lab {
+            self.present_lab(lab, ctx);
+            return;
+        }
         if let Some(field) = &self.field {
             self.present_field(field, ctx);
             return;
@@ -698,6 +735,42 @@ impl Game for SampleGame {
 }
 
 impl SampleGame {
+    /// `PhysicsLab`: the bodies, the orbiting camera, and a header with the physics figures.
+    fn present_lab(&self, lab: &PhysicsLab, ctx: &mut PresentContext<'_>) {
+        ctx.scene.camera = lab_camera(ctx.tick.0);
+        lab.present(ctx.scene);
+        self.present_header(ctx);
+        let scale = ctx.scale.max(1.0);
+        let text_size = (16.0 * scale) as u32;
+        let line = (text_size as f32 * 1.45) as i32;
+        let margin = (16.0 * scale) as i32;
+        let (width, _) = ctx.size;
+        ctx.draw
+            .rect(0, 2 * line + 2 * margin, width, (2 * line) as u32, HEADER);
+        ctx.draw.text(
+            margin,
+            2 * line + margin,
+            text_size,
+            TEXT,
+            format!(
+                "bodies {}   awake {}   step {:.2} ms   {:.1} s of {:.0}   rewinds {}",
+                lab.bodies_in_play(),
+                lab.active_count(),
+                lab.step_ms,
+                lab.cycle_time(self.dt),
+                physics_lab::CYCLE_SECONDS,
+                lab.rewinds(),
+            ),
+        );
+        ctx.draw.text(
+            margin,
+            3 * line + margin,
+            text_size,
+            DIM,
+            "Space  throw a ball      R  rewind 2 s",
+        );
+    }
+
     /// 3D maps: the scripted camera, the spinners, and a small header over the scene.
     fn present_field(&self, field: &InstanceField, ctx: &mut PresentContext<'_>) {
         let tick = ctx.tick.0;

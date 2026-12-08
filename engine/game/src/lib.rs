@@ -56,6 +56,7 @@ pub use fe_asset::map::MapAsset;
 pub use fe_core;
 /// Math for presentation (glam), re-exported for games.
 pub use fe_math as math;
+pub use fe_physics as physics;
 pub use fe_platform;
 pub use fe_platform::{DrawList, GamepadAxis, GamepadButton, Key, LinearRgb, MouseButton};
 pub use fe_render::atmosphere::TimeOfDay;
@@ -179,6 +180,9 @@ pub struct InitContext<'a> {
     pub placed_bounds: Option<fe_math::Sphere>,
     /// The scene nodes the map placed as instances (M7.9), to find one by name and move it.
     pub placed_nodes: &'a [placement::PlacedNode],
+    /// The engine's job system (every core but the main thread's), for game systems that run
+    /// jobs, such as a physics world's step.
+    pub jobs: &'a Arc<fe_core::jobs::JobSystem>,
 }
 
 /// Information available to one simulation step.
@@ -1058,6 +1062,7 @@ pub fn run_in_mode<G: Game>(
         map: &map,
         placed_bounds,
         placed_nodes: &placed_nodes,
+        jobs: &jobs,
     });
     let info = RunInfo {
         project,

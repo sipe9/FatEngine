@@ -64,6 +64,19 @@ Intermediate map assets (`*.fmap`, canonical JSON per D-008). The cooker turns t
   48 seconds (`outdoor_shot`, labelled `morning`, `noon`, `afternoon`, `evening`). `fe gi-reference
   run` compares 9:00, 13:00 and 17:30 held, and 13:00 with the sun still moving, with the
   reference. Placed at (0.13, 0.07, 0.11) (`OUTDOOR_ORIGIN`), off the probe lattice.
+- `PhysicsLab.fmap` (D-011, the physics demo): a 28 m slab under the afternoon sun, with no
+  placed scenes; SampleGame builds the lab in code (`src/physics_lab.rs`) on `fe_game::physics`.
+  - **What's in it:** a pyramid of 36 boxes and a tower of 10, and a hopper dropping 50 balls
+    into a pen with a kinematic sweeper.
+  - **Timeline:** cannonballs hit the pyramid at 8 s and the tower at 12 s. At 20 s the lab
+    rolls back to its first snapshot and starts over, the same every cycle.
+  - **Keys:** Space throws a ball from the camera; R rewinds 2 s.
+  - **Display:** sleeping bodies are drawn greyed. The header shows the bodies in play, the
+    awake ones and the step time.
+  - **Bodies are never added or removed:** every ball waits asleep in a pool under the slab and
+    is moved into play (see physics.md).
+  - **Replays:** the replay checkpoint carries a hash of every body's exact state.
+  - Start it with `--map Maps/PhysicsLab`.
 - `Sky.fmap` (M6.7): the `ImportedScene` stage on a summer evening at 60° north (the sun from
   `time_of_day`), under a physically based atmosphere (sky, sky lighting, the sun through the
   air, aerial perspective) with light height fog, EV100 15. `--time-of-day <hours>` moves the
