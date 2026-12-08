@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Not started; D-011 settled on Jolt after the spike (`tools/physics_spike`) |
+| **Status** | 🟨 First slice: the `fe_physics` API on Jolt (bodies, stepping, queries, rollback state); D-011 settled on Jolt after the spike (`tools/physics_spike`) |
 | **Milestone** | M10 |
 | **Crates** | `fe_physics` (API) + `fe_physics_jolt` (backend, D-011) |
 | **Depends on** | [Gameplay framework](gameplay-framework.md), [World streaming](world-streaming.md) |
@@ -61,10 +61,47 @@ Findings:
 - **Settling:** Box3D's pile spreads further (cubes up to 25.8 m out, against 18.7 m) and sleeps later. Not looked into: it may be a matter of friction or sleep thresholds.
 - **Cost of each:** Box3D is about 80 C files with a C API we can call almost directly, but it is alpha (v0.1, June 2026), supports only 64-bit desktop platforms, and has no soft bodies or 6-DOF joint. Jolt is 153 C++ files and needs a C layer for every call we use, plus the job system bridge; in return it has everything in the goals, ragdolls, soft bodies and vehicles included, and it is used in shipped games.
 
+## Implemented (first slice): `fe_physics` on Jolt (2026-12-08)
+- **Crates:**
+  - [`fe_physics`](../../engine/physics/src/lib.rs) is the API game and engine code use, and it never names Jolt.
+  - [`fe_physics_jolt`](../../engine/physics_jolt) is the backend, used only by `fe_physics`. Its [build.rs](../../engine/physics_jolt/build.rs) compiles [third_party/jolt](../../third_party/jolt) and our C layer ([fe_jolt.h](../../engine/physics_jolt/csrc/fe_jolt.h), [fe_jolt.cpp](../../engine/physics_jolt/csrc/fe_jolt.cpp)) into one static library with the defines D-011 fixes. Jolt is optimised in debug builds too, and keeps its asserts there.
+- **Bodies:**
+  - Shapes: box, sphere, capsule (along Y) and convex hull, each with a density. Shapes are immutable and shared by reference count. A hull of flat or collinear points is refused.
+  - Motion: static, kinematic or dynamic, with friction, restitution, damping, gravity factor, sleeping, continuous (swept) collision and the game's own `user_data`.
+  - Calls: add and remove; read state; teleport; set velocity; impulse, at the centre or at a point; force; `move_kinematic`; wake or sleep.
+  - Positions are `DVec3`. Everything else is `f32`.
+- **Stepping:** `PhysicsWorld::step(dt)` advances one fixed tick. `PhysicsSettings` sets the world's capacity, gravity and collision steps. A step that runs out of room for pairs or contacts still completes and returns which limit was hit.
+- **Jobs:** given an `Arc<JobSystem>`, Jolt's jobs run on `fe_core::jobs` through a `JPH::JobSystemWithBarrier` subclass. Each job goes to a host callback that spawns it. Without a job system, jobs run on the stepping thread. A job's thread can still be releasing it after the step returns, so the world waits for jobs in flight before it is destroyed.
+- **Queries:**
+  - `cast_ray`, `cast_shape` (from a pose along a translation) and `overlap_shape` (each body once, in handle order). Each can ignore one body.
+  - A hit carries the body, fraction, world point, the surface normal, and the penetration depth for a cast that starts inside a body.
+  - Queries take `&self` and run from several threads at once. Everything that changes the world takes `&mut self`. That is what lets the C layer use Jolt's non-locking interfaces.
+- **Rollback (N9):** `save_state` snapshots the whole world, or a set of bodies and the contacts that touch them (`StateScope::Bodies`). `restore_state` puts them back.
+  - The snapshot carries its own list of bodies. If one of them has been removed since, restore fails and changes nothing (Jolt would assert).
+  - Bodies outside a scoped snapshot keep their state.
+- **Tests** ([engine/physics/tests/physics.rs](../../engine/physics/tests/physics.rs)):
+  - Rays, shape casts (sphere, and a capsule upright and laid down), overlaps and a hull against hand-worked answers, also 100 km out.
+  - Free fall against the integrator; a box resting and sleeping; an impulse giving impulse ÷ mass; a kinematic paddle reaching its target and pushing a box.
+  - A handle staying dead after its slot is reused.
+  - A pile of 160 boxes bit-identical with no job system and with 1, 3 and 7 workers.
+  - Full rollback replaying exactly. A scoped rollback of one pile replaying exactly while a second pile, not rolled back, is untouched.
+  - Rays from four threads at once.
+- **Jolt's defaults kept:** resting contacts sink up to its penetration slop (2 cm), and boxes and hulls have 5 cm rounded edges (`CONVEX_RADIUS`, shrunk for smaller shapes).
+- **Not yet:**
+  - shapes from the cooker (triangle meshes, heightfields);
+  - ECS components and the fixed-step system;
+  - collision layers beyond static and moving;
+  - triggers and contact events;
+  - constraints;
+  - the character controller;
+  - debug draw;
+  - a demo map.
+
 ## Work breakdown
 1. D-011 spike (Box3D vs Jolt): done 2026-12-08, Jolt chosen
-2. Shape cooking + body creation from ECS
-3. Queries + character controller
-4. Streaming integration (per-cell bodies, batched add/remove)
-5. Constraints + ragdolls
-6. Determinism test harness
+2. `fe_physics` API + Jolt backend: bodies, stepping on `fe_core::jobs`, queries, rollback state: done 2026-12-08
+3. Shape cooking + body creation from ECS; debug draw; a PhysicsLab demo map
+4. Character controller
+5. Streaming integration (per-cell bodies, batched add/remove)
+6. Constraints + ragdolls
+7. Determinism test harness (state hashes in game tests)

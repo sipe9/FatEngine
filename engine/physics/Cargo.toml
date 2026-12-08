@@ -1,0 +1,15 @@
+[package]
+name = "fe_physics"
+description = "FatEngine physics (D-011): rigid bodies, queries and rollback state. The only physics API game and engine code use; Jolt lives behind it in fe_physics_jolt."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+fe_core.workspace = true
+fe_math.workspace = true
+fe_physics_jolt.workspace = true
+
+[lints]
+workspace = true

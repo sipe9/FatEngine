@@ -715,6 +715,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "fe_physics"
+version = "0.1.0"
+dependencies = [
+ "fe_core",
+ "fe_math",
+ "fe_physics_jolt",
+]
+
+[[package]]
+name = "fe_physics_jolt"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "fe_core",
+]
+
+[[package]]
 name = "fe_physics_spike"
 version = "0.1.0"
 dependencies = [

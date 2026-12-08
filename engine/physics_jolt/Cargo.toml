@@ -1,0 +1,17 @@
+[package]
+name = "fe_physics_jolt"
+description = "FatEngine physics backend (D-011): Jolt Physics from third_party/jolt, built with cc, behind our C layer; jobs on fe_core::jobs. Used only by fe_physics."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+links = "fe_jolt"
+
+[dependencies]
+fe_core.workspace = true
+
+[build-dependencies]
+cc.workspace = true
+
+[lints]
+workspace = true

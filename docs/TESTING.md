@@ -527,8 +527,8 @@ Reproducible by construction: every input that affects timing is fixed and recor
 - Replay test: recorded input sequence → identical end-state hash (same platform/build). [M10]
 
 ## Physics
-- Unit: query correctness against analytic shapes (raycast/sweep/overlap). [M10]
-- Determinism: N-step simulation of a stack/ragdoll scene → identical state hash across runs. [M10]
+- ✅ Unit: query correctness against analytic shapes (raycast/sweep/overlap), also 100 km from the origin (`engine/physics/tests/physics.rs`). [M10]
+- Determinism: N-step simulation of a stack/ragdoll scene → identical state hash across runs. [M10] ✅ For a pile of boxes: bit-identical with no job system and with 1, 3 and 7 workers, and after a full or scoped rollback (N9). Ragdolls and a state hash in game tests are still to come.
 - Integration: streaming add/remove of cell bodies during the flythrough soak gives no stalls above budget and no orphaned bodies. [M10]
 - Character controller scenarios (stairs, slopes, moving platforms) with scripted inputs and asserted end positions. [M10]
 

@@ -64,7 +64,8 @@ FatEngine/
 │  ├─ vtex/        fe_vtex        virtual texturing runtime
 │  ├─ gi/          fe_gi          global illumination
 │  ├─ world/       fe_world       ECS world, partition, streaming, HLOD
-│  ├─ physics/     fe_physics
+│  ├─ physics/     fe_physics     rigid bodies, queries, rollback state (the API game code uses)
+│  ├─ physics_jolt/ fe_physics_jolt Jolt (third_party/jolt) behind our C layer (D-011)
 │  ├─ anim/        fe_anim
 │  ├─ audio/       fe_audio
 │  ├─ automation/  fe_automation  agent/test capabilities: input injection, capture, queries
