@@ -18,6 +18,7 @@ static const uint MATERIAL_FLAG_MASKED = 1u << 16;
 // Programs (low 16 bits of a row's `program`): types.rs MATERIAL_PROGRAM_*.
 static const uint MATERIAL_PROGRAM_STANDARD = 0;
 static const uint MATERIAL_PROGRAM_UNLIT = 1;
+static const uint MATERIAL_PROGRAM_COAT = 2;
 
 GpuMaterialInstance material_row(ByteAddressBuffer table, uint material)
 {
@@ -166,6 +167,19 @@ struct ShadingSurface
     float a2;
     // Multiple-scattering energy compensation of the specular lobe.
     float3 compensation;
+    // The clear coat (D-031, the standard-coat program; `coat` 0 without one): a dielectric
+    // GGX lobe (F0 0.04) about the normal before normal mapping, which lets 1 - coat × its
+    // directional albedo (`coat_e`) of the light through to the base (`coat_base`).
+    float coat;
+    float3 coat_n;
+    float coat_n_dot_v;
+    float coat_a2;
+    float coat_lobe_roughness;
+    float coat_e;
+    float coat_base;
+    // The coat's ambient occlusion (`shade` sets the specular occlusion; RT reflections never
+    // take the coat's share).
+    float coat_occlusion;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -461,7 +475,8 @@ float sun_visibility(SunShadow shadow, float3 world, float3 normal, float2 pixel
 }
 
 // Reflected luminance per unit of illuminance arriving from `l` (f · cos).
-float3 direct_light(ShadingSurface s, float3 l)
+// The base's part of `direct_light` (no coat).
+float3 base_light(ShadingSurface s, float3 l)
 {
     float n_dot_l = dot(s.n, l);
     if (n_dot_l <= 0.0)
@@ -472,6 +487,27 @@ float3 direct_light(ShadingSurface s, float3 l)
     float3 f = schlick_f(s.f0, s.f90, saturate(dot(s.v, h)));
     float specular = ggx_distribution(saturate(dot(s.n, h)), s.a2) * smith_visibility(s.n_dot_v, n_dot_l, s.a2);
     return (f * specular * s.compensation + (1.0 - f) * s.diffuse * INV_PI) * n_dot_l;
+}
+
+// The light surface `s` reflects towards its viewer from light arriving along `l`, per unit
+// irradiance at normal incidence: the base through the coat's transmittance, plus the coat.
+float3 direct_light(ShadingSurface s, float3 l)
+{
+    float3 light = base_light(s, l);
+    if (s.coat <= 0.0)
+    {
+        return light;
+    }
+    light *= s.coat_base;
+    float c_dot_l = dot(s.coat_n, l);
+    if (c_dot_l > 0.0)
+    {
+        float3 h = normalize(l + s.v);
+        float f = schlick_f(0.04, 1.0, saturate(dot(s.v, h))).x;
+        float specular = ggx_distribution(saturate(dot(s.coat_n, h)), s.coat_a2) * smith_visibility(s.coat_n_dot_v, c_dot_l, s.coat_a2);
+        light += s.coat * f * specular * c_dot_l;
+    }
+    return light;
 }
 
 // One tap of a local view at texel coordinates `t` of `mip` (kept on the face; `base`: the
@@ -840,6 +876,9 @@ struct SurfaceMaterial
     float3 emissive;
     float spread;
     float specular;
+    // The clear coat's weight (0: none) and roughness; its normal is `geometric`.
+    float coat;
+    float coat_roughness;
     // The unlit program: `emissive` holds the base colour and emissive, and nothing is lit.
     bool unlit;
 };
@@ -894,6 +933,8 @@ SurfaceMaterial surface_material(GpuMaterial m, float4 base, float3 normal, floa
     sm.roughness = roughness;
     sm.base = base.rgb;
     sm.specular = m.specular;
+    sm.coat = m.coat;
+    sm.coat_roughness = m.coat_roughness;
     sm.unlit = false;
     // Cook-time specular antialiasing (M6.2): the roughness the normal map's minified normals
     // are worth, from its companion. The companion starts at the normal map's level 1, so its
@@ -935,6 +976,26 @@ ShadingSurface shading_surface(SurfaceMaterial sm, float3 v, float normal_varian
     {
         s.compensation = 1.0 + s.f0 * (1.0 / max(dfg.x + dfg.y, 1e-3) - 1.0);
     }
+    s.coat = 0.0;
+    s.coat_n = sm.geometric;
+    s.coat_n_dot_v = 1.0;
+    s.coat_a2 = 1.0;
+    s.coat_lobe_roughness = 1.0;
+    s.coat_e = 0.0;
+    s.coat_base = 1.0;
+    s.coat_occlusion = 1.0;
+    if (sm.coat > 0.0)
+    {
+        s.coat = saturate(sm.coat);
+        s.coat_n_dot_v = max(dot(s.coat_n, s.v), 1e-4);
+        float coat_alpha = pow(clamp(sm.coat_roughness, SHADE_MIN_ROUGHNESS, 1.0), 2.0);
+        s.coat_a2 = saturate(coat_alpha * coat_alpha
+            + min(2.0 * SPECULAR_AA_VARIANCE * normal_variance, SPECULAR_AA_THRESHOLD));
+        s.coat_lobe_roughness = sqrt(sqrt(s.coat_a2));
+        float3 coat_dfg = dfg_lookup(s.coat_n_dot_v, s.coat_lobe_roughness);
+        s.coat_e = 0.04 * coat_dfg.x + coat_dfg.y;
+        s.coat_base = 1.0 - s.coat * s.coat_e;
+    }
     return s;
 }
 
@@ -948,13 +1009,24 @@ float3 sky_light(ShadingSurface s, float lobe_roughness, float3 dfg, float4 ao)
     float3 sky_diffuse_weight = s.diffuse * (1.0 - s.f0 - (s.f90 - s.f0) * dfg.z) * ao.rgb;
     float3 sky_specular_l = frame.sky.rgb;
     float3 sky_diffuse_l = frame.sky.rgb;
+    float3 sky_coat_l = frame.sky.rgb;
     if (atmosphere_on())
     {
         float3 sun_top = frame.atmosphere_sun.rgb;
         sky_specular_l = sky_specular(reflect(-s.v, s.n), lobe_roughness) * sun_top;
         sky_diffuse_l = sky_irradiance(s.n) * sun_top * INV_PI;
+        if (s.coat > 0.0)
+        {
+            sky_coat_l = sky_specular(reflect(-s.v, s.coat_n), s.coat_lobe_roughness) * sun_top;
+        }
     }
-    return sky_specular_l * sky_specular_weight + sky_diffuse_l * sky_diffuse_weight;
+    float3 light = sky_specular_l * sky_specular_weight + sky_diffuse_l * sky_diffuse_weight;
+    if (s.coat > 0.0)
+    {
+        // Split sum for the coat too: its directional albedo times the sky about its reflection.
+        light = light * s.coat_base + sky_coat_l * (s.coat * s.coat_e * s.coat_occlusion);
+    }
+    return light;
 }
 
 #include <Engine/Shaders/Probes.hlsli>
@@ -974,6 +1046,11 @@ float3 ambient_gi_light(ShadingSurface s, float lobe_roughness, float3 dfg, GiLi
     float3 specular_weight = (s.f0 * dfg.x + s.f90 * dfg.y) * s.compensation * ao.w;
     float3 diffuse_weight = s.diffuse * (1.0 - s.f0 - (s.f90 - s.f0) * dfg.z) * ao.rgb;
     float3 light = (g.diffuse * diffuse_weight + g.specular * specular_weight) * INV_PI;
+    if (s.coat > 0.0)
+    {
+        // The coat takes the irradiance along the base's reflection too.
+        light = light * s.coat_base + g.specular * (s.coat * s.coat_e * s.coat_occlusion * INV_PI);
+    }
     return lerp(sky, light, g.coverage);
 }
 
@@ -1091,10 +1168,16 @@ GiLight shade_gi_light(float2 pixel, float3 world, float3 geometric, ShadingSurf
 // froxel), `sun_shadow` the sun's shadow map (or none). With `GATHERED` (the visibility path)
 // the probes' light comes from the gather pass, so shading never samples the probes itself.
 // Returns pre-exposed luminance.
-template<bool GRAD, bool GATHERED>
+// COAT: with the clear coat lobe (the standard-coat program); without it the coat's code
+// compiles away.
+template<bool GRAD, bool GATHERED, bool COAT>
 float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tangent, SurfaceUv uv, float normal_variance, float2 pixel, SunShadow sun_shadow)
 {
     SurfaceMaterial sm = surface_material<GRAD>(m, base, normal, tangent, uv);
+    if (!COAT)
+    {
+        sm.coat = 0.0;
+    }
     float3 geometric = sm.geometric;
     float lobe_roughness;
     float3 dfg;
@@ -1128,12 +1211,13 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
         specular_ao = sm.occlusion;
         occlusion = float4(sm.occlusion.xxx, sm.occlusion * (1.0 - share));
     }
+    s.coat_occlusion = specular_ao;
     float3 lit = gi_on() ? ambient_gi_light(s, lobe_roughness, dfg, gi, occlusion) : sky_light(s, lobe_roughness, dfg, occlusion);
     if (share > 0.0)
     {
         // What the reflections need (`vis_shade` hands it over): the split-sum weight of the
         // specular lobe they replace, occluded, then through the atmosphere below.
-        shade_reflection_weight = (s.f0 * dfg.x + s.f90 * dfg.y) * s.compensation * specular_ao * share;
+        shade_reflection_weight = (s.f0 * dfg.x + s.f90 * dfg.y) * s.compensation * specular_ao * share * s.coat_base;
         shade_reflection_normal = s.n;
         shade_reflection_roughness = lobe_roughness;
     }

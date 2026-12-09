@@ -102,6 +102,29 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if signature"
+)]
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
+}
+
+/// A material's coat roughness when its file has none.
+pub const DEFAULT_COAT_ROUGHNESS: f32 = 0.1;
+
+fn default_coat_roughness() -> f32 {
+    DEFAULT_COAT_ROUGHNESS
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if signature"
+)]
+fn is_default_coat_roughness(value: &f32) -> bool {
+    *value == DEFAULT_COAT_ROUGHNESS
+}
+
 /// Axis-aligned bounds of the positions, in metres.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
@@ -393,6 +416,17 @@ pub struct MaterialSource {
     /// emissive as they are). Absent: `standard`.
     #[serde(default, skip_serializing_if = "ShadingModel::is_standard")]
     pub shading: ShadingModel,
+    /// The standard model's clear coat (D-031): a smooth dielectric layer over the base (IOR
+    /// 1.5), its weight (0: none) and roughness. Absent: no coat.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[reflect(min = 0.0, max = 1.0)]
+    pub coat: f32,
+    #[serde(
+        default = "default_coat_roughness",
+        skip_serializing_if = "is_default_coat_roughness"
+    )]
+    #[reflect(min = 0.0, max = 1.0)]
+    pub coat_roughness: f32,
     pub alpha_mode: AlphaMode,
     /// Alpha below this is discarded (`alpha_mode: mask`).
     #[reflect(min = 0.0, max = 1.0)]
@@ -519,6 +553,8 @@ impl MaterialSource {
         unit("metallic", self.metallic)?;
         unit("roughness", self.roughness)?;
         unit("alpha_cutoff", self.alpha_cutoff)?;
+        unit("coat", self.coat)?;
+        unit("coat_roughness", self.coat_roughness)?;
         if self.emissive.iter().any(|v| !v.is_finite() || *v < 0.0) {
             return Err("emissive must be finite and non-negative".into());
         }
@@ -562,6 +598,12 @@ pub struct MaterialInstanceSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[reflect(min = 0.0, widget = "color")]
     pub emissive: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = 0.0, max = 1.0)]
+    pub coat: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(min = 0.0, max = 1.0)]
+    pub coat_roughness: Option<f32>,
     /// Textures that replace the parent's, by slot; `null` removes the parent's texture.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub textures: BTreeMap<TextureSlot, Option<TextureBinding>>,
@@ -580,6 +622,8 @@ impl MaterialInstanceSource {
             metallic: None,
             roughness: None,
             emissive: None,
+            coat: None,
+            coat_roughness: None,
             textures: BTreeMap::new(),
         }
     }
@@ -600,6 +644,8 @@ impl MaterialInstanceSource {
             roughness: 1.0,
             emissive: [0.0; 3],
             shading: ShadingModel::Standard,
+            coat: 0.0,
+            coat_roughness: crate::imported::DEFAULT_COAT_ROUGHNESS,
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.5,
             double_sided: false,
@@ -625,6 +671,12 @@ impl MaterialInstanceSource {
         }
         if let Some(v) = self.emissive {
             m.emissive = v;
+        }
+        if let Some(v) = self.coat {
+            m.coat = v;
+        }
+        if let Some(v) = self.coat_roughness {
+            m.coat_roughness = v;
         }
         for (&slot, binding) in &self.textures {
             match binding {
@@ -955,6 +1007,8 @@ mod tests {
             roughness: 1.5,
             emissive: [0.0; 3],
             shading: ShadingModel::Standard,
+            coat: 0.0,
+            coat_roughness: crate::imported::DEFAULT_COAT_ROUGHNESS,
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.5,
             double_sided: false,

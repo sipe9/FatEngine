@@ -1408,6 +1408,38 @@
           }
         },
         {
+          "doc": "",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0
+          },
+          "name": "coat",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0
+          },
+          "name": "coat_roughness",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
           "default": {},
           "doc": "Textures that replace the parent's, by slot; `null` removes the parent's texture.",
           "name": "textures",
@@ -1563,6 +1595,34 @@
           "type": {
             "kind": "named",
             "name": "ShadingModel"
+          }
+        },
+        {
+          "default": 0.0,
+          "doc": "The standard model's clear coat (D-031): a smooth dielectric layer over the base (IOR\n1.5), its weight (0: none) and roughness. Absent: no coat.",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0
+          },
+          "name": "coat",
+          "optional": true,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "default": 0.10000000149011612,
+          "doc": "",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0
+          },
+          "name": "coat_roughness",
+          "optional": true,
+          "type": {
+            "bits": 32,
+            "kind": "float"
           }
         },
         {

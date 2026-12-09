@@ -225,7 +225,8 @@ struct GpuMaterial
     uint emissive_texture; // offset 72
     uint normal_roughness_texture; // offset 76
     float2 normal_size; // offset 80
-    uint2 reserved; // offset 88
+    float coat; // offset 88
+    float coat_roughness; // offset 92
 };
 
 // 8 bytes

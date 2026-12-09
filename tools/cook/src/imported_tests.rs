@@ -162,6 +162,8 @@ impl Project {
             roughness: 1.0,
             emissive: [0.0; 3],
             shading: crate::imported::ShadingModel::Standard,
+            coat: 0.0,
+            coat_roughness: crate::imported::DEFAULT_COAT_ROUGHNESS,
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.5,
             double_sided: false,
@@ -679,6 +681,38 @@ fn materials_cook_their_shading_model() {
             "{name}"
         );
     }
+}
+
+/// A material's clear coat (D-031): absent from a coat-free material's file (no coat, roughness
+/// 0.1), an instance overrides its weight and takes its parent's roughness.
+#[test]
+fn materials_cook_their_coat() {
+    const SHINY: u128 = 0x6200;
+    let project = Project::new();
+    project.instance("Shiny", SHINY, MATERIAL, |i| i.coat = Some(0.75));
+    project.cook("out");
+    let cooked = |project: &Project, name: &str| {
+        let m = fe_asset::material::decode(&project.output("out", &format!("Mat/{name}.cmat")))
+            .expect("cmat");
+        (m.coat, m.coat_roughness)
+    };
+    let path = "Content/Mat/Mat.fmat";
+    let text = fs::read_to_string(project.root().join(path)).expect("mat");
+    assert!(!text.contains("coat"), "no coat is not written: {text}");
+    assert_eq!(cooked(&project, "Mat"), (0.0, 0.1));
+    assert_eq!(cooked(&project, "Shiny"), (0.75, 0.1));
+    project.write(
+        path,
+        text.replace(
+            "\"metallic\"",
+            "\"coat_roughness\": 0.3,
+  \"metallic\"",
+        )
+        .as_bytes(),
+    );
+    project.cook("out");
+    assert_eq!(cooked(&project, "Mat"), (0.0, 0.3));
+    assert_eq!(cooked(&project, "Shiny"), (0.75, 0.3));
 }
 
 #[test]

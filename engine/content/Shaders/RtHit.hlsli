@@ -311,6 +311,7 @@ SurfaceMaterial rt_material(RtSurface s, bool tail_only)
         sm.base = 0.0;
         sm.metallic = 0.0;
         sm.specular = 0.0;
+        sm.coat = 0.0;
     }
     g_vt_tail_only = false;
     return sm;
@@ -631,6 +632,9 @@ struct RtShaded
 RtShaded rt_shade_surface(RtSurface surface, float3 direction, uint budget, bool sky, RtLightRandom u)
 {
     SurfaceMaterial sm = rt_material(surface, true);
+    // Hit shading drops the clear coat (D-031: ray tracing may substitute the standard
+    // program): its code in every hit shader slowed GI's traces; the reference keeps it.
+    sm.coat = 0.0;
     float lobe_roughness;
     float3 dfg;
     ShadingSurface s = shading_surface(sm, -direction, 0.0, lobe_roughness, dfg);
@@ -716,6 +720,17 @@ float rt_bsdf_pdf(ShadingSurface s, float3 wo, float3 wi, float p_spec)
     return p_spec * spec + (1.0 - p_spec) * wi.z * INV_PI;
 }
 
+// The density of the coat lobe's VNDF sampling of `wi` from `wo` (both in the coat's frame).
+float rt_coat_pdf(ShadingSurface s, float3 wo, float3 wi)
+{
+    if (wi.z <= 0.0)
+    {
+        return 0.0;
+    }
+    float3 h = normalize(wo + wi);
+    return rt_smith_g1(wo.z, s.coat_a2) * ggx_distribution(h.z, s.coat_a2) / (4.0 * wo.z);
+}
+
 // A direction from surface `s` (world) and its weight f·cos / pdf; false if none.
 bool rt_sample_bsdf(ShadingSurface s, float3 u, out float3 wi, out float3 weight)
 {
@@ -730,24 +745,47 @@ bool rt_sample_bsdf(ShadingSurface s, float3 u, out float3 wi, out float3 weight
         return false;
     }
     float p_spec = rt_specular_probability(s);
-    float3 local;
-    if (u.x < p_spec)
+    // The coat lobe (when there is one) is picked with this probability, the base's otherwise.
+    float p_coat = s.coat > 0.0 ? lerp(0.1, 0.5, saturate(4.0 * s.coat * s.coat_e)) : 0.0;
+    float3 ct;
+    float3 cb;
+    rt_basis(s.coat_n, ct, cb);
+    float3 coat_wo = float3(dot(s.v, ct), dot(s.v, cb), s.coat_n_dot_v);
+    if (u.x < p_coat)
     {
-        float3 h = rt_sample_vndf(wo, sqrt(s.a2), u.yz);
-        local = 2.0 * dot(wo, h) * h - wo;
+        float3 h = rt_sample_vndf(coat_wo, sqrt(s.coat_a2), u.yz);
+        float3 c = 2.0 * dot(coat_wo, h) * h - coat_wo;
+        wi = ct * c.x + cb * c.y + s.coat_n * c.z;
     }
     else
     {
-        float r = sqrt(u.y);
-        float phi = 2.0 * PI * u.z;
-        local = float3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - u.y)));
+        // The base's lobes, with u.x rescaled to [0, 1).
+        float ux = (u.x - p_coat) / (1.0 - p_coat);
+        float3 local;
+        if (ux < p_spec)
+        {
+            float3 h = rt_sample_vndf(wo, sqrt(s.a2), u.yz);
+            local = 2.0 * dot(wo, h) * h - wo;
+        }
+        else
+        {
+            float r = sqrt(u.y);
+            float phi = 2.0 * PI * u.z;
+            local = float3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - u.y)));
+        }
+        wi = t * local.x + b * local.y + s.n * local.z;
     }
-    float pdf = rt_bsdf_pdf(s, wo, local, p_spec);
-    if (local.z <= 0.0 || pdf <= 0.0)
+    float3 local = float3(dot(wi, t), dot(wi, b), dot(wi, s.n));
+    float pdf = (1.0 - p_coat) * rt_bsdf_pdf(s, wo, local, p_spec);
+    if (p_coat > 0.0)
     {
+        pdf += p_coat * rt_coat_pdf(s, coat_wo, float3(dot(wi, ct), dot(wi, cb), dot(wi, s.coat_n)));
+    }
+    if (pdf <= 0.0 || (dot(wi, s.n) <= 0.0 && dot(wi, s.coat_n) <= 0.0))
+    {
+        wi = 0.0;
         return false;
     }
-    wi = t * local.x + b * local.y + s.n * local.z;
     weight = direct_light(s, wi) / pdf;
     return true;
 }

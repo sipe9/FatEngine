@@ -231,6 +231,8 @@ pub(crate) fn write(
             } else {
                 imported::ShadingModel::Standard
             },
+            coat: 0.0,
+            coat_roughness: imported::DEFAULT_COAT_ROUGHNESS,
             alpha_mode: m.alpha_mode,
             alpha_cutoff: m.alpha_cutoff.clamp(0.0, 1.0),
             double_sided: m.double_sided,

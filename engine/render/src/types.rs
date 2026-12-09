@@ -417,7 +417,9 @@ pub struct GpuMaterial {
     /// The normal map's size in texels (its mip level from UV derivatives; shaders do not call
     /// `GetDimensions`, which breaks WARP in the material pass).
     pub normal_size: [f32; 2],
-    pub reserved: [u32; 2],
+    /// The clear coat's weight (0: none) and roughness (the `standard-coat` program).
+    pub coat: f32,
+    pub coat_roughness: f32,
 }
 
 /// A material instance's row in the material table (D-031, docs/features/materials.md): the
@@ -429,7 +431,8 @@ pub struct GpuMaterial {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
 #[repr(C)]
 pub struct GpuMaterialInstance {
-    /// The program (low 16 bits, [`MATERIAL_PROGRAM_STANDARD`], [`MATERIAL_PROGRAM_UNLIT`])
+    /// The program (low 16 bits, [`MATERIAL_PROGRAM_STANDARD`], [`MATERIAL_PROGRAM_UNLIT`],
+    /// [`MATERIAL_PROGRAM_COAT`])
     /// and flags (high 16 bits,
     /// [`MATERIAL_FLAG_MASKED`]).
     pub program: u32,
@@ -442,6 +445,9 @@ pub const MATERIAL_PROGRAM_STANDARD: u32 = 0;
 /// The unlit program: the base colour and emissive as they are, display-referred like emissive
 /// (`ShadingModel::Unlit`); its parameters a [`GpuMaterial`] too.
 pub const MATERIAL_PROGRAM_UNLIT: u32 = 1;
+/// The standard program with its clear coat lobe (a material with `coat` above 0): its
+/// parameters a [`GpuMaterial`].
+pub const MATERIAL_PROGRAM_COAT: u32 = 2;
 /// Flag (in [`GpuMaterialInstance::program`]): the material is alpha tested.
 pub const MATERIAL_FLAG_MASKED: u32 = 1 << 16;
 /// Bytes before the material table's rows: the remap region's byte offset (a `u32`), padding.
@@ -948,7 +954,7 @@ pub struct SceneFrame {
 }
 
 /// Shading bins (D-031, `vis_classify`): the background, then one per material program.
-pub const SHADING_BINS: u32 = 3;
+pub const SHADING_BINS: u32 = 4;
 
 /// One cascade of the probe clipmap (M7.5, `Probes.hlsli`): its grid's first probe as a world
 /// cell (in this cascade's spacings), the spacing in metres, its first probe's index among all

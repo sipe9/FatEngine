@@ -831,6 +831,8 @@ mod tests {
             roughness: 1.0,
             emissive: [0.0; 3],
             shading: fe_asset::material::ShadingModel::Standard,
+            coat: 0.0,
+            coat_roughness: 0.1,
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.5,
             double_sided: false,

@@ -537,6 +537,16 @@ export interface MaterialInstanceSource {
    */
   emissive?: [number, number, number] | null;
   /**
+   * @minimum 0
+   * @maximum 1
+   */
+  coat?: number | null;
+  /**
+   * @minimum 0
+   * @maximum 1
+   */
+  coat_roughness?: number | null;
+  /**
    * Textures that replace the parent's, by slot; `null` removes the parent's texture.
    *
    * @default {}
@@ -595,6 +605,21 @@ export interface MaterialSource {
    * @default "standard"
    */
   shading?: ShadingModel;
+  /**
+   * The standard model's clear coat (D-031): a smooth dielectric layer over the base (IOR
+   * 1.5), its weight (0: none) and roughness. Absent: no coat.
+   *
+   * @minimum 0
+   * @maximum 1
+   * @default 0.0
+   */
+  coat?: number;
+  /**
+   * @minimum 0
+   * @maximum 1
+   * @default 0.10000000149011612
+   */
+  coat_roughness?: number;
   alpha_mode: AlphaMode;
   /**
    * Alpha below this is discarded (`alpha_mode: mask`).

@@ -12,7 +12,7 @@ pub const COOKED_EXTENSION: &str = "cmat";
 /// Cooked material magic.
 pub const MAGIC: Magic = *b"FEMATL\0\0";
 /// Cooked format version. Bump on any change to [`MaterialAsset`]'s layout.
-pub const COOKED_VERSION: u32 = 2;
+pub const COOKED_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AlphaMode {
@@ -76,6 +76,9 @@ pub struct MaterialAsset {
     /// Linear RGB.
     pub emissive: [f32; 3],
     pub shading: ShadingModel,
+    /// The standard model's clear coat (D-031): its weight (0: none) and roughness.
+    pub coat: f32,
+    pub coat_roughness: f32,
     pub alpha_mode: AlphaMode,
     pub alpha_cutoff: f32,
     pub double_sided: bool,
@@ -114,6 +117,8 @@ mod tests {
             roughness: 0.5,
             emissive: [0.0; 3],
             shading: ShadingModel::Unlit,
+            coat: 0.5,
+            coat_roughness: 0.2,
             alpha_mode: AlphaMode::Mask,
             alpha_cutoff: 0.5,
             double_sided: true,

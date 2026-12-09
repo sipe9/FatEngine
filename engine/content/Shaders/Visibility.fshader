@@ -93,6 +93,11 @@
       "stage": "compute"
     },
     {
+      "name": "vis_shade_coat",
+      "function": "vis_shade_coat",
+      "stage": "compute"
+    },
+    {
       "name": "vis_gi_gather",
       "function": "vis_gi_gather",
       "stage": "compute"

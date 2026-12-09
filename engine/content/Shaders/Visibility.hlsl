@@ -65,7 +65,8 @@ static const uint NO_NODE = 0xFFFFFFFF;
 static const uint BIN_BACKGROUND = 0;
 static const uint BIN_STANDARD = 1;
 static const uint BIN_UNLIT = 2;
-static const uint BIN_COUNT = 3;
+static const uint BIN_COAT = 3;
+static const uint BIN_COUNT = 4;
 // A bin's dispatch is this many groups wide when its tiles exceed one row's 65,535.
 static const uint BIN_ROW = 1024;
 static const uint HZB_OCCLUSION = 1;
@@ -1391,7 +1392,7 @@ void shade_surface(uint2 pixel)
         return;
     }
     SunShadow sun_shadow = { params.shadow_atlas, params.shadow_pages, params.vis };
-    scene_color[id.xy] = float4(shade<true, true>(m, base, world, normal, tangent, uv, variance, centre, sun_shadow), 1.0);
+    scene_color[id.xy] = float4(shade<true, true, PROGRAM == MATERIAL_PROGRAM_COAT>(m, base, world, normal, tangent, uv, variance, centre, sun_shadow), 1.0);
     if (any(shade_reflection_weight > 0.0))
     {
         // RT reflections (M7.7): the surface (normal, roughness, distance) and the weight of its
@@ -1427,6 +1428,19 @@ void vis_shade_unlit(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
     }
     clear_reflection_surface(pixel);
     shade_surface<MATERIAL_PROGRAM_UNLIT>(pixel);
+}
+
+// The standard-coat bin: the standard program with the clear coat lobe.
+[numthreads(8, 8, 1)]
+void vis_shade_coat(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
+{
+    uint2 pixel;
+    if (!bin_pixel(BIN_COAT, group, index, pixel))
+    {
+        return;
+    }
+    clear_reflection_surface(pixel);
+    shade_surface<MATERIAL_PROGRAM_COAT>(pixel);
 }
 
 // Without bins (every material on the standard program), one thread per pixel: the background

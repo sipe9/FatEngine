@@ -148,6 +148,8 @@ fn material_asset(source: &MaterialSource) -> MaterialAsset {
             ShadingModel::Standard => material::ShadingModel::Standard,
             ShadingModel::Unlit => material::ShadingModel::Unlit,
         },
+        coat: source.coat,
+        coat_roughness: source.coat_roughness,
         alpha_mode: match source.alpha_mode {
             AlphaMode::Opaque => material::AlphaMode::Opaque,
             AlphaMode::Mask => material::AlphaMode::Mask,

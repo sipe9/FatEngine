@@ -9,7 +9,7 @@ mod common;
 
 use std::sync::Arc;
 
-use common::rt::{capture, rt_presenter};
+use common::rt::{capture, rt_presenter, run, scene_reference};
 use common::{assert_clean, device, presenter, scene_library, visibility_library};
 use fe_asset::Guid;
 use fe_asset::material::{ShadingModel, TextureSlot};
@@ -21,7 +21,7 @@ use fe_render::mesh::{
     MaterialData, MaterialId, MaterialParam, MeshData, MeshId, Submesh, TextureId,
 };
 use fe_render::scene::{InstanceDesc, Scene};
-use fe_render::scene_gpu::{DebugView, ScenePath};
+use fe_render::scene_gpu::{DebugView, ScenePath, SceneReference};
 use fe_render::types::SceneVertex;
 use fe_render::{GpuPresenter, PresentTarget};
 
@@ -508,6 +508,131 @@ fn ray_hits_shade_unlit_materials_as_emission_only() {
         }
     }
     drop(p);
+    assert_clean(&device);
+}
+
+/// The clear coat (D-031) under a uniform sky, on the visibility path's standard-coat bin: the
+/// raster's split-sum coat and base match the scene reference path tracer, which samples the
+/// same BSDF (the coat lobe through its visible normals), over a sphere seen whole; the forward
+/// path's coat is near the visibility path's. Without the coat the same comparison is the
+/// control; the coat must also visibly brighten the sphere.
+#[test]
+fn clear_coat_matches_the_reference_under_a_uniform_sky() {
+    let device = Arc::new(device());
+    let size = (48u32, 48u32);
+    let mut means = Vec::new();
+    for coat in [0.0f32, 1.0] {
+        let mut scene = Scene::new();
+        scene.background = [0.0; 3];
+        scene.exposure = 1.0;
+        scene.sun.illuminance = 0.0;
+        scene.sky = [1.0; 3];
+        scene.camera = Camera {
+            position: Vec3::new(0.0, 0.0, 3.2),
+            target: Vec3::ZERO,
+            ..Camera::default()
+        };
+        let material = scene.add_material(MaterialData {
+            base_color: [0.6, 0.15, 0.1, 1.0],
+            roughness: 0.7,
+            specular: 1.0,
+            coat,
+            coat_roughness: 0.15,
+            ..MaterialData::default_material()
+        });
+        let mut sphere = fe_render::mesh::builtin_meshes()
+            .into_iter()
+            .find(|m| m.name == "sphere")
+            .expect("sphere");
+        sphere.submeshes[0].material = material;
+        let mesh = scene.add_mesh(sphere);
+        scene.set(
+            1,
+            &InstanceDesc {
+                mesh,
+                transform: Affine3A::from_scale(Vec3::splat(2.0)),
+                color: [1.0; 3],
+            },
+        );
+        // The forward path's frame (the presenter's), then the visibility path's.
+        let mut p = rt_presenter(&device, size, DebugView::Off);
+        // The reference is single scattering.
+        p.set_energy_compensation(false);
+        run(&mut p, &mut scene, 2);
+        let forward = capture(&mut p, &mut scene, &["scene_color"]).remove(0);
+        p.set_scene_path(ScenePath::Visibility).expect("path");
+        run(&mut p, &mut scene, 4);
+        let raster = capture(&mut p, &mut scene, &["scene_color"]).remove(0);
+        let sum = |image: &[[f32; 4]]| {
+            image
+                .iter()
+                .map(|c| f64::from(c[0] + c[1] + c[2]))
+                .sum::<f64>()
+        };
+        let paths = sum(&forward) / sum(&raster);
+        // Specular antialiasing widens the smooth coat's lobe by each path's estimate of the
+        // normals' variance (the forward path's from its pixel quads): 2.4% apart here, where
+        // without the widening the paths agree within 1%.
+        assert!(
+            (paths - 1.0).abs() < 0.03,
+            "coat {coat}: forward / visibility {paths}"
+        );
+        if coat > 0.0 {
+            assert!(
+                p.gpu_timings().iter().any(|t| t.name == "vis-classify"),
+                "the coat classifies"
+            );
+        }
+        p.set_debug_view(DebugView::Reference);
+        let reference = scene_reference(
+            &mut p,
+            &mut scene,
+            SceneReference {
+                samples_per_frame: 64,
+                max_samples: 256,
+                max_depth: 1,
+                roulette_depth: 16,
+                pixel_center: true,
+                ..SceneReference::default()
+            },
+        );
+        // Pixels inside the sphere: they and their neighbours covered in both images.
+        let (w, h) = (size.0 as usize, size.1 as usize);
+        let covered = |i: usize| raster[i][0] > 0.0 && reference.mean[i][0] > 0.0;
+        let mut errors = Vec::new();
+        let (mut sum_raster, mut sum_reference) = (0.0f64, 0.0f64);
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                let i = y * w + x;
+                if ![i, i - 1, i + 1, i - w, i + w].into_iter().all(covered) {
+                    continue;
+                }
+                for c in 0..3 {
+                    let (a, b) = (raster[i][c], reference.mean[i][c]);
+                    sum_raster += f64::from(a);
+                    sum_reference += f64::from(b);
+                    errors.push((a - b).abs() / b.max(1e-3));
+                }
+            }
+        }
+        assert!(
+            errors.len() > 3 * 300,
+            "coat {coat}: {} values",
+            errors.len()
+        );
+        errors.sort_by(f32::total_cmp);
+        let p90 = errors[errors.len() * 9 / 10];
+        let ratio = sum_raster / sum_reference;
+        println!("coat {coat}: raster / reference {ratio:.4}, 90th percentile error {p90:.4}");
+        assert!((ratio - 1.0).abs() < 0.02, "coat {coat}: ratio {ratio}");
+        assert!(p90 < 0.05, "coat {coat}: 90th percentile error {p90}");
+        means.push(sum_reference);
+        drop(p);
+    }
+    assert!(
+        means[1] > means[0] * 1.03,
+        "the coat adds its reflection: {means:?}"
+    );
     assert_clean(&device);
 }
 

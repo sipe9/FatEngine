@@ -59,9 +59,9 @@ use crate::types::{
     GpuChunk, GpuDebugLine, GpuDraw, GpuGiCascade, GpuInstance, GpuLight, GpuMaterial,
     GpuMaterialInstance, GpuMesh, GpuMotion, GpuProbe, GpuScreenProbe, GpuShadowView, GpuVCluster,
     GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, LightCullParams,
-    MATERIAL_FLAG_MASKED, MATERIAL_PROGRAM_STANDARD, MATERIAL_PROGRAM_UNLIT, MATERIAL_TABLE_HEADER,
-    MAX_HZB_LEVELS, MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS,
-    RT_LIGHT_GRID_CLAMPED, RT_REFERENCE_PIXEL_CENTER, ResolveParams, RtParams,
+    MATERIAL_FLAG_MASKED, MATERIAL_PROGRAM_COAT, MATERIAL_PROGRAM_STANDARD, MATERIAL_PROGRAM_UNLIT,
+    MATERIAL_TABLE_HEADER, MAX_HZB_LEVELS, MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE,
+    RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED, RT_REFERENCE_PIXEL_CENTER, ResolveParams, RtParams,
     SCREEN_PROBES_HISTORY, SCREEN_PROBES_ON, SHADING_BINS, SHADOW_VIEW_RESET, ScatterParams,
     SceneFrame, SceneVertex, SelectParams, ShadowParams, StabilityParams, TaaParams, VSM_LEVELS,
     VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster, VisParams,
@@ -583,7 +583,7 @@ struct VisPipelines {
     /// background), while every material is on the standard program.
     shade_all: ComputePipeline,
     /// Shading bins (D-031): classification, the bins' dispatch arguments, and each bin's
-    /// kernel (background, standard, unlit).
+    /// kernel (background, standard, unlit, standard-coat).
     classify: ComputePipeline,
     bin_args: ComputePipeline,
     shade: [ComputePipeline; SHADING_BINS as usize],
@@ -644,6 +644,7 @@ impl VisPipelines {
                 compute("vis_shade_background")?,
                 compute("vis_shade_standard")?,
                 compute("vis_shade_unlit")?,
+                compute("vis_shade_coat")?,
             ],
             gi_gather: compute("vis_gi_gather")?,
             screen_probe_place: compute("vis_screen_probe_place")?,
@@ -1941,7 +1942,8 @@ fn gpu_material(material: &MaterialData, textures: &[GpuTexture]) -> GpuMaterial
             .and_then(|t| t.roughness.as_ref())
             .map_or(NO_TEXTURE, |r| r.srv.index()),
         normal_size: normal.map_or([0.0; 2], |t| [t.size.0 as f32, t.size.1 as f32]),
-        reserved: [0; 2],
+        coat: material.coat.clamp(0.0, 1.0),
+        coat_roughness: material.coat_roughness,
     }
 }
 
@@ -2012,6 +2014,7 @@ impl MaterialTable {
                 0
             };
             let program = match material.shading {
+                ShadingModel::Standard if material.coat > 0.0 => MATERIAL_PROGRAM_COAT,
                 ShadingModel::Standard => MATERIAL_PROGRAM_STANDARD,
                 ShadingModel::Unlit => MATERIAL_PROGRAM_UNLIT,
             };

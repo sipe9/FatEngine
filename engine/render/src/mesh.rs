@@ -175,6 +175,10 @@ pub struct MaterialData {
     pub specular: f32,
     /// How it is shaded: its program in the material table (D-031).
     pub shading: ShadingModel,
+    /// The standard model's clear coat: its weight (0: none; above 0 the `standard-coat`
+    /// program) and roughness.
+    pub coat: f32,
+    pub coat_roughness: f32,
     pub textures: Vec<(TextureSlot, TextureId)>,
 }
 
@@ -190,6 +194,8 @@ impl MaterialData {
             alpha_cutoff: 0.0,
             specular: 0.0,
             shading: ShadingModel::Standard,
+            coat: 0.0,
+            coat_roughness: 0.1,
             textures: Vec::new(),
         }
     }
@@ -214,6 +220,8 @@ impl MaterialData {
             },
             specular: 1.0,
             shading: asset.shading,
+            coat: asset.coat,
+            coat_roughness: asset.coat_roughness,
             textures: asset
                 .textures
                 .iter()
@@ -236,6 +244,9 @@ pub enum MaterialParam {
     Emissive([f32; 3]),
     /// Scales the dielectric F0 of 0.04.
     Specular(f32),
+    /// The clear coat's weight (0: none) and roughness.
+    Coat(f32),
+    CoatRoughness(f32),
     /// The texture in a slot (`None`: no texture; the factor applies alone). The texture must
     /// exist ([`crate::scene::Scene::add_texture`]).
     Texture(TextureSlot, Option<TextureId>),
@@ -250,6 +261,8 @@ impl MaterialParam {
             MaterialParam::Roughness(v) => material.roughness = v,
             MaterialParam::Emissive(v) => material.emissive = v,
             MaterialParam::Specular(v) => material.specular = v,
+            MaterialParam::Coat(v) => material.coat = v,
+            MaterialParam::CoatRoughness(v) => material.coat_roughness = v,
             MaterialParam::Texture(slot, texture) => {
                 material.textures.retain(|(s, _)| *s != slot);
                 if let Some(id) = texture {
@@ -449,6 +462,8 @@ mod tests {
             roughness: 0.25,
             emissive: [0.0; 3],
             shading: fe_asset::material::ShadingModel::Standard,
+            coat: 0.0,
+            coat_roughness: 0.1,
             alpha_mode: AlphaMode::Mask,
             alpha_cutoff: 0.5,
             double_sided: false,
