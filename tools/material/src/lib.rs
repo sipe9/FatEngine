@@ -150,11 +150,13 @@ pub struct SetTextures<'a> {
 pub enum Source<'a> {
     /// The same values everywhere.
     Fill(Surface),
-    /// Factors times textures, as a material's own values and textures are.
+    /// Factors times textures, as a material's own values and textures are, optionally hex
+    /// tiled.
     TextureSet {
         factors: Factors,
         textures: SetTextures<'a>,
         transform: Transform,
+        hex: Option<HexTiling>,
     },
 }
 
@@ -166,9 +168,25 @@ impl Source<'_> {
                 factors,
                 textures,
                 transform,
+                hex,
             } => {
+                let reads = hex.map(|h| h.reads(uv, &transform));
                 let uv = transform.apply(uv);
-                let read = |image: Option<&Image>| image.map(|i| i.sample(uv));
+                let read = |image: Option<&Image>| {
+                    image.map(|i| match &reads {
+                        None => i.sample(uv),
+                        Some(reads) => {
+                            let mut sum = [0.0f32; 4];
+                            for r in reads {
+                                let t = i.sample(r.uv);
+                                for c in 0..4 {
+                                    sum[c] += r.weight * t[c];
+                                }
+                            }
+                            sum
+                        }
+                    })
+                };
                 let mut s = Surface {
                     base_color: factors.base_color,
                     metallic: factors.metallic,
@@ -197,8 +215,24 @@ impl Source<'_> {
                 if let Some(t) = read(textures.emissive) {
                     s.emissive = std::array::from_fn(|i| s.emissive[i] * t[i]);
                 }
-                if let Some(t) = read(textures.normal) {
-                    s.normal = normalize([t[0], t[1], t[2]]);
+                if let Some(image) = textures.normal {
+                    s.normal = match &reads {
+                        None => {
+                            let t = image.sample(uv);
+                            normalize([t[0], t[1], t[2]])
+                        }
+                        Some(reads) => {
+                            let mut sum = [0.0f32; 3];
+                            for r in reads {
+                                let t = image.sample(r.uv);
+                                let n = r.unrotate([t[0], t[1], t[2]]);
+                                for c in 0..3 {
+                                    sum[c] += r.weight * n[c];
+                                }
+                            }
+                            normalize(sum)
+                        }
+                    };
                 }
                 if let Some(t) = read(textures.height) {
                     s.height = (factors.height * t[0]).clamp(0.0, 1.0);
@@ -489,9 +523,11 @@ impl Stack<'_> {
     }
 }
 
+pub mod hex;
 pub mod noise;
 pub mod program;
 
+pub use hex::HexTiling;
 pub use noise::{Noise, NoiseKind};
 
 #[cfg(test)]

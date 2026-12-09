@@ -626,6 +626,70 @@
       ],
       "kind": "struct"
     },
+    "HexTiling": {
+      "closed": true,
+      "doc": "Hex tiling of a texture set (after Mikkelsen 2022): each point blends three reads, one\nper corner of the lattice triangle it falls in (`cells` lattice cells per UV unit each way,\n1 to 1024), each read turned (if `rotate`) and shifted by its corner's hash. Corner weights\nare raised to `sharpness` (1 to 16): higher, narrower transitions.",
+      "fields": [
+        {
+          "default": [
+            4,
+            4
+          ],
+          "doc": "",
+          "hints": {
+            "max": 1024.0,
+            "min": 1.0
+          },
+          "name": "cells",
+          "optional": true,
+          "type": {
+            "kind": "array",
+            "len": 2,
+            "of": {
+              "bits": 32,
+              "kind": "int",
+              "signed": false
+            }
+          }
+        },
+        {
+          "default": 4,
+          "doc": "",
+          "hints": {
+            "max": 16.0,
+            "min": 1.0
+          },
+          "name": "sharpness",
+          "optional": true,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "default": true,
+          "doc": "",
+          "name": "rotate",
+          "optional": true,
+          "type": {
+            "kind": "bool"
+          }
+        },
+        {
+          "default": 0,
+          "doc": "",
+          "name": "seed",
+          "optional": true,
+          "type": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        }
+      ],
+      "kind": "struct"
+    },
     "ImageContainer": {
       "closed": false,
       "doc": "",
@@ -1366,6 +1430,18 @@
               "type": {
                 "kind": "named",
                 "name": "UvTransform"
+              }
+            },
+            {
+              "doc": "Hex tiling: blend each point from three randomly turned and shifted reads, so the\nrepeats of a tiled texture do not show. Absent: plain tiling.",
+              "name": "hex",
+              "optional": true,
+              "type": {
+                "kind": "option",
+                "of": {
+                  "kind": "named",
+                  "name": "HexTiling"
+                }
               }
             }
           ],
@@ -2498,6 +2574,15 @@
                 "signed": false
               }
             }
+          }
+        },
+        {
+          "default": false,
+          "doc": "Bake into virtual textures (streamed in tiles as the view needs them): the size must\nbe square, a power of two and at least 256; by default the largest side the stack reads,\nrounded up to one.",
+          "name": "bake_virtual",
+          "optional": true,
+          "type": {
+            "kind": "bool"
           }
         }
       ],

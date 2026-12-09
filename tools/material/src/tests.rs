@@ -233,6 +233,7 @@ fn texture_sets_multiply_factors_by_textures_and_tile() {
             ..SetTextures::default()
         },
         transform,
+        hex: None,
     };
     let s = set(Transform::IDENTITY).evaluate([0.25, 0.5]);
     assert_eq!(s.base_color, [0.5, 0.0, 0.0, 1.0]);
@@ -316,6 +317,7 @@ fn programs_lay_out_fixed_records_and_share_texture_slots() {
             scale: [2.0, 3.0],
             offset: [0.5, 0.0],
         },
+        hex: None,
     };
     let mut masked = layer(fill([1.0; 3], 0.5), 0.75);
     masked.blend.roughness = Blend::Overlay;
@@ -359,14 +361,21 @@ fn programs_lay_out_fixed_records_and_share_texture_slots() {
     assert_eq!(&w[base + 15..base + 18], &[0, 1, NO_TEXTURE]);
     let second = HEADER_WORDS + SOURCE_WORDS + LAYER_WORDS;
     assert_eq!(w[second], SOURCE_FILL);
-    assert_eq!(f32::from_bits(w[second + 24]), 0.75, "opacity");
+    assert_eq!(f32::from_bits(w[second + SOURCE_WORDS]), 0.75, "opacity");
     assert_eq!(
-        w[second + 27],
+        w[second + SOURCE_WORDS + 3],
         blend_code(Blend::Overlay),
         "roughness blend"
     );
-    assert_eq!(w[second + 30], normal_blend_code(NormalBlend::Replace));
-    assert_eq!(&w[second + 31..second + 33], &[0, 2], "masks 0 and 1");
+    assert_eq!(
+        w[second + SOURCE_WORDS + 6],
+        normal_blend_code(NormalBlend::Replace)
+    );
+    assert_eq!(
+        &w[second + SOURCE_WORDS + 7..second + SOURCE_WORDS + 9],
+        &[0, 2],
+        "masks 0 and 1"
+    );
     let masks = HEADER_WORDS + SOURCE_WORDS + 2 * LAYER_WORDS;
     assert_eq!(
         &w[masks..masks + 5],
@@ -393,6 +402,7 @@ fn programs_carry_heights_noise_and_height_blends() {
             ..SetTextures::default()
         },
         transform: Transform::IDENTITY,
+        hex: None,
     };
     let mut top = layer(
         Source::Fill(Surface {
@@ -437,7 +447,11 @@ fn programs_carry_heights_noise_and_height_blends() {
     let l = HEADER_WORDS + SOURCE_WORDS;
     assert_eq!(f32::from_bits(w[l + 22]), 0.25, "fill height");
     assert_eq!(w[l + 23], NO_TEXTURE);
-    assert_eq!(w[l + 33], blend_code(Blend::Lighten), "height blend");
+    assert_eq!(
+        w[l + SOURCE_WORDS + 9],
+        blend_code(Blend::Lighten),
+        "height blend"
+    );
     let m = l + LAYER_WORDS;
     assert_eq!(
         &w[m..m + 5],
@@ -545,6 +559,7 @@ fn height_blends_show_a_layer_where_it_stands_above_the_surface_below() {
             ..SetTextures::default()
         },
         transform: Transform::IDENTITY,
+        hex: None,
     };
     let top = Source::Fill(Surface {
         height: 0.5,
@@ -589,6 +604,159 @@ fn height_blends_show_a_layer_where_it_stands_above_the_surface_below() {
         },
         textures: SetTextures::default(),
         transform: Transform::IDENTITY,
+        hex: None,
     };
     assert_eq!(flat.evaluate([0.5, 0.5]).height, 0.0);
+}
+
+fn hex(cells: [u32; 2], sharpness: u32, rotate: bool) -> HexTiling {
+    HexTiling {
+        cells,
+        sharpness,
+        rotate,
+        seed: 11,
+    }
+}
+
+fn fract(v: f32) -> f32 {
+    v - v.floor()
+}
+
+#[test]
+fn hex_reads_blend_three_corners_and_repeat_with_the_lattice() {
+    let h = hex([3, 4], 3, true);
+    let t = Transform {
+        scale: [2.0, 3.0],
+        offset: [0.25, 0.0],
+    };
+    for i in 0..97 {
+        let uv = [
+            fract(i as f32 * 0.137 + 0.01),
+            fract(i as f32 * 0.291 + 0.02),
+        ];
+        let reads = h.reads(uv, &t);
+        let total: f32 = reads.iter().map(|r| r.weight).sum();
+        assert!(close(total, 1.0) && reads.iter().all(|r| r.weight >= 0.0));
+        // A whole UV unit on, the same reads (the texture wraps, so whole texture units of
+        // difference read the same texels).
+        let moved = h.reads([uv[0] + 1.0, uv[1] - 2.0], &t);
+        for (a, b) in reads.iter().zip(&moved) {
+            assert_eq!(a.rotation, b.rotation);
+            assert!((a.weight - b.weight).abs() < 1e-4);
+            for c in 0..2 {
+                let d = fract(a.uv[c] - b.uv[c] + 0.5) - 0.5;
+                assert!(d.abs() < 1e-4, "{uv:?}: {a:?} vs {b:?}");
+            }
+        }
+    }
+    // On a lattice corner only that corner reads.
+    let corner = h.reads([2.0 / 3.0, 0.25], &t);
+    assert!(close(corner[0].weight, 1.0), "{corner:?}");
+    // Without rotation every read is unrotated; rotations vary from corner to corner.
+    assert!(
+        hex([3, 4], 3, false)
+            .reads([0.4, 0.3], &t)
+            .iter()
+            .all(|r| r.rotation == [1.0, 0.0])
+    );
+    let rotations: std::collections::BTreeSet<u32> = (0..12)
+        .map(|i| {
+            let r = h.reads([(i % 3) as f32 / 3.0, (i / 3) as f32 / 4.0], &t)[0].rotation;
+            r[0].to_bits() ^ r[1].to_bits().rotate_left(7)
+        })
+        .collect();
+    assert!(rotations.len() > 4, "{rotations:?}");
+}
+
+#[test]
+fn hex_tiled_sets_are_continuous_and_turn_their_normals_with_the_texture() {
+    // Height in R: a cosine along texture u; its normal map tilts down the slope.
+    const W: u32 = 64;
+    let tau = std::f32::consts::TAU;
+    let height = |x: u32| 0.5 + 0.5 * ((x as f32 + 0.5) / W as f32 * tau).cos();
+    let color = Image {
+        width: W,
+        height: 1,
+        texels: (0..W).map(|x| [height(x), 0.0, 0.0, 1.0]).collect(),
+    };
+    let normal = Image {
+        width: W,
+        height: 1,
+        texels: (0..W)
+            .map(|x| {
+                let slope = -0.5 * tau * ((x as f32 + 0.5) / W as f32 * tau).sin();
+                let n = normalize([-slope * 0.1, 0.0, 1.0]);
+                [n[0], n[1], n[2], 1.0]
+            })
+            .collect(),
+    };
+    let set = |h: HexTiling| Source::TextureSet {
+        factors: Factors {
+            base_color: [1.0; 4],
+            metallic: 0.0,
+            roughness: 1.0,
+            emissive: [0.0; 3],
+            height: 1.0,
+        },
+        textures: SetTextures {
+            base_color: Some(&color),
+            normal: Some(&normal),
+            ..SetTextures::default()
+        },
+        transform: Transform::IDENTITY,
+        hex: Some(h),
+    };
+    // Continuous across the triangles' diagonals and the cells' edges, the wrap included.
+    let smooth = set(hex([4, 4], 2, true));
+    let e = 1e-4;
+    for (a, b) in [
+        ([0.125 - e, 0.125 + e], [0.125 + e, 0.125 - e]),
+        ([0.25 - e, 0.6], [0.25 + e, 0.6]),
+        ([0.4, 0.5 - e], [0.4, 0.5 + e]),
+        ([1.0 - e, 0.3], [e, 0.3]),
+    ] {
+        let (sa, sb) = (smooth.evaluate(a), smooth.evaluate(b));
+        assert!((sa.base_color[0] - sb.base_color[0]).abs() < 0.01, "{a:?}");
+        assert!(
+            close3(sa.normal, sb.normal)
+                || (0..3).all(|i| (sa.normal[i] - sb.normal[i]).abs() < 0.01)
+        );
+    }
+    // Near a corner (sharp weights) the normal still points down the height's slope as the
+    // rotated texture lays it out.
+    let sharp = set(hex([4, 4], 16, true));
+    let mut turned = 0;
+    for i in 0..16 {
+        let uv = [(i % 4) as f32 / 4.0, (i / 4) as f32 / 4.0];
+        let r = sharp.evaluate(uv);
+        let at = |du: f32, dv: f32| sharp.evaluate([uv[0] + du, uv[1] + dv]).base_color[0];
+        let d = 2e-3;
+        let g = [at(d, 0.0) - at(-d, 0.0), at(0.0, d) - at(0.0, -d)];
+        let gl = (g[0] * g[0] + g[1] * g[1]).sqrt();
+        let nl = (r.normal[0] * r.normal[0] + r.normal[1] * r.normal[1]).sqrt();
+        if gl < 1e-3 || nl < 1e-3 {
+            continue;
+        }
+        let cos = -(g[0] * r.normal[0] + g[1] * r.normal[1]) / (gl * nl);
+        assert!(cos > 0.98, "corner {i}: slope {g:?}, normal {:?}", r.normal);
+        let rot = hex([4, 4], 16, true).reads(uv, &Transform::IDENTITY)[0].rotation;
+        if rot[1].abs() > 0.3 {
+            turned += 1;
+        }
+    }
+    assert!(
+        turned >= 3,
+        "enough corners turned to test the rotation: {turned}"
+    );
+}
+
+#[test]
+fn hex_rotations_are_sixteenths_of_a_turn() {
+    for (k, r) in crate::hex::ROTATIONS.iter().enumerate() {
+        let a = k as f64 * std::f64::consts::PI / 8.0;
+        assert!(
+            (r[0] as f64 - a.cos()).abs() < 1e-6 && (r[1] as f64 - a.sin()).abs() < 1e-6,
+            "{k}: {r:?}"
+        );
+    }
 }

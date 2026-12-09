@@ -442,6 +442,11 @@ pub struct MaterialSource {
     /// stack reads, times how often its layer tiles it, at most 4096; 4 if it reads none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bake_size: Option<[u32; 2]>,
+    /// Bake into virtual textures (streamed in tiles as the view needs them): the size must
+    /// be square, a power of two and at least 256; by default the largest side the stack reads,
+    /// rounded up to one.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bake_virtual: bool,
 }
 
 /// Largest baked texture side.
@@ -509,7 +514,57 @@ pub enum LayerSource {
         textures: BTreeMap<TextureSlot, TextureBinding>,
         #[serde(default, skip_serializing_if = "UvTransform::is_identity")]
         transform: UvTransform,
+        /// Hex tiling: blend each point from three randomly turned and shifted reads, so the
+        /// repeats of a tiled texture do not show. Absent: plain tiling.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hex: Option<HexTiling>,
     },
+}
+
+/// Hex tiling of a texture set (after Mikkelsen 2022): each point blends three reads, one
+/// per corner of the lattice triangle it falls in (`cells` lattice cells per UV unit each way,
+/// 1 to 1024), each read turned (if `rotate`) and shifted by its corner's hash. Corner weights
+/// are raised to `sharpness` (1 to 16): higher, narrower transitions.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+pub struct HexTiling {
+    #[serde(default = "default_hex_cells")]
+    #[reflect(min = 1.0, max = 1024.0)]
+    pub cells: [u32; 2],
+    #[serde(
+        default = "default_sharpness",
+        skip_serializing_if = "is_default_sharpness"
+    )]
+    #[reflect(min = 1.0, max = 16.0)]
+    pub sharpness: u32,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub rotate: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub seed: u32,
+}
+
+/// Largest hex-tiling cell count and sharpness.
+pub const MAX_HEX_CELLS: u32 = 1024;
+pub const MAX_HEX_SHARPNESS: u32 = 16;
+
+fn default_hex_cells() -> [u32; 2] {
+    [4, 4]
+}
+
+fn default_sharpness() -> u32 {
+    4
+}
+
+fn is_default_sharpness(value: &u32) -> bool {
+    *value == 4
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// Tiling of a layer's textures: they are read at `uv × scale + offset`.
@@ -922,6 +977,20 @@ impl MaterialSource {
                 "bake_size must be 1 to {MAX_BAKE_SIZE} on each side, is {w}x{h}"
             ));
         }
+        if self.bake_virtual {
+            if self.layers.is_empty() {
+                return Err("bake_virtual is for materials with layers".into());
+            }
+            if let Some([w, h]) = self.bake_size
+                && !fe_asset::texture::can_be_virtual(w, h)
+            {
+                return Err(format!(
+                    "a virtual bake must be square, a power of two and at least {} texels \
+                     across, bake_size is {w}x{h}",
+                    fe_asset::texture::MIN_VIRTUAL_SIZE
+                ));
+            }
+        }
         if !self.layers.is_empty() {
             let baked_slot = |where_: &str, slot: TextureSlot, binding: &TextureBinding| {
                 if slot == TextureSlot::Specular {
@@ -984,9 +1053,24 @@ impl MaterialSource {
                         height_scale,
                         textures,
                         transform: t,
+                        hex,
                     } => {
                         for v in base_color {
                             unit("base_color", *v)?;
+                        }
+                        if let Some(hex) = hex {
+                            if hex.cells.iter().any(|c| !(1..=MAX_HEX_CELLS).contains(c)) {
+                                return Err(at(&format!(
+                                    "hex tiling cells must be 1 to {MAX_HEX_CELLS} each way, is {:?}",
+                                    hex.cells
+                                )));
+                            }
+                            if !(1..=MAX_HEX_SHARPNESS).contains(&hex.sharpness) {
+                                return Err(at(&format!(
+                                    "hex tiling sharpness must be 1 to {MAX_HEX_SHARPNESS}, is {}",
+                                    hex.sharpness
+                                )));
+                            }
                         }
                         unit("metallic", *metallic)?;
                         unit("roughness", *roughness)?;
@@ -1148,6 +1232,7 @@ impl MaterialInstanceSource {
             textures: BTreeMap::new(),
             layers: Vec::new(),
             bake_size: None,
+            bake_virtual: false,
         })
         .validate()
     }
@@ -1513,6 +1598,7 @@ mod tests {
             textures: BTreeMap::new(),
             layers: Vec::new(),
             bake_size: None,
+            bake_virtual: false,
         };
         assert!(material.validate().unwrap_err().contains("roughness"));
         let scene = SceneSource {

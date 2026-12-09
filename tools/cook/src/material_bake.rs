@@ -12,6 +12,9 @@
 //! | `normal` | tangent-space normals (only if the stack reads a normal map) | normal |
 //! | `emissive` | emission divided by its largest value, which becomes the material's emissive factor (only if the stack emits) | emissive |
 //!
+//! With `bake_virtual` every baked texture is a virtual texture (streamed in tiles); they are
+//! all one size, so they stream as one stack.
+//!
 //! The cooked material's factors become identity, so the shaders see exactly the baked
 //! values. Every texture the stack reads is a tracked input: editing one recooks the material.
 
@@ -53,9 +56,18 @@ pub(crate) fn bake(
     fe_core::profile_scope!("bake material stack", source.name);
     let images = read_images(ctx, display, source)?;
     let stack = stack(source, &images);
-    let [width, height] = source
-        .bake_size
-        .unwrap_or_else(|| default_size(source, &images));
+    let [width, height] = source.bake_size.unwrap_or_else(|| {
+        let size = default_size(source, &images);
+        if source.bake_virtual {
+            let side = size[0]
+                .max(size[1])
+                .next_power_of_two()
+                .clamp(fe_asset::texture::MIN_VIRTUAL_SIZE, MAX_BAKE_SIZE);
+            [side, side]
+        } else {
+            size
+        }
+    });
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let baked = stack.bake(width, height, threads);
 
@@ -112,7 +124,8 @@ pub(crate) fn bake(
     cooked.emissive = [peak; 3];
     cooked.textures.clear();
     let mut derived = Vec::with_capacity(outputs.len());
-    for (suffix, plane, settings) in outputs {
+    for (suffix, plane, mut settings) in outputs {
+        settings.virtual_texture = source.bake_virtual;
         let guid = crate::session::derived_guid(source.guid, suffix);
         let bytes = texture_cook::encode_generated(
             ddc,
@@ -316,6 +329,7 @@ fn stack<'a>(source: &MaterialSource, images: &'a Images) -> fm::Stack<'a> {
         },
         textures: set_textures(&source.textures, images),
         transform: fm::Transform::IDENTITY,
+        hex: None,
     };
     let layers = source
         .layers
@@ -346,6 +360,7 @@ fn stack<'a>(source: &MaterialSource, images: &'a Images) -> fm::Stack<'a> {
                     height_scale,
                     textures,
                     transform: t,
+                    hex,
                 } => fm::Source::TextureSet {
                     factors: fm::Factors {
                         base_color: *base_color,
@@ -356,6 +371,12 @@ fn stack<'a>(source: &MaterialSource, images: &'a Images) -> fm::Stack<'a> {
                     },
                     textures: set_textures(textures, images),
                     transform: transform(t),
+                    hex: hex.map(|h| fm::HexTiling {
+                        cells: h.cells,
+                        sharpness: h.sharpness,
+                        rotate: h.rotate,
+                        seed: h.seed,
+                    }),
                 },
             },
             mask: layer

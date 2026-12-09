@@ -614,4 +614,48 @@ mod tests {
         let second = on_the_fly.load(base_color).unwrap();
         assert!(second.bytes != first.bytes, "baked again");
     }
+
+    /// A stack baked into virtual textures cooks on the fly with its tiles in the texture's
+    /// own bytes, where an editor build streams them from.
+    #[test]
+    fn virtual_bakes_carry_their_tiles_on_the_fly() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Game");
+        let content = root.join("Content");
+        std::fs::create_dir_all(&content).unwrap();
+        std::fs::write(
+            root.join("Game.fproject"),
+            "[project]\nname = \"Game\"\nguid = \"00000000-0000-0000-0000-000000000001\"\n\
+             engine_version = \"0.1.0\"\nstartup_map = \"Maps/Boot\"\n",
+        )
+        .unwrap();
+        let material = Guid::from_u128(0x20);
+        std::fs::write(
+            content.join("Painted.fmat"),
+            format!(
+                r#"{{"format": "fe.material", "schema_version": 1, "guid": "{material}", "name": "Painted",
+                "base_color": [0.5, 0.5, 0.5, 1.0], "metallic": 0.0, "roughness": 1.0, "emissive": [0.0, 0.0, 0.0],
+                "alpha_mode": "opaque", "alpha_cutoff": 0.5, "double_sided": false, "textures": {{}},
+                "layers": [{{"name": "Spots", "source": {{"type": "fill", "base_color": [1.0, 0.0, 0.0, 1.0], "metallic": 0.0, "roughness": 0.5}},
+                             "mask": [{{"type": "noise", "kind": "cellular", "period": [8, 8]}}]}}],
+                "bake_size": [256, 256], "bake_virtual": true}}"#
+            ),
+        )
+        .unwrap();
+        let on_the_fly = Content::OnTheFly {
+            project_dir: root.clone(),
+            project: fe_cook::ProjectFile::load(&root).unwrap(),
+            derived: Arc::new(DerivedCache::default()),
+        };
+        assert_eq!(on_the_fly.load(material).unwrap().kind, AssetKind::Material);
+        let loaded = on_the_fly
+            .load(fe_cook::derived_guid(material, "base_color"))
+            .unwrap();
+        let texture = fe_asset::texture::decode(&loaded.bytes).unwrap();
+        assert!(texture.virtual_texture.is_some());
+        assert!(
+            fe_io::vgeo_pages::SectionPages::for_texture(&texture).is_some(),
+            "its tiles come with it"
+        );
+    }
 }

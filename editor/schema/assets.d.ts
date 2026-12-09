@@ -248,6 +248,31 @@ export interface GiSource {
   cascades?: number | null;
 }
 
+/**
+ * Hex tiling of a texture set (after Mikkelsen 2022): each point blends three reads, one
+ * per corner of the lattice triangle it falls in (`cells` lattice cells per UV unit each way,
+ * 1 to 1024), each read turned (if `rotate`) and shifted by its corner's hash. Corner weights
+ * are raised to `sharpness` (1 to 16): higher, narrower transitions.
+ */
+export interface HexTiling {
+  /**
+   * @minimum 1
+   * @maximum 1024
+   * @default [4,4]
+   */
+  cells?: [number, number];
+  /**
+   * @minimum 1
+   * @maximum 16
+   * @default 4
+   */
+  sharpness?: number;
+  /** @default true */
+  rotate?: boolean;
+  /** @default 0 */
+  seed?: number;
+}
+
 export type ImageContainer = "png" | "jpeg" | "tga";
 
 /** What the source image is. */
@@ -332,7 +357,7 @@ export type LayerMask =
  */
 export type LayerSource =
   | { type: "fill"; base_color: [number, number, number, number]; metallic: number; roughness: number; occlusion?: number; emissive?: [number, number, number]; height?: number }
-  | { type: "texture_set"; base_color: [number, number, number, number]; metallic: number; roughness: number; emissive?: [number, number, number]; height_scale?: number; textures: Partial<Record<TextureSlot, TextureBinding>>; transform?: UvTransform };
+  | { type: "texture_set"; base_color: [number, number, number, number]; metallic: number; roughness: number; emissive?: [number, number, number]; height_scale?: number; textures: Partial<Record<TextureSlot, TextureBinding>>; transform?: UvTransform; hex?: HexTiling | null };
 
 /** A procedural field of point lights. */
 export interface LightFieldSource {
@@ -740,6 +765,14 @@ export interface MaterialSource {
    * stack reads, times how often its layer tiles it, at most 4096; 4 if it reads none.
    */
   bake_size?: [number, number] | null;
+  /**
+   * Bake into virtual textures (streamed in tiles as the view needs them): the size must
+   * be square, a power of two and at least 256; by default the largest side the stack reads,
+   * rounded up to one.
+   *
+   * @default false
+   */
+  bake_virtual?: boolean;
 }
 
 /**

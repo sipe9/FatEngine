@@ -13,7 +13,10 @@
 //! A source is `kind, base_color[4], metallic, roughness, occlusion, emissive[3], scale[2],
 //! offset[2]`, then texture slots for base colour, normal, metallic-roughness, roughness,
 //! metallic, occlusion and emissive ([`NO_TEXTURE`] when absent), then the height (a texture
-//! set's height scale) and the height texture slot. A fill is a source without textures; a
+//! set's height scale) and the height texture slot, then hex tiling as `cells[2], sharpness,
+//! rotate, seed` (cells 0: none). A layer record follows its source with `opacity`, five
+//! channel blends, the normal blend, its masks' first index and count and the height blend. A
+//! fill is a source without textures; a
 //! texture set's occlusion word is 1. A mask input is `kind, combine, texture slot, channel,
 //! invert, value (or range[0]), range[1], scale[2], offset[2]`; noise puts its kind in the slot
 //! word, its octaves in the channel word and `period[2], gain, seed` in place of the transform;
@@ -21,10 +24,10 @@
 
 use crate::{Blend, Combine, Image, MaskInput, NoiseKind, NormalBlend, Source, Stack, Transform};
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const HEADER_WORDS: usize = 4;
-pub const SOURCE_WORDS: usize = 24;
-pub const LAYER_WORDS: usize = 36;
+pub const SOURCE_WORDS: usize = 32;
+pub const LAYER_WORDS: usize = SOURCE_WORDS + 12;
 pub const MASK_WORDS: usize = 12;
 pub const NO_TEXTURE: u32 = u32::MAX;
 
@@ -129,6 +132,7 @@ impl<'a> Encoder<'a> {
                 factors,
                 textures,
                 transform,
+                hex,
             } => {
                 out.push(SOURCE_TEXTURE_SET);
                 out.extend(factors.base_color.map(f));
@@ -148,6 +152,15 @@ impl<'a> Encoder<'a> {
                 out.extend(slots);
                 let height = self.slot(textures.height);
                 out.extend([f(factors.height), height]);
+                if let Some(h) = hex {
+                    out.extend([
+                        h.cells[0],
+                        h.cells[1],
+                        h.sharpness,
+                        u32::from(h.rotate),
+                        h.seed,
+                    ]);
+                }
             }
         }
         out.resize(start + SOURCE_WORDS, 0);

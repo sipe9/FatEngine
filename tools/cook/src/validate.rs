@@ -250,6 +250,7 @@ pub fn validate(registry: &Registry, config: &ValidationConfig) -> Report {
                         textures: BTreeMap::new(),
                         layers: Vec::new(),
                         bake_size: None,
+                        bake_virtual: false,
                     };
                     m = i.apply(&m);
                     materials.push((entry.name.clone(), m));

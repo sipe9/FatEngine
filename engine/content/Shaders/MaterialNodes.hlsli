@@ -9,8 +9,16 @@
 
 static const uint MAT_NO_TEXTURE = 0xFFFFFFFFu;
 static const uint MAT_HEADER_WORDS = 4;
-static const uint MAT_SOURCE_WORDS = 24;
-static const uint MAT_LAYER_WORDS = 36;
+static const uint MAT_SOURCE_WORDS = 32;
+static const uint MAT_LAYER_WORDS = MAT_SOURCE_WORDS + 12;
+
+// A layer record's words after its source.
+static const uint MAT_LAYER_OPACITY = MAT_SOURCE_WORDS;
+static const uint MAT_LAYER_BLENDS = MAT_SOURCE_WORDS + 1; // base colour, metallic, roughness, occlusion, emissive
+static const uint MAT_LAYER_NORMAL = MAT_SOURCE_WORDS + 6;
+static const uint MAT_LAYER_MASK_FIRST = MAT_SOURCE_WORDS + 7;
+static const uint MAT_LAYER_MASK_COUNT = MAT_SOURCE_WORDS + 8;
+static const uint MAT_LAYER_HEIGHT = MAT_SOURCE_WORDS + 9;
 static const uint MAT_MASK_WORDS = 12;
 
 static const uint MAT_MASK_TEXTURE = 0;
@@ -253,6 +261,94 @@ float3 mat_rnm(float3 base, float3 detail)
     return mat_normalize(t * d - u);
 }
 
+// Cosine and sine of k × 22.5° (fe_material::hex::ROTATIONS).
+static const float2 MAT_ROTATIONS[16] = {
+    float2(1.0, 0.0), float2(0.9238795, 0.38268343), float2(0.70710677, 0.70710677),
+    float2(0.38268343, 0.9238795), float2(0.0, 1.0), float2(-0.38268343, 0.9238795),
+    float2(-0.70710677, 0.70710677), float2(-0.9238795, 0.38268343), float2(-1.0, 0.0),
+    float2(-0.9238795, -0.38268343), float2(-0.70710677, -0.70710677),
+    float2(-0.38268343, -0.9238795), float2(0.0, -1.0), float2(0.38268343, -0.9238795),
+    float2(0.70710677, -0.70710677), float2(0.9238795, -0.38268343),
+};
+
+// The three reads of a hex-tiled texture set (fe_material::hex::HexRead).
+struct MatHex
+{
+    float2 uv[3];
+    float2 rotation[3];
+    float weight[3];
+};
+
+// The hex reads of the source record at word `at` at `uv` (fe_material::HexTiling::reads).
+MatHex mat_hex_reads(MatProgram p, uint at, float2 uv)
+{
+    uint2 cells = uint2(mat_word(p, at + 24), mat_word(p, at + 25));
+    uint sharpness = max(mat_word(p, at + 26), 1u);
+    bool rotate = mat_word(p, at + 27) != 0;
+    uint seed = mat_word(p, at + 28);
+    float2 scale = float2(mat_float(p, at + 11), mat_float(p, at + 12));
+    float2 offset = float2(mat_float(p, at + 13), mat_float(p, at + 14));
+    float2 cf = float2((float)cells.x, (float)cells.y);
+    float2 q = float2(uv.x * cf.x, uv.y * cf.y);
+    float2 c = floor(q);
+    float2 f = q - c;
+    int cx = (int)c.x;
+    int cy = (int)c.y;
+    int2 corners[3];
+    float w[3];
+    if (f.x + f.y < 1.0)
+    {
+        corners[0] = int2(0, 0); corners[1] = int2(1, 0); corners[2] = int2(0, 1);
+        w[0] = 1.0 - f.x - f.y; w[1] = f.x; w[2] = f.y;
+    }
+    else
+    {
+        corners[0] = int2(1, 1); corners[1] = int2(0, 1); corners[2] = int2(1, 0);
+        w[0] = f.x + f.y - 1.0; w[1] = 1.0 - f.x; w[2] = 1.0 - f.y;
+    }
+    float powered[3];
+    [unroll] for (uint i = 0; i < 3; i++)
+    {
+        float b = max(w[i], 0.0);
+        float pw = b;
+        for (uint k = 1; k < sharpness; k++)
+        {
+            pw *= b;
+        }
+        powered[i] = pw;
+    }
+    float total = powered[0] + powered[1] + powered[2];
+    MatHex hx;
+    [unroll] for (uint j = 0; j < 3; j++)
+    {
+        int dx = corners[j].x;
+        int dy = corners[j].y;
+        uint h = mat_hash(mat_wrap(cx + dx, cells.x), mat_wrap(cy + dy, cells.y), seed);
+        float2 r = rotate ? MAT_ROTATIONS[h & 15u] : float2(1.0, 0.0);
+        float2 o = float2(mat_unit(h), mat_unit(mat_hash(h, 0x2F7A1C35u, seed)));
+        float2 d = float2((f.x - (float)dx) / cf.x * scale.x, (f.y - (float)dy) / cf.y * scale.y);
+        hx.uv[j] = float2(r.x * d.x - r.y * d.y + o.x + offset.x, r.y * d.x + r.x * d.y + o.y + offset.y);
+        hx.rotation[j] = r;
+        hx.weight[j] = powered[j] / total;
+    }
+    return hx;
+}
+
+// A texture set's read of `slot`: one sample at `tuv`, or the hex reads' blend.
+float4 mat_read(MatProgram p, uint slot, float2 tuv, bool hexed, MatHex hx)
+{
+    if (!hexed)
+    {
+        return mat_sample(p, slot, tuv);
+    }
+    float4 sum = 0.0;
+    [unroll] for (uint i = 0; i < 3; i++)
+    {
+        sum += hx.weight[i] * mat_sample(p, slot, hx.uv[i]);
+    }
+    return sum;
+}
+
 // The source record at word `at`, evaluated at `uv` (fe_material::Source::evaluate).
 MatSurface mat_source(MatProgram p, uint at, float2 uv)
 {
@@ -266,47 +362,67 @@ MatSurface mat_source(MatProgram p, uint at, float2 uv)
     s.height = mat_float(p, at + 22);
     float2 tuv = float2(uv.x * mat_float(p, at + 11) + mat_float(p, at + 13),
                         uv.y * mat_float(p, at + 12) + mat_float(p, at + 14));
+    bool hexed = mat_word(p, at) != 0 && mat_word(p, at + 24) != 0;
+    MatHex hx = (MatHex)0;
+    if (hexed)
+    {
+        hx = mat_hex_reads(p, at, uv);
+    }
     uint slot = mat_word(p, at + 15);
     if (slot != MAT_NO_TEXTURE)
     {
-        s.base_color *= mat_sample(p, slot, tuv);
+        s.base_color *= mat_read(p, slot, tuv, hexed, hx);
     }
     slot = mat_word(p, at + 17);
     if (slot != MAT_NO_TEXTURE)
     {
-        float4 t = mat_sample(p, slot, tuv);
+        float4 t = mat_read(p, slot, tuv, hexed, hx);
         s.roughness *= t.y;
         s.metallic *= t.z;
     }
     slot = mat_word(p, at + 18);
     if (slot != MAT_NO_TEXTURE)
     {
-        s.roughness *= mat_sample(p, slot, tuv).x;
+        s.roughness *= mat_read(p, slot, tuv, hexed, hx).x;
     }
     slot = mat_word(p, at + 19);
     if (slot != MAT_NO_TEXTURE)
     {
-        s.metallic *= mat_sample(p, slot, tuv).x;
+        s.metallic *= mat_read(p, slot, tuv, hexed, hx).x;
     }
     slot = mat_word(p, at + 20);
     if (slot != MAT_NO_TEXTURE)
     {
-        s.occlusion = mat_sample(p, slot, tuv).x;
+        s.occlusion = mat_read(p, slot, tuv, hexed, hx).x;
     }
     slot = mat_word(p, at + 21);
     if (slot != MAT_NO_TEXTURE)
     {
-        s.emissive *= mat_sample(p, slot, tuv).xyz;
+        s.emissive *= mat_read(p, slot, tuv, hexed, hx).xyz;
     }
     slot = mat_word(p, at + 16);
     if (slot != MAT_NO_TEXTURE)
     {
-        s.normal = mat_normalize(mat_sample(p, slot, tuv).xyz);
+        if (!hexed)
+        {
+            s.normal = mat_normalize(mat_sample(p, slot, tuv).xyz);
+        }
+        else
+        {
+            float3 sum = 0.0;
+            [unroll] for (uint i = 0; i < 3; i++)
+            {
+                float3 n = mat_sample(p, slot, hx.uv[i]).xyz;
+                float2 r = hx.rotation[i];
+                sum += hx.weight[i] * float3(r.x * n.x + r.y * n.y, r.x * n.y - r.y * n.x, n.z);
+            }
+            s.normal = mat_normalize(sum);
+        }
     }
     slot = mat_word(p, at + 23);
     if (slot != MAT_NO_TEXTURE)
     {
-        s.height = saturate(s.height * mat_sample(p, slot, tuv).x);
+        s.height = saturate(s.height * mat_read(p, slot, tuv, hexed, hx).x);
     }
     else if (mat_word(p, at) != 0)
     {
@@ -320,8 +436,8 @@ MatSurface mat_source(MatProgram p, uint at, float2 uv)
 float mat_coverage(MatProgram p, uint layer, float2 uv, MatSurface top, MatSurface below)
 {
     uint layers = mat_word(p, 1);
-    uint first = mat_word(p, layer + 31);
-    uint count = mat_word(p, layer + 32);
+    uint first = mat_word(p, layer + MAT_LAYER_MASK_FIRST);
+    uint count = mat_word(p, layer + MAT_LAYER_MASK_COUNT);
     uint masks = MAT_HEADER_WORDS + MAT_SOURCE_WORDS + layers * MAT_LAYER_WORDS;
     float mask = 1.0;
     for (uint i = 0; i < count; i++)
@@ -364,7 +480,7 @@ float mat_coverage(MatProgram p, uint layer, float2 uv, MatSurface top, MatSurfa
         }
         mask = saturate(mask);
     }
-    return saturate(mask * mat_float(p, layer + 24));
+    return saturate(mask * mat_float(p, layer + MAT_LAYER_OPACITY));
 }
 
 // The stack at `uv` (fe_material::Stack::evaluate).
@@ -381,18 +497,18 @@ MatSurface mat_evaluate(MatProgram p, float2 uv)
         {
             continue;
         }
-        uint base_mode = mat_word(p, at + 25);
-        uint emissive_mode = mat_word(p, at + 29);
+        uint base_mode = mat_word(p, at + MAT_LAYER_BLENDS);
+        uint emissive_mode = mat_word(p, at + MAT_LAYER_BLENDS + 4);
         [unroll] for (uint i = 0; i < 3; i++)
         {
             s.base_color[i] = saturate(mat_blend(base_mode, s.base_color[i], top.base_color[i], a));
             s.emissive[i] = max(mat_blend(emissive_mode, s.emissive[i], top.emissive[i], a), 0.0);
         }
-        s.metallic = saturate(mat_blend(mat_word(p, at + 26), s.metallic, top.metallic, a));
-        s.roughness = saturate(mat_blend(mat_word(p, at + 27), s.roughness, top.roughness, a));
-        s.occlusion = saturate(mat_blend(mat_word(p, at + 28), s.occlusion, top.occlusion, a));
-        s.height = saturate(mat_blend(mat_word(p, at + 33), s.height, top.height, a));
-        uint normal_mode = mat_word(p, at + 30);
+        s.metallic = saturate(mat_blend(mat_word(p, at + MAT_LAYER_BLENDS + 1), s.metallic, top.metallic, a));
+        s.roughness = saturate(mat_blend(mat_word(p, at + MAT_LAYER_BLENDS + 2), s.roughness, top.roughness, a));
+        s.occlusion = saturate(mat_blend(mat_word(p, at + MAT_LAYER_BLENDS + 3), s.occlusion, top.occlusion, a));
+        s.height = saturate(mat_blend(mat_word(p, at + MAT_LAYER_HEIGHT), s.height, top.height, a));
+        uint normal_mode = mat_word(p, at + MAT_LAYER_NORMAL);
         float3 target = normal_mode == MAT_NORMAL_COMBINE ? mat_rnm(s.normal, top.normal)
                       : normal_mode == MAT_NORMAL_REPLACE ? top.normal
                       : s.normal;

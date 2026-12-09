@@ -181,6 +181,7 @@ impl Project {
                 .collect::<BTreeMap<_, _>>(),
             layers: Vec::new(),
             bake_size: None,
+            bake_virtual: false,
         };
         self.write(
             "Content/Mat/Mat.fmat",
@@ -865,6 +866,7 @@ impl Project {
             textures: textures.iter().map(|&(s, g)| (s, binding(g))).collect(),
             layers,
             bake_size,
+            bake_virtual: false,
         };
         self.write(
             "Content/Mat/Stack.fmat",
@@ -963,6 +965,7 @@ fn stack_bakes_read_their_textures_and_add_the_channels_they_use() {
             roughness: 0.5,
             emissive: [0.0; 3],
             height_scale: 1.0,
+            hex: None,
             textures: [
                 (TextureSlot::BaseColor, binding(COLOR)),
                 (TextureSlot::Normal, binding(NORMAL)),
@@ -1317,4 +1320,161 @@ fn noise_and_height_blend_masks_default_their_fields() {
             combine: MaskCombine::Multiply,
         }
     );
+}
+
+impl Project {
+    /// Rewrites `Mat/Stack.fmat` through `edit`.
+    fn edit_stack(&self, edit: impl FnOnce(&mut MaterialSource)) {
+        let path = self.root().join("Content/Mat/Stack.fmat");
+        let mut source: MaterialSource =
+            serde_json::from_str(&fs::read_to_string(&path).expect("stack")).expect("parse");
+        edit(&mut source);
+        self.write(
+            "Content/Mat/Stack.fmat",
+            to_canonical_json(&source).as_bytes(),
+        );
+    }
+}
+
+/// `bake_virtual` bakes virtual textures, by default at the largest side the stack reads
+/// rounded up to a size a virtual texture can have; sizes it cannot have are refused.
+#[test]
+fn stacks_bake_virtual_textures_when_asked() {
+    use crate::imported::{LayerSource, UvTransform};
+    let cook_err = |project: &Project| project.cook_with("out", 1, &project.ddc()).unwrap_err();
+    let project = Project::new();
+    let tiles = layer(
+        "Tiles",
+        LayerSource::TextureSet {
+            base_color: [1.0; 4],
+            metallic: 0.0,
+            roughness: 0.5,
+            emissive: [0.0; 3],
+            height_scale: 1.0,
+            hex: None,
+            textures: [(TextureSlot::Normal, binding(NORMAL))]
+                .into_iter()
+                .collect(),
+            transform: UvTransform {
+                scale: [2.0, 2.0],
+                offset: [0.0, 0.0],
+            },
+        },
+    );
+    project.stack(&[], vec![tiles], None);
+    project.edit_stack(|m| m.bake_virtual = true);
+    let report = project.cook("out");
+    for suffix in ["base_color", "orm", "normal"] {
+        let t =
+            fe_asset::texture::decode(&project.output("out", &format!("Mat/Stack~{suffix}.ctex")))
+                .expect("texture");
+        assert_eq!(
+            (t.width, t.height),
+            (256, 256),
+            "{suffix}: 32 (16 tiled twice) rounds up to the smallest virtual size"
+        );
+        assert!(t.virtual_texture.is_some(), "{suffix} is virtual");
+    }
+    assert!(
+        report
+            .manifest
+            .assets
+            .iter()
+            .any(|e| e.name == "Mat/Stack~normal")
+    );
+
+    // Sizes a virtual texture cannot have, and a virtual bake without layers.
+    project.edit_stack(|m| m.bake_size = Some([300, 300]));
+    let err = cook_err(&project);
+    assert!(
+        err.to_string().contains("a virtual bake must be square"),
+        "{err}"
+    );
+    project.edit_stack(|m| m.bake_size = Some([256, 512]));
+    let err = cook_err(&project);
+    assert!(
+        err.to_string().contains("a virtual bake must be square"),
+        "{err}"
+    );
+    project.edit_stack(|m| {
+        m.bake_size = None;
+        m.layers.clear();
+    });
+    let err = cook_err(&project);
+    assert!(err.to_string().contains("materials with layers"), "{err}");
+}
+
+/// A hex-tiled texture set bakes differently from plain tiling, the same on every cook; bad
+/// settings are refused and `"hex": {}` takes the defaults.
+#[test]
+fn stacks_bake_hex_tiled_texture_sets() {
+    use crate::imported::{HexTiling, LayerSource, UvTransform};
+    let cook_err = |project: &Project| project.cook_with("out", 1, &project.ddc()).unwrap_err();
+    let set = |hex: Option<HexTiling>| {
+        layer(
+            "Tiles",
+            LayerSource::TextureSet {
+                base_color: [1.0; 4],
+                metallic: 0.0,
+                roughness: 0.5,
+                emissive: [0.0; 3],
+                height_scale: 1.0,
+                hex,
+                textures: [(TextureSlot::BaseColor, binding(COLOR))]
+                    .into_iter()
+                    .collect(),
+                transform: UvTransform {
+                    scale: [3.0, 3.0],
+                    offset: [0.0, 0.0],
+                },
+            },
+        )
+    };
+    let hex = HexTiling {
+        cells: [4, 4],
+        sharpness: 4,
+        rotate: true,
+        seed: 0,
+    };
+    let project = Project::new();
+    project.texture(
+        "Tex/Color",
+        COLOR,
+        TextureUsage::Color,
+        &png(8, 8, |x, y| [(x * 32) as u8, (y * 32) as u8, 64, 255]),
+    );
+    project.stack(&[], vec![set(None)], Some([6, 6]));
+    project.cook("out");
+    let plain = texels(&project, "Mat/Stack~base_color.ctex").1;
+    project.stack(&[], vec![set(Some(hex))], Some([6, 6]));
+    project.cook("out");
+    let hexed = texels(&project, "Mat/Stack~base_color.ctex").1;
+    assert_ne!(plain, hexed);
+    project.cook("clean");
+    assert_eq!(
+        project.output("out", "Mat/Stack~base_color.ctex"),
+        project.output("clean", "Mat/Stack~base_color.ctex")
+    );
+    for (bad, expected) in [
+        (
+            HexTiling {
+                cells: [0, 4],
+                ..hex
+            },
+            "cells",
+        ),
+        (
+            HexTiling {
+                sharpness: 17,
+                ..hex
+            },
+            "sharpness",
+        ),
+    ] {
+        project.stack(&[], vec![set(Some(bad))], Some([6, 6]));
+        let err = cook_err(&project);
+        assert!(err.to_string().contains(expected), "{err}");
+    }
+    let defaults: HexTiling = serde_json::from_str("{}").expect("hex");
+    assert_eq!(defaults, hex);
 }

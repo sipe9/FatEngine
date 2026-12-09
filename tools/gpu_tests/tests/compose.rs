@@ -1,7 +1,7 @@
 //! The compose kernel (D-031 slices 3c and 3d, `Engine/Shaders/Compose`) against the CPU
 //! reference (`fe_material`): a stack using every source, blend mode, mask input (every noise
-//! kind and height blends among them) and combine, and every normal mode, composed on WARP whole
-//! and in tiles, matches the CPU bake.
+//! kind and height blends among them) and combine, every normal mode and hex tiling with and
+//! without rotation, composed on WARP whole and in tiles, matches the CPU bake.
 
 #![cfg(windows)]
 
@@ -9,7 +9,7 @@ mod common;
 
 use common::{TIMEOUT_MS, assert_clean, compile, device, gpu_buffer_with};
 use fe_material::{
-    Blend, Blends, Combine, Factors, Image, Layer, MaskInput, MaskOp, Noise, NoiseKind,
+    Blend, Blends, Combine, Factors, HexTiling, Image, Layer, MaskInput, MaskOp, Noise, NoiseKind,
     NormalBlend, SetTextures, Source, Stack, Surface, Transform,
 };
 use fe_render::types::ComposeParams;
@@ -145,6 +145,7 @@ fn stack(i: &Images) -> Stack<'_> {
             ..SetTextures::default()
         },
         transform: Transform::IDENTITY,
+        hex: None,
     };
     let tiled = Source::TextureSet {
         factors: Factors {
@@ -167,6 +168,37 @@ fn stack(i: &Images) -> Stack<'_> {
             scale: [3.0, 2.0],
             offset: [0.25, 0.1],
         },
+        hex: Some(HexTiling {
+            cells: [3, 2],
+            sharpness: 3,
+            rotate: true,
+            seed: 7,
+        }),
+    };
+    // Hex tiled without rotation, at the softest weights.
+    let unturned = Source::TextureSet {
+        factors: Factors {
+            base_color: [1.0; 4],
+            metallic: 0.5,
+            roughness: 0.5,
+            emissive: [0.0; 3],
+            height: 1.0,
+        },
+        textures: SetTextures {
+            base_color: Some(&i.color),
+            normal: Some(&i.normal),
+            ..SetTextures::default()
+        },
+        transform: Transform {
+            scale: [2.0, 2.0],
+            offset: [0.0, 0.0],
+        },
+        hex: Some(HexTiling {
+            cells: [5, 4],
+            sharpness: 1,
+            rotate: false,
+            seed: 2,
+        }),
     };
     let layers = vec![
         Layer {
@@ -281,6 +313,12 @@ fn stack(i: &Images) -> Stack<'_> {
                 height: Blend::Add,
                 normal: NormalBlend::Combine,
             },
+        },
+        Layer {
+            source: unturned,
+            mask: Vec::new(),
+            opacity: 0.5,
+            blend: Blends::default(),
         },
         // Value and cellular noise.
         Layer {
@@ -583,5 +621,60 @@ fn a_stack_without_textures_composes_its_fills() {
     let cpu = stack.bake(4, 4, 1);
     assert!(worst(&gpu[0], &cpu.base_color).0 < 1e-6);
     assert!(worst(&gpu[1], &cpu.orm).0 < 1e-6);
+    assert_clean(&device);
+}
+
+/// Hex tiling over enough corners that every one of the sixteen rotations is used (checked on
+/// the CPU), composed on the GPU as on the CPU: the GPU's rotation table is the CPU's.
+#[test]
+fn hex_tiling_turns_through_every_rotation_alike() {
+    let device = device();
+    let images = images();
+    let hex = HexTiling {
+        cells: [16, 16],
+        sharpness: 2,
+        rotate: true,
+        seed: 1,
+    };
+    let stack = Stack {
+        base: Source::TextureSet {
+            factors: Factors {
+                base_color: [1.0; 4],
+                metallic: 1.0,
+                roughness: 1.0,
+                emissive: [0.0; 3],
+                height: 1.0,
+            },
+            textures: SetTextures {
+                base_color: Some(&images.color),
+                normal: Some(&images.normal),
+                ..SetTextures::default()
+            },
+            transform: Transform::IDENTITY,
+            hex: Some(hex),
+        },
+        layers: Vec::new(),
+    };
+    let size = [48, 48];
+    let used: std::collections::BTreeSet<[u32; 2]> = (0..size[0] * size[1])
+        .flat_map(|i| {
+            let uv = [
+                ((i % size[0]) as f32 + 0.5) / size[0] as f32,
+                ((i / size[0]) as f32 + 0.5) / size[1] as f32,
+            ];
+            hex.reads(uv, &Transform::IDENTITY)
+                .map(|r| r.rotation.map(f32::to_bits))
+        })
+        .collect();
+    assert_eq!(used.len(), 16, "every rotation is used");
+    let gpu = compose(&device, &stack, size, &[([0, 0], size)]);
+    let cpu = stack.bake(size[0], size[1], 4);
+    for (name, g, c) in [
+        ("base colour", &gpu[0], &cpu.base_color),
+        ("normal", &gpu[2], &cpu.normal),
+    ] {
+        let (d, at) = worst(g, c);
+        assert!(d < 1e-4, "{name}: texel {at} differs by {d}");
+    }
     assert_clean(&device);
 }
