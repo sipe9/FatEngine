@@ -607,6 +607,7 @@ dependencies = [
  "fe_core",
  "fe_gpu_types",
  "fe_io",
+ "fe_material",
  "fe_math",
  "fe_platform",
  "fe_ref",

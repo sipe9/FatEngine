@@ -11,6 +11,21 @@ struct FillParams
     uint stride; // offset 12
 };
 
+// 56 bytes
+struct ComposeParams
+{
+    uint program; // offset 0
+    uint textures; // offset 4
+    uint base_color; // offset 8
+    uint orm; // offset 12
+    uint normal; // offset 16
+    uint emissive; // offset 20
+    uint2 size; // offset 24
+    uint2 origin; // offset 32
+    uint2 count; // offset 40
+    uint2 dst; // offset 48
+};
+
 // 8 bytes
 struct ProbeParams
 {

@@ -292,3 +292,84 @@ fn bakes_do_not_depend_on_the_thread_count() {
         [s.occlusion, s.roughness, s.metallic, 1.0]
     );
 }
+
+#[test]
+fn programs_lay_out_fixed_records_and_share_texture_slots() {
+    use crate::program::*;
+    let image = Image::filled(2, 2, [0.5; 4]);
+    let other = Image::filled(1, 1, [1.0; 4]);
+    let set = Source::TextureSet {
+        factors: Factors {
+            base_color: [1.0; 4],
+            metallic: 0.25,
+            roughness: 0.75,
+            emissive: [0.0; 3],
+        },
+        textures: SetTextures {
+            base_color: Some(&image),
+            normal: Some(&other),
+            ..SetTextures::default()
+        },
+        transform: Transform {
+            scale: [2.0, 3.0],
+            offset: [0.5, 0.0],
+        },
+    };
+    let mut masked = layer(fill([1.0; 3], 0.5), 0.75);
+    masked.blend.roughness = Blend::Overlay;
+    masked.blend.normal = NormalBlend::Replace;
+    masked.mask = vec![
+        MaskOp {
+            input: MaskInput::Texture {
+                image: &image,
+                transform: Transform::IDENTITY,
+                channel: 2,
+                invert: true,
+                range: [0.25, 0.5],
+            },
+            combine: Combine::Max,
+        },
+        MaskOp {
+            input: MaskInput::Constant(0.5),
+            combine: Combine::Subtract,
+        },
+    ];
+    let stack = Stack {
+        base: set,
+        layers: vec![layer(fill([0.0; 3], 1.0), 1.0), masked],
+    };
+    let p = stack.program();
+    let w = &p.words;
+    assert_eq!(
+        &w[..4],
+        &[VERSION, 2, 2, 2],
+        "two textures: the shared image is one slot"
+    );
+    assert_eq!(
+        w.len(),
+        HEADER_WORDS + SOURCE_WORDS + 2 * LAYER_WORDS + 2 * MASK_WORDS
+    );
+    assert!(std::ptr::eq(p.textures[0], &image) && std::ptr::eq(p.textures[1], &other));
+    let base = HEADER_WORDS;
+    assert_eq!(w[base], SOURCE_TEXTURE_SET);
+    assert_eq!(f32::from_bits(w[base + 5]), 0.25);
+    assert_eq!(f32::from_bits(w[base + 12]), 3.0, "scale y");
+    assert_eq!(&w[base + 15..base + 18], &[0, 1, NO_TEXTURE]);
+    let second = HEADER_WORDS + SOURCE_WORDS + LAYER_WORDS;
+    assert_eq!(w[second], SOURCE_FILL);
+    assert_eq!(f32::from_bits(w[second + 24]), 0.75, "opacity");
+    assert_eq!(
+        w[second + 27],
+        blend_code(Blend::Overlay),
+        "roughness blend"
+    );
+    assert_eq!(w[second + 30], normal_blend_code(NormalBlend::Replace));
+    assert_eq!(&w[second + 31..second + 33], &[0, 2], "masks 0 and 1");
+    let masks = HEADER_WORDS + SOURCE_WORDS + 2 * LAYER_WORDS;
+    assert_eq!(
+        &w[masks..masks + 5],
+        &[MASK_TEXTURE, combine_code(Combine::Max), 0, 2, 1]
+    );
+    assert_eq!(w[masks + MASK_WORDS], MASK_CONSTANT);
+    assert_eq!(f32::from_bits(w[masks + MASK_WORDS + 5]), 0.5);
+}

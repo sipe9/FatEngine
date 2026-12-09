@@ -1,0 +1,473 @@
+//! The compose kernel (D-031 slice 3c, `Engine/Shaders/Compose`) against the CPU reference
+//! (`fe_material`): a stack using every source, blend mode, mask input and combine, and every
+//! normal mode, composed on WARP whole and in tiles, matches the CPU bake.
+
+#![cfg(windows)]
+
+mod common;
+
+use common::{TIMEOUT_MS, assert_clean, compile, device, gpu_buffer_with};
+use fe_material::{
+    Blend, Blends, Combine, Factors, Image, Layer, MaskInput, MaskOp, NormalBlend, SetTextures,
+    Source, Stack, Surface, Transform,
+};
+use fe_render::types::ComposeParams;
+use fe_rhi::{BufferView, Format, MemoryKind, QueueKind, TextureLayout, TextureUsage};
+use fe_rhi_d3d12::{Device, Texture};
+use fe_shader::Stage;
+
+/// A deterministic image of `width × height` from `f(x, y)`.
+fn image(width: u32, height: u32, f: impl Fn(u32, u32) -> [f32; 4]) -> Image {
+    Image {
+        width,
+        height,
+        texels: (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .map(|(x, y)| f(x, y))
+            .collect(),
+    }
+}
+
+/// Values in [0, 1) that vary from texel to texel.
+fn hash(x: u32, y: u32, salt: u32) -> f32 {
+    let mut h =
+        x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77) ^ salt.wrapping_mul(0xC2B2_AE3D);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    (h & 0xFFFF) as f32 / 65536.0
+}
+
+fn unit(v: [f32; 3]) -> [f32; 3] {
+    fe_material::normalize(v)
+}
+
+struct Images {
+    color: Image,
+    normal: Image,
+    mr: Image,
+    mask: Image,
+    emissive: Image,
+    threshold: Image,
+}
+
+fn images() -> Images {
+    Images {
+        color: image(7, 5, |x, y| {
+            [hash(x, y, 1), hash(x, y, 2), hash(x, y, 3), hash(x, y, 4)]
+        }),
+        normal: image(4, 4, |x, y| {
+            let n = unit([hash(x, y, 5) - 0.5, hash(x, y, 6) - 0.5, 1.0]);
+            [n[0], n[1], n[2], 1.0]
+        }),
+        mr: image(3, 3, |x, y| [0.0, hash(x, y, 7), hash(x, y, 8), 1.0]),
+        mask: image(5, 6, |x, y| {
+            [hash(x, y, 9), hash(x, y, 10), hash(x, y, 11), 1.0]
+        }),
+        emissive: image(2, 2, |x, y| [hash(x, y, 12), hash(x, y, 13), 0.0, 1.0]),
+        // Values far from the threshold at 0.5, so a hard threshold decides alike on both sides
+        // (the GPU may round the bilinear weights differently by an ulp).
+        threshold: image(4, 3, |x, y| {
+            let v = if (x + y) % 2 == 0 { 0.1 } else { 0.9 };
+            [v, v, v, 1.0]
+        }),
+    }
+}
+
+fn fill(
+    base_color: [f32; 4],
+    metallic: f32,
+    roughness: f32,
+    occlusion: f32,
+    emissive: [f32; 3],
+) -> Source<'static> {
+    Source::Fill(Surface {
+        base_color,
+        metallic,
+        roughness,
+        occlusion,
+        emissive,
+        normal: Surface::FLAT_NORMAL,
+    })
+}
+
+fn stack(i: &Images) -> Stack<'_> {
+    let base = Source::TextureSet {
+        factors: Factors {
+            base_color: [0.9, 0.8, 0.7, 1.0],
+            metallic: 0.6,
+            roughness: 0.9,
+            emissive: [0.5, 0.25, 0.0],
+        },
+        textures: SetTextures {
+            base_color: Some(&i.color),
+            normal: Some(&i.normal),
+            metallic_roughness: Some(&i.mr),
+            emissive: Some(&i.emissive),
+            ..SetTextures::default()
+        },
+        transform: Transform::IDENTITY,
+    };
+    let tiled = Source::TextureSet {
+        factors: Factors {
+            base_color: [1.0, 0.9, 0.8, 1.0],
+            metallic: 0.3,
+            roughness: 0.7,
+            emissive: [0.0, 0.2, 0.4],
+        },
+        textures: SetTextures {
+            base_color: Some(&i.color),
+            normal: Some(&i.normal),
+            roughness: Some(&i.mask),
+            metallic: Some(&i.mr),
+            occlusion: Some(&i.mask),
+            ..SetTextures::default()
+        },
+        transform: Transform {
+            scale: [3.0, 2.0],
+            offset: [0.25, 0.1],
+        },
+    };
+    let layers = vec![
+        Layer {
+            source: fill([0.8, 0.2, 0.1, 1.0], 0.9, 0.3, 0.5, [0.0; 3]),
+            mask: vec![masked(&i.mask, 1, true, [0.2, 0.8], Combine::Multiply)],
+            opacity: 0.9,
+            blend: Blends {
+                base_color: Blend::Multiply,
+                metallic: Blend::Overlay,
+                roughness: Blend::Screen,
+                occlusion: Blend::Darken,
+                emissive: Blend::Normal,
+                normal: NormalBlend::Combine,
+            },
+        },
+        Layer {
+            source: tiled,
+            mask: vec![
+                MaskOp {
+                    input: MaskInput::SourceAlpha,
+                    combine: Combine::Multiply,
+                },
+                MaskOp {
+                    input: MaskInput::Constant(0.8),
+                    combine: Combine::Min,
+                },
+            ],
+            opacity: 1.0,
+            blend: Blends {
+                base_color: Blend::Overlay,
+                metallic: Blend::Lighten,
+                roughness: Blend::Subtract,
+                occlusion: Blend::Normal,
+                emissive: Blend::Add,
+                normal: NormalBlend::Replace,
+            },
+        },
+        Layer {
+            source: fill([0.2, 0.4, 0.9, 1.0], 0.1, 0.6, 0.9, [1.0; 3]),
+            mask: vec![
+                MaskOp {
+                    input: MaskInput::Constant(0.3),
+                    combine: Combine::Multiply,
+                },
+                masked(&i.mask, 0, false, [0.0, 1.0], Combine::Add),
+                masked(&i.mask, 2, false, [0.1, 0.6], Combine::Subtract),
+                masked(&i.mask, 1, false, [0.0, 1.0], Combine::Max),
+            ],
+            opacity: 0.7,
+            blend: Blends {
+                base_color: Blend::Screen,
+                metallic: Blend::Darken,
+                roughness: Blend::Multiply,
+                occlusion: Blend::Add,
+                emissive: Blend::PassThrough,
+                normal: NormalBlend::PassThrough,
+            },
+        },
+        Layer {
+            source: fill([1.0, 1.0, 1.0, 1.0], 0.0, 0.2, 1.0, [3.0, 0.5, 0.0]),
+            mask: vec![masked(
+                &i.threshold,
+                0,
+                false,
+                [0.5, 0.5],
+                Combine::Multiply,
+            )],
+            opacity: 1.0,
+            blend: Blends {
+                base_color: Blend::PassThrough,
+                metallic: Blend::PassThrough,
+                roughness: Blend::Normal,
+                occlusion: Blend::Subtract,
+                emissive: Blend::Normal,
+                normal: NormalBlend::Combine,
+            },
+        },
+    ];
+    Stack { base, layers }
+}
+
+/// A texture channel of `image` (tiled 1.5 × 1, offset 0.3 down) as a mask input.
+fn masked(
+    image: &Image,
+    channel: usize,
+    invert: bool,
+    range: [f32; 2],
+    combine: Combine,
+) -> MaskOp<'_> {
+    MaskOp {
+        input: MaskInput::Texture {
+            image,
+            transform: Transform {
+                scale: [1.5, 1.0],
+                offset: [0.0, 0.3],
+            },
+            channel,
+            invert,
+            range,
+        },
+        combine,
+    }
+}
+
+/// An RGBA32F texture holding `image`, ready to be sampled.
+fn upload(device: &Device, image: &Image) -> Texture {
+    let texture = device
+        .create_texture(
+            image.width,
+            image.height,
+            Format::Rgba32Float,
+            TextureUsage {
+                sampled: true,
+                ..TextureUsage::default()
+            },
+            "test.compose.input",
+        )
+        .expect("texture");
+    let footprint = device.footprint(&texture);
+    let mut staging = device
+        .create_buffer(
+            footprint.total_bytes,
+            MemoryKind::Upload,
+            "test.compose.staging",
+        )
+        .expect("staging");
+    {
+        let bytes = staging.upload_mut();
+        for y in 0..image.height as usize {
+            let row = &mut bytes[y * footprint.row_pitch as usize..];
+            for x in 0..image.width as usize {
+                let t = image.texels[y * image.width as usize + x];
+                for (c, v) in t.iter().enumerate() {
+                    row[x * 16 + c * 4..][..4].copy_from_slice(&v.to_le_bytes());
+                }
+            }
+        }
+    }
+    let mut list = device.command_list(QueueKind::Graphics).expect("list");
+    list.texture_barrier(&texture, texture.initial_layout(), TextureLayout::CopyDest);
+    list.copy_buffer_to_texture(&staging, &footprint, &texture);
+    list.texture_barrier(
+        &texture,
+        TextureLayout::CopyDest,
+        TextureLayout::ShaderResource,
+    );
+    let done = device.submit(list).expect("submit");
+    device
+        .wait(QueueKind::Graphics, done, TIMEOUT_MS)
+        .expect("wait");
+    texture
+}
+
+/// The four channel images of a compose: base colour, orm, normal, emissive.
+type Channels = [Image; 4];
+
+/// Composes `stack` at `size` on the GPU, as rectangles `tiles` of (origin, count).
+fn compose(
+    device: &Device,
+    stack: &Stack<'_>,
+    size: [u32; 2],
+    tiles: &[([u32; 2], [u32; 2])],
+) -> Channels {
+    let bytecode = compile(
+        "Engine/Shaders/Compose.hlsl",
+        "compose",
+        Stage::Compute,
+        &[],
+    );
+    let pipeline = device
+        .create_compute_pipeline("test.compose", &bytecode)
+        .expect("pipeline");
+    let program = stack.program();
+    let words: Vec<u8> = program.words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let program_buffer = gpu_buffer_with(device, &words, "test.compose.program");
+    let program_srv = device
+        .create_buffer_srv(&program_buffer, BufferView::Raw)
+        .expect("program srv");
+    let inputs: Vec<Texture> = program.textures.iter().map(|i| upload(device, i)).collect();
+    let srvs: Vec<_> = inputs
+        .iter()
+        .map(|t| device.create_texture_srv(t).expect("srv"))
+        .collect();
+    let table: Vec<u8> = if srvs.is_empty() {
+        vec![0; 4]
+    } else {
+        srvs.iter().flat_map(|s| s.index().to_le_bytes()).collect()
+    };
+    let table_buffer = gpu_buffer_with(device, &table, "test.compose.textures");
+    let table_srv = device
+        .create_buffer_srv(&table_buffer, BufferView::Raw)
+        .expect("table srv");
+
+    let outputs: Vec<Texture> = (0..4)
+        .map(|_| {
+            device
+                .create_texture(
+                    size[0],
+                    size[1],
+                    Format::Rgba32Float,
+                    TextureUsage {
+                        storage: true,
+                        ..TextureUsage::default()
+                    },
+                    "test.compose.output",
+                )
+                .expect("output")
+        })
+        .collect();
+    let uavs: Vec<_> = outputs
+        .iter()
+        .map(|t| device.create_texture_uav(t).expect("uav"))
+        .collect();
+    let footprint = device.footprint(&outputs[0]);
+    let readbacks: Vec<_> = (0..4)
+        .map(|_| {
+            device
+                .create_buffer(
+                    footprint.total_bytes,
+                    MemoryKind::Readback,
+                    "test.compose.readback",
+                )
+                .expect("readback")
+        })
+        .collect();
+
+    let mut list = device.command_list(QueueKind::Compute).expect("list");
+    for t in &outputs {
+        list.texture_barrier(t, t.initial_layout(), TextureLayout::UnorderedAccess);
+    }
+    list.set_compute_pipeline(&pipeline);
+    for &(origin, count) in tiles {
+        list.set_constants(&ComposeParams {
+            program: program_srv.index(),
+            textures: table_srv.index(),
+            base_color: uavs[0].index(),
+            orm: uavs[1].index(),
+            normal: uavs[2].index(),
+            emissive: uavs[3].index(),
+            size,
+            origin,
+            count,
+            dst: origin,
+        })
+        .expect("constants");
+        list.dispatch(count[0].div_ceil(8), count[1].div_ceil(8), 1);
+    }
+    for (t, readback) in outputs.iter().zip(&readbacks) {
+        list.texture_barrier(t, TextureLayout::UnorderedAccess, TextureLayout::CopySource);
+        list.copy_texture_to_buffer(t, readback, &footprint);
+    }
+    let done = device.submit(list).expect("submit");
+    device
+        .wait(QueueKind::Compute, done, TIMEOUT_MS)
+        .expect("wait");
+
+    let read = |buffer: &fe_rhi_d3d12::Buffer| {
+        let bytes = buffer.readback();
+        image(size[0], size[1], |x, y| {
+            let at = y as usize * footprint.row_pitch as usize + x as usize * 16;
+            std::array::from_fn(|c| {
+                f32::from_le_bytes(bytes[at + c * 4..][..4].try_into().expect("4 bytes"))
+            })
+        })
+    };
+    [
+        read(&readbacks[0]),
+        read(&readbacks[1]),
+        read(&readbacks[2]),
+        read(&readbacks[3]),
+    ]
+}
+
+/// The largest difference between `gpu` and `cpu` over every texel and channel, relative to
+/// the value where it exceeds 1 (emission is unbounded).
+fn worst(gpu: &Image, cpu: &Image) -> (f32, usize) {
+    let mut out = (0.0f32, 0usize);
+    for (i, (g, c)) in gpu.texels.iter().zip(&cpu.texels).enumerate() {
+        for k in 0..4 {
+            let d = (g[k] - c[k]).abs() / c[k].abs().max(1.0);
+            if d > out.0 {
+                out = (d, i);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_compose_kernel_matches_the_cpu_bake() {
+    let device = device();
+    let images = images();
+    let stack = stack(&images);
+    let size = [13, 9];
+    let cpu = stack.bake(size[0], size[1], 4);
+    let gpu = compose(&device, &stack, size, &[([0, 0], size)]);
+    for (name, g, c) in [
+        ("base colour", &gpu[0], &cpu.base_color),
+        ("orm", &gpu[1], &cpu.orm),
+        ("normal", &gpu[2], &cpu.normal),
+        ("emissive", &gpu[3], &cpu.emissive),
+    ] {
+        let (d, at) = worst(g, c);
+        assert!(
+            d < 1e-4,
+            "{name}: texel {at} differs by {d}: GPU {:?}, CPU {:?}",
+            g.texels[at],
+            c.texels[at]
+        );
+        // The stack does something in every channel: a kernel that skipped the layers would
+        // not pass by luck.
+        assert!(c.texels.windows(2).any(|w| w[0] != w[1]), "{name} varies");
+    }
+
+    // In four tiles of uneven sizes: the same texels, bit for bit.
+    let tiles = [
+        ([0, 0], [8, 4]),
+        ([8, 0], [5, 4]),
+        ([0, 4], [8, 5]),
+        ([8, 4], [5, 5]),
+    ];
+    let tiled = compose(&device, &stack, size, &tiles);
+    assert_eq!(tiled, gpu, "tiles compose what one dispatch composes");
+    assert_clean(&device);
+}
+
+#[test]
+fn a_stack_without_textures_composes_its_fills() {
+    let device = device();
+    let stack = Stack {
+        base: fill([0.2, 0.4, 0.6, 1.0], 0.0, 1.0, 1.0, [0.0; 3]),
+        layers: vec![Layer {
+            source: fill([1.0, 0.0, 0.0, 1.0], 1.0, 0.2, 1.0, [0.0; 3]),
+            mask: Vec::new(),
+            opacity: 0.5,
+            blend: Blends::default(),
+        }],
+    };
+    let gpu = compose(&device, &stack, [4, 4], &[([0, 0], [4, 4])]);
+    let cpu = stack.bake(4, 4, 1);
+    assert!(worst(&gpu[0], &cpu.base_color).0 < 1e-6);
+    assert!(worst(&gpu[1], &cpu.orm).0 < 1e-6);
+    assert_clean(&device);
+}

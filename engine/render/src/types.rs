@@ -16,6 +16,25 @@ pub struct FillParams {
     pub stride: u32,
 }
 
+/// Root constants of `Engine/Shaders/Compose` (D-031): evaluates the compose program in the raw
+/// buffer `program` (its texture slots name bindless SRVs of float textures, listed in the raw
+/// buffer `textures`) at the `count` texels from `origin` of a `size` image over UV 0 to 1, and
+/// writes texel `origin + i` to `dst + i` of the four RGBA float UAVs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
+#[repr(C)]
+pub struct ComposeParams {
+    pub program: u32,
+    pub textures: u32,
+    pub base_color: u32,
+    pub orm: u32,
+    pub normal: u32,
+    pub emissive: u32,
+    pub size: [u32; 2],
+    pub origin: [u32; 2],
+    pub count: [u32; 2],
+    pub dst: [u32; 2],
+}
+
 /// Root constants of `Engine/Shaders/Test/LayoutProbe`: `count` probes into the structured
 /// buffer at bindless descriptor `output`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
@@ -1333,6 +1352,7 @@ impl LayoutProbe {
 pub fn gpu_types() -> Vec<GpuStructInfo> {
     vec![
         info::<FillParams>(),
+        info::<ComposeParams>(),
         info::<ProbeParams>(),
         info::<RayQueryParams>(),
         info::<AtomicsParams>(),
