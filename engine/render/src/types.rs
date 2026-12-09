@@ -41,6 +41,11 @@ pub struct ComposeParams {
 /// [`ComposeParams::flags`]: write channels as a material samples a texture: the normal's XY
 /// mapped to 0 to 1 (as a normal map), the rest unchanged.
 pub const COMPOSE_ENCODE: u32 = 1;
+/// A compose program's texture table entry: the SRV index, read as a normal map (X and Y in
+/// R and G, mapped to 0 to 1: the unit vector comes back, Z reconstructed).
+pub const MAT_TEXTURE_NORMAL_MAP: u32 = 1 << 31;
+/// A texture table entry read as gray: R (a one-channel BC4 texture) in R, G and B.
+pub const MAT_TEXTURE_GRAY: u32 = 1 << 30;
 
 /// Root constants of `Engine/Shaders/Test/LayoutProbe`: `count` probes into the structured
 /// buffer at bindless descriptor `output`.

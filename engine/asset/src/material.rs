@@ -12,7 +12,7 @@ pub const COOKED_EXTENSION: &str = "cmat";
 /// Cooked material magic.
 pub const MAGIC: Magic = *b"FEMATL\0\0";
 /// Cooked format version. Bump on any change to [`MaterialAsset`]'s layout.
-pub const COOKED_VERSION: u32 = 3;
+pub const COOKED_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AlphaMode {
@@ -64,6 +64,37 @@ pub struct MaterialTexture {
     pub uv: u32,
 }
 
+/// How a composed stack's program reads one of its textures: the compose kernel turns the
+/// cooked texture back into what the CPU evaluator reads (D-031 slice 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ComposeRead {
+    /// As sampled.
+    Rgba,
+    /// A gray image cooked to one channel (BC4): R in R, G and B.
+    Gray,
+    /// A normal map (X and Y in R and G): the unit vector, Z reconstructed.
+    NormalMap,
+}
+
+/// A texture a composed stack's program reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComposeTexture {
+    pub texture: Guid,
+    pub read: ComposeRead,
+}
+
+/// A layer stack the runtime composes into virtual texture tiles as views need them (D-031
+/// slice 4), in place of baked textures.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComposedStack {
+    /// Texels across (a power of two).
+    pub size: u32,
+    /// The compose program (`fe_material::program`).
+    pub words: Vec<u32>,
+    /// The textures its slots name, in slot order (regular textures, not virtual).
+    pub textures: Vec<ComposeTexture>,
+}
+
 /// A cooked material.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MaterialAsset {
@@ -84,6 +115,9 @@ pub struct MaterialAsset {
     pub double_sided: bool,
     /// Sorted by slot, at most one per slot.
     pub textures: Vec<MaterialTexture>,
+    /// A layer stack composed at runtime: its base colour, ORM, normal and emission take the
+    /// place of the textures (none then), the factors are identity.
+    pub composed: Option<ComposedStack>,
 }
 
 impl MaterialAsset {
@@ -122,6 +156,14 @@ mod tests {
             alpha_mode: AlphaMode::Mask,
             alpha_cutoff: 0.5,
             double_sided: true,
+            composed: Some(ComposedStack {
+                size: 1024,
+                words: vec![3, 1, 7],
+                textures: vec![ComposeTexture {
+                    texture: Guid::from_u128(4),
+                    read: ComposeRead::NormalMap,
+                }],
+            }),
             textures: vec![
                 MaterialTexture {
                     slot: TextureSlot::BaseColor,

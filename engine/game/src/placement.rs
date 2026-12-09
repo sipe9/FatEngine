@@ -8,7 +8,9 @@
 //!
 //! **Hot reload (M3.9):** [`Placement`] remembers what it added, so changed assets can be
 //! swapped into the running scene ([`Placement::reload`]):
-//! - a **material** is replaced in place: every mesh using it follows;
+//! - a **material** is replaced in place: every mesh using it follows; a composed one (D-031
+//!   slice 4) of the same size keeps its stack and changes its program, so the renderer
+//!   recomposes only what views show (a live edit);
 //! - a **texture** is uploaded again and the materials using it are rebuilt;
 //! - a **mesh** is uploaded again and its instances move to the new one;
 //! - a **scene** has its instances removed and placed again from its new nodes.
@@ -33,8 +35,8 @@ use fe_asset::scene::SceneAsset;
 use fe_asset::texture::TextureAsset;
 use fe_io::{AssetLoader, Handle, IoError, LoadableAsset};
 use fe_math::{Affine3A, Mat4, Quat, Sphere, Vec3};
-use fe_render::mesh::{MaterialData, MaterialId, MeshData, MeshId, TextureId};
-use fe_render::scene::{InstanceDesc, Scene};
+use fe_render::mesh::{ComposeProgramData, MaterialData, MaterialId, MeshData, MeshId, TextureId};
+use fe_render::scene::{ComposedStack, InstanceDesc, Scene};
 
 /// Instance keys of placed scene nodes start here (procedural fields use `0..count`, games
 /// use their own ranges near `u64::MAX`).
@@ -83,8 +85,12 @@ struct Added {
     meshes: HashMap<Guid, MeshId>,
     materials: HashMap<Guid, MaterialId>,
     textures: HashMap<Guid, TextureId>,
-    /// Material → the textures it uses.
+    /// Material → the textures it uses (a composed one: the textures its program reads).
     material_textures: HashMap<Guid, Vec<Guid>>,
+    /// Composed materials' stacks and sizes.
+    composed: HashMap<Guid, (ComposedStack, u32)>,
+    /// Textures composed stacks read, added regular (the kernel reads them whole).
+    compose_sources: HashMap<Guid, TextureId>,
 }
 
 impl Added {
@@ -156,6 +162,59 @@ impl Added {
         Ok(())
     }
 
+    /// Texture `guid` for composed stacks to read: added regular (a virtual texture added so
+    /// gives its mip tail only, which the cooker refuses).
+    fn compose_source(
+        &mut self,
+        loader: &AssetLoader,
+        scene: &mut Scene,
+        guid: Guid,
+    ) -> Result<TextureId, IoError> {
+        if let Some(&id) = self.compose_sources.get(&guid) {
+            return Ok(id);
+        }
+        let asset = loaded::<TextureAsset>(loader, guid)?;
+        let id = scene.add_texture((*asset).clone());
+        self.compose_sources.insert(guid, id);
+        Ok(id)
+    }
+
+    /// The scene material of composed material `asset` (`guid`): its stack's textures. A
+    /// stack of the same size stays and takes the new program (a live edit).
+    fn composed_material(
+        &mut self,
+        loader: &AssetLoader,
+        scene: &mut Scene,
+        guid: Guid,
+        asset: &MaterialAsset,
+        composed: &fe_asset::material::ComposedStack,
+    ) -> Result<MaterialData, IoError> {
+        let mut textures = Vec::with_capacity(composed.textures.len());
+        for t in &composed.textures {
+            textures.push((self.compose_source(loader, scene, t.texture)?, t.read));
+        }
+        let program = ComposeProgramData {
+            words: composed.words.clone(),
+            textures,
+        };
+        let stack = match self.composed.get(&guid) {
+            Some(&(stack, size)) if size == composed.size => {
+                scene.set_compose_program(stack.id, program);
+                stack
+            }
+            _ => {
+                let stack = scene.add_composed_stack(composed.size, program);
+                self.composed.insert(guid, (stack, composed.size));
+                stack
+            }
+        };
+        self.material_textures
+            .insert(guid, composed.textures.iter().map(|t| t.texture).collect());
+        let mut data = MaterialData::from_asset(asset, |_| None);
+        data.textures = stack.textures();
+        Ok(data)
+    }
+
     /// The scene material of asset `guid`, adding its textures as needed.
     fn material_data(
         &mut self,
@@ -164,6 +223,9 @@ impl Added {
         guid: Guid,
     ) -> Result<MaterialData, IoError> {
         let asset = loaded::<MaterialAsset>(loader, guid)?;
+        if let Some(composed) = &asset.composed {
+            return self.composed_material(loader, scene, guid, &asset, composed);
+        }
         self.add_virtual_stacks(loader, scene, &asset)?;
         let mut textures = HashMap::new();
         for t in &asset.textures {
@@ -438,7 +500,7 @@ impl Placement {
         }
         placed.meshes = placement.added.meshes.len();
         placed.materials = placement.added.materials.len();
-        placed.textures = placement.added.textures.len();
+        placed.textures = placement.added.textures.len() + placement.added.compose_sources.len();
         placed.bounds = enclosing(&spheres);
         Ok((placement, placed))
     }
@@ -606,6 +668,7 @@ impl Placement {
             || self.added.meshes.contains_key(&guid)
             || self.added.materials.contains_key(&guid)
             || self.added.textures.contains_key(&guid)
+            || self.added.compose_sources.contains_key(&guid)
             || self.scenes.iter().any(|s| s.guid == guid)
     }
 
@@ -639,11 +702,19 @@ impl Placement {
         // Textures first: the materials using them are rebuilt below.
         let mut materials: BTreeSet<Guid> = BTreeSet::new();
         for &guid in &changed {
-            if !self.added.textures.contains_key(&guid) {
+            let regular = self.added.textures.contains_key(&guid);
+            // A composed stack's source is added again when its materials are rebuilt.
+            let composed = self.added.compose_sources.remove(&guid).is_some();
+            if !regular && !composed {
                 continue;
             }
-            match self.added.upload_texture(loader, scene, guid) {
-                Ok(_) => {
+            let uploaded = if regular {
+                self.added.upload_texture(loader, scene, guid).map(|_| ())
+            } else {
+                Ok(())
+            };
+            match uploaded {
+                Ok(()) => {
                     out.textures += 1;
                     materials.extend(
                         self.added
@@ -836,6 +907,7 @@ mod tests {
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.5,
             double_sided: false,
+            composed: None,
             textures: vec![MaterialTexture {
                 slot: TextureSlot::BaseColor,
                 texture: g(TEXTURE),
@@ -1184,6 +1256,121 @@ mod tests {
         assert_eq!(
             scene.materials().0[material_id.0 as usize].base_color,
             [1.0, 0.0, 0.0, 1.0]
+        );
+    }
+
+    /// A material whose stack composes at runtime: `size` texels across, program `words`,
+    /// reading [`TEXTURE`].
+    fn composed_material(source: &Source, size: u32, words: Vec<u32>) {
+        use fe_asset::material::{ComposeRead, ComposeTexture, ComposedStack};
+        let m = MaterialAsset {
+            guid: g(MATERIAL),
+            name: "m".into(),
+            base_color: [1.0; 4],
+            metallic: 1.0,
+            roughness: 1.0,
+            emissive: [1.0; 3],
+            shading: fe_asset::material::ShadingModel::Standard,
+            coat: 0.0,
+            coat_roughness: 0.1,
+            alpha_mode: AlphaMode::Opaque,
+            alpha_cutoff: 0.5,
+            double_sided: false,
+            composed: Some(ComposedStack {
+                size,
+                words,
+                textures: vec![ComposeTexture {
+                    texture: g(TEXTURE),
+                    read: ComposeRead::Rgba,
+                }],
+            }),
+            textures: Vec::new(),
+        };
+        source.put(
+            g(MATERIAL),
+            AssetKind::Material,
+            fe_asset::material::encode(&m),
+        );
+    }
+
+    #[test]
+    fn composed_materials_add_stacks_and_edits_change_their_programs() {
+        use fe_asset::material::ComposeRead;
+        let source = Arc::new(Source::default());
+        texture(&source, 10);
+        composed_material(&source, 512, vec![3, 0, 0, 1]);
+        mesh(&source, 1.0);
+        scene_asset(&source, 1);
+        let jobs = Arc::new(fe_core::jobs::JobSystem::new(2));
+        let loader = AssetLoader::new(Arc::clone(&source) as Arc<dyn AssetSource>, jobs);
+        let map = MapAsset {
+            guid: g(100),
+            name: "map".into(),
+            settings: MapSettings {
+                clear_color: [0.0; 3],
+                instance_field: None,
+                scenes: vec![ScenePlacement {
+                    scene: g(SCENE),
+                    translation: [0.0; 3],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: 1.0,
+                    materials: Vec::new(),
+                }],
+                lighting: Default::default(),
+            },
+        };
+        let mut scene = Scene::new();
+        let (mut placement, placed) = Placement::place(&loader, &map, &mut scene).expect("place");
+        assert_eq!((placed.materials, placed.textures), (1, 1));
+        // The source (regular) and the stack's four layers.
+        assert_eq!(scene.texture_count(), 5);
+        let source_id = placement.added.compose_sources[&g(TEXTURE)];
+        let programs = scene.take_compose_programs();
+        assert_eq!(programs.len(), 1);
+        let (stack, program) = &programs[0];
+        assert_eq!(program.words, [3, 0, 0, 1]);
+        assert_eq!(program.textures, [(source_id, ComposeRead::Rgba)]);
+        let material_id = placement.added.materials[&g(MATERIAL)];
+        let material = scene.materials().0[material_id.0 as usize].clone();
+        assert_eq!(
+            material.textures.len(),
+            5,
+            "the stack's layers in its slots"
+        );
+        assert!(material.textures.iter().all(|(_, t)| t.0 >= 1));
+
+        // An edit of the same size changes the program in place: same stack, same textures.
+        composed_material(&source, 512, vec![3, 0, 0, 1, 7]);
+        let r = placement.reload(&loader, &mut scene, &[g(MATERIAL)]);
+        assert_eq!(r.materials, 1);
+        assert_eq!(scene.texture_count(), 5);
+        let programs = scene.take_compose_programs();
+        assert_eq!(programs.len(), 1);
+        assert_eq!(programs[0].0, *stack);
+        assert_eq!(programs[0].1.words, [3, 0, 0, 1, 7]);
+        assert_eq!(
+            scene.materials().0[material_id.0 as usize].textures,
+            material.textures
+        );
+
+        // A source texture edit adds it again; the stack reads the new one.
+        texture(&source, 200);
+        let r = placement.reload(&loader, &mut scene, &[g(TEXTURE)]);
+        assert_eq!(r.textures, 1);
+        assert_eq!(scene.texture_count(), 6);
+        let programs = scene.take_compose_programs();
+        assert_eq!(programs.len(), 1);
+        assert_eq!(programs[0].1.textures[0].0, TextureId(5));
+
+        // Another size makes another stack.
+        composed_material(&source, 1024, vec![3, 0, 0, 1]);
+        placement.reload(&loader, &mut scene, &[g(MATERIAL)]);
+        assert_eq!(scene.texture_count(), 10);
+        let programs = scene.take_compose_programs();
+        assert_ne!(programs[0].0, *stack);
+        assert_ne!(
+            scene.materials().0[material_id.0 as usize].textures,
+            material.textures
         );
     }
 }

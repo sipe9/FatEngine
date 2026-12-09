@@ -71,6 +71,11 @@ fn cook_material(
 ) -> Result<CookedAsset, CookError> {
     let (asset, derived) = if source.layers.is_empty() {
         (material_asset(source), Vec::new())
+    } else if source.compose == crate::imported::ComposeMode::Composed {
+        (
+            crate::material_bake::compose(ctx, display, source)?,
+            Vec::new(),
+        )
     } else {
         crate::material_bake::bake(ctx, display, source, ddc)?
     };
@@ -193,6 +198,7 @@ pub(crate) fn material_asset(source: &MaterialSource) -> MaterialAsset {
         alpha_cutoff: source.alpha_cutoff,
         double_sided: source.double_sided,
         textures,
+        composed: None,
     }
 }
 

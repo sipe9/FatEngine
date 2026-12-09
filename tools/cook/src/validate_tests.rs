@@ -114,6 +114,7 @@ impl Project {
             layers: Vec::new(),
             bake_size: None,
             bake_virtual: false,
+            compose: Default::default(),
         };
         let mut m = m;
         edit(&mut m);

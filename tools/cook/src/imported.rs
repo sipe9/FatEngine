@@ -447,10 +447,36 @@ pub struct MaterialSource {
     /// rounded up to one.
     #[serde(default, skip_serializing_if = "is_false")]
     pub bake_virtual: bool,
+    /// Where the stack becomes textures (D-031 slice 4): baked when cooked, or composed at
+    /// runtime into virtual texture tiles as views need them.
+    #[serde(default, skip_serializing_if = "ComposeMode::is_auto")]
+    pub compose: ComposeMode,
 }
 
 /// Largest baked texture side.
 pub const MAX_BAKE_SIZE: u32 = 4096;
+
+/// Where a material's layer stack becomes textures (D-031, materials.md "The texture part").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposeMode {
+    /// Cooked when cooked (`bake_size` at most 4096); the editor will compose it so edits
+    /// are live.
+    #[default]
+    Auto,
+    /// Baked into textures when cooked.
+    Cooked,
+    /// Composed at runtime: its tiles are made on the GPU as views need them, and nothing is
+    /// baked. The size (`bake_size`, square and a power of two, else the largest side the
+    /// stack reads, rounded up) is the composed virtual texture's.
+    Composed,
+}
+
+impl ComposeMode {
+    pub fn is_auto(&self) -> bool {
+        *self == ComposeMode::Auto
+    }
+}
 
 /// A layer of a material's stack (D-031): where its values come from, where it shows and how
 /// it meets the layers below.
@@ -988,6 +1014,21 @@ impl MaterialSource {
                 "bake_size must be 1 to {MAX_BAKE_SIZE} on each side, is {w}x{h}"
             ));
         }
+        if !self.compose.is_auto() && self.layers.is_empty() {
+            return Err("compose is for materials with layers".into());
+        }
+        if self.compose == ComposeMode::Composed {
+            if self.bake_virtual {
+                return Err("bake_virtual is for baked stacks, not composed ones".into());
+            }
+            if let Some([w, h]) = self.bake_size
+                && (w != h || !w.is_power_of_two())
+            {
+                return Err(format!(
+                    "a composed stack must be square and a power of two, bake_size is {w}x{h}"
+                ));
+            }
+        }
         if self.bake_virtual {
             if self.layers.is_empty() {
                 return Err("bake_virtual is for materials with layers".into());
@@ -1260,6 +1301,7 @@ impl MaterialInstanceSource {
             layers: Vec::new(),
             bake_size: None,
             bake_virtual: false,
+            compose: Default::default(),
         })
         .validate()
     }
@@ -1626,6 +1668,7 @@ mod tests {
             layers: Vec::new(),
             bake_size: None,
             bake_virtual: false,
+            compose: Default::default(),
         };
         assert!(material.validate().unwrap_err().contains("roughness"));
         let scene = SceneSource {

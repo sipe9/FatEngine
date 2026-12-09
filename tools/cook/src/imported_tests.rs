@@ -182,6 +182,7 @@ impl Project {
             layers: Vec::new(),
             bake_size: None,
             bake_virtual: false,
+            compose: Default::default(),
         };
         self.write(
             "Content/Mat/Mat.fmat",
@@ -881,6 +882,7 @@ fn stack_source(
         layers,
         bake_size,
         bake_virtual: false,
+        compose: Default::default(),
     }
 }
 
@@ -1698,4 +1700,121 @@ fn editor_previews_resolve_an_unsaved_stack_as_the_bake_does() {
     };
     let e = previews(vec![missing]).unwrap_err().to_string();
     assert!(e.contains("is not in the project"), "{e}");
+}
+
+/// `compose: composed` cooks the stack's compose program in place of baked textures: no
+/// derived assets, identity factors, and the textures the program reads with how the kernel
+/// reads them back. Sizes must be square powers of two, sources must not be virtual.
+#[test]
+fn composed_stacks_cook_their_program_instead_of_textures() {
+    use crate::imported::{ComposeMode, LayerSource, UvTransform};
+    use fe_asset::material::{ComposeRead, ComposeTexture};
+    let cook_err = |project: &Project| project.cook_with("out", 1, &project.ddc()).unwrap_err();
+    let project = Project::new();
+    let tiles = layer(
+        "Tiles",
+        LayerSource::TextureSet {
+            base_color: [1.0; 4],
+            metallic: 0.0,
+            roughness: 0.5,
+            emissive: [0.0; 3],
+            height_scale: 1.0,
+            hex: None,
+            textures: [
+                (TextureSlot::BaseColor, binding(COLOR)),
+                (TextureSlot::Normal, binding(NORMAL)),
+                (TextureSlot::Roughness, binding(ROUGH)),
+            ]
+            .into_iter()
+            .collect(),
+            transform: UvTransform {
+                scale: [2.0, 2.0],
+                offset: [0.0, 0.0],
+            },
+        },
+    );
+    project.stack(&[], vec![tiles], None);
+    project.edit_stack(|m| m.compose = ComposeMode::Composed);
+    let report = project.cook("out");
+    let cooked =
+        fe_asset::material::decode(&project.output("out", "Mat/Stack.cmat")).expect("material");
+    assert!(cooked.textures.is_empty());
+    assert_eq!(
+        (
+            cooked.base_color,
+            cooked.metallic,
+            cooked.roughness,
+            cooked.emissive
+        ),
+        ([1.0; 4], 1.0, 1.0, [1.0; 3])
+    );
+    let composed = cooked.composed.expect("composed");
+    assert_eq!(composed.size, 256, "32 (16 tiled twice) rounds up to 256");
+    assert_eq!(composed.words[0], fe_material::program::VERSION);
+    assert_eq!(composed.words[3], 3, "three texture slots");
+    let mut textures = composed.textures.clone();
+    textures.sort_by_key(|t| t.texture);
+    let read = |guid: u128, read| ComposeTexture {
+        texture: Guid::from_u128(guid),
+        read,
+    };
+    let mut expected = vec![
+        read(COLOR, ComposeRead::Rgba),
+        read(NORMAL, ComposeRead::NormalMap),
+        read(ROUGH, ComposeRead::Gray),
+    ];
+    expected.sort_by_key(|t| t.texture);
+    assert_eq!(textures, expected);
+    assert!(
+        !report
+            .manifest
+            .assets
+            .iter()
+            .any(|e| e.name.starts_with("Mat/Stack~")),
+        "nothing is baked"
+    );
+
+    project.edit_stack(|m| m.bake_size = Some([512, 512]));
+    project.cook("out");
+    let cooked =
+        fe_asset::material::decode(&project.output("out", "Mat/Stack.cmat")).expect("material");
+    assert_eq!(cooked.composed.expect("composed").size, 512);
+    project.edit_stack(|m| m.bake_size = Some([512, 256]));
+    let err = cook_err(&project);
+    assert!(
+        err.to_string().contains("square and a power of two"),
+        "{err}"
+    );
+    project.edit_stack(|m| {
+        m.bake_size = None;
+        m.bake_virtual = true;
+    });
+    let err = cook_err(&project);
+    assert!(err.to_string().contains("not composed ones"), "{err}");
+    project.edit_stack(|m| m.bake_virtual = false);
+    // A virtual source: the kernel would see its tail only.
+    project.texture_with(
+        "Tex/Color",
+        COLOR,
+        TextureSettings {
+            virtual_texture: true,
+            ..TextureSettings::for_usage(TextureUsage::Color)
+        },
+        &png(256, 256, |x, y| [x as u8, y as u8, 100, 255]),
+    );
+    let err = cook_err(&project);
+    assert!(err.to_string().contains("which is virtual"), "{err}");
+    // Cooked (the default when cooking) bakes as before.
+    project.edit_stack(|m| m.compose = ComposeMode::Cooked);
+    project.cook("out");
+    let cooked =
+        fe_asset::material::decode(&project.output("out", "Mat/Stack.cmat")).expect("material");
+    assert!(cooked.composed.is_none() && !cooked.textures.is_empty());
+    project.edit_stack(|m| m.layers.clear());
+    let err = cook_err(&project);
+    assert!(
+        err.to_string()
+            .contains("compose is for materials with layers"),
+        "{err}"
+    );
 }

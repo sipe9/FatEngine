@@ -124,6 +124,15 @@ export interface BulkRef {
 }
 
 /**
+ * Where a material's layer stack becomes textures (D-031, materials.md "The texture part").
+ *
+ * - `auto`: Cooked when cooked (`bake_size` at most 4096); the editor will compose it so edits are live.
+ * - `cooked`: Baked into textures when cooked.
+ * - `composed`: Composed at runtime: its tiles are made on the GPU as views need them, and nothing is baked. The size (`bake_size`, square and a power of two, else the largest side the stack reads, rounded up) is the composed virtual texture's.
+ */
+export type ComposeMode = "auto" | "cooked" | "composed";
+
+/**
  * The editor's state for a placement or a light, set in the Outliner. The cooker reads it
  * and ignores it: the game has every placement and light, hidden or not.
  */
@@ -775,6 +784,13 @@ export interface MaterialSource {
    * @default false
    */
   bake_virtual?: boolean;
+  /**
+   * Where the stack becomes textures (D-031 slice 4): baked when cooked, or composed at
+   * runtime into virtual texture tiles as views need them.
+   *
+   * @default "auto"
+   */
+  compose?: ComposeMode;
 }
 
 /**

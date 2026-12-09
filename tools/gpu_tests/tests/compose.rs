@@ -12,7 +12,7 @@ use fe_material::{
     Blend, Blends, Combine, Factors, HexTiling, Image, Layer, MaskInput, MaskOp, Noise, NoiseKind,
     NormalBlend, SetTextures, Source, Stack, Surface, Transform,
 };
-use fe_render::types::ComposeParams;
+use fe_render::types::{ComposeParams, MAT_TEXTURE_GRAY, MAT_TEXTURE_NORMAL_MAP};
 use fe_rhi::{BufferView, Format, MemoryKind, QueueKind, TextureLayout, TextureUsage};
 use fe_rhi_d3d12::{Device, Texture};
 use fe_shader::Stage;
@@ -432,6 +432,20 @@ fn upload(device: &Device, image: &Image) -> Texture {
     texture
 }
 
+/// `image` as a cooked texture stores it for `read`: a normal map's X and Y mapped to 0 to 1
+/// (BC5, no Z), a gray image's R alone (BC4).
+fn stored(image: &Image, read: u32) -> Image {
+    let mut out = image.clone();
+    for t in &mut out.texels {
+        if read & MAT_TEXTURE_NORMAL_MAP != 0 {
+            *t = [t[0] * 0.5 + 0.5, t[1] * 0.5 + 0.5, 0.0, 1.0];
+        } else if read & MAT_TEXTURE_GRAY != 0 {
+            *t = [t[0], 0.0, 0.0, 1.0];
+        }
+    }
+    out
+}
+
 /// The four channel images of a compose: base colour, orm, normal, emissive.
 type Channels = [Image; 4];
 
@@ -441,6 +455,18 @@ fn compose(
     stack: &Stack<'_>,
     size: [u32; 2],
     tiles: &[([u32; 2], [u32; 2])],
+) -> Channels {
+    compose_reading(device, stack, size, tiles, &[])
+}
+
+/// [`compose`] with texture slot `i` stored as a cooked texture would be and read back by
+/// flags `reads[i]` (`MAT_TEXTURE_*`; none past the end).
+fn compose_reading(
+    device: &Device,
+    stack: &Stack<'_>,
+    size: [u32; 2],
+    tiles: &[([u32; 2], [u32; 2])],
+    reads: &[u32],
 ) -> Channels {
     let bytecode = compile(
         "Engine/Shaders/Compose.hlsl",
@@ -457,7 +483,13 @@ fn compose(
     let program_srv = device
         .create_buffer_srv(&program_buffer, BufferView::Raw)
         .expect("program srv");
-    let inputs: Vec<Texture> = program.textures.iter().map(|i| upload(device, i)).collect();
+    let read = |slot: usize| reads.get(slot).copied().unwrap_or(0);
+    let inputs: Vec<Texture> = program
+        .textures
+        .iter()
+        .enumerate()
+        .map(|(slot, i)| upload(device, &stored(i, read(slot))))
+        .collect();
     let srvs: Vec<_> = inputs
         .iter()
         .map(|t| device.create_texture_srv(t).expect("srv"))
@@ -465,7 +497,10 @@ fn compose(
     let table: Vec<u8> = if srvs.is_empty() {
         vec![0; 4]
     } else {
-        srvs.iter().flat_map(|s| s.index().to_le_bytes()).collect()
+        srvs.iter()
+            .enumerate()
+            .flat_map(|(slot, s)| (s.index() | read(slot)).to_le_bytes())
+            .collect()
     };
     let table_buffer = gpu_buffer_with(device, &table, "test.compose.textures");
     let table_srv = device
@@ -674,6 +709,67 @@ fn hex_tiling_turns_through_every_rotation_alike() {
         ("base colour", &gpu[0], &cpu.base_color),
         ("normal", &gpu[2], &cpu.normal),
     ] {
+        let (d, at) = worst(g, c);
+        assert!(d < 1e-4, "{name}: texel {at} differs by {d}");
+    }
+    assert_clean(&device);
+}
+
+/// Cooked textures read back as the CPU evaluator reads their images: a normal map stored as
+/// X and Y in 0 to 1 (Z reconstructed) and a gray image stored in R alone, flagged in the
+/// texture table, compose as the bake of the original images (at texel centres, where
+/// interpolation does not mix them). The stored data differs from the images, so only the
+/// read-back can match.
+#[test]
+fn cooked_normal_maps_and_gray_textures_read_back_as_the_bake_reads_them() {
+    let device = device();
+    let normal = image(8, 8, |x, y| {
+        let [a, b, c] = unit([
+            hash(x, y, 5) - 0.5,
+            hash(x, y, 6) - 0.5,
+            0.5 + hash(x, y, 7),
+        ]);
+        [a, b, c, 1.0]
+    });
+    let gray = image(8, 8, |x, y| {
+        let v = hash(x, y, 8);
+        [v, v, v, 1.0]
+    });
+    let stack = Stack {
+        base: Source::TextureSet {
+            factors: Factors {
+                base_color: [1.0; 4],
+                metallic: 1.0,
+                roughness: 1.0,
+                emissive: [0.0; 3],
+                height: 1.0,
+            },
+            textures: SetTextures {
+                normal: Some(&normal),
+                roughness: Some(&gray),
+                ..SetTextures::default()
+            },
+            transform: Transform::IDENTITY,
+            hex: None,
+        },
+        layers: Vec::new(),
+    };
+    let program = stack.program();
+    let reads: Vec<u32> = program
+        .textures
+        .iter()
+        .map(|t| {
+            if std::ptr::eq(*t, &normal) {
+                MAT_TEXTURE_NORMAL_MAP
+            } else {
+                MAT_TEXTURE_GRAY
+            }
+        })
+        .collect();
+    let size = [8, 8];
+    let cpu = stack.bake(size[0], size[1], 1);
+    let gpu = compose_reading(&device, &stack, size, &[([0, 0], size)], &reads);
+    for (name, g, c) in [("orm", &gpu[1], &cpu.orm), ("normal", &gpu[2], &cpu.normal)] {
         let (d, at) = worst(g, c);
         assert!(d < 1e-4, "{name}: texel {at} differs by {d}");
     }

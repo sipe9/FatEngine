@@ -20,6 +20,10 @@
 //!
 //! The cooked material's factors become identity, so the shaders see exactly the baked
 //! values. Every texture the stack reads is a tracked input: editing one recooks the material.
+//!
+//! With `compose: composed` nothing is baked ([`compose`], slice 4): the cooked material
+//! carries the stack's compose program and the textures it reads, and the runtime composes its
+//! virtual texture tiles on the GPU as views need them.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -49,6 +53,9 @@ pub const SUFFIXES: [&str; 4] = [BASE_COLOR, ORM, NORMAL, EMISSIVE];
 /// The decoded textures a stack reads, by GUID.
 type Images = BTreeMap<Guid, Plane>;
 
+/// The settings of each texture a stack reads, by GUID.
+type Settings = BTreeMap<Guid, TextureSettings>;
+
 /// Bakes the stack of `source` (validated, with layers). Returns the cooked material, which
 /// samples the baked textures, and the textures.
 pub(crate) fn bake(
@@ -60,7 +67,7 @@ pub(crate) fn bake(
     fe_core::profile_scope!("bake material stack", source.name);
     let resolved = resolve_materials(ctx, display, source)?;
     let source = &resolved;
-    let images = read_images(ctx, display, source)?;
+    let (images, _) = read_images(ctx, display, source)?;
     let stack = stack(source, &images);
     let [width, height] = source.bake_size.unwrap_or_else(|| {
         let size = default_size(source, &images);
@@ -179,8 +186,74 @@ pub(crate) fn previews(
     size: u32,
 ) -> Result<fm::Previews, CookError> {
     let resolved = resolve_materials(ctx, display, source)?;
-    let images = read_images(ctx, display, &resolved)?;
+    let (images, _) = read_images(ctx, display, &resolved)?;
     Ok(stack(&resolved, &images).previews(size))
+}
+
+/// The cooked form of a stack composed at runtime (`compose: composed`): the material with
+/// identity factors and no textures, carrying the compose program, its size and the textures
+/// its slots read (which must not be virtual: the kernel reads them whole).
+pub(crate) fn compose(
+    ctx: &mut CookContext<'_>,
+    display: &Path,
+    source: &MaterialSource,
+) -> Result<MaterialAsset, CookError> {
+    let resolved = resolve_materials(ctx, display, source)?;
+    let source = &resolved;
+    let (images, settings) = read_images(ctx, display, source)?;
+    let size = match source.bake_size {
+        Some([w, _]) => w,
+        None => {
+            let [w, h] = default_size(source, &images);
+            w.max(h)
+                .next_power_of_two()
+                .clamp(fe_asset::texture::MIN_VIRTUAL_SIZE, MAX_BAKE_SIZE)
+        }
+    };
+    let stack = stack(source, &images);
+    let program = stack.program();
+    let mut textures = Vec::with_capacity(program.textures.len());
+    for image in &program.textures {
+        let (&guid, plane) = images
+            .iter()
+            .find(|(_, plane)| std::ptr::eq(*plane, *image))
+            .expect("the program's images are the stack's");
+        let settings = settings[&guid];
+        if settings.virtual_texture {
+            let name = ctx.resolve(guid).unwrap_or("?").to_owned();
+            return Err(CookError::invalid(
+                display,
+                format!(
+                    "a composed stack reads texture '{name}', which is virtual; composing reads \
+                     textures whole (cook it regular)"
+                ),
+            ));
+        }
+        let read = match settings.usage {
+            TextureUsage::Normal => material::ComposeRead::NormalMap,
+            // A gray image cooks to one channel (BC4); read it back as gray.
+            TextureUsage::Linear if plane.texels.iter().all(|t| t[0] == t[1] && t[1] == t[2]) => {
+                material::ComposeRead::Gray
+            }
+            TextureUsage::Linear | TextureUsage::Color => material::ComposeRead::Rgba,
+        };
+        textures.push(material::ComposeTexture {
+            texture: guid,
+            read,
+        });
+    }
+    let mut cooked = crate::scene_cook::material_asset(source);
+    cooked.base_color = [1.0; 4];
+    cooked.metallic = 1.0;
+    cooked.roughness = 1.0;
+    cooked.emissive = [1.0; 3];
+    cooked.textures.clear();
+    cooked.composed = Some(material::ComposedStack {
+        size,
+        words: program.words,
+        textures,
+    });
+    Ok(cooked)
 }
 
 /// `source` with each layer that takes another material's values (a library preset) turned
@@ -272,12 +345,13 @@ fn slots(source: &MaterialSource) -> impl Iterator<Item = (TextureSlot, &Texture
     own.chain(layers.flatten())
 }
 
-/// Reads and decodes every texture the stack reads, checking each suits its use.
+/// Reads and decodes every texture the stack reads, checking each suits its use; with their
+/// settings.
 fn read_images(
     ctx: &mut CookContext<'_>,
     display: &Path,
     source: &MaterialSource,
-) -> Result<Images, CookError> {
+) -> Result<(Images, Settings), CookError> {
     let mut uses: Vec<(Guid, Option<TextureSlot>)> = slots(source)
         .map(|(slot, binding)| (binding.texture.guid(), Some(slot)))
         .collect();
@@ -289,6 +363,7 @@ fn read_images(
         }
     }
     let mut images = Images::new();
+    let mut settings = Settings::new();
     for (guid, slot) in uses {
         let what = slot.map_or("mask".to_owned(), |s| s.name().to_owned());
         let name = ctx
@@ -320,12 +395,13 @@ fn read_images(
         if images.contains_key(&guid) {
             continue;
         }
+        settings.insert(guid, texture.settings);
         let bytes = ctx.read_bulk(&crate::TextureProcessor::new(), &name, &texture.bulk[0])?;
         let plane = texture_cook::decode_plane(&texture, &bytes)
             .map_err(|e| CookError::invalid(display, format!("texture '{name}': {e}")))?;
         images.insert(guid, plane);
     }
-    Ok(images)
+    Ok((images, settings))
 }
 
 /// The largest texture the stack reads, scaled by its tiling, at most [`MAX_BAKE_SIZE`].

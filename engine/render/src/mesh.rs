@@ -174,11 +174,11 @@ pub enum NewTexture {
 
 /// A material layer stack composed on the GPU into virtual texture tiles (D-031 slice 4): its
 /// compose program (`fe_material::program` words) and the regular (not virtual) textures its
-/// texture slots name, in slot order.
+/// texture slots name, in slot order, with how each is read.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ComposeProgramData {
     pub words: Vec<u32>,
-    pub textures: Vec<TextureId>,
+    pub textures: Vec<(TextureId, fe_asset::material::ComposeRead)>,
 }
 
 /// A material: metallic-roughness factors and the textures that modulate them.
@@ -489,6 +489,7 @@ mod tests {
             alpha_mode: AlphaMode::Mask,
             alpha_cutoff: 0.5,
             double_sided: false,
+            composed: None,
             textures: vec![
                 MaterialTexture {
                     slot: TextureSlot::BaseColor,

@@ -431,6 +431,27 @@ Presentation only. Materials and instances are content; nothing replicates. Game
   - GPU (`vtex.rs`, WARP): on both scene paths, a composed stack of a 1024² texture renders like the texture itself, within the M5.2 parity limits (close up: mean 0.02, worst 1 code). It counts 84 tiles in 225 slots, composes 20 for the views and reads none. After a live edit to half the base colour, the views recompose their 20 tiles and match the texture under a half base colour factor.
 - **Not yet:** cooked materials choosing composed (`auto`, `cooked`, `composed`) and the game loading the kernel (next part); live edits from the editor; the material panel and preview; composing from virtual (streamed) source textures, since program slots must name regular textures.
 
+## Implemented (slice 4, second part: composed materials in the game, 2026-12-09)
+
+- **`compose` on `.fmat`:** `auto` (the default), `cooked` or `composed`, for materials with layers.
+  - `composed` cooks no textures. The cooked material (format 4) carries a `ComposedStack`: the size, the compose program and the textures its slots read, with identity factors.
+  - The size is `bake_size` (square and a power of two) or the largest side the stack reads, rounded up to a power of two between 256 and 4096. `bake_virtual` does not apply.
+  - The program's textures must not be virtual (the kernel reads them whole), and the cooker refuses one that is.
+  - `auto` still bakes when cooked. The editor composing it, so edits are live, is the next part.
+- **Cooked textures read back as the bake reads images:**
+  - A program texture table entry carries read flags beside its SRV index. `MAT_TEXTURE_NORMAL_MAP` turns a BC5 normal map's X and Y back into the unit vector. `MAT_TEXTURE_GRAY` spreads a one-channel BC4 image's R to G and B.
+  - The cooker sets them from each texture's usage (`ComposeRead`). The CPU bake reads the source images in the same terms.
+- **The game:**
+  - Placement adds a composed material's textures regular, one stack per material, and binds the stack's layers in its slots.
+  - On hot reload, a material of the same size keeps its stack and takes the new program, so the renderer recomposes only what views show. A changed source texture is added again and the stack reads the new one. Another size makes another stack.
+  - The game, editor views and shader hot reload load `Engine/Shaders/Compose`.
+- **Verified:**
+  - Cook (`fe_cook`): a composed stack cooks its program with three slots (colour as read, normal map, gray), no derived textures, identity factors, size 256 by default and 512 as asked. Non-square sizes, `bake_virtual`, virtual sources and `compose` without layers are refused. `cooked` bakes as before.
+  - `fe_game` placement: a composed material adds its source and the stack's four layers. A same-size edit changes the program of the same stack, with the material's textures unchanged. A source texture edit gives the program the new texture. A new size makes a new stack.
+  - GPU (`compose.rs`, WARP): a normal map stored as BC5 stores it and a gray image stored in R alone, read with their flags, compose as the CPU bake of the original images within 1e-4.
+  - By hand on the RTX 5060 Ti, MaterialLab with HexBricks switched to `composed`: the frame matches the baked one by eye, and the stack's 84 page entries all point at composed tiles (levels 1 and 2, 10 slots) at tick 30. The HexBricks change was reverted, since goldens use the baked stacks.
+- **Not yet:** a golden or map that uses a composed stack; the editor composing `auto` stacks and live edits; the panel and preview.
+
 ## Work breakdown
 
 Each slice ends with its exit test and, where it touches shading speed, an `fe perf` A/B.
@@ -438,7 +459,7 @@ Each slice ends with its exit test and, where it touches shading speed, an `fe p
 1. **Instances as data.** (a) ✅ The material table (rows and parameter blocks), runtime instances with overrides, uploads of the changed span only; no visual change. (b) ✅ `.fmi` instance assets: cook, editor, hot reload. (c) ✅ Per-placement material overrides, so a map can use an instance without editing the mesh. `.fmat` v2 with the one-layer upgrade moves to slice 3, where layers first mean something.
 2. **Classification and bins.** (a) ✅ `vis-classify` and indirect shading per bin (background and `standard`), measured against the uber-shader; bins only when materials use more than one program. (b) ✅ `unlit`. (c) ✅ `standard-coat` (the coat lobe).
 3. **Cooked stacks.** (a) ✅ Derived cooked assets: one source cooks to several assets with stable GUIDs. (b) ✅ `fe_material`'s recipe model and a CPU evaluator; `.fmat` `layers` (fill and texture-set sources, masks, blends, normals blended by reoriented normal mapping) over the material's own values; the material processor bakes a stack into derived textures that the cooked material references. (c) ✅ The HLSL node library and the GPU compose program, matched against the CPU evaluator. (d) ✅ Noise masks, height blends, hex tiling and cooked virtual-texture output. (e) ✅ The calibrated library (material sources, albedo validation), the MaterialLab map of presets and stacks, and the editor's Stack panel with baked thumbnails.
-4. **Composed tiles.** (a) ✅ The `vt-compose` pass, compose scheduling in the streamer, uncompressed composed atlases, generation-based invalidation. (b) Cooked materials in compose mode and the runtime wiring. (c) Live edits in the editor. (d) The material editor panel and preview.
+4. **Composed tiles.** (a) ✅ The `vt-compose` pass, compose scheduling in the streamer, uncompressed composed atlases, generation-based invalidation. (b) ✅ Cooked materials in compose mode and the runtime wiring. (c) Live edits in the editor. (d) The material editor panel and preview.
 5. **Mesh bakes and generator masks.** Bake sets from the virtual geometry source, unique UVs, (material, mesh) composition, smart materials.
 6. **The expression graph and live programs.** Typed nodes, domain inference, codegen of `evaluate_material`, live budgets, masked alpha functions.
 7. **Graph editor UI.**

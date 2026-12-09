@@ -313,6 +313,31 @@
       ],
       "kind": "struct"
     },
+    "ComposeMode": {
+      "closed": false,
+      "doc": "Where a material's layer stack becomes textures (D-031, materials.md \"The texture part\").",
+      "kind": "enum",
+      "tagging": {
+        "kind": "external"
+      },
+      "variants": [
+        {
+          "doc": "Cooked when cooked (`bake_size` at most 4096); the editor will compose it so edits\nare live.",
+          "kind": "unit",
+          "name": "auto"
+        },
+        {
+          "doc": "Baked into textures when cooked.",
+          "kind": "unit",
+          "name": "cooked"
+        },
+        {
+          "doc": "Composed at runtime: its tiles are made on the GPU as views need them, and nothing is\nbaked. The size (`bake_size`, square and a power of two, else the largest side the\nstack reads, rounded up) is the composed virtual texture's.",
+          "kind": "unit",
+          "name": "composed"
+        }
+      ]
+    },
     "EditorEntitySource": {
       "closed": true,
       "doc": "The editor's state for a placement or a light, set in the Outliner. The cooker reads it\nand ignores it: the game has every placement and light, hidden or not.",
@@ -2630,6 +2655,16 @@
           "optional": true,
           "type": {
             "kind": "bool"
+          }
+        },
+        {
+          "default": "auto",
+          "doc": "Where the stack becomes textures (D-031 slice 4): baked when cooked, or composed at\nruntime into virtual texture tiles as views need them.",
+          "name": "compose",
+          "optional": true,
+          "type": {
+            "kind": "named",
+            "name": "ComposeMode"
           }
         }
       ],

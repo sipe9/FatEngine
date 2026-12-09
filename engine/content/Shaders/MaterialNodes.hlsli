@@ -64,10 +64,16 @@ struct MatSurface
 };
 
 // A compose program and the bindless SRVs of its texture slots.
+// A texture table entry: the descriptor index, and how to read it (fe_render::types
+// MAT_TEXTURE_GRAY, MAT_TEXTURE_NORMAL_MAP): cooked textures read back as the CPU evaluator's.
+static const uint MAT_TEXTURE_NORMAL_MAP = 0x80000000u;
+static const uint MAT_TEXTURE_GRAY = 0x40000000u;
+static const uint MAT_TEXTURE_INDEX = 0x3FFFFFFFu;
+
 struct MatProgram
 {
     ByteAddressBuffer words;
-    ByteAddressBuffer textures; // slot -> descriptor index
+    ByteAddressBuffer textures; // slot -> descriptor index | read flags
     // UV distance between neighbouring output texels, scaled by the source's tiling: texture
     // reads take the mip whose texels are at least that far apart (a texture of one mip, as the
     // CPU bake reads, is unaffected).
@@ -93,7 +99,8 @@ uint mat_wrap(int v, uint n)
 // Bilinear sample of the image in `slot` at `uv`, wrapping (fe_material::Image::sample).
 float4 mat_sample(MatProgram p, uint slot, float2 uv)
 {
-    Texture2D<float4> t = ResourceDescriptorHeap[p.textures.Load(slot * 4)];
+    uint entry = p.textures.Load(slot * 4);
+    Texture2D<float4> t = ResourceDescriptorHeap[entry & MAT_TEXTURE_INDEX];
     uint w, h, mips;
     t.GetDimensions(0, w, h, mips);
     // The mip whose texel spacing first reaches the footprint.
@@ -119,7 +126,19 @@ float4 mat_sample(MatProgram p, uint slot, float2 uv)
     float4 d = t.Load(int3(xb, yb, mip));
     float4 top = a + (b - a) * fx;
     float4 bottom = c + (d - c) * fx;
-    return top + (bottom - top) * fy;
+    float4 v = top + (bottom - top) * fy;
+    if ((entry & MAT_TEXTURE_GRAY) != 0)
+    {
+        // One channel (BC4): gray in R, G and B.
+        v = float4(v.xxx, 1.0);
+    }
+    if ((entry & MAT_TEXTURE_NORMAL_MAP) != 0)
+    {
+        // X and Y in 0 to 1 (BC5): the unit vector.
+        float2 xy = v.xy * 2.0 - 1.0;
+        v = float4(xy, sqrt(saturate(1.0 - dot(xy, xy))), 1.0);
+    }
+    return v;
 }
 
 // Tileable noise (fe_material::noise).

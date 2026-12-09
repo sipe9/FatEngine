@@ -409,6 +409,26 @@ impl Presenter {
         let _ = library;
     }
 
+    /// Adds the compose kernel from `Engine/Shaders/Compose` (composed material stacks, D-031
+    /// slice 4), or rebuilds it after it was hot reloaded. Without the library composed stacks
+    /// draw nothing.
+    #[cfg_attr(not(windows), allow(dead_code, reason = "GPU presenter only"))]
+    pub(crate) fn enable_compose(&mut self, library: Option<&fe_asset::shader::ShaderLibrary>) {
+        #[cfg(windows)]
+        if let (Presenter::Gpu(p), Some(library)) = (&mut *self, library) {
+            match p.enable_compose(library) {
+                Ok(true) => tracing::debug!(
+                    library = fe_render::scene_gpu::COMPOSE_LIBRARY,
+                    "compose pipeline built"
+                ),
+                Ok(false) => {}
+                Err(e) => tracing::error!("composed material stacks unavailable: {e}"),
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = library;
+    }
+
     /// Adds debug lines ([`fe_render::debug`]) from `Engine/Shaders/Debug`, or rebuilds them
     /// after it was hot reloaded. Without the library the scene's debug lines are not drawn.
     #[cfg_attr(not(windows), allow(dead_code, reason = "GPU presenter only"))]

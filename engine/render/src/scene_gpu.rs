@@ -3699,11 +3699,19 @@ impl SceneRenderer {
             let textures: Option<Vec<u32>> = program
                 .textures
                 .iter()
-                .map(|id| {
+                .map(|&(id, read)| {
+                    let flags = match read {
+                        fe_asset::material::ComposeRead::Rgba => 0,
+                        fe_asset::material::ComposeRead::Gray => crate::types::MAT_TEXTURE_GRAY,
+                        fe_asset::material::ComposeRead::NormalMap => {
+                            crate::types::MAT_TEXTURE_NORMAL_MAP
+                        }
+                    };
                     self.textures
                         .get(id.0 as usize)
                         .map(|t| t.shader_index)
                         .filter(|index| index & VT_TEXTURE_FLAG == 0)
+                        .map(|index| index | flags)
                 })
                 .collect();
             let result = match textures {

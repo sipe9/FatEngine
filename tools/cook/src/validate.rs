@@ -262,6 +262,7 @@ pub fn validate(registry: &Registry, config: &ValidationConfig) -> Report {
                         layers: Vec::new(),
                         bake_size: None,
                         bake_virtual: false,
+                        compose: Default::default(),
                     };
                     m = i.apply(&m);
                     materials.push((entry.name.clone(), m));

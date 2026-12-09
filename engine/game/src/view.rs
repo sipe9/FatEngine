@@ -456,6 +456,7 @@ impl MapView {
             crate::scene_options(&engine.defaults, &world.map, &engine.shaders, None),
         )?;
         presenter.enable_debug_lines(engine.shaders.get(fe_render::scene_gpu::DEBUG_LIBRARY));
+        presenter.enable_compose(engine.shaders.get(fe_render::scene_gpu::COMPOSE_LIBRARY));
         if let Presenter::Gpu(p) = &mut presenter
             && let Some(library) = engine.shaders.get(fe_render::scene_gpu::SELECT_LIBRARY)
             && let Err(e) = p.enable_selection(library)

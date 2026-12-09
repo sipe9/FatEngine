@@ -99,6 +99,7 @@ fn material(guid: u128, textures: &[u128]) -> (Guid, (AssetKind, Vec<u8>)) {
         alpha_mode: AlphaMode::Opaque,
         alpha_cutoff: 0.5,
         double_sided: false,
+        composed: None,
         textures: textures
             .iter()
             .zip([

@@ -77,7 +77,14 @@ impl LoadableAsset for MaterialAsset {
     }
 
     fn dependencies(&self) -> Vec<Dependency> {
-        unique(self.textures.iter().map(|t| Dependency::Texture(t.texture)))
+        let composed = self.composed.iter().flat_map(|c| &c.textures);
+        unique(
+            self.textures
+                .iter()
+                .map(|t| t.texture)
+                .chain(composed.map(|t| t.texture))
+                .map(Dependency::Texture),
+        )
     }
 }
 

@@ -240,6 +240,7 @@ pub(crate) fn write(
             layers: Vec::new(),
             bake_size: None,
             bake_virtual: false,
+            compose: Default::default(),
         };
         source
             .validate()

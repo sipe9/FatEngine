@@ -882,7 +882,7 @@ fn tinted(tint: [f32; 4], texture: TextureId) -> fe_render::mesh::ComposeProgram
     assert_eq!(program.textures.len(), 1);
     fe_render::mesh::ComposeProgramData {
         words: program.words,
-        textures: vec![texture],
+        textures: vec![(texture, fe_asset::material::ComposeRead::Rgba)],
     }
 }
 

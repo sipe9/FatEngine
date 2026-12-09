@@ -734,6 +734,9 @@ impl Services<'_> {
                         if name == fe_render::scene_gpu::DEBUG_LIBRARY {
                             self.presenter.enable_debug_lines(Some(library));
                         }
+                        if name == fe_render::scene_gpu::COMPOSE_LIBRARY {
+                            self.presenter.enable_compose(Some(library));
+                        }
                         match cache.refresh(&name, library) {
                             Ok(0) => {}
                             Ok(count) => {
@@ -969,6 +972,7 @@ pub fn run_in_mode<G: Game>(
         scene.is_active(),
     );
     presenter.enable_debug_lines(shaders.get(fe_render::scene_gpu::DEBUG_LIBRARY));
+    presenter.enable_compose(shaders.get(fe_render::scene_gpu::COMPOSE_LIBRARY));
     // `--vt-debug mip` is the debug view `vt-mip` (and so on).
     #[cfg(windows)]
     let vt_debug_view = args
