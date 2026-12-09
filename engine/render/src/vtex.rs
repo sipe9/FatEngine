@@ -22,20 +22,30 @@
 //!   installs under the budget; [`VirtualTextures::update`] copies installed tiles into the
 //!   atlases (a command list submitted before the frame's, on the same queue) and refreshes the
 //!   page table entries that changed.
+//! - **Composed stacks** (D-031 slice 4, materials.md "The texture part"): a material's layer
+//!   stack whose tiles the compose kernel (`Engine/Shaders/Compose`) writes on demand, at most
+//!   [`MAX_TILE_COMPOSES`] a frame, into uncompressed atlases of their own
+//!   ([`COMPOSED_LAYERS`] of [`COMPOSE_FORMAT`], [`DEFAULT_COMPOSE_CACHE_PER_LAYER`] each, so
+//!   their own slots). The mip tail is composed whole when the program arrives. A new program
+//!   ([`VirtualTextures::set_compose_program`]) recomposes the tail at once and marks the
+//!   resident tiles stale: they draw until recomposed in place, requested ones first.
 //!
 //! [`take_requests`]: VirtualTextures::take_requests
 
 use std::sync::Arc;
 
 use fe_asset::texture::{
-    PixelFormat, TILE_STRIDE, TextureAsset, tail_level, tile_count, tiles_across,
+    PixelFormat, TILE_BORDER, TILE_SIZE, TILE_STRIDE, TextureAsset, tail_level, tile_count,
+    tiles_across,
 };
-use fe_rhi::{Format, MemoryKind, QueueKind, Result, TextureLayout, TextureUsage};
-use fe_rhi_d3d12::{Descriptor, Device, FOOTPRINT_ALIGNMENT, Footprint, Texture};
+use fe_rhi::{BufferView, Format, MemoryKind, QueueKind, Result, TextureLayout, TextureUsage};
+use fe_rhi_d3d12::{
+    Buffer, ComputePipeline, Descriptor, Device, FOOTPRINT_ALIGNMENT, Footprint, Texture,
+};
 
 use crate::mesh::PageSourceRef;
-use crate::types::{GpuVirtualTexture, VT_ENTRY_TAIL};
-use crate::vtex_stream::{Install, TileStreamer, VtStats};
+use crate::types::{COMPOSE_ENCODE, ComposeParams, GpuVirtualTexture, VT_ENTRY_TAIL};
+use crate::vtex_stream::{Install, POOL_COMPOSED, POOL_READ, TileStreamer, VtStats};
 
 /// Most slots across an atlas (120 × 136 = 16,320 texels, within D3D12's 16,384).
 pub const MAX_ATLAS_ACROSS: u32 = 120;
@@ -46,16 +56,63 @@ pub const VT_REQUESTS: u32 = 16 * 1024;
 pub const DEFAULT_CACHE_PER_FORMAT: u64 = 64 << 20;
 /// Most tiles installed per frame (the upload budget: 64 BC7 tiles are 1.2 MB).
 pub const MAX_TILE_INSTALLS: usize = 64;
+/// Layers of a composed stack, in order: base color, occlusion-roughness-metallic, normal and
+/// emissive (the compose kernel's outputs).
+pub const COMPOSED_LAYERS: usize = 4;
+/// The pixel format of composed atlases and tails: linear, signed-free, writable by a compute
+/// shader (sRGB formats are not).
+pub const COMPOSE_FORMAT: Format = Format::Rgba16Float;
+/// Default physical cache budget of each composed layer's atlas (225 slots of 136² texels).
+pub const DEFAULT_COMPOSE_CACHE_PER_LAYER: u64 = 32 << 20;
+/// Most tiles composed per frame (materials.md: the compose budget).
+pub const MAX_TILE_COMPOSES: usize = 32;
 
-/// The physical cache of one pixel format.
+/// What an atlas caches: cooked tiles of one pixel format, or one layer of composed tiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AtlasKey {
+    Cooked(PixelFormat),
+    Composed(usize),
+}
+
+/// The physical cache of one pixel format (or composed layer).
 #[derive(Debug)]
 struct Atlas {
-    format: PixelFormat,
+    key: AtlasKey,
+    format: Format,
     texture: Texture,
     srv: Descriptor,
+    /// A composed atlas's view for the compose kernel.
+    uav: Option<Descriptor>,
     across: u32,
     /// Whether the texture left its initial layout (it is in `ShaderResource` after uploads).
     initialized: bool,
+}
+
+/// A composed stack's program on the GPU: its words and its texture table (raw buffers).
+#[derive(Debug)]
+struct ComposeProgram {
+    _words: Buffer,
+    words_srv: Descriptor,
+    _textures: Buffer,
+    textures_srv: Descriptor,
+}
+
+/// A composed stack (D-031 slice 4).
+#[derive(Debug)]
+struct Composed {
+    key: u64,
+    /// Its stack in the streamer.
+    stack: usize,
+    size: u32,
+    tile_base: u32,
+    page_table: u32,
+    /// Its layers' virtual textures, by layer.
+    layers: [Option<u32>; COMPOSED_LAYERS],
+    /// Per layer, a view of each mip of its tail.
+    tail_uavs: [Vec<Descriptor>; COMPOSED_LAYERS],
+    program: Option<ComposeProgram>,
+    /// The tail needs composing (its program is new).
+    tail_stale: bool,
 }
 
 /// One virtual texture.
@@ -92,10 +149,14 @@ pub struct VirtualTextures {
     page_table: Vec<u32>,
     streamer: TileStreamer,
     cache_per_format: u64,
-    /// Slots across every atlas (fixed by the first atlas).
+    compose_cache_per_layer: u64,
+    /// Slots across every cooked atlas (fixed by the first one).
     across: Option<u32>,
+    /// Slots across every composed atlas (fixed by the first one).
+    compose_across: Option<u32>,
     /// Stack key → (stack, first tile id, page table offset, size).
     stacks: std::collections::HashMap<u64, (usize, u32, u32, u32)>,
+    composed: Vec<Composed>,
     feedback: Feedback,
 }
 
@@ -107,8 +168,11 @@ impl Default for VirtualTextures {
             page_table: Vec::new(),
             streamer: TileStreamer::default(),
             cache_per_format: DEFAULT_CACHE_PER_FORMAT,
+            compose_cache_per_layer: DEFAULT_COMPOSE_CACHE_PER_LAYER,
             across: None,
+            compose_across: None,
             stacks: std::collections::HashMap::new(),
+            composed: Vec::new(),
             feedback: Feedback::default(),
         }
     }
@@ -116,8 +180,12 @@ impl Default for VirtualTextures {
 
 /// Slots across an atlas for `budget` bytes of `format` tiles.
 fn atlas_across(format: PixelFormat, budget: u64) -> u32 {
-    let tile = format.image_size(TILE_STRIDE, TILE_STRIDE) as u64;
-    let slots = (budget / tile).max(1);
+    slots_across(format.image_size(TILE_STRIDE, TILE_STRIDE) as u64, budget)
+}
+
+/// Slots across an atlas for `budget` bytes of tiles of `tile` bytes.
+fn slots_across(tile: u64, budget: u64) -> u32 {
+    let slots = (budget / tile.max(1)).max(1);
     (slots as f64)
         .sqrt()
         .floor()
@@ -129,6 +197,12 @@ impl VirtualTextures {
     /// afterwards.
     pub fn set_cache_per_format(&mut self, bytes: u64) {
         self.cache_per_format = bytes;
+    }
+
+    /// Sets the physical cache budget of each composed layer's atlas (bytes). Applies to
+    /// atlases made afterwards.
+    pub fn set_compose_cache_per_layer(&mut self, bytes: u64) {
+        self.compose_cache_per_layer = bytes;
     }
 
     /// Virtual textures added so far.
@@ -212,7 +286,7 @@ impl VirtualTextures {
         tail_srv: Descriptor,
     ) -> Result<u32> {
         let size = asset.width;
-        let atlas = self.atlas(device, asset.format)?;
+        let atlas = self.atlas(device, AtlasKey::Cooked(asset.format))?;
         let source = tiles.map(|t| Arc::clone(&t.0));
         let joined = stack
             .and_then(|key| self.stacks.get(&key).copied())
@@ -246,50 +320,214 @@ impl VirtualTextures {
         Ok(index)
     }
 
-    /// The atlas of `format`, made on first use.
-    fn atlas(&mut self, device: &Device, format: PixelFormat) -> Result<usize> {
-        if let Some(i) = self.atlases.iter().position(|a| a.format == format) {
+    /// The atlas of `key`, made on first use.
+    fn atlas(&mut self, device: &Device, key: AtlasKey) -> Result<usize> {
+        if let Some(i) = self.atlases.iter().position(|a| a.key == key) {
             return Ok(i);
         }
-        let across = *self
-            .across
-            .get_or_insert_with(|| atlas_across(PixelFormat::Bc7, self.cache_per_format));
+        let (format, across, pool, storage) = match key {
+            AtlasKey::Cooked(format) => {
+                let across = *self
+                    .across
+                    .get_or_insert_with(|| atlas_across(PixelFormat::Bc7, self.cache_per_format));
+                (rhi_format(format), across, POOL_READ, false)
+            }
+            AtlasKey::Composed(_) => {
+                let tile = COMPOSE_FORMAT.image_size(TILE_STRIDE, TILE_STRIDE);
+                let across = *self
+                    .compose_across
+                    .get_or_insert_with(|| slots_across(tile, self.compose_cache_per_layer));
+                (COMPOSE_FORMAT, across, POOL_COMPOSED, true)
+            }
+        };
         let texels = across * TILE_STRIDE;
         let texture = device.create_texture_mips(
             texels,
             texels,
             1,
-            rhi_format(format),
+            format,
             TextureUsage {
                 sampled: true,
+                storage,
                 ..TextureUsage::default()
             },
-            &format!("fe.vt.atlas.{format:?}"),
+            &format!("fe.vt.atlas.{key:?}"),
         )?;
         let srv = device.create_texture_srv(&texture)?;
+        let uav = if storage {
+            Some(device.create_texture_uav(&texture)?)
+        } else {
+            None
+        };
         tracing::debug!(
-            ?format,
+            ?key,
             across,
             slots = across * across,
             "virtual texture atlas"
         );
         let mut atlas = Atlas {
+            key,
             format,
             texture,
             srv,
+            uav,
             across,
             initialized: false,
         };
         // Into `ShaderResource`, so it can be sampled before any tile lands.
         submit_tiles(device, &mut atlas, Vec::new())?;
         self.atlases.push(atlas);
-        self.streamer.set_slots(across * across);
+        self.streamer.set_slots(pool, across * across);
         Ok(self.atlases.len() - 1)
     }
 
+    /// Adds layer `layer` (of [`COMPOSED_LAYERS`]) of the composed stack `key`, `size` texels
+    /// across (a power of two; every layer the same); returns its index in the virtual texture
+    /// table. Its tiles compose once the stack has every layer and a program
+    /// ([`VirtualTextures::set_compose_program`]).
+    pub(crate) fn add_composed(
+        &mut self,
+        device: &Device,
+        key: u64,
+        layer: usize,
+        size: u32,
+    ) -> Result<u32> {
+        if layer >= COMPOSED_LAYERS || !size.is_power_of_two() {
+            return Err(invalid(format!(
+                "a composed stack's layer {layer} of {size} texels across"
+            )));
+        }
+        let atlas = self.atlas(device, AtlasKey::Composed(layer))?;
+        let c = match self.composed.iter().position(|c| c.key == key) {
+            Some(c) => c,
+            None => {
+                let (stack, tile_base) = self.streamer.add_composed_stack(size);
+                let page_table = self.page_table.len() as u32;
+                self.page_table
+                    .extend(std::iter::repeat_n(VT_ENTRY_TAIL, tile_count(size)));
+                self.composed.push(Composed {
+                    key,
+                    stack,
+                    size,
+                    tile_base,
+                    page_table,
+                    layers: [None; COMPOSED_LAYERS],
+                    tail_uavs: Default::default(),
+                    program: None,
+                    tail_stale: true,
+                });
+                self.composed.len() - 1
+            }
+        };
+        let (stack, tile_base, page_table) = {
+            let c = &self.composed[c];
+            if c.size != size || c.layers[layer].is_some() {
+                return Err(invalid(format!(
+                    "composed stack {key}: layer {layer} again, or of another size ({size} for {})",
+                    c.size
+                )));
+            }
+            (c.stack, c.tile_base, c.page_table)
+        };
+        self.streamer.add_layer(stack, atlas, None);
+        // The tail: the levels that fit one tile, composed whole.
+        let tail = tail_level(size);
+        let tail_size = size >> tail;
+        let mips = tail_size.ilog2() + 1;
+        let texture = device.create_texture_mips(
+            tail_size,
+            tail_size,
+            mips,
+            COMPOSE_FORMAT,
+            TextureUsage {
+                sampled: true,
+                storage: true,
+                ..TextureUsage::default()
+            },
+            &format!("fe.vt.composed_tail.{layer}"),
+        )?;
+        let srv = device.create_texture_srv(&texture)?;
+        let uavs = (0..mips)
+            .map(|m| device.create_texture_uav_mip(&texture, m))
+            .collect::<Result<Vec<_>>>()?;
+        // Sampled (as zeros) until composed.
+        let mut cmd = device.command_list(QueueKind::Graphics)?;
+        cmd.texture_barrier(
+            &texture,
+            texture.initial_layout(),
+            TextureLayout::ShaderResource,
+        );
+        device.submit(cmd)?;
+        let index = self.textures.len() as u32;
+        self.textures.push(Vt {
+            atlas,
+            size,
+            tail_level: tail,
+            page_table,
+            tile_base,
+            tail: Some((texture, srv)),
+        });
+        let c = &mut self.composed[c];
+        c.layers[layer] = Some(index);
+        c.tail_uavs[layer] = uavs;
+        Ok(index)
+    }
+
+    /// Sets the program of composed stack `key` (after all its layers): its words
+    /// (`fe_material::program`) and the bindless SRV index of each texture slot. The first
+    /// program starts its composing; a new one recomposes the tail and marks resident tiles
+    /// stale (they draw until recomposed, requested ones first).
+    pub(crate) fn set_compose_program(
+        &mut self,
+        device: &Device,
+        key: u64,
+        words: &[u32],
+        textures: &[u32],
+    ) -> Result<()> {
+        let Some(c) = self.composed.iter_mut().find(|c| c.key == key) else {
+            return Err(invalid(format!("no composed stack {key}")));
+        };
+        if c.layers.iter().any(Option::is_none) {
+            return Err(invalid(format!(
+                "composed stack {key} has a program before all its layers"
+            )));
+        }
+        let raw = |values: &[u32], name: &str| -> Result<(Buffer, Descriptor)> {
+            let bytes: Vec<u8> = values.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let mut buffer =
+                device.create_buffer((bytes.len() as u64).max(16), MemoryKind::Upload, name)?;
+            buffer.upload_mut()[..bytes.len()].copy_from_slice(&bytes);
+            let srv = device.create_buffer_srv(&buffer, BufferView::Raw)?;
+            Ok((buffer, srv))
+        };
+        let (words, words_srv) = raw(words, "fe.vt.compose_program")?;
+        let (textures, textures_srv) = raw(textures, "fe.vt.compose_textures")?;
+        let program = ComposeProgram {
+            _words: words,
+            words_srv,
+            _textures: textures,
+            textures_srv,
+        };
+        match c.program.replace(program) {
+            // Compose command lists already submitted may still read the old one.
+            Some(old) => {
+                device.retire(old);
+                self.streamer.restale(c.stack);
+            }
+            None => self.streamer.set_ready(c.stack),
+        }
+        c.tail_stale = true;
+        Ok(())
+    }
+
     /// Streams: starts reads, installs what completed (copied into the atlases by a command
-    /// list submitted now, before the frame's) and refreshes the page table entries.
-    pub(crate) fn update(&mut self, device: &Device) -> Result<()> {
+    /// list submitted now, before the frame's), composes tails and tiles with `compose` (none
+    /// without it) and refreshes the page table entries.
+    pub(crate) fn update(
+        &mut self,
+        device: &Device,
+        compose: Option<&ComputePipeline>,
+    ) -> Result<()> {
         let installs = self.streamer.update(MAX_TILE_INSTALLS);
         if !installs.is_empty() {
             let mut by_atlas: Vec<Vec<(u32, Vec<u8>)>> =
@@ -305,6 +543,9 @@ impl VirtualTextures {
                 }
             }
         }
+        if let Some(pipeline) = compose {
+            self.compose(device, pipeline)?;
+        }
         for (stack, entries) in self.streamer.take_dirty() {
             // Every layer of the stack shares its page table; any one names where it is.
             let first = self.streamer.stack_first(stack);
@@ -318,6 +559,131 @@ impl VirtualTextures {
         fe_core::stat_set!("render.vt_tiles_missing", i64::from(stats.missing));
         fe_core::stat_set!("render.vt_tile_loads", stats.loads as i64);
         fe_core::stat_set!("render.vt_tile_evictions", stats.evictions as i64);
+        fe_core::stat_set!("render.vt_tile_composes", stats.composes as i64);
+        fe_core::stat_set!("render.vt_tiles_stale", i64::from(stats.stale));
+        Ok(())
+    }
+
+    /// Composes stale tails and up to [`MAX_TILE_COMPOSES`] tiles: a command list submitted
+    /// now, before the frame's.
+    fn compose(&mut self, device: &Device, pipeline: &ComputePipeline) -> Result<()> {
+        let tails: Vec<usize> = (0..self.composed.len())
+            .filter(|&i| self.composed[i].tail_stale && self.composed[i].program.is_some())
+            .collect();
+        let jobs = self.streamer.compose(MAX_TILE_COMPOSES);
+        if tails.is_empty() && jobs.is_empty() {
+            return Ok(());
+        }
+        let constants = |e: fe_rhi_d3d12::ConstantsError| invalid(format!("{e:?}"));
+        let mut cmd = device.command_list(QueueKind::Graphics)?;
+        cmd.begin_event("vt-compose");
+        cmd.set_compute_pipeline(pipeline);
+        for &i in &tails {
+            let c = &self.composed[i];
+            let program = c.program.as_ref().expect("filtered");
+            let textures: Vec<&Texture> = c
+                .layers
+                .iter()
+                .map(|l| {
+                    let vt = &self.textures[l.expect("every layer") as usize];
+                    &vt.tail.as_ref().expect("a composed tail").0
+                })
+                .collect();
+            for t in &textures {
+                cmd.texture_barrier(
+                    t,
+                    TextureLayout::ShaderResource,
+                    TextureLayout::UnorderedAccess,
+                );
+            }
+            let tail_size = c.size >> tail_level(c.size);
+            for (mip, base_uav) in c.tail_uavs[0].iter().enumerate() {
+                let s = (tail_size >> mip).max(1);
+                let uav = |layer: usize| c.tail_uavs[layer][mip].index();
+                cmd.set_constants(&ComposeParams {
+                    program: program.words_srv.index(),
+                    textures: program.textures_srv.index(),
+                    base_color: base_uav.index(),
+                    orm: uav(1),
+                    normal: uav(2),
+                    emissive: uav(3),
+                    size: [s, s],
+                    origin: [0, 0],
+                    count: [s, s],
+                    dst: [0, 0],
+                    flags: COMPOSE_ENCODE,
+                })
+                .map_err(constants)?;
+                cmd.dispatch(s.div_ceil(8), s.div_ceil(8), 1);
+            }
+            for t in &textures {
+                cmd.texture_barrier(
+                    t,
+                    TextureLayout::UnorderedAccess,
+                    TextureLayout::ShaderResource,
+                );
+            }
+        }
+        if !jobs.is_empty() {
+            let atlases: Vec<&Atlas> = (0..COMPOSED_LAYERS)
+                .map(|layer| {
+                    self.atlases
+                        .iter()
+                        .find(|a| a.key == AtlasKey::Composed(layer))
+                        .ok_or_else(|| invalid(format!("no composed atlas of layer {layer}")))
+                })
+                .collect::<Result<_>>()?;
+            for a in &atlases {
+                cmd.texture_barrier(
+                    &a.texture,
+                    TextureLayout::ShaderResource,
+                    TextureLayout::UnorderedAccess,
+                );
+            }
+            let uav = |layer: usize| atlases[layer].uav.as_ref().map_or(0, Descriptor::index);
+            let across = atlases[0].across;
+            for job in &jobs {
+                let Some(c) = self.composed.iter().find(|c| c.stack == job.stack) else {
+                    continue;
+                };
+                let Some(program) = &c.program else {
+                    continue;
+                };
+                // The tile with its border: texels from 4 before its corner, wrapping.
+                let s = c.size >> job.level;
+                let start = |t: u32| (t * TILE_SIZE + s - TILE_BORDER) % s;
+                cmd.set_constants(&ComposeParams {
+                    program: program.words_srv.index(),
+                    textures: program.textures_srv.index(),
+                    base_color: uav(0),
+                    orm: uav(1),
+                    normal: uav(2),
+                    emissive: uav(3),
+                    size: [s, s],
+                    origin: [start(job.x), start(job.y)],
+                    count: [TILE_STRIDE, TILE_STRIDE],
+                    dst: [
+                        (job.slot % across) * TILE_STRIDE,
+                        (job.slot / across) * TILE_STRIDE,
+                    ],
+                    flags: COMPOSE_ENCODE,
+                })
+                .map_err(constants)?;
+                cmd.dispatch(TILE_STRIDE.div_ceil(8), TILE_STRIDE.div_ceil(8), 1);
+            }
+            for a in &atlases {
+                cmd.texture_barrier(
+                    &a.texture,
+                    TextureLayout::UnorderedAccess,
+                    TextureLayout::ShaderResource,
+                );
+            }
+        }
+        cmd.end_event();
+        device.submit(cmd)?;
+        for i in tails {
+            self.composed[i].tail_stale = false;
+        }
         Ok(())
     }
 
@@ -379,7 +745,7 @@ fn invalid(message: String) -> fe_rhi::RhiError {
 /// list submitted on the graphics queue now, so it runs after the frames submitted before and
 /// before the frame being prepared. The upload buffer lives until the GPU is done with it.
 fn submit_tiles(device: &Device, atlas: &mut Atlas, tiles: Vec<(u32, Vec<u8>)>) -> Result<()> {
-    let format = rhi_format(atlas.format);
+    let format = atlas.format;
     let footprint = Footprint::region(format, TILE_STRIDE, TILE_STRIDE);
     let stride = footprint.total_bytes.next_multiple_of(FOOTPRINT_ALIGNMENT);
     let mut upload = device.create_buffer(
@@ -441,7 +807,7 @@ mod tests {
     fn request_lists_are_deduplicated_bounded_and_located() {
         let mut vt = VirtualTextures::default();
         // Two textures' tile ids without GPU resources: 512² (20 tiles) then 256² (4 tiles).
-        vt.streamer.set_slots(4);
+        vt.streamer.set_slots(POOL_READ, 4);
         let atlas = 0;
         for size in [512u32, 256] {
             let tile_base = vt.streamer.add_texture(size, atlas, None);

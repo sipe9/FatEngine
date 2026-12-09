@@ -522,6 +522,7 @@ fn compose(
             origin,
             count,
             dst: origin,
+            flags: 0,
         })
         .expect("constants");
         list.dispatch(count[0].div_ceil(8), count[1].div_ceil(8), 1);

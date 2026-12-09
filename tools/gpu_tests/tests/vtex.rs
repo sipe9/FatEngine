@@ -839,3 +839,178 @@ fn the_residency_view_shows_stand_ins_until_tiles_stream_in() {
     drop(p);
     assert_clean(&device);
 }
+
+/// `Engine/Shaders/Compose` compiled from source.
+fn compose_library() -> fe_asset::shader::ShaderLibrary {
+    common::shader_library(
+        "Engine/Shaders/Compose.hlsl",
+        "Compose",
+        &[(
+            "compose",
+            fe_shader::Stage::Compute,
+            fe_asset::shader::ShaderStage::Compute,
+        )],
+    )
+}
+
+/// A compose program of one source: base color `tint` times texture slot 0, rough, dielectric.
+fn tinted(tint: [f32; 4], texture: TextureId) -> fe_render::mesh::ComposeProgramData {
+    let slot = fe_material::Image {
+        width: 1,
+        height: 1,
+        texels: vec![[1.0; 4]],
+    };
+    let stack = fe_material::Stack {
+        base: fe_material::Source::TextureSet {
+            factors: fe_material::Factors {
+                base_color: tint,
+                metallic: 0.0,
+                roughness: 1.0,
+                emissive: [0.0; 3],
+                height: 0.0,
+            },
+            textures: fe_material::SetTextures {
+                base_color: Some(&slot),
+                ..fe_material::SetTextures::default()
+            },
+            transform: fe_material::Transform::IDENTITY,
+            hex: None,
+        },
+        layers: Vec::new(),
+    };
+    let program = stack.program();
+    assert_eq!(program.textures.len(), 1);
+    fe_render::mesh::ComposeProgramData {
+        words: program.words,
+        textures: vec![texture],
+    }
+}
+
+/// The floor of [`render`] with `texture` (regular, 1024²) under base color factor `tint`, or,
+/// with `composed`, under a composed stack of `tinted(tint)` over it: the presenter, the scene
+/// and the stack.
+fn compose_rig(
+    device: &Arc<fe_rhi_d3d12::Device>,
+    texture: TextureAsset,
+    tint: [f32; 4],
+    path: ScenePath,
+    composed: bool,
+) -> (GpuPresenter, Scene, Option<fe_render::scene::ComposedStack>) {
+    let mut p: GpuPresenter = presenter(device, PresentTarget::Offscreen, SIZE);
+    p.enable_scene(&scene_library()).expect("scene");
+    p.enable_visibility(&visibility_library())
+        .expect("visibility");
+    assert!(p.enable_compose(&compose_library()).expect("compose"));
+    assert!(!p.enable_compose(&compose_library()).expect("unchanged"));
+    p.set_scene_path(path).expect("path");
+    let mut scene = Scene::new();
+    scene.background = [0.0; 3];
+    scene.sun.direction = Vec3::Y;
+    let id = scene.add_texture(texture);
+    let (material, stack) = if composed {
+        let stack = scene.add_composed_stack(1024, tinted(tint, id));
+        (
+            MaterialData {
+                specular: 0.0,
+                textures: stack.textures(),
+                ..MaterialData::default_material()
+            },
+            Some(stack),
+        )
+    } else {
+        (
+            MaterialData {
+                base_color: tint,
+                specular: 0.0,
+                textures: vec![(TextureSlot::BaseColor, id)],
+                ..MaterialData::default_material()
+            },
+            None,
+        )
+    };
+    let material = scene.add_material(material);
+    let mesh = scene.add_mesh(floor(material, 4.0, 3.0));
+    scene.set(
+        1,
+        &InstanceDesc {
+            mesh,
+            transform: Affine3A::from_rotation_translation(Quat::IDENTITY, Vec3::ZERO),
+            color: [1.0; 3],
+        },
+    );
+    (p, scene, stack)
+}
+
+/// Frames of [`VIEWS`] once streaming settles.
+fn view_frames(p: &mut GpuPresenter, scene: &mut Scene) -> Vec<fe_platform::Image> {
+    VIEWS
+        .iter()
+        .map(|&(eye, target)| {
+            scene.camera = Camera {
+                position: eye,
+                target,
+                near: 0.05,
+                far: 50.0,
+                ..Camera::default()
+            };
+            settled_frame(p, scene)
+        })
+        .collect()
+}
+
+/// Composed tiles match their reference (as [`resident_virtual_textures_render_like_regular_textures`]
+/// does: anisotropy differs at grazing angles).
+fn assert_matches(what: &str, expected: &[fe_platform::Image], actual: &[fe_platform::Image]) {
+    for (view, (e, a)) in expected.iter().zip(actual).enumerate() {
+        let (mean, worst) = difference(e, a);
+        eprintln!("{what} view {view}: mean {mean:.3}, largest {worst}");
+        let (max_mean, max_worst) = if view == 1 { (0.2, 8) } else { (1.5, 64) };
+        assert!(
+            mean < max_mean && worst <= max_worst,
+            "{what} view {view}: mean difference {mean:.3}, largest {worst}"
+        );
+    }
+}
+
+#[test]
+fn composed_stacks_compose_their_tiles_and_recompose_after_edits() {
+    let device = Arc::new(device());
+    let texture = cook(&image(1024), false);
+    let white = [1.0; 4];
+    let half = [0.5, 0.5, 0.5, 1.0];
+    for path in [ScenePath::Visibility, ScenePath::Forward] {
+        // The program reads the texture at the mip matching each level, so a stack of the
+        // texture alone renders as the texture does.
+        let (mut p, mut scene, _) = compose_rig(&device, texture.clone(), white, path, false);
+        let expected = view_frames(&mut p, &mut scene);
+        drop(p);
+        let (mut p, mut scene, stack) = compose_rig(&device, texture.clone(), white, path, true);
+        let actual = view_frames(&mut p, &mut scene);
+        let stats = vt_stats(&p);
+        eprintln!("{path:?} composed: {stats:?}");
+        // 1024²: 84 tiles; its own pool of 225 slots (32 MiB of RGBA16F tiles).
+        assert_eq!((stats.tiles, stats.slots), (84, 225));
+        assert!(stats.resident > 4 && stats.composes >= u64::from(stats.resident));
+        assert_eq!(stats.loads, 0, "composed tiles are not read");
+        assert_matches(&format!("{path:?}"), &expected, &actual);
+        if path == ScenePath::Forward {
+            drop(p);
+            continue;
+        }
+        // A live edit: resident tiles go stale, the views recompose what they see in place.
+        let composes = stats.composes;
+        scene.set_compose_program(stack.expect("composed").id, tinted(half, TextureId(0)));
+        let edited = view_frames(&mut p, &mut scene);
+        let stats = vt_stats(&p);
+        eprintln!("edited: {stats:?}");
+        assert!(stats.composes > composes);
+        drop(p);
+        let (mut p, mut scene, _) = compose_rig(&device, texture.clone(), half, path, false);
+        let expected = view_frames(&mut p, &mut scene);
+        drop(p);
+        assert_matches("edited", &expected, &edited);
+        let (dark, _) = difference(&actual[1], &edited[1]);
+        assert!(dark > 4.0, "the edit shows: {dark:.3}");
+    }
+    assert_clean(&device);
+}

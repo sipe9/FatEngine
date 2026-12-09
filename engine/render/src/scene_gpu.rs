@@ -50,7 +50,7 @@ use fe_rhi_d3d12::{
 use std::sync::Arc;
 
 use crate::graph::{BufferUse, RenderGraph, ResourceId, TextureUse};
-use crate::mesh::{MaterialData, MeshData};
+use crate::mesh::{MaterialData, MeshData, NewTexture};
 use crate::scene::Scene;
 use crate::types::{
     ATMOSPHERE_FOG, ATMOSPHERE_ON, AtmosphereParams, CHUNK_TRIANGLES, CLUSTER_SLICES, CLUSTER_TILE,
@@ -74,6 +74,8 @@ pub const SCENE_LIBRARY: &str = "Engine/Shaders/Scene";
 pub const VISIBILITY_LIBRARY: &str = "Engine/Shaders/Visibility";
 /// The shader library of virtual shadow maps (M6.4).
 pub const SHADOWS_LIBRARY: &str = "Engine/Shaders/Shadows";
+/// The compose kernel's library (D-031): composed virtual texture tiles.
+pub const COMPOSE_LIBRARY: &str = "Engine/Shaders/Compose";
 /// The shader library of debug lines ([`crate::debug`]).
 pub const DEBUG_LIBRARY: &str = "Engine/Shaders/Debug";
 /// How much nearer than a surface, as a fraction of its depth, a debug line must be to show as
@@ -2243,6 +2245,8 @@ pub struct SceneRenderer {
     select: Option<SelectPipelines>,
     /// Debug lines ([`SceneRenderer::enable_debug_lines`]).
     debug_lines: Option<DebugPipelines>,
+    /// The compose kernel ([`SceneRenderer::enable_compose`]) and its library's digest.
+    compose: Option<(ComputePipeline, [u8; 32])>,
     pick_requests: Vec<((u32, u32), u32)>,
     pick_readback: Vec<(Buffer, Vec<u32>)>,
     picked: Vec<Picked>,
@@ -2859,6 +2863,7 @@ impl SceneRenderer {
                 .collect(),
             stability_samples: Vec::new(),
             select: None,
+            compose: None,
             debug_lines: None,
             pick_requests: Vec::new(),
             pick_readback: Vec::new(),
@@ -3434,6 +3439,31 @@ impl SceneRenderer {
         self.vtex.set_cache_per_format(bytes);
     }
 
+    /// The physical cache budget of each composed layer's atlas, in bytes (atlases made after
+    /// the call).
+    pub fn set_compose_cache(&mut self, bytes: u64) {
+        self.vtex.set_compose_cache_per_layer(bytes);
+    }
+
+    /// Adds the compose kernel (`Engine/Shaders/Compose`), which composes the tiles of
+    /// composed stacks ([`Scene::add_composed_stack`]; without it they draw nothing), or
+    /// rebuilds it from a reloaded library; `Ok(false)` if unchanged.
+    pub fn enable_compose(&mut self, device: &Device, library: &ShaderLibrary) -> Result<bool> {
+        if self
+            .compose
+            .as_ref()
+            .is_some_and(|(_, digest)| *digest == library.digest)
+        {
+            return Ok(false);
+        }
+        let pipeline = device.create_compute_pipeline(
+            &format!("{COMPOSE_LIBRARY}:compose"),
+            entry(library, "compose", ShaderStage::Compute)?,
+        )?;
+        self.compose = Some((pipeline, library.digest));
+        Ok(true)
+    }
+
     /// Tests: shade the visibility path in bins (D-031) even when every material is on the
     /// standard program, which otherwise shades every pixel in one dispatch.
     pub fn set_force_shading_bins(&mut self, on: bool) {
@@ -3610,6 +3640,19 @@ impl SceneRenderer {
             self.stream_pages(device, slot)?;
         }
         for data in scene.take_new_textures() {
+            let data = match data {
+                NewTexture::Cooked(data) => data,
+                NewTexture::Composed { stack, layer, size } => {
+                    let index = self.vtex.add_composed(device, stack, layer, size)?;
+                    self.textures.push(GpuTexture {
+                        shader_index: VT_TEXTURE_FLAG | index,
+                        resource: None,
+                        roughness: None,
+                        size: (size, size),
+                    });
+                    continue;
+                }
+            };
             let uploaded = upload_texture(device, &data.asset)?;
             let texture = if data.asset.virtual_texture.is_some() {
                 // The upload is the mip tail; the virtual texture keeps it.
@@ -3651,7 +3694,33 @@ impl SceneRenderer {
         }
         self.vt_frame = self.vt_frame.wrapping_add(1).max(1);
         self.read_vt_feedback(slot);
-        self.vtex.update(device)?;
+        for (key, program) in scene.take_compose_programs() {
+            // Program slots name regular textures (the kernel loads them).
+            let textures: Option<Vec<u32>> = program
+                .textures
+                .iter()
+                .map(|id| {
+                    self.textures
+                        .get(id.0 as usize)
+                        .map(|t| t.shader_index)
+                        .filter(|index| index & VT_TEXTURE_FLAG == 0)
+                })
+                .collect();
+            let result = match textures {
+                Some(textures) => {
+                    self.vtex
+                        .set_compose_program(device, key, &program.words, &textures)
+                }
+                None => Err(invalid(format!(
+                    "composed stack {key}: a program texture is unknown or virtual"
+                ))),
+            };
+            if let Err(e) = result {
+                tracing::error!("composed stack {key} keeps its program: {e}");
+            }
+        }
+        self.vtex
+            .update(device, self.compose.as_ref().map(|(p, _)| p))?;
         let (materials, version) = scene.materials();
         let materials_changed = self.material_table.update(
             materials,

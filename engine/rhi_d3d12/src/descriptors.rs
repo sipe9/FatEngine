@@ -398,8 +398,20 @@ impl Device {
 
     /// A shader-writable view of a storage texture (`RWTexture2D<T>`).
     pub fn create_texture_uav(&self, texture: &Texture) -> Result<Descriptor> {
+        self.create_texture_uav_mip(texture, 0)
+    }
+
+    /// A shader-writable view of mip `mip` of a storage texture (`RWTexture2D<T>`).
+    pub fn create_texture_uav_mip(&self, texture: &Texture, mip: u32) -> Result<Descriptor> {
         if !texture.usage().storage {
             return Err(not_storage("the texture"));
+        }
+        if mip >= texture.mip_levels() {
+            return Err(RhiError::Api {
+                call: "unordered access view",
+                code: 0,
+                message: format!("mip {mip} of a texture of {} mips", texture.mip_levels()),
+            });
         }
         let descriptor = self.descriptor(&self.descriptors.resources)?;
         let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
@@ -407,7 +419,7 @@ impl Device {
             ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
             Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
                 Texture2D: D3D12_TEX2D_UAV {
-                    MipSlice: 0,
+                    MipSlice: mip,
                     PlaneSlice: 0,
                 },
             },

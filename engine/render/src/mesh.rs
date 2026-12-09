@@ -159,6 +159,28 @@ pub struct TextureData {
     pub stack: Option<u64>,
 }
 
+/// A texture the GPU scene has yet to take: cooked, or a layer of a composed stack.
+#[derive(Debug, Clone)]
+pub enum NewTexture {
+    Cooked(TextureData),
+    /// Layer `layer` (`crate::vtex::COMPOSED_LAYERS`) of composed stack `stack`, `size`
+    /// texels across.
+    Composed {
+        stack: u64,
+        layer: usize,
+        size: u32,
+    },
+}
+
+/// A material layer stack composed on the GPU into virtual texture tiles (D-031 slice 4): its
+/// compose program (`fe_material::program` words) and the regular (not virtual) textures its
+/// texture slots name, in slot order.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ComposeProgramData {
+    pub words: Vec<u32>,
+    pub textures: Vec<TextureId>,
+}
+
 /// A material: metallic-roughness factors and the textures that modulate them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MaterialData {

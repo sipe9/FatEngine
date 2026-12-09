@@ -13,12 +13,43 @@ use fe_math::{Affine3A, Camera, Quat, Sphere, SplitMix64, Vec3};
 use fe_asset::texture::TextureAsset;
 
 use crate::mesh::{
-    BuiltinMesh, MaterialData, MaterialId, MaterialParam, MeshData, MeshId, PageSourceRef,
-    TextureData, TextureId, builtin_meshes,
+    BuiltinMesh, ComposeProgramData, MaterialData, MaterialId, MaterialParam, MeshData, MeshId,
+    NewTexture, PageSourceRef, TextureData, TextureId, builtin_meshes,
 };
 use crate::types::{
     GpuInstance, INSTANCE_ALIVE, INSTANCE_HOVERED, INSTANCE_SELECTED, InstanceUpdate,
 };
+
+/// A composed stack ([`Scene::add_composed_stack`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ComposedId(pub u64);
+
+/// A composed stack and its layers' virtual textures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComposedStack {
+    pub id: ComposedId,
+    pub base_color: TextureId,
+    /// Occlusion in R, roughness in G, metallic in B (glTF's packing).
+    pub orm: TextureId,
+    /// A normal map (XY mapped to 0 to 1).
+    pub normal: TextureId,
+    pub emissive: TextureId,
+}
+
+impl ComposedStack {
+    /// Its textures in a material's slots (factors stay as the material sets them: white and
+    /// one take the composed values as they are).
+    pub fn textures(&self) -> Vec<(fe_asset::material::TextureSlot, TextureId)> {
+        use fe_asset::material::TextureSlot;
+        vec![
+            (TextureSlot::BaseColor, self.base_color),
+            (TextureSlot::MetallicRoughness, self.orm),
+            (TextureSlot::Occlusion, self.orm),
+            (TextureSlot::Normal, self.normal),
+            (TextureSlot::Emissive, self.emissive),
+        ]
+    }
+}
 
 /// One instance.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -56,8 +87,10 @@ pub struct Scene {
     mesh_triangles: Vec<u64>,
     /// Meshes and textures added but not yet taken by the GPU scene.
     new_meshes: Vec<MeshData>,
-    new_textures: Vec<TextureData>,
+    new_textures: Vec<NewTexture>,
     texture_count: u32,
+    /// Composed stacks' programs set but not yet taken by the GPU scene (the latest of each).
+    new_programs: Vec<(u64, ComposeProgramData)>,
     /// Virtual texture stacks made so far (their keys).
     stack_count: u64,
     /// Every material as it renders: an instance's parent with its overrides applied.
@@ -139,6 +172,7 @@ impl Scene {
             mesh_triangles: Vec::new(),
             new_meshes: Vec::new(),
             new_textures: Vec::new(),
+            new_programs: Vec::new(),
             texture_count: 0,
             stack_count: 0,
             materials: vec![MaterialData::default_material()],
@@ -332,10 +366,47 @@ impl Scene {
             .collect()
     }
 
+    /// Adds a composed stack `size` texels across (a power of two): a material layer stack
+    /// whose tiles the GPU composes as views need them, from `program` (D-031 slice 4). Use
+    /// its textures in a material ([`ComposedStack::textures`]).
+    pub fn add_composed_stack(&mut self, size: u32, program: ComposeProgramData) -> ComposedStack {
+        self.stack_count += 1;
+        let stack = self.stack_count;
+        let mut layer = |layer| {
+            let id = TextureId(self.texture_count);
+            self.texture_count += 1;
+            self.new_textures
+                .push(NewTexture::Composed { stack, layer, size });
+            id
+        };
+        let textures = ComposedStack {
+            id: ComposedId(stack),
+            base_color: layer(0),
+            orm: layer(1),
+            normal: layer(2),
+            emissive: layer(3),
+        };
+        self.set_compose_program(textures.id, program);
+        textures
+    }
+
+    /// Changes a composed stack's program (a live edit): the GPU recomposes its tail at once
+    /// and its tiles as views ask for them, showing the old ones until then.
+    pub fn set_compose_program(&mut self, id: ComposedId, program: ComposeProgramData) {
+        self.new_programs.retain(|(key, _)| *key != id.0);
+        self.new_programs.push((id.0, program));
+    }
+
+    /// Composed stacks' programs set since the last call (the GPU scene takes them after
+    /// [`Scene::take_new_textures`]).
+    pub fn take_compose_programs(&mut self) -> Vec<(u64, ComposeProgramData)> {
+        std::mem::take(&mut self.new_programs)
+    }
+
     fn add_texture_data(&mut self, data: TextureData) -> TextureId {
         let id = TextureId(self.texture_count);
         self.texture_count += 1;
-        self.new_textures.push(data);
+        self.new_textures.push(NewTexture::Cooked(data));
         id
     }
 
@@ -345,7 +416,7 @@ impl Scene {
     }
 
     /// Textures added since the last call, in [`TextureId`] order.
-    pub fn take_new_textures(&mut self) -> Vec<TextureData> {
+    pub fn take_new_textures(&mut self) -> Vec<NewTexture> {
         std::mem::take(&mut self.new_textures)
     }
 

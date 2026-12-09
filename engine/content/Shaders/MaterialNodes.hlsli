@@ -68,6 +68,10 @@ struct MatProgram
 {
     ByteAddressBuffer words;
     ByteAddressBuffer textures; // slot -> descriptor index
+    // UV distance between neighbouring output texels, scaled by the source's tiling: texture
+    // reads take the mip whose texels are at least that far apart (a texture of one mip, as the
+    // CPU bake reads, is unaffected).
+    float footprint;
 };
 
 uint mat_word(MatProgram p, uint i)
@@ -90,8 +94,13 @@ uint mat_wrap(int v, uint n)
 float4 mat_sample(MatProgram p, uint slot, float2 uv)
 {
     Texture2D<float4> t = ResourceDescriptorHeap[p.textures.Load(slot * 4)];
-    uint w, h;
-    t.GetDimensions(w, h);
+    uint w, h, mips;
+    t.GetDimensions(0, w, h, mips);
+    // The mip whose texel spacing first reaches the footprint.
+    float lod = log2(max(p.footprint * (float)max(w, h), 1.0));
+    uint mip = min((uint)floor(lod), mips - 1);
+    w = max(w >> mip, 1u);
+    h = max(h >> mip, 1u);
     float x = uv.x * (float)w - 0.5;
     float y = uv.y * (float)h - 0.5;
     float x0 = floor(x);
@@ -104,10 +113,10 @@ float4 mat_sample(MatProgram p, uint slot, float2 uv)
     uint xb = mat_wrap(ix + 1, w);
     uint ya = mat_wrap(iy, h);
     uint yb = mat_wrap(iy + 1, h);
-    float4 a = t.Load(int3(xa, ya, 0));
-    float4 b = t.Load(int3(xb, ya, 0));
-    float4 c = t.Load(int3(xa, yb, 0));
-    float4 d = t.Load(int3(xb, yb, 0));
+    float4 a = t.Load(int3(xa, ya, mip));
+    float4 b = t.Load(int3(xb, ya, mip));
+    float4 c = t.Load(int3(xa, yb, mip));
+    float4 d = t.Load(int3(xb, yb, mip));
     float4 top = a + (b - a) * fx;
     float4 bottom = c + (d - c) * fx;
     return top + (bottom - top) * fy;
@@ -363,6 +372,7 @@ MatSurface mat_source(MatProgram p, uint at, float2 uv)
     float2 tuv = float2(uv.x * mat_float(p, at + 11) + mat_float(p, at + 13),
                         uv.y * mat_float(p, at + 12) + mat_float(p, at + 14));
     bool hexed = mat_word(p, at) != 0 && mat_word(p, at + 24) != 0;
+    p.footprint *= max(abs(mat_float(p, at + 11)), abs(mat_float(p, at + 12)));
     MatHex hx = (MatHex)0;
     if (hexed)
     {
@@ -449,7 +459,9 @@ float mat_coverage(MatProgram p, uint layer, float2 uv, MatSurface top, MatSurfa
         {
             float2 tuv = float2(uv.x * mat_float(p, m + 7) + mat_float(p, m + 9),
                                 uv.y * mat_float(p, m + 8) + mat_float(p, m + 10));
-            v = mat_sample(p, mat_word(p, m + 2), tuv)[mat_word(p, m + 3)];
+            MatProgram q = p;
+            q.footprint *= max(abs(mat_float(p, m + 7)), abs(mat_float(p, m + 8)));
+            v = mat_sample(q, mat_word(p, m + 2), tuv)[mat_word(p, m + 3)];
             v = mat_remap(v, mat_word(p, m + 4) != 0, mat_float(p, m + 5), mat_float(p, m + 6));
         }
         else if (kind == MAT_MASK_SOURCE_ALPHA)

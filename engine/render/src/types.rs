@@ -18,8 +18,10 @@ pub struct FillParams {
 
 /// Root constants of `Engine/Shaders/Compose` (D-031): evaluates the compose program in the raw
 /// buffer `program` (its texture slots name bindless SRVs of float textures, listed in the raw
-/// buffer `textures`) at the `count` texels from `origin` of a `size` image over UV 0 to 1, and
-/// writes texel `origin + i` to `dst + i` of the four RGBA float UAVs.
+/// buffer `textures`) at the `count` texels from `origin` of a `size` image over UV 0 to 1
+/// (wrapping: texel `(origin + i) mod size`), and writes them to `dst + i` of the four RGBA
+/// float UAVs. Textures are read at the mip whose texels best match the image's
+/// ([`COMPOSE_ENCODE`] in `flags`: as virtual texture tiles store them).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
 #[repr(C)]
 pub struct ComposeParams {
@@ -33,7 +35,12 @@ pub struct ComposeParams {
     pub origin: [u32; 2],
     pub count: [u32; 2],
     pub dst: [u32; 2],
+    pub flags: u32,
 }
+
+/// [`ComposeParams::flags`]: write channels as a material samples a texture: the normal's XY
+/// mapped to 0 to 1 (as a normal map), the rest unchanged.
+pub const COMPOSE_ENCODE: u32 = 1;
 
 /// Root constants of `Engine/Shaders/Test/LayoutProbe`: `count` probes into the structured
 /// buffer at bindless descriptor `output`.

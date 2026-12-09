@@ -83,6 +83,7 @@
 
 ### Implemented (M5.5: stacks)
 - **What a stack is:** the virtual textures of one material that have the same size, placed together (`fe_game` adds a material's not-yet-added virtual textures as `Scene::add_virtual_stack`). A texture already in the scene through another material keeps its own stack; a texture alone is a stack of one.
+- **Composed stacks** (materials slice 4, [materials.md](materials.md#implemented-slice-4-first-part-composed-tiles-in-the-renderer-2026-12-09)) have a second slot space: four RGBA16F atlases with their own budget, filled by the compose kernel instead of reads.
 - **One slot space:** every format's atlas has the same slots (their number comes from the budget in BC7 tiles; smaller formats' atlases use less memory), and a stack's tile takes the same slot in each of its layers' atlases. The doc's design called this "every layer is loaded at the same tile".
 - **One page table, one request:** the layers share the stack's tile ids and page table entries, so the per-tile stamps fold their feedback into one request per tile, and lookups are the same for every layer. Each layer keeps its own record (its atlas and its tail), so the shader is unchanged.
 - **Loading:** a tile reads every layer (through each layer's source) and installs once all have arrived; if any fails the tile stays absent. A stack streams only if every layer has a source; otherwise it draws its tails.

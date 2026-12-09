@@ -140,7 +140,7 @@ The composed form changes what procedural materials can do:
 - **Edits recompose only what is visible.** An edit bumps the material's compose generation, which marks its resident tiles stale. The streamer recomposes them, visible first, within the per-frame budget, and old tiles stay on screen until the new ones land.
 - **One machine for terrain and decals.** Far Cry 4's adaptive virtual textures composed terrain layers and projected decals into VT pages at runtime ([GDC 2015](https://gdcvault.com/play/1021761/Adaptive-Virtual-Texture-Rendering-in)); Unreal's runtime virtual textures do the same with a material output node ([docs](https://dev.epicgames.com/documentation/unreal-engine/runtime-virtual-texturing-in-unreal-engine)). Terrain's M8 RVT is the same compose pass with a world-space tile mapping and a terrain stack as its program. A terrain layer is a material stack; terrain painting gives the masks.
 
-**Budget and format.** Composing is bounded per frame like uploads: 32 tiles at first (half a million texels across all channels), raised if measurements allow. Composed tiles go into **uncompressed atlases** (RGBA8 for colour and ORM + height, RG8 or RG16 for normals), separate from the BCn atlases of cooked tiles. Uncompressed tiles take four times the memory, so their atlases get their own, smaller budget. GPU BC7/BC5 encoding of composed tiles is a later optimization (open question).
+**Budget and format.** Composing is bounded per frame like uploads: 32 tiles at first (half a million texels across all channels), raised if measurements allow. Composed tiles go into **uncompressed atlases**, separate from the BCn atlases of cooked tiles, with their own, smaller budget. The design first said RGBA8 for colour and ORM + height and RG8 or RG16 for normals. Slice 4 uses RGBA16F for every layer instead: a compute shader cannot write sRGB formats, and linear 8-bit colour bands in the darks. That costs 148 KB per tile per layer, so the default 32 MiB per layer holds 225 tiles, about 3.7 million texels per layer. GPU BC7/BC5 encoding of composed tiles is a later optimization (open question).
 
 **Mesh-dependent inputs need unique UVs.** Generator masks read the mesh's bakes, which only line up with a texture laid out uniquely on that mesh. A material whose stack uses mesh inputs therefore composes per **(material, mesh)** pair, on the mesh's unique UV set (UV0 if it is non-overlapping, else a generated UV1, the way lightmapped engines do). A material that uses no mesh inputs composes once and repeats like any tiling texture. The cooker reports the pairs and their composed sizes. Meshes without unique UVs fall back to object-space triplanar masks (open question).
 
@@ -406,6 +406,31 @@ Presentation only. Materials and instances are content; nothing replicates. Game
   - `fe-editor --auto` opens `RustedIron.fmat`, waits for Pits over Rust over the base with all eight thumbnails, moves Rust up (the model's order follows and the panel rebakes), undoes, and shows Pits (selected in the properties).
 - **Not yet:** the other channels (roughness, metallic, normal, height) as thumbnails, dragging rows to reorder, adding and removing layers from the panel (the properties below do it), the live cost against the budget and the preview viewport (slice 4).
 
+## Implemented (slice 4, first part: composed tiles in the renderer, 2026-12-09)
+
+- **Composed stacks** (`fe_render`):
+  - `Scene::add_composed_stack(size, program)` adds a stack whose tiles the GPU composes. The program is the compose program's words plus the scene's regular textures its slots name.
+  - It returns four virtual textures: base colour, ORM, normal and emission. `ComposedStack::textures` puts them in a material's slots, and the factors stay as the material sets them.
+  - `Scene::set_compose_program` replaces the program, which is how live edits will arrive.
+  - The renderer needs the kernel: `enable_compose(Engine/Shaders/Compose)`. Without it a composed stack draws nothing.
+- **Their own pool** (`vtex`, `vtex_stream`):
+  - Composed tiles go into four RGBA16F atlases, one per layer, with their own slots: 32 MiB per layer by default, 15 × 15 slots, set with `set_compose_cache`. Cooked atlases keep theirs.
+  - The streamer has a slot pool for each kind. A composed stack's tiles queue for composing instead of reading, coarsest first, and `TileStreamer::compose` hands out at most 32 a frame. Eviction is the same LRU, within the pool.
+- **The `vt-compose` command list:**
+  - Each frame's composes are one command list, submitted before the frame's, like tile uploads. It is one 17 × 17-group dispatch per tile, over its 136 texels with the 4-texel border.
+  - The border wraps: the kernel now takes texels modulo the image size.
+  - The tail (the levels that fit one tile) is a regular RGBA16F texture per layer, composed whole, mip by mip, when the program arrives.
+- **Levels read matching mips:** each texture read takes the source mip whose texel spacing first reaches the output texel's (scaled by the source's tiling), so coarse levels do not alias. A texture of one mip, as the CPU bake reads, reads as before, and the slice 3 GPU tests still match the bake.
+- **Encoded as materials sample them:** with `COMPOSE_ENCODE` the kernel writes the normal's XY as a normal map stores them, so the shading paths treat a composed stack like any texture set.
+- **Generations:**
+  - A new program recomposes the tail at once and bumps the stack's generation. That marks its resident tiles stale; they keep drawing.
+  - A request that finds a stale tile queues it again, and it is recomposed in its own slot (the page table does not change). Only what views ask for recomposes.
+  - `VtStats` counts `composes` and `stale`. A stale requested tile counts as missing, so `settled` means current.
+- **Verified:**
+  - Unit (`vtex_stream`): composed tiles take their own pool, compose coarsest first within the budget and never read; nothing queues before the program arrives; a new generation recomposes only requested tiles, in their slots, once even when asked twice; page entries stay valid through 300 frames of random requests, generations and evictions over a read stack and two composed ones.
+  - GPU (`vtex.rs`, WARP): on both scene paths, a composed stack of a 1024² texture renders like the texture itself, within the M5.2 parity limits (close up: mean 0.02, worst 1 code). It counts 84 tiles in 225 slots, composes 20 for the views and reads none. After a live edit to half the base colour, the views recompose their 20 tiles and match the texture under a half base colour factor.
+- **Not yet:** cooked materials choosing composed (`auto`, `cooked`, `composed`) and the game loading the kernel (next part); live edits from the editor; the material panel and preview; composing from virtual (streamed) source textures, since program slots must name regular textures.
+
 ## Work breakdown
 
 Each slice ends with its exit test and, where it touches shading speed, an `fe perf` A/B.
@@ -413,7 +438,7 @@ Each slice ends with its exit test and, where it touches shading speed, an `fe p
 1. **Instances as data.** (a) ✅ The material table (rows and parameter blocks), runtime instances with overrides, uploads of the changed span only; no visual change. (b) ✅ `.fmi` instance assets: cook, editor, hot reload. (c) ✅ Per-placement material overrides, so a map can use an instance without editing the mesh. `.fmat` v2 with the one-layer upgrade moves to slice 3, where layers first mean something.
 2. **Classification and bins.** (a) ✅ `vis-classify` and indirect shading per bin (background and `standard`), measured against the uber-shader; bins only when materials use more than one program. (b) ✅ `unlit`. (c) ✅ `standard-coat` (the coat lobe).
 3. **Cooked stacks.** (a) ✅ Derived cooked assets: one source cooks to several assets with stable GUIDs. (b) ✅ `fe_material`'s recipe model and a CPU evaluator; `.fmat` `layers` (fill and texture-set sources, masks, blends, normals blended by reoriented normal mapping) over the material's own values; the material processor bakes a stack into derived textures that the cooked material references. (c) ✅ The HLSL node library and the GPU compose program, matched against the CPU evaluator. (d) ✅ Noise masks, height blends, hex tiling and cooked virtual-texture output. (e) ✅ The calibrated library (material sources, albedo validation), the MaterialLab map of presets and stacks, and the editor's Stack panel with baked thumbnails.
-4. **Composed tiles.** The `vt-compose` pass, compose scheduling in the streamer, uncompressed composed atlases, generation-based invalidation; live edits in the editor. The material editor panel and preview.
+4. **Composed tiles.** (a) ✅ The `vt-compose` pass, compose scheduling in the streamer, uncompressed composed atlases, generation-based invalidation. (b) Cooked materials in compose mode and the runtime wiring. (c) Live edits in the editor. (d) The material editor panel and preview.
 5. **Mesh bakes and generator masks.** Bake sets from the virtual geometry source, unique UVs, (material, mesh) composition, smart materials.
 6. **The expression graph and live programs.** Typed nodes, domain inference, codegen of `evaluate_material`, live budgets, masked alpha functions.
 7. **Graph editor UI.**
@@ -422,7 +447,7 @@ Each slice ends with its exit test and, where it touches shading speed, an `fe p
 ## Open questions
 
 - **Unique UVs:** generate UV1 at import (xatlas-style) for every mesh whose UV0 overlaps, or only for meshes used with mesh-dependent materials? And is object-space triplanar an acceptable fallback for masks?
-- **Composed tile compression:** encode BC7/BC5 on the GPU after composition (memory ×4 smaller, extra compute per tile), or keep composed atlases uncompressed and small? Decide from the memory measurements in slice 4.
+- **Composed tile compression:** encode BC7/BC5 on the GPU after composition (memory ×4 smaller, extra compute per tile), or keep composed atlases uncompressed and small? Decide from the memory measurements in slice 4. Slice 4a stores RGBA16F: 4 layers × 32 MiB for 225 tiles; BC7 would hold 8× the tiles in the same memory.
 - **Determinism:** compose programs must give the same texels on WARP and on hardware for golden images; floating-point differences in noise may need integer hashing throughout.
 - **Instance memory:** a cap or a warning when composed-parameter overrides create many virtual textures?
 - **Bin cap:** what happens past 32 programs: refuse at cook, or fold the extras into an uber-bin that switches on program id?

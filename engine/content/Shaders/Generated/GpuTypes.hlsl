@@ -11,7 +11,7 @@ struct FillParams
     uint stride; // offset 12
 };
 
-// 56 bytes
+// 60 bytes
 struct ComposeParams
 {
     uint program; // offset 0
@@ -24,6 +24,7 @@ struct ComposeParams
     uint2 origin; // offset 32
     uint2 count; // offset 40
     uint2 dst; // offset 48
+    uint flags; // offset 56
 };
 
 // 8 bytes
