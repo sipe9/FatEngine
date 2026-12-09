@@ -485,6 +485,10 @@ pub enum LayerSource {
         #[serde(default, skip_serializing_if = "is_black")]
         #[reflect(min = 0.0, widget = "color")]
         emissive: [f32; 3],
+        /// What height blends compare (0 to 1).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        #[reflect(min = 0.0, max = 1.0)]
+        height: f32,
     },
     /// Factors times textures, like a material's own values and textures, tiled by `uv_scale`.
     TextureSet {
@@ -497,6 +501,11 @@ pub enum LayerSource {
         #[serde(default, skip_serializing_if = "is_black")]
         #[reflect(min = 0.0, widget = "color")]
         emissive: [f32; 3],
+        /// Scales the height texture (what height blends compare); without one the height
+        /// is 0.
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        #[reflect(min = 0.0, max = 1.0)]
+        height_scale: f32,
         textures: BTreeMap<TextureSlot, TextureBinding>,
         #[serde(default, skip_serializing_if = "UvTransform::is_identity")]
         transform: UvTransform,
@@ -558,6 +567,102 @@ pub enum LayerMask {
         #[serde(default, skip_serializing_if = "MaskCombine::is_multiply")]
         combine: MaskCombine,
     },
+    /// Procedural noise that tiles once per UV unit, `period` cells across (1 to 1024 each
+    /// way), with `octaves` (1 to 8) of finer detail at double the frequency and `gain` times
+    /// the amplitude each; inverted and remapped by `range` as a texture is.
+    Noise {
+        #[serde(default, skip_serializing_if = "NoiseType::is_gradient")]
+        kind: NoiseType,
+        #[serde(default = "default_noise_period")]
+        #[reflect(min = 1.0, max = 1024.0)]
+        period: [u32; 2],
+        #[serde(default = "default_octaves", skip_serializing_if = "is_one_octave")]
+        #[reflect(min = 1.0, max = 8.0)]
+        octaves: u32,
+        #[serde(default = "default_gain", skip_serializing_if = "is_default_gain")]
+        #[reflect(min = 0.0, max = 1.0)]
+        gain: f32,
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        seed: u32,
+        #[serde(default, skip_serializing_if = "is_false")]
+        invert: bool,
+        #[serde(default = "unit_range", skip_serializing_if = "is_unit_range")]
+        #[reflect(min = 0.0, max = 1.0)]
+        range: [f32; 2],
+        #[serde(default, skip_serializing_if = "MaskCombine::is_multiply")]
+        combine: MaskCombine,
+    },
+    /// Where the layer stands above the stack below it: ½ where the layer's height plus
+    /// `offset` (-1 to 1) equals the height below, reaching 1 (or 0) over `0.5 / contrast` of
+    /// height above (or below) it.
+    HeightBlend {
+        #[serde(
+            default = "default_contrast",
+            skip_serializing_if = "is_default_contrast"
+        )]
+        #[reflect(min = 0.0, max = 1000.0)]
+        contrast: f32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        #[reflect(min = -1.0, max = 1.0)]
+        offset: f32,
+        #[serde(default, skip_serializing_if = "MaskCombine::is_multiply")]
+        combine: MaskCombine,
+    },
+}
+
+/// What kind of noise a noise mask is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
+#[serde(rename_all = "snake_case")]
+pub enum NoiseType {
+    /// Smooth gradient (Perlin-style) noise.
+    #[default]
+    Gradient,
+    /// Random values, smoothly interpolated: blotchier than gradient noise.
+    Value,
+    /// The distance to the nearest of scattered points (Worley): cells, 0 at each point.
+    Cellular,
+}
+
+impl NoiseType {
+    pub fn is_gradient(&self) -> bool {
+        *self == NoiseType::Gradient
+    }
+}
+
+/// Largest noise period and octave count.
+pub const MAX_NOISE_PERIOD: u32 = 1024;
+pub const MAX_NOISE_OCTAVES: u32 = 8;
+
+fn default_noise_period() -> [u32; 2] {
+    [4, 4]
+}
+
+fn default_octaves() -> u32 {
+    1
+}
+
+fn is_one_octave(value: &u32) -> bool {
+    *value == 1
+}
+
+fn default_gain() -> f32 {
+    0.5
+}
+
+fn is_default_gain(value: &f32) -> bool {
+    *value == 0.5
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+fn default_contrast() -> f32 {
+    8.0
+}
+
+fn is_default_contrast(value: &f32) -> bool {
+    *value == 8.0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
@@ -612,6 +717,8 @@ pub struct LayerBlends {
     pub occlusion: BlendMode,
     #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
     pub emissive: BlendMode,
+    #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
+    pub height: BlendMode,
     #[serde(default, skip_serializing_if = "NormalBlendMode::is_combine")]
     pub normal: NormalBlendMode,
 }
@@ -817,7 +924,7 @@ impl MaterialSource {
         }
         if !self.layers.is_empty() {
             let baked_slot = |where_: &str, slot: TextureSlot, binding: &TextureBinding| {
-                if matches!(slot, TextureSlot::Specular | TextureSlot::Height) {
+                if slot == TextureSlot::Specular {
                     return Err(format!(
                         "{where_}: {} textures are not baked into layer stacks yet",
                         slot.name()
@@ -856,6 +963,7 @@ impl MaterialSource {
                         roughness,
                         occlusion,
                         emissive,
+                        height,
                     } => {
                         for v in base_color {
                             unit("base_color", *v)?;
@@ -863,6 +971,7 @@ impl MaterialSource {
                         unit("metallic", *metallic)?;
                         unit("roughness", *roughness)?;
                         unit("occlusion", *occlusion)?;
+                        unit("height", *height)?;
                         if emissive.iter().any(|v| !v.is_finite() || *v < 0.0) {
                             return Err(at("emissive must be finite and non-negative"));
                         }
@@ -872,6 +981,7 @@ impl MaterialSource {
                         metallic,
                         roughness,
                         emissive,
+                        height_scale,
                         textures,
                         transform: t,
                     } => {
@@ -880,6 +990,7 @@ impl MaterialSource {
                         }
                         unit("metallic", *metallic)?;
                         unit("roughness", *roughness)?;
+                        unit("height_scale", *height_scale)?;
                         if emissive.iter().any(|v| !v.is_finite() || *v < 0.0) {
                             return Err(at("emissive must be finite and non-negative"));
                         }
@@ -905,6 +1016,43 @@ impl MaterialSource {
                         }
                         LayerMask::Constant { value, .. } => unit("mask value", *value)?,
                         LayerMask::SourceAlpha { .. } => {}
+                        LayerMask::Noise {
+                            period,
+                            octaves,
+                            gain,
+                            range,
+                            ..
+                        } => {
+                            if period.iter().any(|p| !(1..=MAX_NOISE_PERIOD).contains(p)) {
+                                return Err(at(&format!(
+                                    "a noise period must be 1 to {MAX_NOISE_PERIOD} each way, is \
+                                     {period:?}"
+                                )));
+                            }
+                            if !(1..=MAX_NOISE_OCTAVES).contains(octaves) {
+                                return Err(at(&format!(
+                                    "noise octaves must be 1 to {MAX_NOISE_OCTAVES}, is {octaves}"
+                                )));
+                            }
+                            unit("noise gain", *gain)?;
+                            unit("mask range", range[0])?;
+                            unit("mask range", range[1])?;
+                            if range[0] > range[1] {
+                                return Err(at("a mask range must not run backwards"));
+                            }
+                        }
+                        LayerMask::HeightBlend {
+                            contrast, offset, ..
+                        } => {
+                            if !(contrast.is_finite() && *contrast > 0.0 && *contrast <= 1000.0) {
+                                return Err(at(
+                                    "a height blend's contrast must be above 0, at most 1000",
+                                ));
+                            }
+                            if !(-1.0..=1.0).contains(offset) {
+                                return Err(at("a height blend's offset must be in [-1, 1]"));
+                            }
+                        }
                     }
                 }
             }

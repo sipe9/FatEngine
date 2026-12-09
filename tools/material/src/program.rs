@@ -7,18 +7,21 @@
 //! |---|---|
 //! | [`HEADER_WORDS`] | [`VERSION`], layer count, mask count, texture count |
 //! | [`SOURCE_WORDS`] | the base source |
-//! | [`LAYER_WORDS`] × layers | each layer: its source, opacity, blends, its masks' first index and count |
+//! | [`LAYER_WORDS`] × layers | each layer: its source, opacity, blends, its masks' first index and count, its height blend |
 //! | [`MASK_WORDS`] × masks | every mask input, layer by layer |
 //!
 //! A source is `kind, base_color[4], metallic, roughness, occlusion, emissive[3], scale[2],
 //! offset[2]`, then texture slots for base colour, normal, metallic-roughness, roughness,
-//! metallic, occlusion and emissive ([`NO_TEXTURE`] when absent). A fill is a source without
-//! textures; a texture set's occlusion word is 1. A mask input is `kind, combine, texture
-//! slot, channel, invert, value (or range[0]), range[1], scale[2], offset[2]`.
+//! metallic, occlusion and emissive ([`NO_TEXTURE`] when absent), then the height (a texture
+//! set's height scale) and the height texture slot. A fill is a source without textures; a
+//! texture set's occlusion word is 1. A mask input is `kind, combine, texture slot, channel,
+//! invert, value (or range[0]), range[1], scale[2], offset[2]`; noise puts its kind in the slot
+//! word, its octaves in the channel word and `period[2], gain, seed` in place of the transform;
+//! a height blend is `kind, combine, -, -, -, contrast, offset`.
 
-use crate::{Blend, Combine, Image, MaskInput, NormalBlend, Source, Stack, Transform};
+use crate::{Blend, Combine, Image, MaskInput, NoiseKind, NormalBlend, Source, Stack, Transform};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const HEADER_WORDS: usize = 4;
 pub const SOURCE_WORDS: usize = 24;
 pub const LAYER_WORDS: usize = 36;
@@ -30,6 +33,16 @@ pub const SOURCE_TEXTURE_SET: u32 = 1;
 pub const MASK_TEXTURE: u32 = 0;
 pub const MASK_SOURCE_ALPHA: u32 = 1;
 pub const MASK_CONSTANT: u32 = 2;
+pub const MASK_NOISE: u32 = 3;
+pub const MASK_HEIGHT_BLEND: u32 = 4;
+
+pub fn noise_code(kind: NoiseKind) -> u32 {
+    match kind {
+        NoiseKind::Value => 0,
+        NoiseKind::Gradient => 1,
+        NoiseKind::Cellular => 2,
+    }
+}
 
 /// A stack encoded for the GPU, and the images its texture slots name, by slot.
 #[derive(Debug, Clone)]
@@ -110,6 +123,7 @@ impl<'a> Encoder<'a> {
                 out.extend(s.emissive.map(f));
                 push_transform(out, &Transform::IDENTITY);
                 out.extend([NO_TEXTURE; 7]);
+                out.extend([f(s.height), NO_TEXTURE]);
             }
             Source::TextureSet {
                 factors,
@@ -132,6 +146,8 @@ impl<'a> Encoder<'a> {
                 ]
                 .map(|t| self.slot(t));
                 out.extend(slots);
+                let height = self.slot(textures.height);
+                out.extend([f(factors.height), height]);
             }
         }
         out.resize(start + SOURCE_WORDS, 0);
@@ -165,7 +181,7 @@ impl<'a> Stack<'a> {
                 .map(blend_code),
             );
             words.push(normal_blend_code(b.normal));
-            words.extend([first, layer.mask.len() as u32]);
+            words.extend([first, layer.mask.len() as u32, blend_code(b.height)]);
             words.resize(start + LAYER_WORDS, 0);
             for op in &layer.mask {
                 let at = masks.len();
@@ -197,6 +213,32 @@ impl<'a> Stack<'a> {
                     MaskInput::Constant(v) => {
                         masks.extend([MASK_CONSTANT, combine, NO_TEXTURE, 0, 0, v.to_bits()]);
                     }
+                    MaskInput::Noise {
+                        noise,
+                        invert,
+                        range,
+                    } => masks.extend([
+                        MASK_NOISE,
+                        combine,
+                        noise_code(noise.kind),
+                        noise.octaves,
+                        u32::from(invert),
+                        range[0].to_bits(),
+                        range[1].to_bits(),
+                        noise.period[0],
+                        noise.period[1],
+                        noise.gain.to_bits(),
+                        noise.seed,
+                    ]),
+                    MaskInput::HeightBlend { contrast, offset } => masks.extend([
+                        MASK_HEIGHT_BLEND,
+                        combine,
+                        NO_TEXTURE,
+                        0,
+                        0,
+                        contrast.to_bits(),
+                        offset.to_bits(),
+                    ]),
                 }
                 masks.resize(at + MASK_WORDS, 0);
             }

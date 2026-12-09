@@ -825,6 +825,7 @@ fn fill(base_color: [f32; 4], metallic: f32, roughness: f32) -> crate::imported:
         roughness,
         occlusion: 1.0,
         emissive: [0.0; 3],
+        height: 0.0,
     }
 }
 
@@ -961,6 +962,7 @@ fn stack_bakes_read_their_textures_and_add_the_channels_they_use() {
             metallic: 0.0,
             roughness: 0.5,
             emissive: [0.0; 3],
+            height_scale: 1.0,
             textures: [
                 (TextureSlot::BaseColor, binding(COLOR)),
                 (TextureSlot::Normal, binding(NORMAL)),
@@ -990,6 +992,7 @@ fn stack_bakes_read_their_textures_and_add_the_channels_they_use() {
             roughness: 1.0,
             occlusion: 0.5,
             emissive: [2.0, 1.0, 0.0],
+            height: 0.0,
         },
     );
     glow.blend.base_color = crate::imported::BlendMode::PassThrough;
@@ -1160,4 +1163,158 @@ fn stacks_reject_what_they_cannot_bake() {
     project.stack(&[], vec![backwards], None);
     let err = cook_err(&project);
     assert!(err.to_string().contains("run backwards"), "{err}");
+    // Noise out of range, a flat height blend, a specular texture.
+    let bad = [
+        (
+            LayerMask::Noise {
+                kind: crate::imported::NoiseType::Value,
+                period: [4, 0],
+                octaves: 1,
+                gain: 0.5,
+                seed: 0,
+                invert: false,
+                range: [0.0, 1.0],
+                combine: MaskCombine::Multiply,
+            },
+            "noise period",
+        ),
+        (
+            LayerMask::Noise {
+                kind: crate::imported::NoiseType::Value,
+                period: [4, 4],
+                octaves: 9,
+                gain: 0.5,
+                seed: 0,
+                invert: false,
+                range: [0.0, 1.0],
+                combine: MaskCombine::Multiply,
+            },
+            "noise octaves",
+        ),
+        (
+            LayerMask::HeightBlend {
+                contrast: 0.0,
+                offset: 0.0,
+                combine: MaskCombine::Multiply,
+            },
+            "contrast",
+        ),
+    ];
+    for (mask, expected) in bad {
+        let project = Project::new();
+        let mut l = layer("Bad", fill([1.0; 4], 0.0, 1.0));
+        l.mask.push(mask);
+        project.stack(&[], vec![l], None);
+        let err = cook_err(&project);
+        assert!(err.to_string().contains(expected), "{err}");
+    }
+    let project = Project::new();
+    project.stack(
+        &[(TextureSlot::Specular, COLOR)],
+        vec![layer("A", fill([1.0; 4], 0.0, 1.0))],
+        None,
+    );
+    let err = cook_err(&project);
+    assert!(err.to_string().contains("not baked"), "{err}");
+}
+
+/// A height blend shows a layer where it stands above the material's height map; noise masks
+/// vary over the texture.
+#[test]
+fn stacks_bake_height_blends_and_noise() {
+    use crate::detmath::linear_to_srgb8;
+    use crate::imported::{LayerMask, LayerSource, MaskCombine, NoiseType};
+    const HEIGHT: u128 = 0x7200;
+    let project = Project::new();
+    // Low (0.2) on the left half, high (0.8) on the right, at the bake's resolution.
+    project.texture(
+        "Tex/Height",
+        HEIGHT,
+        TextureUsage::Linear,
+        &png(6, 6, |x, _| {
+            let v = if x < 3 { 51 } else { 204 };
+            [v, v, v, 255]
+        }),
+    );
+    let mut moss = layer("Moss", fill([0.0, 1.0, 0.0, 1.0], 0.0, 1.0));
+    if let LayerSource::Fill { height, .. } = &mut moss.source {
+        *height = 0.5;
+    }
+    moss.mask.push(LayerMask::HeightBlend {
+        contrast: 1000.0,
+        offset: 0.0,
+        combine: MaskCombine::Multiply,
+    });
+    project.stack(&[(TextureSlot::Height, HEIGHT)], vec![moss], Some([6, 6]));
+    project.cook("out");
+    let (_, base) = texels(&project, "Mat/Stack~base_color.ctex");
+    let below = [
+        linear_to_srgb8(0.2),
+        linear_to_srgb8(0.4),
+        linear_to_srgb8(0.6),
+        255,
+    ];
+    for (i, t) in base.iter().enumerate() {
+        let expected = if i % 6 < 3 { [0, 255, 0, 255] } else { below };
+        assert_eq!(*t, expected, "texel {i}");
+    }
+
+    // Cellular noise over red: some texels red, some the base, the same on a clean cook.
+    let mut spots = layer("Spots", fill([1.0, 0.0, 0.0, 1.0], 0.0, 1.0));
+    spots.mask.push(LayerMask::Noise {
+        kind: NoiseType::Cellular,
+        period: [2, 2],
+        octaves: 1,
+        gain: 0.5,
+        seed: 3,
+        invert: true,
+        range: [0.4, 0.6],
+        combine: MaskCombine::Multiply,
+    });
+    project.stack(&[], vec![spots], Some([6, 6]));
+    project.cook("out");
+    let (_, base) = texels(&project, "Mat/Stack~base_color.ctex");
+    assert!(base.contains(&[255, 0, 0, 255]), "{base:?}");
+    assert!(base.contains(&below), "{base:?}");
+    project.cook("clean");
+    assert_eq!(
+        project.output("out", "Mat/Stack~base_color.ctex"),
+        project.output("clean", "Mat/Stack~base_color.ctex")
+    );
+}
+
+/// Noise and height-blend masks written with only their type take documented defaults.
+#[test]
+fn noise_and_height_blend_masks_default_their_fields() {
+    use crate::imported::{LayerMask, MaskCombine, NoiseType};
+    let noise: LayerMask = serde_json::from_str(r#"{"type": "noise"}"#).expect("noise");
+    assert_eq!(
+        noise,
+        LayerMask::Noise {
+            kind: NoiseType::Gradient,
+            period: [4, 4],
+            octaves: 1,
+            gain: 0.5,
+            seed: 0,
+            invert: false,
+            range: [0.0, 1.0],
+            combine: MaskCombine::Multiply,
+        }
+    );
+    let written: serde_json::Value =
+        serde_json::from_str(&to_canonical_json(&noise)).expect("json");
+    assert_eq!(
+        written,
+        serde_json::json!({"type": "noise", "period": [4, 4]}),
+        "defaults are left out"
+    );
+    let height: LayerMask = serde_json::from_str(r#"{"type": "height_blend"}"#).expect("height");
+    assert_eq!(
+        height,
+        LayerMask::HeightBlend {
+            contrast: 8.0,
+            offset: 0.0,
+            combine: MaskCombine::Multiply,
+        }
+    );
 }

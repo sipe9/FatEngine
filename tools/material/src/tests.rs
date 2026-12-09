@@ -149,7 +149,7 @@ fn masks_combine_their_inputs_and_remap_texture_channels() {
             opacity: 1.0,
             blend: Blends::default(),
         };
-        l.coverage(uv, &Surface::default())
+        l.coverage(uv, &Surface::default(), &Surface::default())
     };
     let op = |input, combine| MaskOp { input, combine };
     let (left, right) = ([0.25, 0.5], [0.75, 0.5]);
@@ -224,6 +224,7 @@ fn texture_sets_multiply_factors_by_textures_and_tile() {
             metallic: 0.8,
             roughness: 0.6,
             emissive: [0.0; 3],
+            height: 1.0,
         },
         textures: SetTextures {
             base_color: Some(&color),
@@ -304,6 +305,7 @@ fn programs_lay_out_fixed_records_and_share_texture_slots() {
             metallic: 0.25,
             roughness: 0.75,
             emissive: [0.0; 3],
+            height: 1.0,
         },
         textures: SetTextures {
             base_color: Some(&image),
@@ -372,4 +374,221 @@ fn programs_lay_out_fixed_records_and_share_texture_slots() {
     );
     assert_eq!(w[masks + MASK_WORDS], MASK_CONSTANT);
     assert_eq!(f32::from_bits(w[masks + MASK_WORDS + 5]), 0.5);
+}
+
+#[test]
+fn programs_carry_heights_noise_and_height_blends() {
+    use crate::program::*;
+    let height = Image::filled(1, 1, [0.5; 4]);
+    let set = Source::TextureSet {
+        factors: Factors {
+            base_color: [1.0; 4],
+            metallic: 0.0,
+            roughness: 1.0,
+            emissive: [0.0; 3],
+            height: 0.75,
+        },
+        textures: SetTextures {
+            height: Some(&height),
+            ..SetTextures::default()
+        },
+        transform: Transform::IDENTITY,
+    };
+    let mut top = layer(
+        Source::Fill(Surface {
+            height: 0.25,
+            ..Surface::default()
+        }),
+        1.0,
+    );
+    top.blend.height = Blend::Lighten;
+    top.mask = vec![
+        MaskOp {
+            input: MaskInput::Noise {
+                noise: Noise {
+                    kind: NoiseKind::Cellular,
+                    period: [3, 5],
+                    octaves: 2,
+                    gain: 0.5,
+                    seed: 9,
+                },
+                invert: true,
+                range: [0.25, 0.75],
+            },
+            combine: Combine::Min,
+        },
+        MaskOp {
+            input: MaskInput::HeightBlend {
+                contrast: 4.0,
+                offset: -0.125,
+            },
+            combine: Combine::Multiply,
+        },
+    ];
+    let p = Stack {
+        base: set,
+        layers: vec![top],
+    }
+    .program();
+    let w = &p.words;
+    let base = HEADER_WORDS;
+    assert_eq!(f32::from_bits(w[base + 22]), 0.75, "height scale");
+    assert_eq!(w[base + 23], 0, "height slot");
+    let l = HEADER_WORDS + SOURCE_WORDS;
+    assert_eq!(f32::from_bits(w[l + 22]), 0.25, "fill height");
+    assert_eq!(w[l + 23], NO_TEXTURE);
+    assert_eq!(w[l + 33], blend_code(Blend::Lighten), "height blend");
+    let m = l + LAYER_WORDS;
+    assert_eq!(
+        &w[m..m + 5],
+        &[
+            MASK_NOISE,
+            combine_code(Combine::Min),
+            noise_code(NoiseKind::Cellular),
+            2,
+            1
+        ]
+    );
+    assert_eq!(&w[m + 7..m + 9], &[3, 5], "period");
+    assert_eq!(f32::from_bits(w[m + 9]), 0.5);
+    assert_eq!(w[m + 10], 9, "seed");
+    let h = m + MASK_WORDS;
+    assert_eq!(w[h], MASK_HEIGHT_BLEND);
+    assert_eq!(f32::from_bits(w[h + 5]), 4.0);
+    assert_eq!(f32::from_bits(w[h + 6]), -0.125);
+}
+
+const KINDS: [NoiseKind; 3] = [NoiseKind::Value, NoiseKind::Gradient, NoiseKind::Cellular];
+
+fn noise(kind: NoiseKind, octaves: u32, seed: u32) -> Noise {
+    Noise {
+        kind,
+        period: [3, 5],
+        octaves,
+        gain: 0.5,
+        seed,
+    }
+}
+
+#[test]
+fn noise_tiles_once_per_uv_unit_without_seams() {
+    for kind in KINDS {
+        let n = noise(kind, 3, 7);
+        for i in 0..64 {
+            let uv = [i as f32 / 64.0 + 0.003, (i * 7 % 64) as f32 / 64.0 + 0.002];
+            let v = n.evaluate(uv);
+            assert!((0.0..=1.0).contains(&v), "{kind:?} {v}");
+            for shift in [[1.0, 0.0], [0.0, 1.0], [-2.0, 3.0]] {
+                let w = n.evaluate([uv[0] + shift[0], uv[1] + shift[1]]);
+                assert!((v - w).abs() < 1e-3, "{kind:?} at {uv:?}: {v} vs {w}");
+            }
+        }
+        // Across the wrap and across a cell edge it is continuous.
+        let e = 1e-4;
+        for (a, b) in [
+            ([1.0 - e, 0.4], [e, 0.4]),
+            ([1.0 / 3.0 - e, 0.7], [1.0 / 3.0 + e, 0.7]),
+        ] {
+            let (va, vb) = (n.evaluate(a), n.evaluate(b));
+            assert!((va - vb).abs() < 0.02, "{kind:?} {a:?}/{b:?}: {va} vs {vb}");
+        }
+    }
+}
+
+#[test]
+fn noise_varies_by_place_and_seed_and_octaves_add_detail() {
+    for kind in KINDS {
+        let samples = |n: Noise| -> Vec<f32> {
+            (0..256)
+                .map(|i| n.evaluate([(i % 16) as f32 / 16.0 + 0.01, (i / 16) as f32 / 16.0 + 0.01]))
+                .collect()
+        };
+        let a = samples(noise(kind, 1, 1));
+        let mean = a.iter().sum::<f32>() / a.len() as f32;
+        let spread = a.iter().map(|v| (v - mean).abs()).sum::<f32>() / a.len() as f32;
+        assert!(spread > 0.03, "{kind:?} varies: {spread}");
+        let b = samples(noise(kind, 1, 2));
+        assert!(
+            a.iter().zip(&b).any(|(x, y)| (x - y).abs() > 0.1),
+            "{kind:?} seeds differ"
+        );
+        let c = samples(noise(kind, 4, 1));
+        assert!(a != c, "{kind:?} octaves change it");
+    }
+    // Gradient noise is ½ on the lattice; value noise is its hash there.
+    let g = noise(NoiseKind::Gradient, 1, 3);
+    assert!(close(g.evaluate([1.0 / 3.0, 0.4]), 0.5));
+    assert!(close(
+        crate::noise::octave(NoiseKind::Value, [1.0 / 3.0, 0.4], [3, 5], 3),
+        crate::noise::unit(crate::noise::hash(1, 2, 3))
+    ));
+}
+
+#[test]
+fn height_blends_show_a_layer_where_it_stands_above_the_surface_below() {
+    // Base height 0.2 on the left, 0.8 on the right.
+    let height = Image {
+        width: 2,
+        height: 1,
+        texels: vec![[0.2; 4], [0.8; 4]],
+    };
+    let base = Source::TextureSet {
+        factors: Factors {
+            base_color: [0.0, 0.0, 0.0, 1.0],
+            metallic: 0.0,
+            roughness: 1.0,
+            emissive: [0.0; 3],
+            height: 1.0,
+        },
+        textures: SetTextures {
+            height: Some(&height),
+            ..SetTextures::default()
+        },
+        transform: Transform::IDENTITY,
+    };
+    let top = Source::Fill(Surface {
+        height: 0.5,
+        ..Surface::default()
+    });
+    let mut l = layer(top, 1.0);
+    l.mask.push(MaskOp {
+        input: MaskInput::HeightBlend {
+            contrast: 100.0,
+            offset: 0.0,
+        },
+        combine: Combine::Multiply,
+    });
+    let stack = Stack {
+        base,
+        layers: vec![l.clone()],
+    };
+    let (left, right) = (stack.evaluate([0.25, 0.5]), stack.evaluate([0.75, 0.5]));
+    assert_eq!(left.base_color[0], 1.0, "above the low side");
+    assert!(close(left.height, 0.5), "and the height follows the layer");
+    assert_eq!(right.base_color[0], 0.0, "below the high side");
+    assert!(close(right.height, 0.8));
+    // An offset raises the layer over the high side too; a soft contrast blends.
+    l.mask[0].input = MaskInput::HeightBlend {
+        contrast: 100.0,
+        offset: 0.4,
+    };
+    let raised = Stack {
+        base,
+        layers: vec![l.clone()],
+    };
+    assert_eq!(raised.evaluate([0.75, 0.5]).base_color[0], 1.0);
+    assert!(close(height_blend(0.5, 0.6, 2.0, 0.0), 0.3));
+    // Without a height texture a texture set stands at 0.
+    let flat = Source::TextureSet {
+        factors: Factors {
+            base_color: [1.0; 4],
+            metallic: 0.0,
+            roughness: 1.0,
+            emissive: [0.0; 3],
+            height: 1.0,
+        },
+        textures: SetTextures::default(),
+        transform: Transform::IDENTITY,
+    };
+    assert_eq!(flat.evaluate([0.5, 0.5]).height, 0.0);
 }

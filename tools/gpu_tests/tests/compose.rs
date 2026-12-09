@@ -1,6 +1,7 @@
-//! The compose kernel (D-031 slice 3c, `Engine/Shaders/Compose`) against the CPU reference
-//! (`fe_material`): a stack using every source, blend mode, mask input and combine, and every
-//! normal mode, composed on WARP whole and in tiles, matches the CPU bake.
+//! The compose kernel (D-031 slices 3c and 3d, `Engine/Shaders/Compose`) against the CPU
+//! reference (`fe_material`): a stack using every source, blend mode, mask input (every noise
+//! kind and height blends among them) and combine, and every normal mode, composed on WARP whole
+//! and in tiles, matches the CPU bake.
 
 #![cfg(windows)]
 
@@ -8,8 +9,8 @@ mod common;
 
 use common::{TIMEOUT_MS, assert_clean, compile, device, gpu_buffer_with};
 use fe_material::{
-    Blend, Blends, Combine, Factors, Image, Layer, MaskInput, MaskOp, NormalBlend, SetTextures,
-    Source, Stack, Surface, Transform,
+    Blend, Blends, Combine, Factors, Image, Layer, MaskInput, MaskOp, Noise, NoiseKind,
+    NormalBlend, SetTextures, Source, Stack, Surface, Transform,
 };
 use fe_render::types::ComposeParams;
 use fe_rhi::{BufferView, Format, MemoryKind, QueueKind, TextureLayout, TextureUsage};
@@ -49,6 +50,7 @@ struct Images {
     mask: Image,
     emissive: Image,
     threshold: Image,
+    height: Image,
 }
 
 fn images() -> Images {
@@ -71,6 +73,7 @@ fn images() -> Images {
             let v = if (x + y) % 2 == 0 { 0.1 } else { 0.9 };
             [v, v, v, 1.0]
         }),
+        height: image(5, 4, |x, y| [hash(x, y, 14), 0.0, 0.0, 1.0]),
     }
 }
 
@@ -88,7 +91,40 @@ fn fill(
         occlusion,
         emissive,
         normal: Surface::FLAT_NORMAL,
+        height: 0.0,
     })
+}
+
+/// A fill at `height`.
+fn raised(source: Source<'static>, height: f32) -> Source<'static> {
+    match source {
+        Source::Fill(s) => Source::Fill(Surface { height, ..s }),
+        other => other,
+    }
+}
+
+fn noise(
+    kind: NoiseKind,
+    period: [u32; 2],
+    octaves: u32,
+    invert: bool,
+    range: [f32; 2],
+    combine: Combine,
+) -> MaskOp<'static> {
+    MaskOp {
+        input: MaskInput::Noise {
+            noise: Noise {
+                kind,
+                period,
+                octaves,
+                gain: 0.6,
+                seed: 5 + octaves,
+            },
+            invert,
+            range,
+        },
+        combine,
+    }
 }
 
 fn stack(i: &Images) -> Stack<'_> {
@@ -98,12 +134,14 @@ fn stack(i: &Images) -> Stack<'_> {
             metallic: 0.6,
             roughness: 0.9,
             emissive: [0.5, 0.25, 0.0],
+            height: 0.9,
         },
         textures: SetTextures {
             base_color: Some(&i.color),
             normal: Some(&i.normal),
             metallic_roughness: Some(&i.mr),
             emissive: Some(&i.emissive),
+            height: Some(&i.height),
             ..SetTextures::default()
         },
         transform: Transform::IDENTITY,
@@ -114,6 +152,7 @@ fn stack(i: &Images) -> Stack<'_> {
             metallic: 0.3,
             roughness: 0.7,
             emissive: [0.0, 0.2, 0.4],
+            height: 0.6,
         },
         textures: SetTextures {
             base_color: Some(&i.color),
@@ -121,6 +160,7 @@ fn stack(i: &Images) -> Stack<'_> {
             roughness: Some(&i.mask),
             metallic: Some(&i.mr),
             occlusion: Some(&i.mask),
+            height: Some(&i.mask),
             ..SetTextures::default()
         },
         transform: Transform {
@@ -130,7 +170,7 @@ fn stack(i: &Images) -> Stack<'_> {
     };
     let layers = vec![
         Layer {
-            source: fill([0.8, 0.2, 0.1, 1.0], 0.9, 0.3, 0.5, [0.0; 3]),
+            source: raised(fill([0.8, 0.2, 0.1, 1.0], 0.9, 0.3, 0.5, [0.0; 3]), 0.4),
             mask: vec![masked(&i.mask, 1, true, [0.2, 0.8], Combine::Multiply)],
             opacity: 0.9,
             blend: Blends {
@@ -139,6 +179,7 @@ fn stack(i: &Images) -> Stack<'_> {
                 roughness: Blend::Screen,
                 occlusion: Blend::Darken,
                 emissive: Blend::Normal,
+                height: Blend::Overlay,
                 normal: NormalBlend::Combine,
             },
         },
@@ -161,6 +202,7 @@ fn stack(i: &Images) -> Stack<'_> {
                 roughness: Blend::Subtract,
                 occlusion: Blend::Normal,
                 emissive: Blend::Add,
+                height: Blend::Lighten,
                 normal: NormalBlend::Replace,
             },
         },
@@ -182,6 +224,7 @@ fn stack(i: &Images) -> Stack<'_> {
                 roughness: Blend::Multiply,
                 occlusion: Blend::Add,
                 emissive: Blend::PassThrough,
+                height: Blend::Normal,
                 normal: NormalBlend::PassThrough,
             },
         },
@@ -201,7 +244,78 @@ fn stack(i: &Images) -> Stack<'_> {
                 roughness: Blend::Normal,
                 occlusion: Blend::Subtract,
                 emissive: Blend::Normal,
+                height: Blend::PassThrough,
                 normal: NormalBlend::Combine,
+            },
+        },
+        // Gradient noise and a height blend against everything below.
+        Layer {
+            source: raised(
+                fill([0.1, 0.7, 0.3, 1.0], 0.2, 0.5, 0.8, [0.0, 0.0, 0.6]),
+                0.7,
+            ),
+            mask: vec![
+                noise(
+                    NoiseKind::Gradient,
+                    [3, 2],
+                    3,
+                    false,
+                    [0.2, 0.8],
+                    Combine::Multiply,
+                ),
+                MaskOp {
+                    input: MaskInput::HeightBlend {
+                        contrast: 3.0,
+                        offset: -0.1,
+                    },
+                    combine: Combine::Multiply,
+                },
+            ],
+            opacity: 1.0,
+            blend: Blends {
+                base_color: Blend::Normal,
+                metallic: Blend::Add,
+                roughness: Blend::Lighten,
+                occlusion: Blend::Multiply,
+                emissive: Blend::Lighten,
+                height: Blend::Add,
+                normal: NormalBlend::Combine,
+            },
+        },
+        // Value and cellular noise.
+        Layer {
+            source: raised(fill([0.9, 0.9, 0.2, 1.0], 0.5, 0.1, 0.6, [0.0; 3]), 0.3),
+            mask: vec![
+                MaskOp {
+                    input: MaskInput::Constant(0.2),
+                    combine: Combine::Multiply,
+                },
+                noise(NoiseKind::Value, [2, 3], 2, false, [0.0, 1.0], Combine::Max),
+                noise(
+                    NoiseKind::Cellular,
+                    [4, 3],
+                    1,
+                    true,
+                    [0.1, 0.9],
+                    Combine::Min,
+                ),
+                MaskOp {
+                    input: MaskInput::HeightBlend {
+                        contrast: 2.0,
+                        offset: 0.2,
+                    },
+                    combine: Combine::Add,
+                },
+            ],
+            opacity: 0.8,
+            blend: Blends {
+                base_color: Blend::Darken,
+                metallic: Blend::Normal,
+                roughness: Blend::Overlay,
+                occlusion: Blend::Lighten,
+                emissive: Blend::Multiply,
+                height: Blend::Subtract,
+                normal: NormalBlend::Replace,
             },
         },
     ];

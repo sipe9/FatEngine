@@ -16,6 +16,13 @@ static const uint MAT_MASK_WORDS = 12;
 static const uint MAT_MASK_TEXTURE = 0;
 static const uint MAT_MASK_SOURCE_ALPHA = 1;
 static const uint MAT_MASK_CONSTANT = 2;
+static const uint MAT_MASK_NOISE = 3;
+static const uint MAT_MASK_HEIGHT_BLEND = 4;
+
+// Noise kinds (fe_material::program::noise_code).
+static const uint MAT_NOISE_VALUE = 0;
+static const uint MAT_NOISE_GRADIENT = 1;
+static const uint MAT_NOISE_CELLULAR = 2;
 
 // Blend codes (fe_material::program::blend_code).
 static const uint MAT_BLEND_NORMAL = 0;
@@ -45,6 +52,7 @@ struct MatSurface
     float occlusion;
     float3 emissive; // linear RGB, unbounded
     float3 normal; // unit tangent space
+    float height; // 0 to 1
 };
 
 // A compose program and the bindless SRVs of its texture slots.
@@ -97,6 +105,118 @@ float4 mat_sample(MatProgram p, uint slot, float2 uv)
     return top + (bottom - top) * fy;
 }
 
+// Tileable noise (fe_material::noise).
+uint mat_hash(uint x, uint y, uint seed)
+{
+    uint h = (x * 0x8DA6B343u) ^ (y * 0xD8163841u) ^ (seed * 0xCB1AB31Fu);
+    h = (h ^ (h >> 16)) * 0x7FEB352Du;
+    h = (h ^ (h >> 15)) * 0x846CA68Bu;
+    return h ^ (h >> 16);
+}
+
+float mat_unit(uint h)
+{
+    return (float)(h >> 8) / 16777216.0;
+}
+
+float mat_fade(float t)
+{
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+static const float MAT_DIAGONAL = 0.70710677;
+
+float2 mat_gradient(uint h)
+{
+    switch (h & 7u)
+    {
+    case 0: return float2(1.0, 0.0);
+    case 1: return float2(-1.0, 0.0);
+    case 2: return float2(0.0, 1.0);
+    case 3: return float2(0.0, -1.0);
+    case 4: return float2(MAT_DIAGONAL, MAT_DIAGONAL);
+    case 5: return float2(-MAT_DIAGONAL, MAT_DIAGONAL);
+    case 6: return float2(MAT_DIAGONAL, -MAT_DIAGONAL);
+    default: return float2(-MAT_DIAGONAL, -MAT_DIAGONAL);
+    }
+}
+
+float mat_corner(uint kind, uint h, float2 f, int dx, int dy)
+{
+    if (kind == MAT_NOISE_VALUE)
+    {
+        return mat_unit(h);
+    }
+    float2 g = mat_gradient(h);
+    float n = g.x * (f.x - (float)dx) + g.y * (f.y - (float)dy);
+    return n * MAT_DIAGONAL + 0.5;
+}
+
+// One octave at `uv` with `period` cells per UV unit, in [0, 1] (fe_material::noise::octave).
+float mat_octave(uint kind, float2 uv, uint2 period, uint seed)
+{
+    float2 q = float2(uv.x * (float)period.x, uv.y * (float)period.y);
+    float2 cell = floor(q);
+    float2 f = q - cell;
+    int cx = (int)cell.x;
+    int cy = (int)cell.y;
+    if (kind == MAT_NOISE_CELLULAR)
+    {
+        float nearest = 2.0;
+        for (int dy = -1; dy <= 1; dy++)
+        {
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                uint h = mat_hash(mat_wrap(cx + dx, period.x), mat_wrap(cy + dy, period.y), seed);
+                float2 pt = float2((float)dx + mat_unit(h), (float)dy + mat_unit(mat_hash(h, 0x68E31DA4u, seed)));
+                float2 d = pt - f;
+                nearest = min(nearest, d.x * d.x + d.y * d.y);
+            }
+        }
+        return min(sqrt(nearest), 1.0);
+    }
+    uint x0 = mat_wrap(cx, period.x);
+    uint x1 = mat_wrap(cx + 1, period.x);
+    uint y0 = mat_wrap(cy, period.y);
+    uint y1 = mat_wrap(cy + 1, period.y);
+    float c00 = mat_corner(kind, mat_hash(x0, y0, seed), f, 0, 0);
+    float c10 = mat_corner(kind, mat_hash(x1, y0, seed), f, 1, 0);
+    float c01 = mat_corner(kind, mat_hash(x0, y1, seed), f, 0, 1);
+    float c11 = mat_corner(kind, mat_hash(x1, y1, seed), f, 1, 1);
+    float u = mat_fade(f.x);
+    float v = mat_fade(f.y);
+    float top = c00 + (c10 - c00) * u;
+    float bottom = c01 + (c11 - c01) * u;
+    return saturate(top + (bottom - top) * v);
+}
+
+// Fractal noise in [0, 1] (fe_material::Noise::evaluate).
+float mat_noise(uint kind, float2 uv, uint2 period, uint octaves, float gain, uint seed)
+{
+    float sum = 0.0;
+    float total = 0.0;
+    float amplitude = 1.0;
+    for (uint o = 0; o < max(octaves, 1u); o++)
+    {
+        sum += amplitude * mat_octave(kind, uv, period, seed + o);
+        total += amplitude;
+        amplitude *= gain;
+        period *= 2u;
+    }
+    return total > 0.0 ? sum / total : 0.0;
+}
+
+// `v`, optionally inverted, remapped by `range` (fe_material::remap).
+float mat_remap(float v, bool invert, float r0, float r1)
+{
+    if (invert)
+    {
+        v = 1.0 - v;
+    }
+    float span = r1 - r0;
+    return span > 0.0 ? saturate((v - r0) / span) : (v >= r1 ? 1.0 : 0.0);
+}
+
 float3 mat_normalize(float3 v)
 {
     float len = sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
@@ -143,6 +263,7 @@ MatSurface mat_source(MatProgram p, uint at, float2 uv)
     s.occlusion = mat_float(p, at + 7);
     s.emissive = float3(mat_float(p, at + 8), mat_float(p, at + 9), mat_float(p, at + 10));
     s.normal = float3(0.0, 0.0, 1.0);
+    s.height = mat_float(p, at + 22);
     float2 tuv = float2(uv.x * mat_float(p, at + 11) + mat_float(p, at + 13),
                         uv.y * mat_float(p, at + 12) + mat_float(p, at + 14));
     uint slot = mat_word(p, at + 15);
@@ -182,12 +303,21 @@ MatSurface mat_source(MatProgram p, uint at, float2 uv)
     {
         s.normal = mat_normalize(mat_sample(p, slot, tuv).xyz);
     }
+    slot = mat_word(p, at + 23);
+    if (slot != MAT_NO_TEXTURE)
+    {
+        s.height = saturate(s.height * mat_sample(p, slot, tuv).x);
+    }
+    else if (mat_word(p, at) != 0)
+    {
+        s.height = 0.0; // a texture set without a height texture stands at 0
+    }
     return s;
 }
 
-// How much of the layer at word `layer` shows at `uv`, given its source's value there
-// (fe_material::Layer::coverage).
-float mat_coverage(MatProgram p, uint layer, float2 uv, MatSurface top)
+// How much of the layer at word `layer` shows at `uv`, given its source's value there and the
+// surface below it (fe_material::Layer::coverage).
+float mat_coverage(MatProgram p, uint layer, float2 uv, MatSurface top, MatSurface below)
 {
     uint layers = mat_word(p, 1);
     uint first = mat_word(p, layer + 31);
@@ -204,18 +334,21 @@ float mat_coverage(MatProgram p, uint layer, float2 uv, MatSurface top)
             float2 tuv = float2(uv.x * mat_float(p, m + 7) + mat_float(p, m + 9),
                                 uv.y * mat_float(p, m + 8) + mat_float(p, m + 10));
             v = mat_sample(p, mat_word(p, m + 2), tuv)[mat_word(p, m + 3)];
-            if (mat_word(p, m + 4) != 0)
-            {
-                v = 1.0 - v;
-            }
-            float r0 = mat_float(p, m + 5);
-            float r1 = mat_float(p, m + 6);
-            float span = r1 - r0;
-            v = span > 0.0 ? saturate((v - r0) / span) : (v >= r1 ? 1.0 : 0.0);
+            v = mat_remap(v, mat_word(p, m + 4) != 0, mat_float(p, m + 5), mat_float(p, m + 6));
         }
         else if (kind == MAT_MASK_SOURCE_ALPHA)
         {
             v = top.base_color.a;
+        }
+        else if (kind == MAT_MASK_NOISE)
+        {
+            v = mat_noise(mat_word(p, m + 2), uv, uint2(mat_word(p, m + 7), mat_word(p, m + 8)),
+                          mat_word(p, m + 3), mat_float(p, m + 9), mat_word(p, m + 10));
+            v = mat_remap(v, mat_word(p, m + 4) != 0, mat_float(p, m + 5), mat_float(p, m + 6));
+        }
+        else if (kind == MAT_MASK_HEIGHT_BLEND)
+        {
+            v = saturate((top.height + mat_float(p, m + 6) - below.height) * mat_float(p, m + 5) + 0.5);
         }
         else
         {
@@ -243,7 +376,7 @@ MatSurface mat_evaluate(MatProgram p, float2 uv)
     {
         uint at = MAT_HEADER_WORDS + MAT_SOURCE_WORDS + l * MAT_LAYER_WORDS;
         MatSurface top = mat_source(p, at, uv);
-        float a = mat_coverage(p, at, uv, top);
+        float a = mat_coverage(p, at, uv, top, s);
         if (a <= 0.0)
         {
             continue;
@@ -258,6 +391,7 @@ MatSurface mat_evaluate(MatProgram p, float2 uv)
         s.metallic = saturate(mat_blend(mat_word(p, at + 26), s.metallic, top.metallic, a));
         s.roughness = saturate(mat_blend(mat_word(p, at + 27), s.roughness, top.roughness, a));
         s.occlusion = saturate(mat_blend(mat_word(p, at + 28), s.occlusion, top.occlusion, a));
+        s.height = saturate(mat_blend(mat_word(p, at + 33), s.height, top.height, a));
         uint normal_mode = mat_word(p, at + 30);
         float3 target = normal_mode == MAT_NORMAL_COMBINE ? mat_rnm(s.normal, top.normal)
                       : normal_mode == MAT_NORMAL_REPLACE ? top.normal

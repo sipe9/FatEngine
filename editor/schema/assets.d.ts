@@ -302,6 +302,8 @@ export interface LayerBlends {
   occlusion?: BlendMode;
   /** @default "normal" */
   emissive?: BlendMode;
+  /** @default "normal" */
+  height?: BlendMode;
   /** @default "combine" */
   normal?: NormalBlendMode;
 }
@@ -312,11 +314,15 @@ export interface LayerBlends {
  * - `texture`: A channel of a (linear) texture, optionally inverted, then remapped so that `range[0]` and below give 0 and `range[1]` and above give 1 (equal: a hard threshold).
  * - `source_alpha`: The alpha of the layer's own base colour.
  * - `constant`: The same value everywhere.
+ * - `noise`: Procedural noise that tiles once per UV unit, `period` cells across (1 to 1024 each way), with `octaves` (1 to 8) of finer detail at double the frequency and `gain` times the amplitude each; inverted and remapped by `range` as a texture is.
+ * - `height_blend`: Where the layer stands above the stack below it: ½ where the layer's height plus `offset` (-1 to 1) equals the height below, reaching 1 (or 0) over `0.5 / contrast` of height above (or below) it.
  */
 export type LayerMask =
   | { type: "texture"; texture: string; channel?: MaskChannel; invert?: boolean; range?: [number, number]; transform?: UvTransform; combine?: MaskCombine }
   | { type: "source_alpha"; combine?: MaskCombine }
-  | { type: "constant"; value: number; combine?: MaskCombine };
+  | { type: "constant"; value: number; combine?: MaskCombine }
+  | { type: "noise"; kind?: NoiseType; period?: [number, number]; octaves?: number; gain?: number; seed?: number; invert?: boolean; range?: [number, number]; combine?: MaskCombine }
+  | { type: "height_blend"; contrast?: number; offset?: number; combine?: MaskCombine };
 
 /**
  * Where a layer's values come from.
@@ -325,8 +331,8 @@ export type LayerMask =
  * - `texture_set`: Factors times textures, like a material's own values and textures, tiled by `uv_scale`.
  */
 export type LayerSource =
-  | { type: "fill"; base_color: [number, number, number, number]; metallic: number; roughness: number; occlusion?: number; emissive?: [number, number, number] }
-  | { type: "texture_set"; base_color: [number, number, number, number]; metallic: number; roughness: number; emissive?: [number, number, number]; textures: Partial<Record<TextureSlot, TextureBinding>>; transform?: UvTransform };
+  | { type: "fill"; base_color: [number, number, number, number]; metallic: number; roughness: number; occlusion?: number; emissive?: [number, number, number]; height?: number }
+  | { type: "texture_set"; base_color: [number, number, number, number]; metallic: number; roughness: number; emissive?: [number, number, number]; height_scale?: number; textures: Partial<Record<TextureSlot, TextureBinding>>; transform?: UvTransform };
 
 /** A procedural field of point lights. */
 export interface LightFieldSource {
@@ -768,6 +774,15 @@ export interface MeshSource {
   /** Exactly one sidecar: the vertex and index data. */
   bulk: BulkRef[];
 }
+
+/**
+ * What kind of noise a noise mask is.
+ *
+ * - `gradient`: Smooth gradient (Perlin-style) noise.
+ * - `value`: Random values, smoothly interpolated: blotchier than gradient noise.
+ * - `cellular`: The distance to the nearest of scattered points (Worley): cells, 0 at each point.
+ */
+export type NoiseType = "gradient" | "value" | "cellular";
 
 /**
  * - `combine`: Reoriented normal mapping: the layer's detail follows the shape below.

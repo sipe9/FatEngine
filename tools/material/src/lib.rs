@@ -98,6 +98,8 @@ pub struct Surface {
     pub emissive: [f32; 3],
     /// Unit tangent-space normal.
     pub normal: [f32; 3],
+    /// Height, 0 to 1: what height blends compare. Not baked (nothing renders it yet).
+    pub height: f32,
 }
 
 impl Surface {
@@ -113,6 +115,7 @@ impl Default for Surface {
             occlusion: 1.0,
             emissive: [0.0; 3],
             normal: Surface::FLAT_NORMAL,
+            height: 0.0,
         }
     }
 }
@@ -124,6 +127,8 @@ pub struct Factors {
     pub metallic: f32,
     pub roughness: f32,
     pub emissive: [f32; 3],
+    /// Scales the height texture. Without one the height is 0.
+    pub height: f32,
 }
 
 /// A texture set's images by meaning. `metallic_roughness` is glTF's packing (roughness in G,
@@ -137,6 +142,7 @@ pub struct SetTextures<'a> {
     pub metallic: Option<&'a Image>,
     pub occlusion: Option<&'a Image>,
     pub emissive: Option<&'a Image>,
+    pub height: Option<&'a Image>,
 }
 
 /// Where a layer's channel values come from.
@@ -170,6 +176,7 @@ impl Source<'_> {
                     occlusion: 1.0,
                     emissive: factors.emissive,
                     normal: Surface::FLAT_NORMAL,
+                    height: 0.0,
                 };
                 if let Some(t) = read(textures.base_color) {
                     s.base_color = std::array::from_fn(|i| s.base_color[i] * t[i]);
@@ -193,6 +200,9 @@ impl Source<'_> {
                 if let Some(t) = read(textures.normal) {
                     s.normal = normalize([t[0], t[1], t[2]]);
                 }
+                if let Some(t) = read(textures.height) {
+                    s.height = (factors.height * t[0]).clamp(0.0, 1.0);
+                }
                 s
             }
         }
@@ -215,6 +225,34 @@ pub enum MaskInput<'a> {
     SourceAlpha,
     /// The same value everywhere.
     Constant(f32),
+    /// Tileable noise, optionally inverted, then remapped by `range` as a texture is.
+    Noise {
+        noise: Noise,
+        invert: bool,
+        range: [f32; 2],
+    },
+    /// Where the layer stands above the surface below: 0.5 where its height plus `offset`
+    /// equals the height below, rising to 1 over `0.5 / contrast` of height above it.
+    HeightBlend { contrast: f32, offset: f32 },
+}
+
+/// `v`, optionally inverted, remapped so that `range[0]` and below give 0 and `range[1]` and
+/// above give 1 (equal: a hard threshold).
+pub fn remap(v: f32, invert: bool, range: [f32; 2]) -> f32 {
+    let v = if invert { 1.0 - v } else { v };
+    let span = range[1] - range[0];
+    if span > 0.0 {
+        ((v - range[0]) / span).clamp(0.0, 1.0)
+    } else if v >= range[1] {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+/// The height-blend mask (see [`MaskInput::HeightBlend`]).
+pub fn height_blend(layer: f32, below: f32, contrast: f32, offset: f32) -> f32 {
+    ((layer + offset - below) * contrast + 0.5).clamp(0.0, 1.0)
 }
 
 /// How a mask input combines with the mask so far (which starts at 1).
@@ -272,6 +310,7 @@ pub struct Blends {
     pub roughness: Blend,
     pub occlusion: Blend,
     pub emissive: Blend,
+    pub height: Blend,
     pub normal: NormalBlend,
 }
 
@@ -284,8 +323,9 @@ pub struct Layer<'a> {
 }
 
 impl Layer<'_> {
-    /// How much of the layer shows at `uv` (0 to 1), given its source's value there.
-    fn coverage(&self, uv: [f32; 2], source: &Surface) -> f32 {
+    /// How much of the layer shows at `uv` (0 to 1), given its source's value there and the
+    /// surface below it.
+    fn coverage(&self, uv: [f32; 2], source: &Surface, below: &Surface) -> f32 {
         let mut mask = 1.0f32;
         for op in &self.mask {
             let v = match op.input {
@@ -295,22 +335,17 @@ impl Layer<'_> {
                     channel,
                     invert,
                     range,
-                } => {
-                    let mut v = image.sample(transform.apply(uv))[channel];
-                    if invert {
-                        v = 1.0 - v;
-                    }
-                    let span = range[1] - range[0];
-                    if span > 0.0 {
-                        ((v - range[0]) / span).clamp(0.0, 1.0)
-                    } else if v >= range[1] {
-                        1.0
-                    } else {
-                        0.0
-                    }
-                }
+                } => remap(image.sample(transform.apply(uv))[channel], invert, range),
                 MaskInput::SourceAlpha => source.base_color[3],
                 MaskInput::Constant(v) => v,
+                MaskInput::Noise {
+                    noise,
+                    invert,
+                    range,
+                } => remap(noise.evaluate(uv), invert, range),
+                MaskInput::HeightBlend { contrast, offset } => {
+                    height_blend(source.height, below.height, contrast, offset)
+                }
             };
             mask = match op.combine {
                 Combine::Multiply => mask * v,
@@ -390,7 +425,7 @@ impl Stack<'_> {
         let mut s = self.base.evaluate(uv);
         for layer in &self.layers {
             let top = layer.source.evaluate(uv);
-            let a = layer.coverage(uv, &top);
+            let a = layer.coverage(uv, &top, &s);
             if a <= 0.0 {
                 continue;
             }
@@ -403,6 +438,7 @@ impl Stack<'_> {
             s.metallic = blend(b.metallic, s.metallic, top.metallic, a).clamp(0.0, 1.0);
             s.roughness = blend(b.roughness, s.roughness, top.roughness, a).clamp(0.0, 1.0);
             s.occlusion = blend(b.occlusion, s.occlusion, top.occlusion, a).clamp(0.0, 1.0);
+            s.height = blend(b.height, s.height, top.height, a).clamp(0.0, 1.0);
             let target = match b.normal {
                 NormalBlend::Combine => rnm(s.normal, top.normal),
                 NormalBlend::Replace => top.normal,
@@ -453,7 +489,10 @@ impl Stack<'_> {
     }
 }
 
+pub mod noise;
 pub mod program;
+
+pub use noise::{Noise, NoiseKind};
 
 #[cfg(test)]
 mod tests;

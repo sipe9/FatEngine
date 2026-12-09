@@ -25,9 +25,9 @@ use fe_material as fm;
 
 use crate::CookError;
 use crate::imported::{
-    BlendMode, LayerMask, LayerSource, MAX_BAKE_SIZE, MaskCombine, MaterialSource, NormalBlendMode,
-    TEXTURE_EXTENSION, TextureBinding, TextureSettings, TextureSlot, TextureSource, TextureUsage,
-    UvTransform,
+    BlendMode, LayerMask, LayerSource, MAX_BAKE_SIZE, MaskCombine, MaterialSource, NoiseType,
+    NormalBlendMode, TEXTURE_EXTENSION, TextureBinding, TextureSettings, TextureSlot,
+    TextureSource, TextureUsage, UvTransform,
 };
 use crate::session::{CookContext, DerivedAsset, derived_name};
 use crate::texture_cook::{self, Plane};
@@ -276,6 +276,7 @@ fn set_textures<'a>(
         metallic: get(TextureSlot::Metallic),
         occlusion: get(TextureSlot::Occlusion),
         emissive: get(TextureSlot::Emissive),
+        height: get(TextureSlot::Height),
     }
 }
 
@@ -311,6 +312,7 @@ fn stack<'a>(source: &MaterialSource, images: &'a Images) -> fm::Stack<'a> {
             metallic: source.metallic,
             roughness: source.roughness,
             emissive: source.emissive,
+            height: 1.0,
         },
         textures: set_textures(&source.textures, images),
         transform: fm::Transform::IDENTITY,
@@ -326,6 +328,7 @@ fn stack<'a>(source: &MaterialSource, images: &'a Images) -> fm::Stack<'a> {
                     roughness,
                     occlusion,
                     emissive,
+                    height,
                 } => fm::Source::Fill(fm::Surface {
                     base_color: *base_color,
                     metallic: *metallic,
@@ -333,12 +336,14 @@ fn stack<'a>(source: &MaterialSource, images: &'a Images) -> fm::Stack<'a> {
                     occlusion: *occlusion,
                     emissive: *emissive,
                     normal: fm::Surface::FLAT_NORMAL,
+                    height: *height,
                 }),
                 LayerSource::TextureSet {
                     base_color,
                     metallic,
                     roughness,
                     emissive,
+                    height_scale,
                     textures,
                     transform: t,
                 } => fm::Source::TextureSet {
@@ -347,6 +352,7 @@ fn stack<'a>(source: &MaterialSource, images: &'a Images) -> fm::Stack<'a> {
                         metallic: *metallic,
                         roughness: *roughness,
                         emissive: *emissive,
+                        height: *height_scale,
                     },
                     textures: set_textures(textures, images),
                     transform: transform(t),
@@ -381,6 +387,44 @@ fn stack<'a>(source: &MaterialSource, images: &'a Images) -> fm::Stack<'a> {
                         input: fm::MaskInput::Constant(*value),
                         combine: combine(*c),
                     },
+                    LayerMask::Noise {
+                        kind,
+                        period,
+                        octaves,
+                        gain,
+                        seed,
+                        invert,
+                        range,
+                        combine: c,
+                    } => fm::MaskOp {
+                        input: fm::MaskInput::Noise {
+                            noise: fm::Noise {
+                                kind: match kind {
+                                    NoiseType::Gradient => fm::NoiseKind::Gradient,
+                                    NoiseType::Value => fm::NoiseKind::Value,
+                                    NoiseType::Cellular => fm::NoiseKind::Cellular,
+                                },
+                                period: *period,
+                                octaves: *octaves,
+                                gain: *gain,
+                                seed: *seed,
+                            },
+                            invert: *invert,
+                            range: *range,
+                        },
+                        combine: combine(*c),
+                    },
+                    LayerMask::HeightBlend {
+                        contrast,
+                        offset,
+                        combine: c,
+                    } => fm::MaskOp {
+                        input: fm::MaskInput::HeightBlend {
+                            contrast: *contrast,
+                            offset: *offset,
+                        },
+                        combine: combine(*c),
+                    },
                 })
                 .collect(),
             opacity: layer.opacity,
@@ -390,6 +434,7 @@ fn stack<'a>(source: &MaterialSource, images: &'a Images) -> fm::Stack<'a> {
                 roughness: blend(layer.blend.roughness),
                 occlusion: blend(layer.blend.occlusion),
                 emissive: blend(layer.blend.emissive),
+                height: blend(layer.blend.height),
                 normal: match layer.blend.normal {
                     NormalBlendMode::Combine => fm::NormalBlend::Combine,
                     NormalBlendMode::Replace => fm::NormalBlend::Replace,

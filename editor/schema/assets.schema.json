@@ -811,6 +811,16 @@
           }
         },
         {
+          "default": "normal",
+          "doc": "",
+          "name": "height",
+          "optional": true,
+          "type": {
+            "kind": "named",
+            "name": "BlendMode"
+          }
+        },
+        {
           "default": "combine",
           "doc": "",
           "name": "normal",
@@ -963,6 +973,170 @@
           ],
           "kind": "struct",
           "name": "constant"
+        },
+        {
+          "doc": "Procedural noise that tiles once per UV unit, `period` cells across (1 to 1024 each\nway), with `octaves` (1 to 8) of finer detail at double the frequency and `gain` times\nthe amplitude each; inverted and remapped by `range` as a texture is.",
+          "fields": [
+            {
+              "default": "gradient",
+              "doc": "",
+              "name": "kind",
+              "optional": true,
+              "type": {
+                "kind": "named",
+                "name": "NoiseType"
+              }
+            },
+            {
+              "default": [
+                4,
+                4
+              ],
+              "doc": "",
+              "hints": {
+                "max": 1024.0,
+                "min": 1.0
+              },
+              "name": "period",
+              "optional": true,
+              "type": {
+                "kind": "array",
+                "len": 2,
+                "of": {
+                  "bits": 32,
+                  "kind": "int",
+                  "signed": false
+                }
+              }
+            },
+            {
+              "default": 1,
+              "doc": "",
+              "hints": {
+                "max": 8.0,
+                "min": 1.0
+              },
+              "name": "octaves",
+              "optional": true,
+              "type": {
+                "bits": 32,
+                "kind": "int",
+                "signed": false
+              }
+            },
+            {
+              "default": 0.5,
+              "doc": "",
+              "hints": {
+                "max": 1.0,
+                "min": 0.0
+              },
+              "name": "gain",
+              "optional": true,
+              "type": {
+                "bits": 32,
+                "kind": "float"
+              }
+            },
+            {
+              "default": 0,
+              "doc": "",
+              "name": "seed",
+              "optional": true,
+              "type": {
+                "bits": 32,
+                "kind": "int",
+                "signed": false
+              }
+            },
+            {
+              "default": false,
+              "doc": "",
+              "name": "invert",
+              "optional": true,
+              "type": {
+                "kind": "bool"
+              }
+            },
+            {
+              "default": [
+                0.0,
+                1.0
+              ],
+              "doc": "",
+              "hints": {
+                "max": 1.0,
+                "min": 0.0
+              },
+              "name": "range",
+              "optional": true,
+              "type": {
+                "kind": "array",
+                "len": 2,
+                "of": {
+                  "bits": 32,
+                  "kind": "float"
+                }
+              }
+            },
+            {
+              "default": "multiply",
+              "doc": "",
+              "name": "combine",
+              "optional": true,
+              "type": {
+                "kind": "named",
+                "name": "MaskCombine"
+              }
+            }
+          ],
+          "kind": "struct",
+          "name": "noise"
+        },
+        {
+          "doc": "Where the layer stands above the stack below it: ½ where the layer's height plus\n`offset` (-1 to 1) equals the height below, reaching 1 (or 0) over `0.5 / contrast` of\nheight above (or below) it.",
+          "fields": [
+            {
+              "default": 8.0,
+              "doc": "",
+              "hints": {
+                "max": 1000.0,
+                "min": 0.0
+              },
+              "name": "contrast",
+              "optional": true,
+              "type": {
+                "bits": 32,
+                "kind": "float"
+              }
+            },
+            {
+              "default": 0.0,
+              "doc": "",
+              "hints": {
+                "max": 1.0,
+                "min": -1.0
+              },
+              "name": "offset",
+              "optional": true,
+              "type": {
+                "bits": 32,
+                "kind": "float"
+              }
+            },
+            {
+              "default": "multiply",
+              "doc": "",
+              "name": "combine",
+              "optional": true,
+              "type": {
+                "kind": "named",
+                "name": "MaskCombine"
+              }
+            }
+          ],
+          "kind": "struct",
+          "name": "height_blend"
         }
       ]
     },
@@ -1057,6 +1231,20 @@
                   "kind": "float"
                 }
               }
+            },
+            {
+              "default": 0.0,
+              "doc": "What height blends compare (0 to 1).",
+              "hints": {
+                "max": 1.0,
+                "min": 0.0
+              },
+              "name": "height",
+              "optional": true,
+              "type": {
+                "bits": 32,
+                "kind": "float"
+              }
             }
           ],
           "kind": "struct",
@@ -1129,6 +1317,20 @@
                   "bits": 32,
                   "kind": "float"
                 }
+              }
+            },
+            {
+              "default": 1.0,
+              "doc": "Scales the height texture (what height blends compare); without one the height\nis 0.",
+              "hints": {
+                "max": 1.0,
+                "min": 0.0
+              },
+              "name": "height_scale",
+              "optional": true,
+              "type": {
+                "bits": 32,
+                "kind": "float"
               }
             },
             {
@@ -2426,6 +2628,31 @@
         }
       ],
       "kind": "struct"
+    },
+    "NoiseType": {
+      "closed": false,
+      "doc": "What kind of noise a noise mask is.",
+      "kind": "enum",
+      "tagging": {
+        "kind": "external"
+      },
+      "variants": [
+        {
+          "doc": "Smooth gradient (Perlin-style) noise.",
+          "kind": "unit",
+          "name": "gradient"
+        },
+        {
+          "doc": "Random values, smoothly interpolated: blotchier than gradient noise.",
+          "kind": "unit",
+          "name": "value"
+        },
+        {
+          "doc": "The distance to the nearest of scattered points (Worley): cells, 0 at each point.",
+          "kind": "unit",
+          "name": "cellular"
+        }
+      ]
     },
     "NormalBlendMode": {
       "closed": false,
