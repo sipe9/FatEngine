@@ -375,6 +375,7 @@ impl Processor for FontProcessor {
         Ok(CookedAsset {
             guid: asset.guid,
             bytes: font::encode(&asset),
+            derived: Vec::new(),
         })
     }
 }

@@ -85,6 +85,7 @@ impl Processor for MapProcessor {
         Ok(CookedAsset {
             guid: asset.guid,
             bytes: map::encode(&asset),
+            derived: Vec::new(),
         })
     }
 }

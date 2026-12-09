@@ -80,6 +80,7 @@ impl Processor for MaterialProcessor {
         Ok(CookedAsset {
             guid: asset.guid,
             bytes: material::encode(&asset),
+            derived: Vec::new(),
         })
     }
 }
@@ -228,6 +229,7 @@ impl Processor for MaterialInstanceProcessor {
         Ok(CookedAsset {
             guid: asset.guid,
             bytes: material::encode(&asset),
+            derived: Vec::new(),
         })
     }
 }
@@ -348,6 +350,7 @@ impl Processor for SceneProcessor {
         Ok(CookedAsset {
             guid: asset.guid,
             bytes: scene::encode(&asset),
+            derived: Vec::new(),
         })
     }
 }

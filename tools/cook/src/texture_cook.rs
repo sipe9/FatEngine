@@ -164,6 +164,7 @@ impl Processor for TextureProcessor {
         Ok(CookedAsset {
             guid: cooked.guid,
             bytes: texture::encode_with_tiles(&cooked, &section),
+            derived: Vec::new(),
         })
     }
 }

@@ -37,7 +37,8 @@ fn map_json(guid: u128, name: &str, red: f32) -> String {
 }
 
 /// Test asset type with explicit dependencies, to exercise transitive invalidation.
-/// File format (`.ftest`): first line `deps: A,B` (logical names), second line a value.
+/// File format (`.ftest`): first line `deps: A,B` (logical names), second line a value, an
+/// optional third line `derived: a,b` (suffixes of derived assets to generate).
 struct TestProcessor;
 
 impl Processor for TestProcessor {
@@ -86,9 +87,25 @@ impl Processor for TestProcessor {
             out.push_str(&ctx.depend_on_asset(&dep)?.to_hex()[..8]);
         }
         let guid = 1000 + name.bytes().map(u128::from).sum::<u128>();
+        let derived = text
+            .lines()
+            .nth(2)
+            .and_then(|line| line.strip_prefix("derived:"))
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|suffix| DerivedAsset {
+                suffix: suffix.to_owned(),
+                kind: AssetKind::Texture,
+                extension: "ctestd".to_owned(),
+                bytes: format!("{out}/{suffix}").into_bytes(),
+            })
+            .collect();
         Ok(CookedAsset {
             guid: Guid::from_u128(guid),
             bytes: out.into_bytes(),
+            derived,
         })
     }
 }
@@ -120,6 +137,7 @@ impl Processor for SneakyProcessor {
         Ok(CookedAsset {
             guid: Guid::from_u128(77),
             bytes: Vec::new(),
+            derived: Vec::new(),
         })
     }
 }
@@ -828,9 +846,24 @@ impl Processor for RefProcessor {
                 out.push_str(&format!(" bulk {}", ctx.read_bulk(self, name, b)?.len()));
             }
         }
+        let derived = v["derived"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|suffix| {
+                let suffix = suffix.as_str().expect("suffix");
+                DerivedAsset {
+                    suffix: suffix.to_owned(),
+                    kind: AssetKind::Texture,
+                    extension: "cderived".to_owned(),
+                    bytes: format!("{out}/{suffix}").into_bytes(),
+                }
+            })
+            .collect();
         Ok(CookedAsset {
             guid: v["guid"].as_str().expect("guid").parse().expect("guid"),
             bytes: out.into_bytes(),
+            derived,
         })
     }
 }
@@ -929,4 +962,131 @@ fn bulk_sidecars_are_read_tracked_and_verified() {
     .expect("tamper");
     let err = cook_refs(&fx, "out").expect_err("tampered");
     assert!(err.to_string().contains("recorded hash"), "{err}");
+}
+
+/// The GUID of the test processor's asset `name` (see `TestProcessor::cook`).
+fn test_guid(name: &str) -> Guid {
+    Guid::from_u128(1000 + name.bytes().map(u128::from).sum::<u128>())
+}
+
+/// A processor's derived assets are regular cooked assets: listed in the manifest under stable
+/// GUIDs and names, kept up to date with their source, recooked when missing and pruned when
+/// the source stops generating them; an incremental cook ends where a clean one does.
+#[test]
+fn derived_assets_are_cooked_listed_and_pruned() {
+    let fx = Fixture::new();
+    fx.write(
+        "Content/Nodes/Baked.ftest",
+        "deps:\nbaked\nderived: albedo, normal\n",
+    );
+    let report = fx.cook("out");
+    let out = fx.dir.path().join("out");
+    let parent = test_guid("Nodes/Baked");
+    for suffix in ["albedo", "normal"] {
+        let name = format!("Nodes/Baked~{suffix}");
+        let entry = report
+            .manifest
+            .assets
+            .iter()
+            .find(|e| e.name == name)
+            .unwrap_or_else(|| panic!("{name} in the manifest"));
+        assert_eq!(entry.guid, derived_guid(parent, suffix));
+        assert_eq!(entry.kind, AssetKind::Texture);
+        assert_eq!(entry.file, format!("{name}.ctestd"));
+        assert_eq!(
+            fs::read(out.join(&entry.file)).expect("derived output"),
+            format!("baked/{suffix}").into_bytes()
+        );
+    }
+    assert!(fx.cook("out").cooked.is_empty(), "nothing changed");
+
+    // A missing derived output recooks its source.
+    fs::remove_file(out.join("Nodes/Baked~normal.ctestd")).expect("remove");
+    assert_eq!(fx.cook("out").cooked, names(&["Nodes/Baked"]));
+    assert!(out.join("Nodes/Baked~normal.ctestd").exists(), "restored");
+
+    // Dropping one prunes it; the incremental result matches a clean cook.
+    fx.write(
+        "Content/Nodes/Baked.ftest",
+        "deps:\nbaked\nderived: albedo\n",
+    );
+    let report = fx.cook("out");
+    assert!(!out.join("Nodes/Baked~normal.ctestd").exists(), "pruned");
+    assert!(
+        report
+            .manifest
+            .assets
+            .iter()
+            .all(|e| e.name != "Nodes/Baked~normal")
+    );
+    fx.cook("clean");
+    assert_eq!(tree(&out), tree(&fx.dir.path().join("clean")));
+}
+
+#[test]
+fn derived_guids_are_stable_and_distinct() {
+    let (a, b) = (Guid::from_u128(1), Guid::from_u128(2));
+    assert_eq!(derived_guid(a, "albedo"), derived_guid(a, "albedo"));
+    assert_ne!(derived_guid(a, "albedo"), derived_guid(a, "normal"));
+    assert_ne!(derived_guid(a, "albedo"), derived_guid(b, "albedo"));
+    let bytes = derived_guid(a, "albedo");
+    let bytes = bytes.as_bytes();
+    assert_eq!(bytes[6] >> 4, 8, "version 8");
+    assert_eq!(bytes[8] >> 6, 0b10, "RFC variant");
+    // Pinned: cooked references to derived assets must survive cooker updates.
+    assert_eq!(
+        derived_guid(a, "albedo").to_string(),
+        PINNED_DERIVED_GUID,
+        "derived GUIDs changed: every cooked reference to a derived asset breaks"
+    );
+}
+
+const PINNED_DERIVED_GUID: &str = "c216f037-d0d0-8a97-929c-ef3c9bca8977";
+
+#[test]
+fn derived_suffixes_and_the_separator_are_checked() {
+    for (source, problem) in [
+        ("deps:\nx\nderived: Albedo\n", "lowercase"),
+        ("deps:\nx\nderived: a, a\n", "two derived assets"),
+    ] {
+        let fx = Fixture::new();
+        fx.write("Content/Nodes/Bad.ftest", source);
+        let err = cook_project_with(&fx.request("out"), &[&MapProcessor, &TestProcessor])
+            .expect_err(problem);
+        assert!(err.to_string().contains(problem), "{err}");
+    }
+    let fx = Fixture::new();
+    fx.write("Content/Nodes/A~b.ftest", "deps:\nx\n");
+    let err = cook_project_with(&fx.request("out"), &[&MapProcessor, &TestProcessor])
+        .expect_err("reserved separator");
+    assert!(
+        err.to_string().contains("reserved for derived assets"),
+        "{err}"
+    );
+}
+
+/// Cooking a source on the fly hands back its derived assets (they have no source to cook from).
+#[test]
+fn on_the_fly_cooks_return_derived_assets() {
+    let fx = Fixture::new();
+    fx.write(
+        "Content/Materials/Baked.fref",
+        r#"{"format": "test.ref", "guid": "00000000-0000-0000-0000-000000000300", "value": "baked", "derived": ["albedo"]}"#,
+    );
+    let report = cook_refs(&fx, "out").expect("cook");
+    let fly = cook_asset_on_the_fly_with(
+        &fx.project(),
+        None,
+        Guid::from_u128(0x300),
+        &[&MapProcessor, &RefProcessor],
+    )
+    .expect("on the fly");
+    let entry = report
+        .manifest
+        .assets
+        .iter()
+        .find(|e| e.name == "Materials/Baked~albedo")
+        .expect("derived entry");
+    let bytes = fs::read(fx.dir.path().join("out").join(&entry.file)).expect("cooked");
+    assert_eq!(fly.derived, vec![(entry.guid, AssetKind::Texture, bytes)]);
 }

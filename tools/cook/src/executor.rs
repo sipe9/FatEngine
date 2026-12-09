@@ -8,7 +8,8 @@
 //!
 //! Wire format (both directions little-endian, length-prefixed frames of `u64` length + bytes):
 //! request = one frame, the JSON [`CookJob`]; response = a status byte, then for `0` (ok) a
-//! JSON [`AssetRecord`] frame and an output frame, for `1` (cook error) a message frame.
+//! JSON [`AssetRecord`] frame, an output frame and one frame per derived asset of the record,
+//! for `1` (cook error) a message frame.
 
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -67,20 +68,57 @@ impl Worker {
     fn call(&mut self, request: &[u8]) -> std::io::Result<Result<JobResult, String>> {
         write_frame(&mut self.stdin, request)?;
         self.stdin.flush()?;
-        let mut status = [0u8; 1];
-        self.stdout.read_exact(&mut status)?;
-        match status[0] {
-            0 => {
-                let record: AssetRecord = serde_json::from_slice(&read_frame(&mut self.stdout)?)
-                    .map_err(std::io::Error::other)?;
-                let bytes = read_frame(&mut self.stdout)?;
-                Ok(Ok(JobResult { record, bytes }))
+        read_response(&mut self.stdout)
+    }
+}
+
+/// Writes a worker's response to one job.
+fn write_response(
+    w: &mut impl Write,
+    result: &Result<JobResult, CookError>,
+) -> std::io::Result<()> {
+    match result {
+        Ok(result) => {
+            w.write_all(&[0])?;
+            write_frame(
+                w,
+                &serde_json::to_vec(&result.record).map_err(std::io::Error::other)?,
+            )?;
+            write_frame(w, &result.bytes)?;
+            for bytes in &result.derived {
+                write_frame(w, bytes)?;
             }
-            1 => Ok(Err(
-                String::from_utf8_lossy(&read_frame(&mut self.stdout)?).into_owned()
-            )),
-            other => Err(std::io::Error::other(format!("bad worker status {other}"))),
         }
+        Err(e) => {
+            w.write_all(&[1])?;
+            write_frame(w, e.to_string().as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads a worker's response: `Err` if the worker is gone, `Ok(Err)` for a cook error.
+fn read_response(r: &mut impl Read) -> std::io::Result<Result<JobResult, String>> {
+    let mut status = [0u8; 1];
+    r.read_exact(&mut status)?;
+    match status[0] {
+        0 => {
+            let record: AssetRecord =
+                serde_json::from_slice(&read_frame(r)?).map_err(std::io::Error::other)?;
+            let bytes = read_frame(r)?;
+            let derived = record
+                .derived
+                .iter()
+                .map(|_| read_frame(r))
+                .collect::<std::io::Result<_>>()?;
+            Ok(Ok(JobResult {
+                record,
+                bytes,
+                derived,
+            }))
+        }
+        1 => Ok(Err(String::from_utf8_lossy(&read_frame(r)?).into_owned())),
+        other => Err(std::io::Error::other(format!("bad worker status {other}"))),
     }
 }
 
@@ -238,20 +276,57 @@ pub fn worker_main(project_dir: &Path, engine_content: Option<&Path>) -> std::io
                 job.name
             )))
         });
-        match result {
-            Ok(result) => {
-                out.write_all(&[0])?;
-                write_frame(
-                    &mut out,
-                    &serde_json::to_vec(&result.record).map_err(std::io::Error::other)?,
-                )?;
-                write_frame(&mut out, &result.bytes)?;
-            }
-            Err(e) => {
-                out.write_all(&[1])?;
-                write_frame(&mut out, e.to_string().as_bytes())?;
-            }
-        }
+        write_response(&mut out, &result)?;
         out.flush()?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{DerivedRecord, OutputRecord};
+    use crate::hash::ContentHash;
+    use fe_asset::Guid;
+    use fe_asset::manifest::AssetKind;
+
+    fn output(file: &str, bytes: &[u8]) -> OutputRecord {
+        OutputRecord {
+            file: file.to_owned(),
+            hash: ContentHash::of(bytes),
+        }
+    }
+
+    /// Derived outputs travel after the main output, one frame each, and arrive in order.
+    #[test]
+    fn responses_carry_derived_outputs() {
+        let derived = |suffix: &str, bytes: &[u8]| DerivedRecord {
+            suffix: suffix.to_owned(),
+            guid: crate::derived_guid(Guid::from_u128(5), suffix),
+            kind: AssetKind::Texture,
+            output: output(&format!("A~{suffix}.ctex"), bytes),
+        };
+        let result = JobResult {
+            record: AssetRecord {
+                processor: "test".into(),
+                processor_version: 1,
+                format_version: 1,
+                guid: Guid::from_u128(5),
+                kind: AssetKind::Material,
+                key: ContentHash::of(b"key"),
+                output: output("A.cmat", b"main"),
+                deps: Vec::new(),
+                derived: vec![derived("albedo", b"one"), derived("normal", b"two!")],
+            },
+            bytes: b"main".to_vec(),
+            derived: vec![b"one".to_vec(), b"two!".to_vec()],
+        };
+        let mut wire = Vec::new();
+        write_response(&mut wire, &Ok(result.clone())).unwrap();
+        write_response(&mut wire, &Err(CookError::Worker("boom".into()))).unwrap();
+        let mut reader = wire.as_slice();
+        assert_eq!(read_response(&mut reader).unwrap(), Ok(result));
+        let err = read_response(&mut reader).unwrap().unwrap_err();
+        assert!(err.contains("boom"), "{err}");
+        assert!(reader.is_empty(), "every frame consumed");
     }
 }

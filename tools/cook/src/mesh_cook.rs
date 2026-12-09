@@ -85,6 +85,7 @@ impl Processor for MeshProcessor {
         Ok(CookedAsset {
             guid: asset.guid,
             bytes: mesh::encode_with_pages(&asset, &section),
+            derived: Vec::new(),
         })
     }
 }

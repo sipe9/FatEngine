@@ -1021,10 +1021,9 @@ fn virtual_geometry_is_an_import_setting_the_cook_honours() {
     let record = record::ImportRecord::load(&f.content("Props/Cube.fimport")).expect("record");
     assert!(record.settings.virtual_geometry);
     // The cooked mesh carries the DAG.
-    let (kind, bytes) =
-        fe_cook::cook_asset_on_the_fly(&f.project, mesh.guid).expect("cook on the fly");
-    assert_eq!(kind, fe_asset::manifest::AssetKind::Mesh);
-    let cooked = fe_asset::mesh::decode(&bytes).expect("decode");
+    let fly = fe_cook::cook_asset_on_the_fly(&f.project, mesh.guid).expect("cook on the fly");
+    assert_eq!(fly.kind, fe_asset::manifest::AssetKind::Mesh);
+    let cooked = fe_asset::mesh::decode(&fly.bytes).expect("decode");
     let vgeo = cooked.virtual_geometry.expect("virtual geometry");
     assert_eq!(vgeo.source_triangles, 12, "the cube");
     // Turning it off again cooks a regular mesh.

@@ -303,6 +303,7 @@ impl Processor for ShaderProcessor {
         Ok(CookedAsset {
             guid: library.guid,
             bytes: shader::encode(&library),
+            derived: Vec::new(),
         })
     }
 }

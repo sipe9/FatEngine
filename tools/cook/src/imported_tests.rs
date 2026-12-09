@@ -572,10 +572,10 @@ fn on_the_fly_cooks_by_guid_match_the_project_cook() {
         (MATERIAL, "Mat/Mat.cmat", AssetKind::Material),
         (COLOR, "Tex/Color.ctex", AssetKind::Texture),
     ] {
-        let (fly_kind, bytes) =
+        let fly =
             cook_asset_on_the_fly(&project.root(), Guid::from_u128(guid)).expect("on the fly");
-        assert_eq!(fly_kind, kind);
-        assert_eq!(bytes, project.output("out", file), "{file}");
+        assert_eq!(fly.kind, kind);
+        assert_eq!(fly.bytes, project.output("out", file), "{file}");
     }
     let err = cook_asset_on_the_fly(&project.root(), Guid::from_u128(0xDEAD)).unwrap_err();
     assert!(matches!(err, CookError::UnresolvedReference(_)), "{err}");

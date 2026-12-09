@@ -51,8 +51,8 @@ pub use output::LEDGER_FILE;
 pub use project::ProjectFile;
 pub use scene_cook::{MaterialInstanceProcessor, MaterialProcessor, SceneProcessor};
 pub use session::{
-    CookContext, CookJob, CookedAsset, InputSource, JobResult, LocalInput, Outcome, Processor,
-    execute_job,
+    CookContext, CookJob, CookedAsset, DERIVED_SEPARATOR, DerivedAsset, InputSource, JobResult,
+    LocalInput, Outcome, Processor, derived_guid, derived_name, execute_job,
 };
 pub use shader_source::{SHADER_SOURCE_EXTENSION, ShaderProcessor, ShaderSource};
 pub use texture_cook::TextureProcessor;
@@ -222,7 +222,24 @@ pub fn cook_project_with(
             name: name.clone(),
             file: record.output.file.clone(),
         });
+        for derived in &record.derived {
+            let derived_name = session::derived_name(name, &derived.suffix);
+            if let Some(first) = by_guid.insert(derived.guid, derived_name.clone()) {
+                return Err(CookError::DuplicateGuid {
+                    guid: derived.guid,
+                    first,
+                    second: derived_name,
+                });
+            }
+            assets.push(ManifestEntry {
+                guid: derived.guid,
+                kind: derived.kind,
+                name: derived_name,
+                file: derived.output.file.clone(),
+            });
+        }
     }
+    assets.sort_by(|a, b| a.name.cmp(&b.name));
     let manifest = ContentManifest {
         format_version: manifest::FORMAT_VERSION,
         project: project.project.name.clone(),
@@ -243,7 +260,13 @@ pub fn cook_project_with(
 
     // Outputs of assets that no longer exist are stale: delete them (only files the cooker wrote),
     // so an incremental cook leaves the same outputs as a clean one.
-    let mut expected: BTreeSet<String> = records.values().map(|r| r.output.file.clone()).collect();
+    let mut expected: BTreeSet<String> = records
+        .values()
+        .flat_map(|r| {
+            std::iter::once(r.output.file.clone())
+                .chain(r.derived.iter().map(|d| d.output.file.clone()))
+        })
+        .collect();
     expected.insert(manifest::FILE_NAME.to_owned());
     output::prune(&request.out_dir, &previous_outputs, &expected)?;
     output::write_ledger(&request.out_dir, &expected)?;
@@ -297,21 +320,45 @@ pub fn cook_in_memory(
     Ok(session.sink.take(file).expect("cooked output present"))
 }
 
+/// An asset cooked on the fly, with the assets derived from its source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookedOnTheFly {
+    pub kind: AssetKind,
+    pub bytes: Vec<u8>,
+    /// GUID, kind and bytes of each derived asset. Derived assets have no source of their own
+    /// to cook from, so callers keep these until they are asked for.
+    pub derived: Vec<(fe_asset::Guid, AssetKind, Vec<u8>)>,
+}
+
 /// Cook-on-the-fly by GUID (editor builds): the asset with `guid` in the project or the engine
-/// content, cooked in memory like [`cook_in_memory`], with its kind. Scenes, meshes and
-/// materials reference each other by GUID.
+/// content, cooked in memory like [`cook_in_memory`], with its kind and derived assets. Scenes,
+/// meshes and materials reference each other by GUID.
 pub fn cook_asset_on_the_fly(
     project_dir: &Path,
     guid: fe_asset::Guid,
-) -> Result<(AssetKind, Vec<u8>), CookError> {
+) -> Result<CookedOnTheFly, CookError> {
     let engine = default_engine_content_dir();
-    let processors = processors::default_processors();
-    let session = Session::new(
+    cook_asset_on_the_fly_with(
         project_dir,
         Some(&engine),
+        guid,
+        &processors::default_processors(),
+    )
+}
+
+/// [`cook_asset_on_the_fly`] with an explicit engine content mount and processor set.
+pub fn cook_asset_on_the_fly_with(
+    project_dir: &Path,
+    engine_content: Option<&Path>,
+    guid: fe_asset::Guid,
+    processors: &[&dyn Processor],
+) -> Result<CookedOnTheFly, CookError> {
+    let session = Session::new(
+        project_dir,
+        engine_content,
         "Win64",
         "editor",
-        &processors,
+        processors,
         None,
         Sink::Memory(std::sync::Mutex::new(BTreeMap::new())),
     )?;
@@ -320,11 +367,16 @@ pub fn cook_asset_on_the_fly(
         .ok_or(CookError::UnresolvedReference(guid))?;
     let results = session.run(std::slice::from_ref(&name), 1)?;
     let record = &results[&name].0;
-    let bytes = session
-        .sink
-        .take(&record.output.file)
-        .expect("cooked output present");
-    Ok((record.kind, bytes))
+    let take = |file: &str| session.sink.take(file).expect("cooked output present");
+    Ok(CookedOnTheFly {
+        kind: record.kind,
+        bytes: take(&record.output.file),
+        derived: record
+            .derived
+            .iter()
+            .map(|d| (d.guid, d.kind, take(&d.output.file)))
+            .collect(),
+    })
 }
 
 /// Loads a map for editor-standalone: cooked on the fly, then decoded by the runtime decoder,

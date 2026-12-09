@@ -81,6 +81,10 @@ pub enum Content {
     OnTheFly {
         project_dir: PathBuf,
         project: fe_cook::ProjectFile,
+        /// Assets derived from sources cooked so far (e.g. textures a material stack bakes), by
+        /// GUID: they have no source of their own, so they are kept from their source's cook.
+        /// The source is always loaded first, since it is what references them.
+        derived: std::sync::Mutex<std::collections::HashMap<Guid, (AssetKind, Vec<u8>)>>,
     },
 }
 
@@ -106,6 +110,7 @@ impl Content {
         Ok(Content::OnTheFly {
             project_dir,
             project,
+            derived: Default::default(),
         })
     }
 
@@ -332,17 +337,37 @@ impl AssetSource for Content {
         match self {
             Content::Packaged(loose) => loose.load(guid),
             #[cfg(feature = "editor")]
-            Content::OnTheFly { project_dir, .. } => {
-                let (kind, bytes) =
+            Content::OnTheFly {
+                project_dir,
+                derived,
+                ..
+            } => {
+                let cached = derived
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&guid)
+                    .cloned();
+                if let Some((kind, bytes)) = cached {
+                    return Ok(Cooked {
+                        kind,
+                        bytes,
+                        origin: format!("cook-on-the-fly {guid} (derived)"),
+                    });
+                }
+                let fly =
                     fe_cook::cook_asset_on_the_fly(project_dir, guid).map_err(|e| match e {
                         fe_cook::CookError::UnresolvedReference(g) => {
                             IoError::NotFound(g.to_string())
                         }
                         other => IoError::Source(format!("cook-on-the-fly failed: {other}")),
                     })?;
+                derived
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend(fly.derived.into_iter().map(|(g, k, b)| (g, (k, b))));
                 Ok(Cooked {
-                    kind,
-                    bytes,
+                    kind: fly.kind,
+                    bytes: fly.bytes,
                     origin: format!("cook-on-the-fly {guid}"),
                 })
             }

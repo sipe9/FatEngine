@@ -19,7 +19,7 @@ use fe_asset::manifest::AssetKind;
 use fe_core::jobs::{JobGraph, JobSystem, NodeId};
 
 use crate::CookError;
-use crate::db::{AssetRecord, CookDb, Dependency, OutputRecord};
+use crate::db::{AssetRecord, CookDb, Dependency, DerivedRecord, OutputRecord};
 use crate::hash::{ContentHash, KeyBuilder};
 
 /// Turns one intermediate asset into its cooked form.
@@ -63,6 +63,52 @@ pub trait Processor: Sync {
 pub struct CookedAsset {
     pub guid: Guid,
     pub bytes: Vec<u8>,
+    /// Assets generated along with this one (e.g. the textures a material stack bakes).
+    pub derived: Vec<DerivedAsset>,
+}
+
+/// An asset a processor generates from its source besides the main output. It is a regular
+/// cooked asset (its own manifest entry, file and GUID), so the runtime loads and streams it
+/// like any other; only the cooker knows where it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DerivedAsset {
+    /// Names it within its source: lowercase letters, digits and `_`. Its logical name is
+    /// `<source name>~<suffix>` and its GUID [`derived_guid`]`(source guid, suffix)`, so both
+    /// stay the same from cook to cook and references to it survive recooks.
+    pub suffix: String,
+    pub kind: AssetKind,
+    /// Cooked file extension (without the dot).
+    pub extension: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Separates a source's logical name from a derived asset's suffix (reserved in source names).
+pub const DERIVED_SEPARATOR: char = '~';
+
+/// The GUID of the asset derived from `source` under `suffix`: a name-based GUID (RFC 9562
+/// version 8 layout over BLAKE3), stable across cooks and machines.
+pub fn derived_guid(source: Guid, suffix: &str) -> Guid {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"fe.cook.derived/");
+    hasher.update(source.as_bytes());
+    hasher.update(suffix.as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
+    bytes[6] = (bytes[6] & 0x0F) | 0x80; // version 8
+    bytes[8] = (bytes[8] & 0x3F) | 0x80; // RFC variant
+    Guid::from_bytes(bytes)
+}
+
+/// The logical name of the asset derived from source `name` under `suffix`.
+pub fn derived_name(name: &str, suffix: &str) -> String {
+    format!("{name}{DERIVED_SEPARATOR}{suffix}")
+}
+
+fn valid_suffix(suffix: &str) -> bool {
+    !suffix.is_empty()
+        && suffix
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// What happened to an asset in a cook.
@@ -211,6 +257,14 @@ impl<'p> Session<'p> {
             for (root, prefix) in &roots {
                 for path in crate::find_sources(root, processor.source_extension())? {
                     let name = format!("{prefix}{}", crate::logical_name(root, &path)?);
+                    if name.contains(DERIVED_SEPARATOR) {
+                        return Err(CookError::invalid(
+                            &path,
+                            format!(
+                                "'{DERIVED_SEPARATOR}' in an asset name is reserved for derived assets"
+                            ),
+                        ));
+                    }
                     if let Some(other) = sources.insert(name.clone(), index) {
                         return Err(CookError::invalid(
                             &path,
@@ -446,7 +500,10 @@ impl<'p> Session<'p> {
                 Dependency::Asset { name, key } => dep_keys.get(name) == Some(key),
                 Dependency::File { .. } | Dependency::Tool { .. } => true, // checked in planning
             });
-            if deps_unchanged && self.sink.hash_of(&old.output.file) == Some(old.output.hash) {
+            let outputs_intact = std::iter::once(&old.output)
+                .chain(old.derived.iter().map(|d| &d.output))
+                .all(|output| self.sink.hash_of(&output.file) == Some(output.hash));
+            if deps_unchanged && outputs_intact {
                 return Ok((old.clone(), Outcome::UpToDate));
             }
         }
@@ -466,6 +523,9 @@ impl<'p> Session<'p> {
             None => execute_job(&job, self.processors, &self.input)?,
         };
         self.sink.write(&result.record.output.file, result.bytes)?;
+        for (record, bytes) in result.record.derived.iter().zip(result.derived) {
+            self.sink.write(&record.output.file, bytes)?;
+        }
         Ok((result.record, Outcome::Cooked))
     }
 }
@@ -593,11 +653,13 @@ pub struct CookJob {
     pub refs: BTreeMap<Guid, String>,
 }
 
-/// The result of a [`CookJob`]: the record (dependencies, key, output hash) and the output.
+/// The result of a [`CookJob`]: the record (dependencies, key, output hashes) and the outputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobResult {
     pub record: AssetRecord,
     pub bytes: Vec<u8>,
+    /// The derived outputs, in the order of `record.derived`.
+    pub derived: Vec<Vec<u8>>,
 }
 
 /// Runs one job. This is the whole of what a worker process or remote machine executes.
@@ -646,6 +708,45 @@ pub fn execute_job(
         };
     }
 
+    let mut derived_records = Vec::with_capacity(cooked.derived.len());
+    let mut derived_bytes = Vec::with_capacity(cooked.derived.len());
+    for derived in cooked.derived {
+        if !valid_suffix(&derived.suffix) {
+            return Err(CookError::invalid(
+                &ctx.input
+                    .describe(&crate::source_path(&job.name, processor.source_extension())),
+                format!(
+                    "derived asset suffix '{}' must be lowercase letters, digits and '_'",
+                    derived.suffix
+                ),
+            ));
+        }
+        if derived_records
+            .iter()
+            .any(|r: &DerivedRecord| r.suffix == derived.suffix)
+        {
+            return Err(CookError::invalid(
+                &ctx.input
+                    .describe(&crate::source_path(&job.name, processor.source_extension())),
+                format!("two derived assets named '{}'", derived.suffix),
+            ));
+        }
+        derived_records.push(DerivedRecord {
+            guid: derived_guid(cooked.guid, &derived.suffix),
+            kind: derived.kind,
+            output: OutputRecord {
+                file: format!(
+                    "{}.{}",
+                    derived_name(&job.name, &derived.suffix),
+                    derived.extension
+                ),
+                hash: ContentHash::of(&derived.bytes),
+            },
+            suffix: derived.suffix,
+        });
+        derived_bytes.push(derived.bytes);
+    }
+
     let record = AssetRecord {
         processor: processor.id().to_owned(),
         processor_version: processor.version(),
@@ -658,10 +759,12 @@ pub fn execute_job(
             hash: ContentHash::of(&cooked.bytes),
         },
         deps,
+        derived: derived_records,
     };
     Ok(JobResult {
         record,
         bytes: cooked.bytes,
+        derived: derived_bytes,
     })
 }
 

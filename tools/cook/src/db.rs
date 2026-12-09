@@ -48,6 +48,19 @@ pub struct AssetRecord {
     pub key: ContentHash,
     pub output: OutputRecord,
     pub deps: Vec<Dependency>,
+    /// Assets generated from the same source (`session::DerivedAsset`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived: Vec<DerivedRecord>,
+}
+
+/// A derived asset's identity and output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DerivedRecord {
+    pub suffix: String,
+    pub guid: Guid,
+    pub kind: AssetKind,
+    pub output: OutputRecord,
 }
 
 /// The database for one (output directory, platform, config).
