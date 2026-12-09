@@ -293,16 +293,31 @@ impl<'p> Session<'p> {
         })
     }
 
-    /// GUID → logical name of every asset `name` references (what its processor may resolve).
+    /// GUID → logical name of every asset `name` references (what its processor may resolve),
+    /// and through a referenced material or material instance, what that references in turn:
+    /// a stack bakes the textures of the materials its layers use, and an instance those of
+    /// its parent's stack.
     fn refs_of(&self, name: &str) -> BTreeMap<Guid, String> {
         let Some(entry) = self.registry.by_name(name) else {
             return BTreeMap::new();
         };
-        entry
-            .references
-            .iter()
-            .filter_map(|g| self.registry.get(*g).map(|e| (*g, e.name.clone())))
-            .collect()
+        let mut refs = BTreeMap::new();
+        let mut pending: Vec<Guid> = entry.references.clone();
+        while let Some(guid) = pending.pop() {
+            let Some(e) = self.registry.get(guid) else {
+                continue;
+            };
+            if refs.insert(guid, e.name.clone()).is_some() {
+                continue;
+            }
+            if matches!(
+                e.format.as_str(),
+                crate::imported::MATERIAL_FORMAT | crate::imported::MATERIAL_INSTANCE_FORMAT
+            ) {
+                pending.extend(e.references.iter().copied());
+            }
+        }
+        refs
     }
 
     /// The logical name of the cookable asset with `guid`, if there is one.

@@ -74,6 +74,15 @@ impl Project {
     }
 
     fn material(&mut self, name: &str, textures: &[(TextureSlot, Guid)]) -> Guid {
+        self.material_with(name, textures, |_| {})
+    }
+
+    fn material_with(
+        &mut self,
+        name: &str,
+        textures: &[(TextureSlot, Guid)],
+        edit: impl FnOnce(&mut MaterialSource),
+    ) -> Guid {
         let guid = self.guid();
         let m = MaterialSource {
             format: MATERIAL_FORMAT.into(),
@@ -106,6 +115,8 @@ impl Project {
             bake_size: None,
             bake_virtual: false,
         };
+        let mut m = m;
+        edit(&mut m);
         self.write(
             &format!("{name}.fmat"),
             &imported::to_canonical_json(&m),
@@ -351,4 +362,107 @@ fn config_file_is_optional_and_strict() {
         ValidationConfig::load(p.path()).is_err(),
         "typos are errors"
     );
+}
+
+/// Base colours outside the measured ranges warn, where no texture multiplies them: a white
+/// or a pitch-black dielectric, a dark metal, a layer's fill; partly metallic values and
+/// textured ones are not checked.
+#[test]
+fn base_colours_outside_physical_ranges_warn() {
+    use crate::imported::{LayerSource, MaterialLayer};
+    let mut p = Project::new();
+    let texture = p.texture("T", 64, 64, TextureUsage::Color);
+    let colour = |c: f32| [c, c, c, 1.0];
+    p.material_with("White", &[], |m| m.base_color = colour(0.95));
+    p.material_with("Black", &[], |m| m.base_color = colour(0.005));
+    p.material_with("Charcoal", &[], |m| m.base_color = colour(0.02));
+    p.material_with("Textured", &[(TextureSlot::BaseColor, texture)], |m| {
+        m.base_color = colour(1.0)
+    });
+    p.material_with("DarkMetal", &[], |m| {
+        m.base_color = colour(0.1);
+        m.metallic = 1.0;
+    });
+    p.material_with("Gold", &[], |m| {
+        m.base_color = [1.0, 0.773, 0.307, 1.0];
+        m.metallic = 1.0;
+    });
+    p.material_with("Blend", &[], |m| {
+        m.base_color = colour(0.1);
+        m.metallic = 0.5;
+    });
+    p.material_with("Layered", &[], |m| {
+        m.base_color = colour(0.5);
+        m.layers.push(MaterialLayer {
+            name: "Paint".into(),
+            source: LayerSource::Fill {
+                base_color: colour(1.0),
+                metallic: 0.0,
+                roughness: 0.5,
+                occlusion: 1.0,
+                emissive: [0.0; 3],
+                height: 0.0,
+            },
+            mask: Vec::new(),
+            opacity: 1.0,
+            blend: Default::default(),
+        });
+    });
+    let f = p.check(&ValidationConfig::default());
+    for warned in ["White", "Black", "DarkMetal", "Layered"] {
+        assert!(has(&f, warned, "material.albedo"), "{warned}: {f:?}");
+    }
+    for clean in ["Charcoal", "Textured", "Gold", "Blend"] {
+        assert!(!has(&f, clean, "material.albedo"), "{clean}: {f:?}");
+    }
+    assert!(
+        f.contains(&(
+            Severity::Warning,
+            "Layered".to_owned(),
+            "material.albedo".to_owned()
+        )),
+        "a warning: {f:?}"
+    );
+    let registry = crate::project_registry(p.path(), None);
+    let report = validate(&registry, &ValidationConfig::default());
+    let layered = report
+        .findings
+        .iter()
+        .find(|x| x.asset == "Layered")
+        .expect("layered");
+    assert!(layered.message.starts_with("layer 'Paint'"), "{layered:?}");
+    // The range is configurable.
+    let wide = ValidationConfig {
+        albedo_range: [0.0, 1.0],
+        ..ValidationConfig::default()
+    };
+    assert!(!has(&p.check(&wide), "White", "material.albedo"));
+}
+
+/// The engine's material library is calibrated: every preset passes the albedo rule.
+#[test]
+fn the_engine_library_is_in_physical_ranges() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../engine/content/Materials/Library");
+    let mut count = 0;
+    for entry in std::fs::read_dir(&dir).expect("library") {
+        let path = entry.expect("entry").path();
+        let text = std::fs::read_to_string(&path).expect("preset");
+        let m: MaterialSource = imported::parse(&text, &path).expect("parse");
+        m.validate().expect("valid");
+        assert!(m.textures.is_empty() && m.layers.is_empty(), "{}", m.name);
+        assert!(
+            m.metallic == 0.0 || m.metallic == 1.0,
+            "{}: presets are dielectrics or metals",
+            m.name
+        );
+        assert_eq!(
+            super::albedo_problem(&ValidationConfig::default(), m.base_color, m.metallic),
+            None,
+            "{}",
+            m.name
+        );
+        count += 1;
+    }
+    assert!(count >= 14, "{count} presets");
 }

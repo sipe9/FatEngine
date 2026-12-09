@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "c73a2487-5977-459e-9092-ed1b67fb0e13",
+  "name": "Silver",
+  "base_color": [
+    0.991,
+    0.985,
+    0.974,
+    1.0
+  ],
+  "metallic": 1.0,
+  "roughness": 0.2,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

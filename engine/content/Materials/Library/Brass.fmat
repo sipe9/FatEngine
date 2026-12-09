@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "260719a0-01e7-4118-b231-12ba3836bcf9",
+  "name": "Brass",
+  "base_color": [
+    0.91,
+    0.778,
+    0.423,
+    1.0
+  ],
+  "metallic": 1.0,
+  "roughness": 0.3,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

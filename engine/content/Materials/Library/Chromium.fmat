@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "2c14fc49-b0a1-4f01-92c0-2072285dcda8",
+  "name": "Chromium",
+  "base_color": [
+    0.654,
+    0.685,
+    0.701,
+    1.0
+  ],
+  "metallic": 1.0,
+  "roughness": 0.1,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

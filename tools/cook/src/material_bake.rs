@@ -15,6 +15,9 @@
 //! With `bake_virtual` every baked texture is a virtual texture (streamed in tiles); they are
 //! all one size, so they stream as one stack.
 //!
+//! A layer whose source is another material (a library preset) is resolved first into a
+//! texture set of that material's values and textures, read as tracked inputs.
+//!
 //! The cooked material's factors become identity, so the shaders see exactly the baked
 //! values. Every texture the stack reads is a tracked input: editing one recooks the material.
 
@@ -28,9 +31,10 @@ use fe_material as fm;
 
 use crate::CookError;
 use crate::imported::{
-    BlendMode, LayerMask, LayerSource, MAX_BAKE_SIZE, MaskCombine, MaterialSource, NoiseType,
-    NormalBlendMode, TEXTURE_EXTENSION, TextureBinding, TextureSettings, TextureSlot,
-    TextureSource, TextureUsage, UvTransform,
+    BlendMode, LayerMask, LayerSource, MATERIAL_EXTENSION, MATERIAL_INSTANCE_EXTENSION,
+    MAX_BAKE_SIZE, MaskCombine, MaterialInstanceSource, MaterialSource, NoiseType, NormalBlendMode,
+    TEXTURE_EXTENSION, TextureBinding, TextureSettings, TextureSlot, TextureSource, TextureUsage,
+    UvTransform,
 };
 use crate::session::{CookContext, DerivedAsset, derived_name};
 use crate::texture_cook::{self, Plane};
@@ -54,6 +58,8 @@ pub(crate) fn bake(
     ddc: &fe_ddc::Ddc,
 ) -> Result<(MaterialAsset, Vec<DerivedAsset>), CookError> {
     fe_core::profile_scope!("bake material stack", source.name);
+    let resolved = resolve_materials(ctx, display, source)?;
+    let source = &resolved;
     let images = read_images(ctx, display, source)?;
     let stack = stack(source, &images);
     let [width, height] = source.bake_size.unwrap_or_else(|| {
@@ -164,12 +170,91 @@ pub(crate) fn bake(
     Ok((cooked, derived))
 }
 
+/// `source` with each layer that takes another material's values (a library preset) turned
+/// into the texture set of that material's own values and textures, checked again as a whole.
+fn resolve_materials(
+    ctx: &mut CookContext<'_>,
+    display: &Path,
+    source: &MaterialSource,
+) -> Result<MaterialSource, CookError> {
+    let mut resolved = source.clone();
+    for layer in &mut resolved.layers {
+        let LayerSource::Material {
+            material,
+            transform,
+            hex,
+        } = &layer.source
+        else {
+            continue;
+        };
+        let used = read_material(ctx, display, material.guid(), &layer.name)?;
+        if !used.layers.is_empty() {
+            return Err(CookError::invalid(
+                display,
+                format!(
+                    "layer '{}': material '{}' has layers of its own; a layer's source material                      must not",
+                    layer.name, used.name
+                ),
+            ));
+        }
+        layer.source = LayerSource::TextureSet {
+            base_color: used.base_color,
+            metallic: used.metallic,
+            roughness: used.roughness,
+            emissive: used.emissive,
+            height_scale: 1.0,
+            textures: used.textures,
+            transform: *transform,
+            hex: *hex,
+        };
+    }
+    resolved
+        .validate()
+        .map_err(|e| CookError::invalid(display, e))?;
+    Ok(resolved)
+}
+
+/// The material `guid` (a `.fmat`, or an `.fmi` flattened over its parent), read as tracked
+/// inputs, for layer `layer`.
+fn read_material(
+    ctx: &mut CookContext<'_>,
+    display: &Path,
+    guid: Guid,
+    layer: &str,
+) -> Result<MaterialSource, CookError> {
+    let invalid = |m: String| CookError::invalid(display, format!("layer '{layer}': {m}"));
+    let name = ctx
+        .resolve(guid)
+        .map_err(|_| invalid(format!("material {guid} is not in the project")))?
+        .to_owned();
+    match crate::scene_cook::read_intermediate::<MaterialSource>(ctx, &name, MATERIAL_EXTENSION) {
+        Ok((m, _)) => return Ok(m),
+        Err(CookError::Io { .. }) => {}
+        Err(e) => return Err(e),
+    }
+    let (instance, _): (MaterialInstanceSource, _) =
+        crate::scene_cook::read_intermediate(ctx, &name, MATERIAL_INSTANCE_EXTENSION)
+            .map_err(|_| invalid(format!("'{name}' is not a material")))?;
+    let parent = instance.parent.guid();
+    let parent_name = ctx
+        .resolve(parent)
+        .map_err(|_| {
+            invalid(format!(
+                "the parent {parent} of '{name}' is not in the project"
+            ))
+        })?
+        .to_owned();
+    let (parent, _): (MaterialSource, _) =
+        crate::scene_cook::read_intermediate(ctx, &parent_name, MATERIAL_EXTENSION)?;
+    Ok(instance.apply(&parent))
+}
+
 /// Every texture binding of the stack's sources (the material's own and its layers').
 fn slots(source: &MaterialSource) -> impl Iterator<Item = (TextureSlot, &TextureBinding)> {
     let own = source.textures.iter().map(|(&s, b)| (s, b));
     let layers = source.layers.iter().flat_map(|l| match &l.source {
         LayerSource::TextureSet { textures, .. } => Some(textures.iter().map(|(&s, b)| (s, b))),
-        LayerSource::Fill { .. } => None,
+        LayerSource::Fill { .. } | LayerSource::Material { .. } => None,
     });
     own.chain(layers.flatten())
 }
@@ -378,6 +463,9 @@ fn stack<'a>(source: &MaterialSource, images: &'a Images) -> fm::Stack<'a> {
                         seed: h.seed,
                     }),
                 },
+                LayerSource::Material { .. } => {
+                    unreachable!("material sources are resolved before baking")
+                }
             },
             mask: layer
                 .mask

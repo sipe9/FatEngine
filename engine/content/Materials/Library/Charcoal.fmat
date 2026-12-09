@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "bff634fb-962d-47ba-906c-75843bbe271e",
+  "name": "Charcoal",
+  "base_color": [
+    0.02,
+    0.02,
+    0.02,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.9,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

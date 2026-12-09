@@ -519,6 +519,17 @@ pub enum LayerSource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hex: Option<HexTiling>,
     },
+    /// Another material's own values and textures: a calibrated preset of the engine's
+    /// library (`Engine/Materials/Library`) or any material without layers (or an instance of
+    /// one), tiled by `transform` and optionally hex tiled. Its base colour, metallic,
+    /// roughness, emission and textures are used; its shading, coat and alpha are not.
+    Material {
+        material: AssetRef<Material>,
+        #[serde(default, skip_serializing_if = "UvTransform::is_identity")]
+        transform: UvTransform,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hex: Option<HexTiling>,
+    },
 }
 
 /// Hex tiling of a texture set (after Mikkelsen 2022): each point blends three reads, one
@@ -1016,6 +1027,24 @@ impl MaterialSource {
                 let at = |what: &str| format!("layer '{}': {what}", layer.name);
                 let unit = |name: &str, v: f32| unit(&at(name), v);
                 unit("opacity", layer.opacity)?;
+                let check_hex = |hex: &Option<HexTiling>| {
+                    let Some(hex) = hex else {
+                        return Ok(());
+                    };
+                    if hex.cells.iter().any(|c| !(1..=MAX_HEX_CELLS).contains(c)) {
+                        return Err(at(&format!(
+                            "hex tiling cells must be 1 to {MAX_HEX_CELLS} each way, is {:?}",
+                            hex.cells
+                        )));
+                    }
+                    if !(1..=MAX_HEX_SHARPNESS).contains(&hex.sharpness) {
+                        return Err(at(&format!(
+                            "hex tiling sharpness must be 1 to {MAX_HEX_SHARPNESS}, is {}",
+                            hex.sharpness
+                        )));
+                    }
+                    Ok(())
+                };
                 let transform = |t: &UvTransform| {
                     if t.scale.iter().chain(&t.offset).any(|v| !v.is_finite())
                         || t.scale.contains(&0.0)
@@ -1058,20 +1087,7 @@ impl MaterialSource {
                         for v in base_color {
                             unit("base_color", *v)?;
                         }
-                        if let Some(hex) = hex {
-                            if hex.cells.iter().any(|c| !(1..=MAX_HEX_CELLS).contains(c)) {
-                                return Err(at(&format!(
-                                    "hex tiling cells must be 1 to {MAX_HEX_CELLS} each way, is {:?}",
-                                    hex.cells
-                                )));
-                            }
-                            if !(1..=MAX_HEX_SHARPNESS).contains(&hex.sharpness) {
-                                return Err(at(&format!(
-                                    "hex tiling sharpness must be 1 to {MAX_HEX_SHARPNESS}, is {}",
-                                    hex.sharpness
-                                )));
-                            }
-                        }
+                        check_hex(hex)?;
                         unit("metallic", *metallic)?;
                         unit("roughness", *roughness)?;
                         unit("height_scale", *height_scale)?;
@@ -1082,6 +1098,17 @@ impl MaterialSource {
                             baked_slot(&at("the source"), slot, binding)?;
                         }
                         transform(t)?;
+                    }
+                    LayerSource::Material {
+                        material,
+                        transform: t,
+                        hex,
+                    } => {
+                        if material.guid() == self.guid {
+                            return Err(at("a material cannot be its own layer's source"));
+                        }
+                        transform(t)?;
+                        check_hex(hex)?;
                     }
                 }
                 for mask in &layer.mask {

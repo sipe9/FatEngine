@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "97da288c-7448-421a-ae8d-6f71f7eb434d",
+  "name": "Iron",
+  "base_color": [
+    0.53,
+    0.513,
+    0.494,
+    1.0
+  ],
+  "metallic": 1.0,
+  "roughness": 0.5,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

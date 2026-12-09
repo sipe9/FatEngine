@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "a94e85c0-e9cd-495f-8deb-9bdc5cf3ee9c",
+  "name": "Copper",
+  "base_color": [
+    0.932,
+    0.623,
+    0.522,
+    1.0
+  ],
+  "metallic": 1.0,
+  "roughness": 0.3,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

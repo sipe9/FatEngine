@@ -1447,6 +1447,53 @@
           ],
           "kind": "struct",
           "name": "texture_set"
+        },
+        {
+          "doc": "Another material's own values and textures: a calibrated preset of the engine's\nlibrary (`Engine/Materials/Library`) or any material without layers (or an instance of\none), tiled by `transform` and optionally hex tiled. Its base colour, metallic,\nroughness, emission and textures are used; its shading, coat and alpha are not.",
+          "fields": [
+            {
+              "doc": "",
+              "name": "material",
+              "optional": false,
+              "type": {
+                "asset": "material",
+                "kind": "asset_ref"
+              }
+            },
+            {
+              "default": {
+                "offset": [
+                  0.0,
+                  0.0
+                ],
+                "scale": [
+                  1.0,
+                  1.0
+                ]
+              },
+              "doc": "",
+              "name": "transform",
+              "optional": true,
+              "type": {
+                "kind": "named",
+                "name": "UvTransform"
+              }
+            },
+            {
+              "doc": "",
+              "name": "hex",
+              "optional": true,
+              "type": {
+                "kind": "option",
+                "of": {
+                  "kind": "named",
+                  "name": "HexTiling"
+                }
+              }
+            }
+          ],
+          "kind": "struct",
+          "name": "material"
         }
       ]
     },

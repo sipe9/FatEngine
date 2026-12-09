@@ -354,10 +354,12 @@ export type LayerMask =
  *
  * - `fill`: The same values everywhere.
  * - `texture_set`: Factors times textures, like a material's own values and textures, tiled by `uv_scale`.
+ * - `material`: Another material's own values and textures: a calibrated preset of the engine's library (`Engine/Materials/Library`) or any material without layers (or an instance of one), tiled by `transform` and optionally hex tiled. Its base colour, metallic, roughness, emission and textures are used; its shading, coat and alpha are not.
  */
 export type LayerSource =
   | { type: "fill"; base_color: [number, number, number, number]; metallic: number; roughness: number; occlusion?: number; emissive?: [number, number, number]; height?: number }
-  | { type: "texture_set"; base_color: [number, number, number, number]; metallic: number; roughness: number; emissive?: [number, number, number]; height_scale?: number; textures: Partial<Record<TextureSlot, TextureBinding>>; transform?: UvTransform; hex?: HexTiling | null };
+  | { type: "texture_set"; base_color: [number, number, number, number]; metallic: number; roughness: number; emissive?: [number, number, number]; height_scale?: number; textures: Partial<Record<TextureSlot, TextureBinding>>; transform?: UvTransform; hex?: HexTiling | null }
+  | { type: "material"; material: string; transform?: UvTransform; hex?: HexTiling | null };
 
 /** A procedural field of point lights. */
 export interface LightFieldSource {

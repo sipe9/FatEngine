@@ -211,6 +211,7 @@ Imported content now cooks into runtime formats (`fe_asset::{mesh, material, tex
     - `mesh.max_triangles` and `mesh.max_submeshes`;
     - `naming.portable` and `naming.prefix` (per kind);
     - `map.material_override`: a placement's material overrides name materials or material instances (D-031).
+    - `material.albedo` (warning): a base colour no texture multiplies, a material's own or a layer's, outside measured ranges: a dielectric's linear luminance outside `albedo_range` (default 0.01 to 0.9, charcoal to fresh snow), a metal's below `metal_albedo_min` (default 0.3). Partly metallic values are not checked (D-031).
   - **Python project rules:** `--json` emits every asset's summary, and `fetools.validation` runs `<project>/Validation/*.py` (`check(assets) -> findings`) over it. A rule that raises is an error finding.
   - Errors fail validation; warnings are reported.
 - **Fuzzing (`fe_fuzz`, `fe-fuzz`, `fe fuzz`):** mutation fuzzing on stable Rust of every reader of untrusted bytes:

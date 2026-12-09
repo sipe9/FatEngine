@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "de8f0ba8-8e17-4ac8-9db2-1e5286c4157d",
+  "name": "Sand",
+  "base_color": [
+    0.44,
+    0.386,
+    0.23074,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.9,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}

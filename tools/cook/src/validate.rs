@@ -5,7 +5,7 @@
 //! - **Built-in rules** (this module), configured per project in `Validation.toml` (optional;
 //!   defaults apply without it): references, texture size and power-of-two dimensions, texture
 //!   usage matching the material slot it is bound to, mesh triangle and submesh budgets, asset
-//!   names, map material overrides naming materials.
+//!   names, map material overrides naming materials, base colours in physical ranges.
 //! - **Project rules in Python:** `fe-cook validate --json` also emits a summary of every asset
 //!   (kind, name, sizes, budgets, bindings); `fetools.validation` runs `<project>/Validation/*.py`
 //!   over it. Both report the same [`Finding`]s.
@@ -19,9 +19,9 @@ use fe_asset::Guid;
 use serde::{Deserialize, Serialize};
 
 use crate::imported::{
-    MATERIAL_FORMAT, MATERIAL_INSTANCE_FORMAT, MESH_FORMAT, MaterialInstanceSource, MaterialSource,
-    MeshSource, SCENE_FORMAT, SceneSource, TEXTURE_FORMAT, TextureSlot, TextureSource,
-    TextureUsage, parse,
+    LayerSource, MATERIAL_FORMAT, MATERIAL_INSTANCE_FORMAT, MESH_FORMAT, MaterialInstanceSource,
+    MaterialSource, MeshSource, SCENE_FORMAT, SceneSource, TEXTURE_FORMAT, TextureSlot,
+    TextureSource, TextureUsage, parse,
 };
 use crate::registry::Registry;
 
@@ -63,6 +63,12 @@ pub struct ValidationConfig {
     /// Per asset kind (`texture`, `mesh`, `material`, `scene`, `map`): the asset name's last
     /// part must start with this prefix, e.g. `T_` for textures. Empty: no requirement.
     pub name_prefixes: BTreeMap<String, String>,
+    /// Linear luminance range of a dielectric's base colour (`material.albedo`, a warning):
+    /// measured materials run from charcoal (about 0.02) to fresh snow (about 0.85).
+    pub albedo_range: [f32; 2],
+    /// Lowest linear luminance of a metal's base colour (its reflectance at normal incidence;
+    /// titanium's is about 0.4).
+    pub metal_albedo_min: f32,
     /// Rule ids switched off entirely.
     pub disabled: Vec<String>,
 }
@@ -76,6 +82,8 @@ impl Default for ValidationConfig {
             mesh_max_submeshes: 64,
             portable_names: true,
             name_prefixes: BTreeMap::new(),
+            albedo_range: [0.01, 0.9],
+            metal_albedo_min: 0.3,
             disabled: Vec::new(),
         }
     }
@@ -189,6 +197,8 @@ pub fn validate(registry: &Registry, config: &ValidationConfig) -> Report {
     let mut assets: Vec<AssetSummary> = Vec::new();
     let mut textures: BTreeMap<Guid, TextureSource> = BTreeMap::new();
     let mut materials: Vec<(String, MaterialSource)> = Vec::new();
+    // Material files only: an instance's values are its parent's unless it overrides them.
+    let mut own_materials: Vec<(String, MaterialSource)> = Vec::new();
     let mut maps: Vec<(String, crate::map_source::MapSource)> = Vec::new();
     let mut formats: BTreeMap<Guid, String> = BTreeMap::new();
     for entry in registry.entries() {
@@ -226,6 +236,7 @@ pub fn validate(registry: &Registry, config: &ValidationConfig) -> Report {
             }
             MATERIAL_FORMAT => {
                 if let Ok(m) = parse::<MaterialSource>(&text, &entry.path) {
+                    own_materials.push((entry.name.clone(), m.clone()));
                     materials.push((entry.name.clone(), m));
                 }
             }
@@ -314,6 +325,46 @@ pub fn validate(registry: &Registry, config: &ValidationConfig) -> Report {
             }
         }
     }
+    // Base colours in physical ranges, where no texture multiplies them: the material's own
+    // and its layers' fills and untextured sets.
+    for (name, material) in &own_materials {
+        let mut colors = Vec::new();
+        if !material.textures.contains_key(&TextureSlot::BaseColor) {
+            colors.push((
+                "base_color".to_owned(),
+                material.base_color,
+                material.metallic,
+            ));
+        }
+        for layer in &material.layers {
+            match &layer.source {
+                LayerSource::Fill {
+                    base_color,
+                    metallic,
+                    ..
+                } => colors.push((format!("layer '{}'", layer.name), *base_color, *metallic)),
+                LayerSource::TextureSet {
+                    base_color,
+                    metallic,
+                    textures,
+                    ..
+                } if !textures.contains_key(&TextureSlot::BaseColor) => {
+                    colors.push((format!("layer '{}'", layer.name), *base_color, *metallic));
+                }
+                _ => {}
+            }
+        }
+        for (what, color, metallic) in colors {
+            if let Some(problem) = albedo_problem(config, color, metallic) {
+                checker.report(
+                    Severity::Warning,
+                    name,
+                    "material.albedo",
+                    format!("{what}: {problem}"),
+                );
+            }
+        }
+    }
     // Cross-asset: a map's material overrides name materials (a missing one is a reference
     // problem above).
     for (name, map) in &maps {
@@ -342,6 +393,28 @@ pub fn validate(registry: &Registry, config: &ValidationConfig) -> Report {
     let mut findings = checker.findings;
     findings.sort();
     Report { assets, findings }
+}
+
+/// Why a base colour is outside the measured range for its metalness, if it is: a dielectric's
+/// (metallic 0) luminance outside `albedo_range`, a metal's (metallic 1) below
+/// `metal_albedo_min`. Partly metallic values (mask transitions) are not checked.
+pub fn albedo_problem(config: &ValidationConfig, color: [f32; 4], metallic: f32) -> Option<String> {
+    let y = 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
+    let [lo, hi] = config.albedo_range;
+    if metallic == 0.0 && !(lo..=hi).contains(&y) {
+        Some(format!(
+            "a dielectric's base colour has luminance {y:.3}, outside the measured {lo} to {hi} \
+             (charcoal to fresh snow)"
+        ))
+    } else if metallic == 1.0 && y < config.metal_albedo_min {
+        Some(format!(
+            "a metal's base colour has luminance {y:.3}, below the {} of the darkest common \
+             metals",
+            config.metal_albedo_min
+        ))
+    } else {
+        None
+    }
 }
 
 fn check_asset(c: &mut Checker<'_>, a: &AssetSummary) {

@@ -1478,3 +1478,146 @@ fn stacks_bake_hex_tiled_texture_sets() {
     let defaults: HexTiling = serde_json::from_str("{}").expect("hex");
     assert_eq!(defaults, hex);
 }
+
+/// A layer can take another material's values and textures (a library preset): it bakes as
+/// the equivalent texture set would, the material is a tracked input, an instance can stand
+/// in for it, and materials with layers, the material itself and non-materials are refused.
+#[test]
+fn stack_layers_take_other_materials_as_sources() {
+    use crate::imported::{LayerSource, UvTransform};
+    let cook_err = |project: &Project| project.cook_with("out", 1, &project.ddc()).unwrap_err();
+    let tiling = UvTransform {
+        scale: [2.0, 2.0],
+        offset: [0.0, 0.0],
+    };
+    let from = |material: u128| {
+        let mut l = layer(
+            "Used",
+            LayerSource::Material {
+                material: AssetRef::new(Guid::from_u128(material)),
+                transform: tiling,
+                hex: None,
+            },
+        );
+        l.opacity = 0.75;
+        l
+    };
+    let baked = |project: &Project| {
+        ["base_color", "orm", "normal"]
+            .map(|s| project.output("out", &format!("Mat/Stack~{s}.ctex")))
+    };
+    let project = Project::new();
+    project.stack(&[], vec![from(MATERIAL)], Some([6, 6]));
+    project.cook("out");
+    let used = baked(&project);
+    // `Mat/Mat` is white, roughness 1, with colour, normal and roughness textures.
+    let mut same = layer(
+        "Used",
+        LayerSource::TextureSet {
+            base_color: [1.0; 4],
+            metallic: 0.0,
+            roughness: 1.0,
+            emissive: [0.0; 3],
+            height_scale: 1.0,
+            hex: None,
+            textures: [
+                (TextureSlot::BaseColor, binding(COLOR)),
+                (TextureSlot::Normal, binding(NORMAL)),
+                (TextureSlot::Roughness, binding(ROUGH)),
+            ]
+            .into_iter()
+            .collect(),
+            transform: tiling,
+        },
+    );
+    same.opacity = 0.75;
+    project.stack(&[], vec![same], Some([6, 6]));
+    project.cook("out");
+    assert_eq!(used, baked(&project), "the same bake as the texture set");
+
+    // Editing the material rebakes the stack.
+    project.stack(&[], vec![from(MATERIAL)], Some([6, 6]));
+    project.cook("out");
+    project.material(&[(TextureSlot::BaseColor, COLOR)]);
+    let report = project.cook("out");
+    assert!(
+        report.cooked.contains(&"Mat/Stack".to_owned()),
+        "{:?}",
+        report.cooked
+    );
+    assert_ne!(
+        used[1],
+        project.output("out", "Mat/Stack~orm.ctex"),
+        "without its roughness texture"
+    );
+
+    // An instance of it stands in, with its overrides.
+    const SMOOTH: u128 = 0x7300;
+    project.instance("Smooth", SMOOTH, MATERIAL, |i| i.roughness = Some(0.2));
+    project.stack(&[], vec![from(SMOOTH)], Some([6, 6]));
+    project.cook("out");
+    let (_, orm) = texels(&project, "Mat/Stack~orm.ctex");
+    // Roughness 0.25 × 1 (the base) + 0.75 × 0.2.
+    assert_eq!(orm[0][1], crate::detmath::unorm8(0.25 + 0.75 * 0.2));
+
+    // Refused: a material with layers, the material itself, a texture.
+    project.stack(&[], vec![layer("A", fill([0.5; 4], 0.0, 1.0))], None);
+    let stack =
+        std::fs::read_to_string(project.root().join("Content/Mat/Stack.fmat")).expect("stack");
+    project.write(
+        "Content/Mat/Mat.fmat",
+        stack
+            .replace(
+                &Guid::from_u128(STACK).to_string(),
+                &Guid::from_u128(MATERIAL).to_string(),
+            )
+            .replace("\"Stack\"", "\"Mat\"")
+            .as_bytes(),
+    );
+    project.stack(&[], vec![from(MATERIAL)], None);
+    let err = cook_err(&project);
+    assert!(err.to_string().contains("has layers of its own"), "{err}");
+    project.stack(&[], vec![from(STACK)], None);
+    let err = cook_err(&project);
+    assert!(err.to_string().contains("its own layer's source"), "{err}");
+    project.material(&[]);
+    project.stack(&[], vec![from(COLOR)], None);
+    let err = cook_err(&project);
+    assert!(err.to_string().contains("is not a material"), "{err}");
+}
+
+/// An instance of a stack material whose stack reads textures bakes them: the instance
+/// resolves its parent's references.
+#[test]
+fn instances_of_textured_stacks_bake() {
+    use crate::imported::{LayerSource, UvTransform};
+    const WARM: u128 = 0x7400;
+    let project = Project::new();
+    let tiles = layer(
+        "Tiles",
+        LayerSource::TextureSet {
+            base_color: [1.0; 4],
+            metallic: 0.0,
+            roughness: 0.5,
+            emissive: [0.0; 3],
+            height_scale: 1.0,
+            hex: None,
+            textures: [(TextureSlot::BaseColor, binding(COLOR))]
+                .into_iter()
+                .collect(),
+            transform: UvTransform::default(),
+        },
+    );
+    project.stack(&[], vec![tiles], Some([6, 6]));
+    project.instance("Warm", WARM, STACK, |i| i.roughness = Some(0.3));
+    let report = project.cook("out");
+    assert!(
+        report
+            .manifest
+            .assets
+            .iter()
+            .any(|e| e.name == "Mat/Warm~base_color"),
+        "{:?}",
+        report.cooked
+    );
+}

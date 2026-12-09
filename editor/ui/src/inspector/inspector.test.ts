@@ -94,7 +94,7 @@ test("internally tagged enums pick a variant, then edit its fields", () => {
   const control = fieldControl(schema, source);
   assert.ok(control.control === "variant");
   assert.equal(control.tag, "type");
-  assert.deepEqual(control.variants.map((v) => v.name), ["fill", "texture_set"]);
+  assert.deepEqual(control.variants.map((v) => v.name), ["fill", "texture_set", "material"]);
   const fill = control.variants[0] ?? assert.fail();
   assert.ok(fill.def.fields.some((f) => f.name === "roughness"));
   // A new layer starts as a fill with its required values; a variant starts from its own.

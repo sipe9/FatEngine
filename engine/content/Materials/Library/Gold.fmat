@@ -1,0 +1,23 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "09c54a06-6990-49e4-839b-6de87ca8b837",
+  "name": "Gold",
+  "base_color": [
+    1.0,
+    0.773,
+    0.307,
+    1.0
+  ],
+  "metallic": 1.0,
+  "roughness": 0.2,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {}
+}
