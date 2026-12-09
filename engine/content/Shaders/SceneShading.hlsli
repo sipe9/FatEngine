@@ -15,6 +15,9 @@ static const uint NO_TEXTURE = 0xFFFFFFFF;
 static const uint MATERIAL_TABLE_HEADER = 16;
 static const uint MATERIAL_ROW_SIZE = 8;
 static const uint MATERIAL_FLAG_MASKED = 1u << 16;
+// Programs (low 16 bits of a row's `program`): types.rs MATERIAL_PROGRAM_*.
+static const uint MATERIAL_PROGRAM_STANDARD = 0;
+static const uint MATERIAL_PROGRAM_UNLIT = 1;
 
 GpuMaterialInstance material_row(ByteAddressBuffer table, uint material)
 {
@@ -39,6 +42,11 @@ uint instance_material(ByteAddressBuffer table, GpuInstance inst, uint material)
         }
     }
     return material;
+}
+
+uint material_program(ByteAddressBuffer table, uint material)
+{
+    return material_row(table, material).program & 0xFFFF;
 }
 
 bool material_masked(ByteAddressBuffer table, uint material)
@@ -832,6 +840,8 @@ struct SurfaceMaterial
     float3 emissive;
     float spread;
     float specular;
+    // The unlit program: `emissive` holds the base colour and emissive, and nothing is lit.
+    bool unlit;
 };
 
 template<bool GRAD>
@@ -884,6 +894,7 @@ SurfaceMaterial surface_material(GpuMaterial m, float4 base, float3 normal, floa
     sm.roughness = roughness;
     sm.base = base.rgb;
     sm.specular = m.specular;
+    sm.unlit = false;
     // Cook-time specular antialiasing (M6.2): the roughness the normal map's minified normals
     // are worth, from its companion. The companion starts at the normal map's level 1, so its
     // level follows from the same coordinates; below level 1 it fades in (level 0 adds none).
@@ -1174,6 +1185,27 @@ float3 shade(GpuMaterial m, float4 base, float3 world, float3 normal, float4 tan
         shade_reflection_weight *= transfer.a;
     }
     return (lit * frame.sun_direction.w + sm.emissive) * transfer.a + transfer.rgb;
+}
+
+// The unlit program's emission: the base colour (alpha aside) and the emissive.
+template<bool GRAD>
+float3 unlit_emission(GpuMaterial m, float4 base, SurfaceUv uv)
+{
+    float3 emissive = m.emissive.rgb;
+    if (m.emissive_texture != NO_TEXTURE)
+    {
+        emissive *= sample_material<GRAD>(m.emissive_texture, uv).rgb;
+    }
+    return base.rgb + emissive;
+}
+
+// The unlit program on screen: its emission, display-referred like emissive (not exposed), seen
+// through the atmosphere and the fog. No reflections are handed over.
+template<bool GRAD>
+float3 shade_unlit(GpuMaterial m, float4 base, float3 world, SurfaceUv uv)
+{
+    float4 transfer = atmosphere_transfer(world);
+    return unlit_emission<GRAD>(m, base, uv) * transfer.a + transfer.rgb;
 }
 
 // |dN/dx|² + |dN/dy|² of an interpolated normal from its screen derivatives.

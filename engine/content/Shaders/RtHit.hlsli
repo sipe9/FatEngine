@@ -296,10 +296,22 @@ bool rt_occluded(float3 origin, float3 direction, float t_max)
 SurfaceMaterial rt_material(RtSurface s, bool tail_only)
 {
     ByteAddressBuffer materials = ResourceDescriptorHeap[rt_params.materials];
-    GpuMaterial m = load_material(materials, s.material);
+    // One read of the row: its program and its parameters.
+    GpuMaterialInstance row = material_row(materials, s.material);
+    GpuMaterial m = materials.Load<GpuMaterial>(row.params);
     g_vt_tail_only = tail_only;
     float4 base = material_base<true>(m, s.tint, s.uv);
     SurfaceMaterial sm = surface_material<true>(m, base, s.normal, s.tangent, s.uv);
+    if ((row.program & 0xFFFF) == MATERIAL_PROGRAM_UNLIT)
+    {
+        // Unlit: it only emits (its base colour and emissive) and reflects nothing; with no
+        // reflectance every lit term is zero.
+        sm.unlit = true;
+        sm.emissive += sm.base;
+        sm.base = 0.0;
+        sm.metallic = 0.0;
+        sm.specular = 0.0;
+    }
     g_vt_tail_only = false;
     return sm;
 }
@@ -823,6 +835,11 @@ float3 rt_reference_sample(uint2 pixel, inout RtRng rng)
         else
         {
             radiance += throughput * sm.emissive;
+        }
+        if (sm.unlit)
+        {
+            // Unlit surfaces emit and reflect nothing: the path ends.
+            break;
         }
         // Past the last vertex only what the previous vertex's BSDF ray found counts (its
         // emission, or the sky on a miss): direct light from emitters and the sky.

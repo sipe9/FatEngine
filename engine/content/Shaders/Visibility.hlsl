@@ -64,7 +64,8 @@ static const uint NO_NODE = 0xFFFFFFFF;
 // Shading bins (see `vis_classify`).
 static const uint BIN_BACKGROUND = 0;
 static const uint BIN_STANDARD = 1;
-static const uint BIN_COUNT = 2;
+static const uint BIN_UNLIT = 2;
+static const uint BIN_COUNT = 3;
 // A bin's dispatch is this many groups wide when its tiles exceed one row's 65,535.
 static const uint BIN_ROW = 1024;
 static const uint HZB_OCCLUSION = 1;
@@ -1239,7 +1240,9 @@ void vis_shade_background(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
     }
 }
 
-// A pixel with a visible triangle: its material shaded, or a debug view.
+// A pixel with a visible triangle: its material shaded with program PROGRAM, or a debug view
+// (the standard program's bin takes those).
+template<uint PROGRAM>
 void shade_surface(uint2 pixel)
 {
     uint3 id = uint3(pixel, 0);
@@ -1300,7 +1303,7 @@ void shade_surface(uint2 pixel)
     normal = mul((float3x3)inst.transform, normal);
     tangent = float4(mul((float3x3)inst.transform, tangent.xyz), t[0].w);
 
-    uint debug = frame.debug.x;
+    uint debug = PROGRAM == MATERIAL_PROGRAM_STANDARD ? frame.debug.x : 0;
     if (debug == DEBUG_SCREEN_PROBES)
     {
         // The gather's debug colours (`vis_gi_gather`), lightly shaded for shape.
@@ -1382,6 +1385,11 @@ void shade_surface(uint2 pixel)
     ByteAddressBuffer materials = ResourceDescriptorHeap[params.materials];
     GpuMaterial m = load_material(materials, material);
     float4 base = material_base<true>(m, inst.color.rgb, uv);
+    if (PROGRAM == MATERIAL_PROGRAM_UNLIT)
+    {
+        scene_color[id.xy] = float4(shade_unlit<true>(m, base, world, uv), 1.0);
+        return;
+    }
     SunShadow sun_shadow = { params.shadow_atlas, params.shadow_pages, params.vis };
     scene_color[id.xy] = float4(shade<true, true>(m, base, world, normal, tangent, uv, variance, centre, sun_shadow), 1.0);
     if (any(shade_reflection_weight > 0.0))
@@ -1405,7 +1413,20 @@ void vis_shade_standard(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
         return;
     }
     clear_reflection_surface(pixel);
-    shade_surface(pixel);
+    shade_surface<MATERIAL_PROGRAM_STANDARD>(pixel);
+}
+
+// The unlit bin: the visible triangle's base colour and emissive.
+[numthreads(8, 8, 1)]
+void vis_shade_unlit(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
+{
+    uint2 pixel;
+    if (!bin_pixel(BIN_UNLIT, group, index, pixel))
+    {
+        return;
+    }
+    clear_reflection_surface(pixel);
+    shade_surface<MATERIAL_PROGRAM_UNLIT>(pixel);
 }
 
 // Without bins (every material on the standard program), one thread per pixel: the background
@@ -1424,7 +1445,7 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
         return;
     }
     clear_reflection_surface(id.xy);
-    shade_surface(id.xy);
+    shade_surface<MATERIAL_PROGRAM_STANDARD>(id.xy);
 }
 
 // Half resolution, one thread per texel (M7.9): the probes' light at the visible surface for the

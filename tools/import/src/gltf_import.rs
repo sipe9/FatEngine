@@ -151,6 +151,7 @@ fn import_gltf(
             };
             m.alpha_cutoff = material.alpha_cutoff().unwrap_or(0.5);
             m.double_sided = material.double_sided();
+            m.unlit = material.unlit();
             let mut bind = |slot, texture: gltf::Texture<'_>, uv: u32| -> Result<(), ImportError> {
                 let t = load_image(
                     &mut table,

@@ -1556,6 +1556,16 @@
           }
         },
         {
+          "default": "standard",
+          "doc": "How the material is shaded (D-031): `standard` (lit) or `unlit` (the base colour and\nemissive as they are). Absent: `standard`.",
+          "name": "shading",
+          "optional": true,
+          "type": {
+            "kind": "named",
+            "name": "ShadingModel"
+          }
+        },
+        {
           "doc": "",
           "name": "alpha_mode",
           "optional": false,
@@ -2077,6 +2087,26 @@
         }
       ],
       "kind": "struct"
+    },
+    "ShadingModel": {
+      "closed": false,
+      "doc": "",
+      "kind": "enum",
+      "tagging": {
+        "kind": "external"
+      },
+      "variants": [
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "standard"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "unlit"
+        }
+      ]
     },
     "SpotSource": {
       "closed": true,

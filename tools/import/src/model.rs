@@ -45,6 +45,8 @@ pub struct ImportedMaterial {
     pub alpha_mode: AlphaMode,
     pub alpha_cutoff: f32,
     pub double_sided: bool,
+    /// Not lit: the base colour as it is (glTF `KHR_materials_unlit`).
+    pub unlit: bool,
     /// Slot → (index into [`ImportedScene::textures`], texture coordinate set).
     pub textures: BTreeMap<TextureSlot, (usize, u32)>,
 }
@@ -61,6 +63,7 @@ impl ImportedMaterial {
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.5,
             double_sided: false,
+            unlit: false,
             textures: BTreeMap::new(),
         }
     }

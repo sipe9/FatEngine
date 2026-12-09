@@ -87,7 +87,7 @@ gdeflate-sys = "0.4"
 direct-storage = "0.7"
 # glTF 2.0 import (fe_import): parsing and accessor reading only; buffers and images are
 # resolved by the importer.
-gltf = { version = "1.4", default-features = false, features = ["utils", "names", "KHR_materials_emissive_strength"] }
+gltf = { version = "1.4", default-features = false, features = ["utils", "names", "KHR_materials_emissive_strength", "KHR_materials_unlit"] }
 # Image import (fe_import: headers) and the texture processor (fe_cook: decoding).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga"] }
 # BCn encoding in the texture processor (D-026): scalar only (no SIMD dispatch, no unsafe), so

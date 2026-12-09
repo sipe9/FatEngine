@@ -12,7 +12,7 @@ use std::sync::Arc;
 use common::rt::{capture, rt_presenter};
 use common::{assert_clean, device, presenter, scene_library, visibility_library};
 use fe_asset::Guid;
-use fe_asset::material::TextureSlot;
+use fe_asset::material::{ShadingModel, TextureSlot};
 use fe_asset::texture::{PixelFormat, TextureAsset};
 use fe_gpu_types::GpuType;
 use fe_math::{Affine3A, Camera, Sphere, Vec3};
@@ -385,6 +385,130 @@ fn instance_material_remaps_render_on_both_scene_paths() {
         );
         rig.finish();
     }
+}
+
+/// The unlit program (D-031): an unlit quad shows its base colour plus its emissive, display-
+/// referred like emissive, whatever the light; a lit quad beside it still follows the light. On
+/// the visibility path the two programs make shading classify into bins.
+#[test]
+fn unlit_materials_show_their_colour_whatever_the_light() {
+    // Linear 0.25 + 0.25 emissive in red: 0.5, sRGB-encoded.
+    let expected = ((1.055 * 0.5f32.powf(1.0 / 2.4) - 0.055) * 255.0).round() as i32;
+    for path in [ScenePath::Forward, ScenePath::Visibility] {
+        let mut rig = Rig::on(path);
+        let unlit = rig.scene.add_material(MaterialData {
+            base_color: [0.25, 0.5, 0.75, 1.0],
+            emissive: [0.25, 0.0, 0.0],
+            shading: ShadingModel::Unlit,
+            ..material(Vec::new())
+        });
+        let lit = rig.scene.add_material(MaterialData {
+            base_color: [0.5, 0.5, 0.5, 1.0],
+            ..material(Vec::new())
+        });
+        let unlit_mesh = rig.scene.add_mesh(quad(unlit));
+        let lit_mesh = rig.scene.add_mesh(quad(lit));
+        rig.scene.set(
+            1,
+            &InstanceDesc {
+                mesh: unlit_mesh,
+                transform: Affine3A::from_scale(Vec3::splat(0.3)),
+                color: [1.0; 3],
+            },
+        );
+        rig.scene.set(
+            2,
+            &InstanceDesc {
+                mesh: lit_mesh,
+                transform: Affine3A::from_scale_rotation_translation(
+                    Vec3::splat(0.3),
+                    fe_math::Quat::IDENTITY,
+                    Vec3::new(0.8, 0.0, 0.0),
+                ),
+                color: [1.0; 3],
+            },
+        );
+        let frame = |rig: &mut Rig, light: Vec3| {
+            rig.centre(light);
+            rig.presenter.capture().expect("capture").expect("frame")
+        };
+        let front = frame(&mut rig, Vec3::Z);
+        let behind = frame(&mut rig, -Vec3::Z);
+        let (cx, cy) = (SIZE.0 / 2, SIZE.1 / 2);
+        for image in [&front, &behind] {
+            let red = i32::from(image.pixel(cx, cy)[0]);
+            assert!(
+                (red - expected).abs() <= 1,
+                "{path:?}: unlit red {red}, expected {expected}"
+            );
+        }
+        let lit_changed = (0..SIZE.1)
+            .flat_map(|y| (cx + 4..SIZE.0).map(move |x| (x, y)))
+            .filter(|&(x, y)| front.pixel(x, y)[0] > behind.pixel(x, y)[0] + 20)
+            .count();
+        assert!(lit_changed > 4, "{path:?}: the lit quad follows the light");
+        if path == ScenePath::Visibility {
+            // Timings arrive a few frames late.
+            for _ in 0..3 {
+                rig.centre(Vec3::Z);
+            }
+            let timings = rig.presenter.gpu_timings();
+            assert!(
+                timings.iter().any(|t| t.name == "vis-classify"),
+                "two programs classify: {timings:?}"
+            );
+        }
+        rig.finish();
+    }
+}
+
+/// Ray hits see the unlit program as emission only: the hit shading view shows an unlit
+/// quad's base colour plus emissive, lit from the front or not at all.
+#[test]
+fn ray_hits_shade_unlit_materials_as_emission_only() {
+    let device = Arc::new(device());
+    let mut p = rt_presenter(&device, SIZE, DebugView::RtShading);
+    let mut scene = Scene::new();
+    scene.background = [0.0; 3];
+    scene.camera = Camera {
+        position: Vec3::new(0.0, 0.0, 3.0),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    let unlit = scene.add_material(MaterialData {
+        base_color: [0.25, 0.5, 0.75, 1.0],
+        emissive: [0.25, 0.0, 0.0],
+        shading: ShadingModel::Unlit,
+        ..material(Vec::new())
+    });
+    let mesh = scene.add_mesh(quad(unlit));
+    scene.set(
+        1,
+        &InstanceDesc {
+            mesh,
+            transform: Affine3A::IDENTITY,
+            color: [1.0; 3],
+        },
+    );
+    let centre = (SIZE.1 / 2 * SIZE.0 + SIZE.0 / 2) as usize;
+    for light in [Vec3::Z, -Vec3::Z] {
+        scene.sun.direction = light;
+        // A few frames: the mesh's BLAS builds once the TLAS selects the instance.
+        let mut view = Vec::new();
+        for _ in 0..4 {
+            view = capture(&mut p, &mut scene, &["rt_view"]).remove(0);
+        }
+        let rgb = view[centre];
+        for (c, want) in [0.5f32, 0.5, 0.75].into_iter().enumerate() {
+            assert!(
+                (rgb[c] - want).abs() < 0.01 * want,
+                "light {light}: channel {c} {} for {want}",
+                rgb[c]
+            );
+        }
+    }
+    drop(p);
+    assert_clean(&device);
 }
 
 /// Ray queries see an instance's material remap: a remap to an alpha-tested material makes

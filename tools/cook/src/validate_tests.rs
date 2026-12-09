@@ -84,6 +84,7 @@ impl Project {
             metallic: 0.0,
             roughness: 1.0,
             emissive: [0.0; 3],
+            shading: crate::imported::ShadingModel::Standard,
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.5,
             double_sided: false,

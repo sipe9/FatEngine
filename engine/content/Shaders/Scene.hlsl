@@ -232,6 +232,10 @@ float4 forward_shade(VsOut input)
     {
         discard;
     }
+    if (material_program(materials, input.material) == MATERIAL_PROGRAM_UNLIT)
+    {
+        return float4(shade_unlit<false>(m, base, input.world, uv), 1.0);
+    }
     // Linear HDR scene color; the resolve pass encodes it for the frame.
     // No sun shadows in the forward path (the virtual shadow map is the visibility path's).
     SunShadow none = { NO_TEXTURE, NO_TEXTURE, NO_TEXTURE };

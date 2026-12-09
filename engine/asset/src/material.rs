@@ -12,7 +12,7 @@ pub const COOKED_EXTENSION: &str = "cmat";
 /// Cooked material magic.
 pub const MAGIC: Magic = *b"FEMATL\0\0";
 /// Cooked format version. Bump on any change to [`MaterialAsset`]'s layout.
-pub const COOKED_VERSION: u32 = 1;
+pub const COOKED_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AlphaMode {
@@ -20,6 +20,16 @@ pub enum AlphaMode {
     /// Texels with alpha below `alpha_cutoff` are discarded.
     Mask,
     Blend,
+}
+
+/// How a material is shaded (D-031).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ShadingModel {
+    /// Lit: metallic-roughness PBR.
+    #[default]
+    Standard,
+    /// Not lit: the base colour and emissive as they are (display-referred, like emissive).
+    Unlit,
 }
 
 /// What a texture means to a material (the channels it is read from).
@@ -65,6 +75,7 @@ pub struct MaterialAsset {
     pub roughness: f32,
     /// Linear RGB.
     pub emissive: [f32; 3],
+    pub shading: ShadingModel,
     pub alpha_mode: AlphaMode,
     pub alpha_cutoff: f32,
     pub double_sided: bool,
@@ -102,6 +113,7 @@ mod tests {
             metallic: 0.0,
             roughness: 0.5,
             emissive: [0.0; 3],
+            shading: ShadingModel::Unlit,
             alpha_mode: AlphaMode::Mask,
             alpha_cutoff: 0.5,
             double_sided: true,

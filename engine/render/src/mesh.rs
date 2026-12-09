@@ -8,7 +8,7 @@
 //! Everything is indexed (`u32` indices into one shared vertex buffer on the GPU).
 
 use fe_asset::Guid;
-use fe_asset::material::{MaterialAsset, TextureSlot};
+use fe_asset::material::{MaterialAsset, ShadingModel, TextureSlot};
 use fe_asset::mesh::MeshAsset;
 use fe_math::{Sphere, Vec3};
 
@@ -173,6 +173,8 @@ pub struct MaterialData {
     pub alpha_cutoff: f32,
     /// Scales the dielectric F0 of 0.04 (0: diffuse only).
     pub specular: f32,
+    /// How it is shaded: its program in the material table (D-031).
+    pub shading: ShadingModel,
     pub textures: Vec<(TextureSlot, TextureId)>,
 }
 
@@ -187,6 +189,7 @@ impl MaterialData {
             emissive: [0.0; 3],
             alpha_cutoff: 0.0,
             specular: 0.0,
+            shading: ShadingModel::Standard,
             textures: Vec::new(),
         }
     }
@@ -210,6 +213,7 @@ impl MaterialData {
                 AlphaMode::Opaque | AlphaMode::Blend => 0.0,
             },
             specular: 1.0,
+            shading: asset.shading,
             textures: asset
                 .textures
                 .iter()
@@ -444,6 +448,7 @@ mod tests {
             metallic: 1.0,
             roughness: 0.25,
             emissive: [0.0; 3],
+            shading: fe_asset::material::ShadingModel::Standard,
             alpha_mode: AlphaMode::Mask,
             alpha_cutoff: 0.5,
             double_sided: false,

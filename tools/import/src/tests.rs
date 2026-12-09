@@ -452,6 +452,7 @@ fn check_gltf_import(f: &Fixture, name: &str) {
     // KHR_materials_emissive_strength scales the emissive factor.
     assert_eq!(red.emissive, [2.0, 1.0, 0.0]);
     assert_eq!(red.alpha_mode, AlphaMode::Opaque);
+    assert_eq!(red.shading, fe_cook::imported::ShadingModel::Standard);
     assert!(red.textures.contains_key(&TextureSlot::BaseColor));
 }
 
@@ -488,6 +489,18 @@ fn gltf_imports_from_embedded_data_and_glb() {
     write(&f.source.join("tri.glb"), glb(&value.to_string(), &bin));
     import(&f.request("tri.glb", "Glb/Tri"), &mut guids).expect("glb");
     check_gltf_import(&f, "Glb/Tri");
+
+    // KHR_materials_unlit makes the material unlit.
+    let mut flat: serde_json::Value = serde_json::from_str(&json).expect("json");
+    flat["extensionsUsed"]
+        .as_array_mut()
+        .expect("extensions")
+        .push("KHR_materials_unlit".into());
+    flat["materials"][0]["extensions"]["KHR_materials_unlit"] = serde_json::json!({});
+    write(&f.source.join("flat.gltf"), flat.to_string());
+    import(&f.request("flat.gltf", "Gltf/Flat"), &mut guids).expect("unlit gltf");
+    let red: MaterialSource = f.read("Gltf/Flat/Materials/Red.fmat");
+    assert_eq!(red.shading, fe_cook::imported::ShadingModel::Unlit);
 
     // An external buffer file that is missing is a clear error.
     let missing = gltf_json(

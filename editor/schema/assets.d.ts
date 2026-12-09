@@ -588,6 +588,13 @@ export interface MaterialSource {
    * @widget color
    */
   emissive: [number, number, number];
+  /**
+   * How the material is shaded (D-031): `standard` (lit) or `unlit` (the base colour and
+   * emissive as they are). Absent: `standard`.
+   *
+   * @default "standard"
+   */
+  shading?: ShadingModel;
   alpha_mode: AlphaMode;
   /**
    * Alpha below this is discarded (`alpha_mode: mask`).
@@ -709,6 +716,8 @@ export interface ShaderSource {
   max_permutations: number;
   entries: EntrySource[];
 }
+
+export type ShadingModel = "standard" | "unlit";
 
 /** A spot light's cone: half-angles in degrees, `0 <= inner <= outer <= 90`. */
 export interface SpotSource {

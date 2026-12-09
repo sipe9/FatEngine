@@ -59,13 +59,14 @@ use crate::types::{
     GpuChunk, GpuDebugLine, GpuDraw, GpuGiCascade, GpuInstance, GpuLight, GpuMaterial,
     GpuMaterialInstance, GpuMesh, GpuMotion, GpuProbe, GpuScreenProbe, GpuShadowView, GpuVCluster,
     GpuVirtualTexture, InstanceUpdate, LIGHTING_ENERGY_COMPENSATION, LightCullParams,
-    MATERIAL_FLAG_MASKED, MATERIAL_PROGRAM_STANDARD, MATERIAL_TABLE_HEADER, MAX_HZB_LEVELS,
-    MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED,
-    RT_REFERENCE_PIXEL_CENTER, ResolveParams, RtParams, SCREEN_PROBES_HISTORY, SCREEN_PROBES_ON,
-    SHADING_BINS, SHADOW_VIEW_RESET, ScatterParams, SceneFrame, SceneVertex, SelectParams,
-    ShadowParams, StabilityParams, TaaParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG,
-    VisCluster, VisParams,
+    MATERIAL_FLAG_MASKED, MATERIAL_PROGRAM_STANDARD, MATERIAL_PROGRAM_UNLIT, MATERIAL_TABLE_HEADER,
+    MAX_HZB_LEVELS, MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS,
+    RT_LIGHT_GRID_CLAMPED, RT_REFERENCE_PIXEL_CENTER, ResolveParams, RtParams,
+    SCREEN_PROBES_HISTORY, SCREEN_PROBES_ON, SHADING_BINS, SHADOW_VIEW_RESET, ScatterParams,
+    SceneFrame, SceneVertex, SelectParams, ShadowParams, StabilityParams, TaaParams, VSM_LEVELS,
+    VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster, VisParams,
 };
+use fe_asset::material::ShadingModel;
 
 /// Shader library of the GPU scene.
 pub const SCENE_LIBRARY: &str = "Engine/Shaders/Scene";
@@ -582,7 +583,7 @@ struct VisPipelines {
     /// background), while every material is on the standard program.
     shade_all: ComputePipeline,
     /// Shading bins (D-031): classification, the bins' dispatch arguments, and each bin's
-    /// kernel (background, standard).
+    /// kernel (background, standard, unlit).
     classify: ComputePipeline,
     bin_args: ComputePipeline,
     shade: [ComputePipeline; SHADING_BINS as usize],
@@ -642,6 +643,7 @@ impl VisPipelines {
             shade: [
                 compute("vis_shade_background")?,
                 compute("vis_shade_standard")?,
+                compute("vis_shade_unlit")?,
             ],
             gi_gather: compute("vis_gi_gather")?,
             screen_probe_place: compute("vis_screen_probe_place")?,
@@ -2009,8 +2011,12 @@ impl MaterialTable {
             } else {
                 0
             };
+            let program = match material.shading {
+                ShadingModel::Standard => MATERIAL_PROGRAM_STANDARD,
+                ShadingModel::Unlit => MATERIAL_PROGRAM_UNLIT,
+            };
             let row = GpuMaterialInstance {
-                program: MATERIAL_PROGRAM_STANDARD | masked,
+                program: program | masked,
                 params: (blocks_at + i * GpuMaterial::SIZE) as u32,
             };
             let at = MATERIAL_TABLE_HEADER + i * GpuMaterialInstance::SIZE;

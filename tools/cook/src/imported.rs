@@ -389,12 +389,30 @@ pub struct MaterialSource {
     /// Linear RGB.
     #[reflect(min = 0.0, widget = "color")]
     pub emissive: [f32; 3],
+    /// How the material is shaded (D-031): `standard` (lit) or `unlit` (the base colour and
+    /// emissive as they are). Absent: `standard`.
+    #[serde(default, skip_serializing_if = "ShadingModel::is_standard")]
+    pub shading: ShadingModel,
     pub alpha_mode: AlphaMode,
     /// Alpha below this is discarded (`alpha_mode: mask`).
     #[reflect(min = 0.0, max = 1.0)]
     pub alpha_cutoff: f32,
     pub double_sided: bool,
     pub textures: BTreeMap<TextureSlot, TextureBinding>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
+#[serde(rename_all = "snake_case")]
+pub enum ShadingModel {
+    #[default]
+    Standard,
+    Unlit,
+}
+
+impl ShadingModel {
+    pub fn is_standard(&self) -> bool {
+        *self == ShadingModel::Standard
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Reflect)]
@@ -581,6 +599,7 @@ impl MaterialInstanceSource {
             metallic: 0.0,
             roughness: 1.0,
             emissive: [0.0; 3],
+            shading: ShadingModel::Standard,
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.5,
             double_sided: false,
@@ -935,6 +954,7 @@ mod tests {
             metallic: 0.0,
             roughness: 1.5,
             emissive: [0.0; 3],
+            shading: ShadingModel::Standard,
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.5,
             double_sided: false,

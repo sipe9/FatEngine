@@ -20,7 +20,7 @@ use fe_asset::scene::{self, SceneAsset, SceneNode};
 use crate::CookError;
 use crate::imported::{
     self, AlphaMode, MATERIAL_EXTENSION, MATERIAL_INSTANCE_EXTENSION, MESH_EXTENSION,
-    MaterialInstanceSource, MaterialSource, MeshSource, SCENE_EXTENSION, SceneSource,
+    MaterialInstanceSource, MaterialSource, MeshSource, SCENE_EXTENSION, SceneSource, ShadingModel,
     TEXTURE_EXTENSION, TextureBinding, TextureSlot, TextureSource,
 };
 use crate::session::{CookContext, CookedAsset, Processor};
@@ -144,6 +144,10 @@ fn material_asset(source: &MaterialSource) -> MaterialAsset {
         metallic: source.metallic,
         roughness: source.roughness,
         emissive: source.emissive,
+        shading: match source.shading {
+            ShadingModel::Standard => material::ShadingModel::Standard,
+            ShadingModel::Unlit => material::ShadingModel::Unlit,
+        },
         alpha_mode: match source.alpha_mode {
             AlphaMode::Opaque => material::AlphaMode::Opaque,
             AlphaMode::Mask => material::AlphaMode::Mask,

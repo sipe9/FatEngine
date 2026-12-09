@@ -161,6 +161,7 @@ impl Project {
             metallic: 0.0,
             roughness: 1.0,
             emissive: [0.0; 3],
+            shading: crate::imported::ShadingModel::Standard,
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.5,
             double_sided: false,
@@ -641,6 +642,45 @@ fn maps_place_scenes_and_reject_anything_else() {
 
 /// Material instances (D-031) cook to their parent's values with their overrides, recook when
 /// the parent changes, and check their own texture overrides like a material does.
+/// A material's shading model (D-031): absent from a standard material's file, `unlit` cooks to
+/// the unlit model, and an instance takes its parent's.
+#[test]
+fn materials_cook_their_shading_model() {
+    const UNLIT: u128 = 0x6100;
+    let project = Project::new();
+    project.instance("Flat", UNLIT, MATERIAL, |_| {});
+    project.cook("out");
+    let cooked = |project: &Project, name: &str| {
+        fe_asset::material::decode(&project.output("out", &format!("Mat/{name}.cmat")))
+            .expect("cmat")
+            .shading
+    };
+    let path = "Content/Mat/Mat.fmat";
+    let text = fs::read_to_string(project.root().join(path)).expect("mat");
+    assert!(!text.contains("shading"), "standard is not written: {text}");
+    assert_eq!(
+        cooked(&project, "Mat"),
+        fe_asset::material::ShadingModel::Standard
+    );
+    project.write(
+        path,
+        text.replace(
+            "\"metallic\"",
+            "\"shading\": \"unlit\",
+  \"metallic\"",
+        )
+        .as_bytes(),
+    );
+    assert_eq!(project.cook("out").cooked, ["Mat/Flat", "Mat/Mat"]);
+    for name in ["Mat", "Flat"] {
+        assert_eq!(
+            cooked(&project, name),
+            fe_asset::material::ShadingModel::Unlit,
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn material_instances_cook_to_their_parent_with_overrides() {
     const GLOSSY: u128 = 0x6000;

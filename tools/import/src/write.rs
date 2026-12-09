@@ -226,6 +226,11 @@ pub(crate) fn write(
             metallic: m.metallic.clamp(0.0, 1.0),
             roughness: m.roughness.clamp(0.0, 1.0),
             emissive: m.emissive,
+            shading: if m.unlit {
+                imported::ShadingModel::Unlit
+            } else {
+                imported::ShadingModel::Standard
+            },
             alpha_mode: m.alpha_mode,
             alpha_cutoff: m.alpha_cutoff.clamp(0.0, 1.0),
             double_sided: m.double_sided,
