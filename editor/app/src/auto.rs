@@ -988,6 +988,10 @@ fn scenario() -> Vec<Step> {
             "open the replacement's list",
             "value:/settings/scenes/0/materials/0/to",
         ),
+        Step::Page(
+            "the list offers the engine's material library too",
+            r#"!!document.querySelector('[data-fe-id="value:/settings/scenes/0/materials/0/to:choice:Engine/Materials/Library/Gold.fmat"]')"#,
+        ),
         Step::Click(
             "pick RedGlossy",
             "value:/settings/scenes/0/materials/0/to:choice:Materials/RedGlossy.fmi",
@@ -1125,6 +1129,22 @@ fn scenario() -> Vec<Step> {
         Step::Page(
             "opened on purpose, Helmet.fscene has a tab",
             r#"[...document.querySelectorAll('.dock-tab-title')].some((t) => t.textContent === "Helmet.fscene")"#,
+        ),
+        // The tab shares the viewport's group, and dockview hides the viewport under it with
+        // `visibility: hidden`, which keeps its box: placed there, the hidden viewport took
+        // every click and wheel over the document's inspector.
+        Step::Page(
+            "the viewport hidden under Helmet.fscene's tab has no place",
+            r#"(() => {
+                const hole = document.querySelector('[data-fe-id="viewport:main"]');
+                return !!hole && !hole.checkVisibility({ visibilityProperty: true })
+                    && !!document.querySelector('[data-fe-id="value:/name"]');
+            })()"#,
+        ),
+        Step::Click("click the scene's name in its tab", "value:/name"),
+        Step::Page(
+            "the click reached the page: the name field has the focus",
+            r#"document.activeElement?.dataset.feId === "value:/name""#,
         ),
         Step::Click("back to the Maps folder", "folder:Maps"),
         Step::DoubleClick(

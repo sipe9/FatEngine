@@ -34,6 +34,9 @@ export interface Workbench {
   /** The content files with their asset headers (`null` until listed): the Content panel's
    *  list and every asset picker's choices. */
   files: FileEntry[] | null;
+  /** The project's files and the engine's content (`Engine/...`; `null` until listed): what
+   *  asset pickers offer and references resolve against. */
+  assets: FileEntry[] | null;
   /** Every folder under the content folder, by name (empty ones too). */
   folders: readonly string[];
   /** Lists the files again; resolves with the new list. */

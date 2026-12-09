@@ -172,7 +172,11 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
         &title,
         &data_dir,
         model,
-        Session::with_content(&content),
+        {
+            let mut session = Session::with_content(&content);
+            session.set_engine_content(fe_cook::default_engine_content_dir());
+            session
+        },
         Viewports::new(
             &project,
             gpu,

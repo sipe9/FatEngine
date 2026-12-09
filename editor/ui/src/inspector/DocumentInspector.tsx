@@ -187,8 +187,8 @@ function AssetRefField(props: {
 }) {
   const { kind, value, readOnly, id, mixed, onEdit } = props;
   const wb = useWorkbench();
-  const choices = useMemo(() => assetChoices(wb.files, kind), [wb.files, kind]);
-  const paths = useMemo(() => new Map((wb.files ?? []).map((f) => [f.name, f.path])), [wb.files]);
+  const choices = useMemo(() => assetChoices(wb.assets, kind), [wb.assets, kind]);
+  const paths = useMemo(() => new Map((wb.assets ?? []).map((f) => [f.name, f.path])), [wb.assets]);
   return (
     <AssetField
       value={value}

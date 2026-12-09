@@ -162,11 +162,11 @@ export function ViewportPanel() {
   const selected = useMemo(() => {
     if (document === undefined) return [];
     const names = new Map<string, string>();
-    for (const f of wb.files ?? []) if (f.guid) names.set(f.guid, assetLabel(f.name).label);
+    for (const f of wb.assets ?? []) if (f.guid) names.set(f.guid, assetLabel(f.name).label);
     const entities = entitiesOf(document.root as Json, (g) => names.get(g));
     const paths = new Set(wb.selection.filter((s) => s.doc === document.doc).map((s) => s.path));
     return entities.filter((e) => e.kind === "scene" && e.path !== undefined && paths.has(e.path)).map((e) => e.label);
-  }, [document, wb.files, wb.selection]);
+  }, [document, wb.assets, wb.selection]);
 
   const mode = viewMode(view.debug_view);
   const modeEntries: MenuEntry[] = VIEW_MODES.flatMap((group, i): MenuEntry[] => [

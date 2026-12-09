@@ -192,6 +192,7 @@ fn files_lists_what_open_can_open_by_the_path_documents_will_have() {
                     root,
                     files,
                     folders,
+                    engine,
                 },
             ..
         },
@@ -204,6 +205,8 @@ fn files_lists_what_open_can_open_by_the_path_documents_will_have() {
     assert_eq!(names, ["A.fthing", "Maps/Sub/B.fthing"]);
     // Every folder, empty or not.
     assert_eq!(folders, &["Maps", "Maps/Sub"]);
+    // No engine content folder, so no engine files.
+    assert!(engine.is_empty());
     // Each with its header: what an asset picker offers and a reference holds.
     assert_eq!(files[1].format.as_deref(), Some("fe.thing"));
     assert_eq!(
@@ -224,6 +227,32 @@ fn files_lists_what_open_can_open_by_the_path_documents_will_have() {
         panic!("not opened: {out:?}");
     };
     assert_eq!(m.file(*doc).unwrap(), files[1].path);
+
+    // The engine's content lists apart, named as references resolve it (`Engine/...`), and
+    // opens like the project's.
+    let engine_dir = dir.path().join("Engine");
+    std::fs::create_dir_all(engine_dir.join("Materials")).unwrap();
+    std::fs::write(engine_dir.join("Materials/C.fthing"), thing(GUIDS[2])).unwrap();
+    let mut s = Session::with_content(&content);
+    s.set_engine_content(&engine_dir);
+    hello(&mut s, &mut m);
+    let out = send(&mut s, &mut m, 5, json!({"type": "files"}));
+    let [
+        ServerMessage::Reply {
+            reply: Reply::Files { files, engine, .. },
+            ..
+        },
+    ] = out.as_slice()
+    else {
+        panic!("not files: {out:?}");
+    };
+    assert_eq!(files.len(), 2, "the project's files are only the project's");
+    let names: Vec<&str> = engine.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["Engine/Materials/C.fthing"]);
+    assert_eq!(
+        engine[0].guid.map(|g| g.to_string()).as_deref(),
+        Some(GUIDS[2])
+    );
 
     // A folder that cannot be read is an io error.
     let mut s = Session::with_content(dir.path().join("Missing"));

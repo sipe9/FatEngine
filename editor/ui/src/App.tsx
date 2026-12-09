@@ -30,6 +30,7 @@ export function App() {
 
   const [log, setLog] = useState<LogEntry[]>([]);
   const [files, setFiles] = useState<FileEntry[] | null>(null);
+  const [engineFiles, setEngineFiles] = useState<FileEntry[]>([]);
   const [folders, setFolders] = useState<readonly string[]>([]);
 
   const report = useCallback((text: string, error = false) => {
@@ -60,9 +61,11 @@ export function App() {
     client.hello().catch((e: unknown) => setFailed(errorText(e)));
   }, [client, report]);
 
+  const assets = useMemo(() => (files === null ? null : [...files, ...engineFiles]), [files, engineFiles]);
   const refreshFiles = useCallback(async () => {
     const listing = await attempt(() => client.files());
     setFiles(listing?.files ?? []);
+    setEngineFiles(listing?.engine ?? []);
     setFolders(listing?.folders ?? []);
     return listing?.files ?? [];
   }, [attempt, client]);
@@ -375,6 +378,7 @@ export function App() {
       attempt,
       open: (file) => void open(file),
       files,
+      assets,
       folders,
       refreshFiles,
       filesMoved,
@@ -393,7 +397,7 @@ export function App() {
       choose: (file) => void choose(file),
       tabless,
     }),
-    [documents, state?.selection, shown?.doc, attempt, open, files, folders, refreshFiles, filesMoved, close, log, clearLog, state?.disk, reload, keepChanges, map, focus, focusLevel, state?.renderer, chosen, choose, tabless],
+    [documents, state?.selection, shown?.doc, attempt, open, files, assets, folders, refreshFiles, filesMoved, close, log, clearLog, state?.disk, reload, keepChanges, map, focus, focusLevel, state?.renderer, chosen, choose, tabless],
   );
 
   if (failed !== null) {

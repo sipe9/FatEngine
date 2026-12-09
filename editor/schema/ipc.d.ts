@@ -298,7 +298,7 @@ export type Reply =
   | { kind: "label"; label?: string | null }
   | { kind: "doc"; doc: number }
   | { kind: "docs"; docs: number[] }
-  | { kind: "files"; root?: string | null; files: FileEntry[]; folders?: string[] }
+  | { kind: "files"; root?: string | null; files: FileEntry[]; folders?: string[]; engine?: FileEntry[] }
   | { kind: "names"; names: string[] };
 
 /**

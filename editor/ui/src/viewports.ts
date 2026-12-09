@@ -6,6 +6,7 @@
 // `data-fe-overlay`, floating dock panels): the host routes input there to the page.
 
 import type { PageRect, ViewportRect } from "../../schema/ipc";
+import { drawnBox } from "./dock/place.ts";
 import { DEFAULT_GIZMO, DEFAULT_SHOW, type Gizmo, type Show } from "./dock/viewportView.ts";
 import type { Client } from "./ipc/client.ts";
 
@@ -51,20 +52,14 @@ export function unregisterViewport(id: string) {
   schedule();
 }
 
-/** The places as the core takes them; a hidden element (no box) has width and height 0. */
+/** The places as the core takes them; a hidden element has width and height 0. Hidden means
+ * no box, or `visibility: hidden`: dockview hides the viewport that way under another tab of
+ * its group (it stays mounted), and the host gives the mouse in a viewport's place to the
+ * viewport, so a hidden one there would take the input of the panel shown over it. */
 export function measure(list: ReadonlyMap<string, Entry>): ViewportRect[] {
   return [...list].map(([id, { element, doc, view }]) => {
-    const r = element.getBoundingClientRect();
-    const shown = element.isConnected && r.width > 0 && r.height > 0;
-    return {
-      id,
-      doc,
-      x: shown ? r.left : 0,
-      y: shown ? r.top : 0,
-      width: shown ? r.width : 0,
-      height: shown ? r.height : 0,
-      ...view,
-    };
+    const r = drawnBox(element);
+    return { id, doc, x: r?.left ?? 0, y: r?.top ?? 0, width: r?.width ?? 0, height: r?.height ?? 0, ...view };
   });
 }
 
@@ -74,9 +69,8 @@ const OVERLAYS = "[data-fe-overlay], .dv-resize-container";
 export function measureOccluders(root: ParentNode): PageRect[] {
   return [...root.querySelectorAll(OVERLAYS)].flatMap((e) => {
     // Hidden ones (the rest of the page, under a fullscreen viewport) cover nothing.
-    if (typeof e.checkVisibility === "function" && !e.checkVisibility({ visibilityProperty: true })) return [];
-    const r = e.getBoundingClientRect();
-    return r.width > 0 && r.height > 0 ? [{ x: r.left, y: r.top, width: r.width, height: r.height }] : [];
+    const r = drawnBox(e);
+    return r === null ? [] : [{ x: r.left, y: r.top, width: r.width, height: r.height }];
   });
 }
 

@@ -454,6 +454,10 @@ pub enum Reply {
         files: Vec<FileEntry>,
         #[serde(default)]
         folders: Vec<String>,
+        /// The engine's content files (named `Engine/...`, as references resolve them), which
+        /// asset pickers offer next to the project's; the content browser lists only `files`.
+        #[serde(default)]
+        engine: Vec<FileEntry>,
     },
     /// Files or folders, by name relative to the content folder.
     Names {

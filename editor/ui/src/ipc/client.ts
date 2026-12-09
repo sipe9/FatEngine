@@ -235,10 +235,11 @@ export class Client {
     expect(await this.request({ type: "keep_changes", doc }), "done");
   }
 
-  /** The files `open` can open, under the project's content folder, and every folder there. */
-  async files(): Promise<{ root: string | null; files: FileEntry[]; folders: string[] }> {
+  /** The files `open` can open, under the project's content folder, and every folder there;
+   *  and the engine's content files (`Engine/...`), which pickers offer too. */
+  async files(): Promise<{ root: string | null; files: FileEntry[]; folders: string[]; engine: FileEntry[] }> {
     const reply = expect(await this.request({ type: "files" }), "files");
-    return { root: reply.root ?? null, files: reply.files, folders: reply.folders ?? [] };
+    return { root: reply.root ?? null, files: reply.files, folders: reply.folders ?? [], engine: reply.engine ?? [] };
   }
 
   // The content browser's file operations. Names are relative to the content folder, with

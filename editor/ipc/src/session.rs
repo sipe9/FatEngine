@@ -60,6 +60,8 @@ pub struct Session {
     greeted: bool,
     /// The project's content folder, which `files` lists.
     content: Option<PathBuf>,
+    /// The engine's content folder, which `files` lists apart (`Engine/` names).
+    engine_content: Option<PathBuf>,
     /// The folder holding the autosave to recover, and what is left in it.
     recovery: Option<PathBuf>,
     recoverable: Vec<Recoverable>,
@@ -88,6 +90,13 @@ impl Session {
             content: Some(std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())),
             ..Session::default()
         }
+    }
+
+    /// Lists the engine's content folder too (`files`' `engine`, as `Engine/...`), for asset
+    /// pickers: maps and materials reference the engine's assets like the project's.
+    pub fn set_engine_content(&mut self, dir: impl AsRef<Path>) {
+        let dir = dir.as_ref();
+        self.engine_content = Some(std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()));
     }
 
     /// Sends what `delete` deletes through `trash` (the recycle bin) instead of deleting it
@@ -368,7 +377,12 @@ impl Session {
                 )))
             }
             _ if !self.greeted => Err(protocol_error("the first request must be hello".into())),
-            Request::Files => files(model, self.content.as_deref()).map_err(|e| ipc_error(&e)),
+            Request::Files => files(
+                model,
+                self.content.as_deref(),
+                self.engine_content.as_deref(),
+            )
+            .map_err(|e| ipc_error(&e)),
             Request::CreateFolder { .. }
             | Request::NewAsset { .. }
             | Request::Rename { .. }
@@ -560,8 +574,13 @@ impl Session {
     }
 }
 
-/// The files under `root` the model can open, by name.
-fn files(model: &EditorModel, root: Option<&Path>) -> Result<Reply, EditError> {
+/// The files under `root` the model can open, by name, and those under `engine` (named
+/// `Engine/...`).
+fn files(
+    model: &EditorModel,
+    root: Option<&Path>,
+    engine: Option<&Path>,
+) -> Result<Reply, EditError> {
     fn walk(
         model: &EditorModel,
         dir: &Path,
@@ -602,10 +621,16 @@ fn files(model: &EditorModel, root: Option<&Path>) -> Result<Reply, EditError> {
         }
         folders = content::folders(root);
     }
+    let mut engine_files = Vec::new();
+    if let Some(engine) = engine.filter(|e| e.is_dir()) {
+        walk(model, engine, fe_cook::ENGINE_MOUNT, &mut engine_files)?;
+        engine_files.sort_by(|a, b| a.name.cmp(&b.name));
+    }
     Ok(Reply::Files {
         root: root.map(Path::to_path_buf),
         files,
         folders,
+        engine: engine_files,
     })
 }
 

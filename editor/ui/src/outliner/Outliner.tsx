@@ -57,10 +57,10 @@ function useScenes(): Scenes {
   const wb = useWorkbench();
   return useMemo(
     () =>
-      (wb.files ?? [])
+      (wb.assets ?? [])
         .filter((f) => f.format === "fe.scene" && typeof f.guid === "string")
         .map((f) => ({ guid: f.guid as string, name: assetLabel(f.name).label })),
-    [wb.files],
+    [wb.assets],
   );
 }
 
@@ -131,9 +131,9 @@ export function OutlinerPanel() {
   // Asset names by GUID, for placed scenes.
   const names = useMemo(() => {
     const byGuid = new Map<string, string>();
-    for (const f of wb.files ?? []) if (f.guid) byGuid.set(f.guid, assetLabel(f.name).label);
+    for (const f of wb.assets ?? []) if (f.guid) byGuid.set(f.guid, assetLabel(f.name).label);
     return byGuid;
-  }, [wb.files]);
+  }, [wb.assets]);
   const [search, setSearch] = useState("");
   const [filtered, setFiltered] = useState<ReadonlySet<Category>>(loadFilter);
   useEffect(() => {
