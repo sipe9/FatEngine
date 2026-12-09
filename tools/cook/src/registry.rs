@@ -177,7 +177,7 @@ fn as_guid(text: &str) -> Option<Guid> {
         .flatten()
 }
 
-fn collect_references(value: &serde_json::Value, top: bool, out: &mut BTreeSet<Guid>) {
+pub(crate) fn collect_references(value: &serde_json::Value, top: bool, out: &mut BTreeSet<Guid>) {
     match value {
         serde_json::Value::String(s) => {
             if let Some(g) = as_guid(s).filter(|g| !g.is_nil()) {

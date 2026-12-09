@@ -104,6 +104,7 @@ export function receive(state: State | null, message: ServerMessage): State | nu
     case "files_changed":
     case "picked":
     case "viewport_stats":
+    case "material_previews":
     case "viewport_gizmo":
     case "confirm_close":
       return state;

@@ -1545,6 +1545,60 @@ fn scenario() -> Vec<Step> {
             })()"#,
         ),
         Step::Key("close the menu", "Escape", 27),
+        // The Stack panel (D-031 slice 3e): a stack material's layers as baked thumbnails.
+        Step::Type(
+            "search Content for RustedIron",
+            "content:search",
+            "RustedIron",
+        ),
+        Step::DoubleClick(
+            "open RustedIron.fmat, a material with two layers",
+            "file:Materials/Stacks/RustedIron.fmat",
+        ),
+        Step::Page(
+            "its Stack panel shows Pits over Rust over the base, every thumbnail baked",
+            // The tab's panel (Details shows the chosen file with one too).
+            r#"(() => {
+                const panel = [...document.querySelectorAll('[data-fe-id="stack:panel"]')]
+                    .find((p) => !p.closest('[data-fe-id="details"]'));
+                if (!panel) return false;
+                const rows = [...panel.querySelectorAll('[data-fe-id^="stack:row:"]')].map((r) => r.dataset.feId);
+                const thumbs = [...panel.querySelectorAll('img')];
+                return rows.join() === "stack:row:1,stack:row:0,stack:row:base"
+                    && panel.querySelector('[data-fe-id="stack:show:1"]')?.textContent === "Pits"
+                    && thumbs.length === 8 && thumbs.every((t) => t.src.startsWith("data:image/png;base64,"))
+                    && !document.querySelector('[data-fe-id="stack:error"]');
+            })()"#,
+        ),
+        Step::Click("move Rust up", "stack:up:0"),
+        Step::Model("Rust is the top layer now", |m, _| {
+            expect_json(
+                m,
+                "Materials/Stacks/RustedIron.fmat",
+                "/layers/1/name",
+                Some(r#""Rust""#),
+            )
+        }),
+        Step::Page(
+            "the panel follows, rebaked",
+            r#"[...document.querySelectorAll('[data-fe-id="stack:panel"]')].every((p) =>
+                p.querySelector('[data-fe-id="stack:show:1"]')?.textContent === "Rust"
+                && p.getAttribute("aria-busy") === "false")"#,
+        ),
+        Step::Click("undo the move", "toolbar:undo"),
+        Step::Model("Pits is on top again", |m, _| {
+            expect_json(
+                m,
+                "Materials/Stacks/RustedIron.fmat",
+                "/layers/1/name",
+                Some(r#""Pits""#),
+            )
+        }),
+        Step::Click("show Pits", "stack:show:1"),
+        Step::Page(
+            "Pits is selected in the properties",
+            r#"!!document.querySelector('[data-fe-id="select:/layers/1"]')?.closest(".fe-section-head.selected")"#,
+        ),
     ]
 }
 

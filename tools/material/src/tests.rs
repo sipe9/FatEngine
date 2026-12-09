@@ -760,3 +760,68 @@ fn hex_rotations_are_sixteenths_of_a_turn() {
         );
     }
 }
+
+#[test]
+fn previews_show_each_layers_source_coverage_and_the_stack_so_far() {
+    let mut rust = layer(fill([0.6, 0.25, 0.1], 0.8), 0.9);
+    rust.mask.push(MaskOp {
+        input: MaskInput::Noise {
+            noise: noise(NoiseKind::Gradient, 2, 3),
+            invert: false,
+            range: [0.3, 0.6],
+        },
+        combine: Combine::Multiply,
+    });
+    let mut paint = layer(fill([0.05, 0.1, 0.4], 0.4), 1.0);
+    paint.mask.push(MaskOp {
+        input: MaskInput::Constant(0.25),
+        combine: Combine::Multiply,
+    });
+    paint.blend.base_color = Blend::Multiply;
+    let stack = Stack {
+        base: fill([0.55, 0.55, 0.55], 0.4),
+        layers: vec![rust, paint],
+    };
+    let size = 12;
+    let p = stack.previews(size);
+    assert_eq!(p.layers.len(), 2);
+    assert!(p.base.texels.iter().all(|&t| t == [0.55, 0.55, 0.55, 1.0]));
+    let first = &p.layers[0];
+    assert!(
+        first
+            .source
+            .texels
+            .iter()
+            .all(|&t| t == [0.6, 0.25, 0.1, 1.0])
+    );
+    // Noise coverage varies, within opacity, and grey.
+    let a: Vec<f32> = first.mask.texels.iter().map(|t| t[0]).collect();
+    assert!(a.iter().all(|&v| (0.0..=0.9).contains(&v)));
+    assert!(a.contains(&0.0) && a.iter().any(|&v| v > 0.5), "{a:?}");
+    assert!(
+        first
+            .mask
+            .texels
+            .iter()
+            .all(|t| t[0] == t[1] && t[1] == t[2] && t[3] == 1.0)
+    );
+    // A constant mask covers a quarter everywhere.
+    assert!(
+        p.layers[1]
+            .mask
+            .texels
+            .iter()
+            .all(|&t| t == [0.25, 0.25, 0.25, 1.0])
+    );
+    // The last layer's result is the bake's colour; the first's is the stack without the paint.
+    let baked = stack.bake(size, size, 1);
+    assert_eq!(p.layers[1].after.texels, baked.base_color.texels);
+    let without = Stack {
+        base: stack.base,
+        layers: stack.layers[..1].to_vec(),
+    };
+    assert_eq!(
+        first.after.texels,
+        without.bake(size, size, 1).base_color.texels
+    );
+}

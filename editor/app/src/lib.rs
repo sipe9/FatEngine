@@ -24,6 +24,8 @@
 
 mod args;
 pub mod kinds;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod previews;
 mod recovery;
 
 #[cfg(windows)]

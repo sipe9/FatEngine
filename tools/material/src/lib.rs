@@ -453,6 +453,46 @@ pub struct Baked {
     pub emissive: Image,
 }
 
+/// `s` with a layer's surface `top` blended over it by `b`, mixed by coverage `a`.
+fn apply(s: &mut Surface, b: Blends, top: &Surface, a: f32) {
+    for i in 0..3 {
+        s.base_color[i] =
+            blend(b.base_color, s.base_color[i], top.base_color[i], a).clamp(0.0, 1.0);
+        s.emissive[i] = blend(b.emissive, s.emissive[i], top.emissive[i], a).max(0.0);
+    }
+    s.metallic = blend(b.metallic, s.metallic, top.metallic, a).clamp(0.0, 1.0);
+    s.roughness = blend(b.roughness, s.roughness, top.roughness, a).clamp(0.0, 1.0);
+    s.occlusion = blend(b.occlusion, s.occlusion, top.occlusion, a).clamp(0.0, 1.0);
+    s.height = blend(b.height, s.height, top.height, a).clamp(0.0, 1.0);
+    let target = match b.normal {
+        NormalBlend::Combine => rnm(s.normal, top.normal),
+        NormalBlend::Replace => top.normal,
+        NormalBlend::PassThrough => s.normal,
+    };
+    s.normal = normalize(std::array::from_fn(|i| {
+        s.normal[i] + (target[i] - s.normal[i]) * a
+    }));
+}
+
+/// One layer's thumbnails (see [`Stack::previews`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerPreview {
+    /// The layer's source alone: its base colour, alpha 1.
+    pub source: Image,
+    /// How much of the layer shows (its coverage, opacity included) as grey, alpha 1.
+    pub mask: Image,
+    /// The base colour of the stack up to and including this layer, alpha 1.
+    pub after: Image,
+}
+
+/// Thumbnails of a stack, for the editor: the base's colour and, per layer, what it brings
+/// and where (see [`LayerPreview`]). The last layer's `after` is the material's colour.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Previews {
+    pub base: Image,
+    pub layers: Vec<LayerPreview>,
+}
+
 impl Stack<'_> {
     /// The surface at `uv`.
     pub fn evaluate(&self, uv: [f32; 2]) -> Surface {
@@ -460,29 +500,60 @@ impl Stack<'_> {
         for layer in &self.layers {
             let top = layer.source.evaluate(uv);
             let a = layer.coverage(uv, &top, &s);
-            if a <= 0.0 {
-                continue;
+            if a > 0.0 {
+                apply(&mut s, layer.blend, &top, a);
             }
-            let b = layer.blend;
-            for i in 0..3 {
-                s.base_color[i] =
-                    blend(b.base_color, s.base_color[i], top.base_color[i], a).clamp(0.0, 1.0);
-                s.emissive[i] = blend(b.emissive, s.emissive[i], top.emissive[i], a).max(0.0);
-            }
-            s.metallic = blend(b.metallic, s.metallic, top.metallic, a).clamp(0.0, 1.0);
-            s.roughness = blend(b.roughness, s.roughness, top.roughness, a).clamp(0.0, 1.0);
-            s.occlusion = blend(b.occlusion, s.occlusion, top.occlusion, a).clamp(0.0, 1.0);
-            s.height = blend(b.height, s.height, top.height, a).clamp(0.0, 1.0);
-            let target = match b.normal {
-                NormalBlend::Combine => rnm(s.normal, top.normal),
-                NormalBlend::Replace => top.normal,
-                NormalBlend::PassThrough => s.normal,
-            };
-            s.normal = normalize(std::array::from_fn(|i| {
-                s.normal[i] + (target[i] - s.normal[i]) * a
-            }));
         }
         s
+    }
+
+    /// The stack's [`Previews`] at `size`×`size` texels over UV 0 to 1 (texel centres, as
+    /// [`Stack::bake`] samples), in one pass: each layer's coverage is what the bake uses.
+    pub fn previews(&self, size: u32) -> Previews {
+        let n = size as usize * size as usize;
+        let opaque = |c: [f32; 4]| [c[0], c[1], c[2], 1.0];
+        let mut base = Vec::with_capacity(n);
+        let mut layers: Vec<[Vec<[f32; 4]>; 3]> = self
+            .layers
+            .iter()
+            .map(|_| std::array::from_fn(|_| Vec::with_capacity(n)))
+            .collect();
+        for y in 0..size {
+            for x in 0..size {
+                let uv = [
+                    (x as f32 + 0.5) / size as f32,
+                    (y as f32 + 0.5) / size as f32,
+                ];
+                let mut s = self.base.evaluate(uv);
+                base.push(opaque(s.base_color));
+                for (layer, out) in self.layers.iter().zip(&mut layers) {
+                    let top = layer.source.evaluate(uv);
+                    let a = layer.coverage(uv, &top, &s);
+                    if a > 0.0 {
+                        apply(&mut s, layer.blend, &top, a);
+                    }
+                    out[0].push(opaque(top.base_color));
+                    out[1].push([a, a, a, 1.0]);
+                    out[2].push(opaque(s.base_color));
+                }
+            }
+        }
+        let image = |texels| Image {
+            width: size,
+            height: size,
+            texels,
+        };
+        Previews {
+            base: image(base),
+            layers: layers
+                .into_iter()
+                .map(|[source, mask, after]| LayerPreview {
+                    source: image(source),
+                    mask: image(mask),
+                    after: image(after),
+                })
+                .collect(),
+        }
     }
 
     /// Evaluates the stack at the centre of every texel of a `width`×`height` image over UV

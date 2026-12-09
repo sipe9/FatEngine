@@ -380,6 +380,26 @@ pub fn cook_asset_on_the_fly_with(
     })
 }
 
+/// Thumbnails of a material's layer stack for the editor (D-031): `document` is the `.fmat`'s
+/// value, saved or not, and `file` names it in errors. Its layers' materials and textures are
+/// resolved and read as the bake does, from the project and `engine_content`; `size` is the
+/// side in texels. Duplicate GUIDs elsewhere in the project do not stop it (a cook refuses
+/// them).
+pub fn material_previews(
+    project_dir: &Path,
+    engine_content: Option<&Path>,
+    file: &Path,
+    document: &serde_json::Value,
+    size: u32,
+) -> Result<fe_material::Previews, CookError> {
+    let source: imported::MaterialSource = serde_json::from_value(document.clone())
+        .map_err(|e| CookError::invalid(file, e.to_string()))?;
+    let processors = processors::default_processors();
+    let session = Session::lenient(project_dir, engine_content, &processors)?;
+    let mut ctx = session.context_for_value(document);
+    material_bake::previews(&mut ctx, file, &source, size)
+}
+
 /// Loads a map for editor-standalone: cooked on the fly, then decoded by the runtime decoder,
 /// so the runtime sees exactly what a packaged build would load.
 pub fn cook_map_on_the_fly(project_dir: &Path, name: &str) -> Result<MapAsset, CookError> {

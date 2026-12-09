@@ -40,3 +40,115 @@
   overflow-y: auto;
   border-bottom: 1px solid var(--line-strong);
 }
+
+/* The Stack panel: a material's layers as thumbnails, top layer first (StackPanel.tsx). */
+.stack-panel {
+  padding: var(--s2);
+  border-bottom: 1px solid var(--line-strong);
+}
+
+.stack-head {
+  display: flex;
+  gap: var(--s2);
+  align-items: flex-start;
+  margin-bottom: var(--s2);
+}
+
+.stack-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  min-width: 0;
+}
+
+.stack-title {
+  font-weight: 700;
+}
+
+.stack-note {
+  color: var(--text-dim);
+  font-size: var(--size-small);
+}
+
+.stack-error {
+  color: var(--error);
+  font-size: var(--size-small);
+  overflow-wrap: anywhere;
+}
+
+.stack-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.stack-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  min-height: 40px;
+  border-top: 1px solid var(--line);
+}
+
+.stack-thumb {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--line);
+  background: var(--field);
+  image-rendering: auto;
+}
+
+.stack-thumb.big {
+  width: 72px;
+  height: 72px;
+}
+
+.stack-thumb.blank {
+  border-color: transparent;
+  background: none;
+}
+
+.stack-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: var(--s1);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.stack-name:hover {
+  text-decoration: underline;
+}
+
+.stack-name:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+.stack-name.base {
+  color: var(--text-dim);
+  cursor: default;
+}
+
+.stack-facts {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-off);
+  font-size: var(--size-small);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stack-moves {
+  flex: none;
+  display: flex;
+}

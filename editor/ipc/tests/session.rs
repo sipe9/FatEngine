@@ -8,8 +8,8 @@ use std::process::Command;
 use std::sync::Arc;
 
 use fe_editor_ipc::{
-    DiskConflict, ErrorCode, Mirror, PROTOCOL_VERSION, RecoveryEntry, RendererState, Reply,
-    ServerMessage, Session, Snapshot, content,
+    DiskConflict, ErrorCode, MAX_PREVIEW_SIZE, Mirror, PROTOCOL_VERSION, PreviewAsk, RecoveryEntry,
+    RendererState, Reply, ServerMessage, Session, Snapshot, StackPreviews, content,
 };
 use fe_editor_model::{DiskChange, EditorModel, JsonKind, Node, Path};
 use serde_json::{Value, json};
@@ -1216,4 +1216,84 @@ fn the_content_browser_makes_renames_moves_copies_and_deletes_files() {
         ]
     );
     assert!(!content.join("Props/Meshes/Boulder.fthing.bulk").exists());
+}
+
+#[test]
+fn material_previews_queue_the_latest_ask_per_material_for_the_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let mat = dir.path().join("A.fmat");
+    std::fs::write(
+        &mat,
+        format!(
+            r#"{{"format": "fe.material", "schema_version": 1, "guid": "{}"}}"#,
+            GUIDS[0]
+        ),
+    )
+    .unwrap();
+    let other = dir.path().join("B.fthing");
+    std::fs::write(&other, thing(GUIDS[1])).unwrap();
+    let mut m = model();
+    m.register_kind(Arc::new(JsonKind::new("fmat", "fe.material")));
+    let a = m.open(&mat).unwrap();
+    let b = m.open(&other).unwrap();
+    let mut s = Session::new();
+    hello(&mut s, &mut m);
+    let ask = |s: &mut Session, m: &mut EditorModel, doc, key, size| {
+        send(
+            s,
+            m,
+            2,
+            json!({"type": "material_previews", "doc": doc, "key": key, "size": size}),
+        )
+    };
+    let done = |out: &[ServerMessage]| {
+        matches!(
+            out,
+            [ServerMessage::Reply {
+                reply: Reply::Done,
+                ..
+            }]
+        )
+    };
+    assert!(done(&ask(&mut s, &mut m, a, 1, 64)));
+    assert!(done(&ask(&mut s, &mut m, a, 2, 96)));
+    // Only the latest ask for a document is left for the host.
+    assert_eq!(
+        s.take_previews(),
+        [PreviewAsk {
+            doc: a,
+            key: 2,
+            size: 96
+        }]
+    );
+    assert!(s.take_previews().is_empty());
+    // Not a material, or a size out of range: refused, nothing queued.
+    for (doc, size) in [(b, 64), (a, 0), (a, MAX_PREVIEW_SIZE + 1)] {
+        let out = ask(&mut s, &mut m, doc, 3, size);
+        assert!(
+            matches!(&out[..], [ServerMessage::Error { error, .. }] if error.code == ErrorCode::BadArguments),
+            "{out:?}"
+        );
+    }
+    assert!(s.take_previews().is_empty());
+    // The answer carries the key, and the error when there are no thumbnails.
+    let ask = PreviewAsk {
+        doc: a,
+        key: 2,
+        size: 96,
+    };
+    let out = s.material_previews(ask, Err("layer 'Rust': no texture".into()));
+    assert!(
+        matches!(&out[..], [ServerMessage::MaterialPreviews { doc, key: 2, previews: None, error: Some(e) }] if *doc == a && e.contains("Rust")),
+        "{out:?}"
+    );
+    let previews = StackPreviews {
+        base: "data:image/png;base64,AA==".into(),
+        layers: Vec::new(),
+    };
+    let out = s.material_previews(ask, Ok(previews.clone()));
+    assert!(
+        matches!(&out[..], [ServerMessage::MaterialPreviews { previews: Some(p), error: None, .. }] if *p == previews),
+        "{out:?}"
+    );
 }

@@ -215,6 +215,49 @@ impl<'p> Session<'p> {
         old: Option<CookDb>,
         sink: Sink,
     ) -> Result<Session<'p>, CookError> {
+        Session::open(
+            project_dir,
+            engine_content,
+            platform,
+            config,
+            processors,
+            old,
+            sink,
+            true,
+        )
+    }
+
+    /// A session for reading one source as the cook would (the editor's thumbnails), which
+    /// does not refuse duplicate or nil GUIDs elsewhere in the project: a reference to one of
+    /// them resolves to either, where a cook refuses to start.
+    pub(crate) fn lenient(
+        project_dir: &Path,
+        engine_content: Option<&Path>,
+        processors: &'p [&'p dyn Processor],
+    ) -> Result<Session<'p>, CookError> {
+        Session::open(
+            project_dir,
+            engine_content,
+            "Win64",
+            "editor",
+            processors,
+            None,
+            Sink::Memory(std::sync::Mutex::new(BTreeMap::new())),
+            false,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "new and lenient name them")]
+    fn open(
+        project_dir: &Path,
+        engine_content: Option<&Path>,
+        platform: &str,
+        config: &str,
+        processors: &'p [&'p dyn Processor],
+        old: Option<CookDb>,
+        sink: Sink,
+        strict: bool,
+    ) -> Result<Session<'p>, CookError> {
         let content_dir = project_dir.join("Content");
         let reserved = content_dir.join(crate::ENGINE_MOUNT.trim_end_matches('/'));
         if reserved.exists() {
@@ -237,7 +280,7 @@ impl<'p> Session<'p> {
         let extensions: Vec<&str> = processors.iter().map(|p| p.source_extension()).collect();
         let registry = crate::registry::Registry::scan(mounts, &extensions);
         // Ambiguous identities make every reference to them meaningless: refuse to cook.
-        for problem in registry.problems() {
+        for problem in registry.problems().into_iter().filter(|_| strict) {
             match problem {
                 crate::registry::Problem::DuplicateGuid { guid, paths } => {
                     return Err(CookError::DuplicateGuid {
@@ -301,8 +344,14 @@ impl<'p> Session<'p> {
         let Some(entry) = self.registry.by_name(name) else {
             return BTreeMap::new();
         };
+        self.refs_through(entry.references.clone())
+    }
+
+    /// GUID → logical name of the assets `roots` names, and transitively what referenced
+    /// materials and material instances reference (see [`Session::refs_of`]).
+    fn refs_through(&self, roots: Vec<Guid>) -> BTreeMap<Guid, String> {
         let mut refs = BTreeMap::new();
-        let mut pending: Vec<Guid> = entry.references.clone();
+        let mut pending = roots;
         while let Some(guid) = pending.pop() {
             let Some(e) = self.registry.get(guid) else {
                 continue;
@@ -340,14 +389,26 @@ impl<'p> Session<'p> {
     }
 
     fn context_for(&self, name: &str) -> CookContext<'_> {
+        self.context_with(self.refs_of(name))
+    }
+
+    fn context_with(&self, refs: BTreeMap<Guid, String>) -> CookContext<'_> {
         CookContext {
             input: &self.input,
             platform: self.platform.clone(),
             config: self.config.clone(),
             declared: BTreeMap::new(),
             deps: Vec::new(),
-            refs: self.refs_of(name),
+            refs,
         }
+    }
+
+    /// A context for a source that is not (or not as it stands) on disk, such as an editor
+    /// document with unsaved changes: it may resolve what `value` references.
+    pub(crate) fn context_for_value(&self, value: &serde_json::Value) -> CookContext<'_> {
+        let mut roots = std::collections::BTreeSet::new();
+        crate::registry::collect_references(value, true, &mut roots);
+        self.context_with(self.refs_through(roots.into_iter().collect()))
     }
 
     fn old_record(&self, name: &str) -> Option<&AssetRecord> {

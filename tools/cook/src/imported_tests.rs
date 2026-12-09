@@ -848,30 +848,39 @@ impl Project {
         layers: Vec<crate::imported::MaterialLayer>,
         bake_size: Option<[u32; 2]>,
     ) {
-        let source = MaterialSource {
-            format: MATERIAL_FORMAT.into(),
-            schema_version: SCHEMA_VERSION,
-            guid: Guid::from_u128(STACK),
-            name: "Stack".into(),
-            base_color: [0.2, 0.4, 0.6, 1.0],
-            metallic: 0.0,
-            roughness: 1.0,
-            emissive: [0.0; 3],
-            shading: crate::imported::ShadingModel::Standard,
-            coat: 0.0,
-            coat_roughness: crate::imported::DEFAULT_COAT_ROUGHNESS,
-            alpha_mode: AlphaMode::Opaque,
-            alpha_cutoff: 0.5,
-            double_sided: false,
-            textures: textures.iter().map(|&(s, g)| (s, binding(g))).collect(),
-            layers,
-            bake_size,
-            bake_virtual: false,
-        };
+        let source = stack_source(textures, layers, bake_size);
         self.write(
             "Content/Mat/Stack.fmat",
             to_canonical_json(&source).as_bytes(),
         );
+    }
+}
+
+/// `Mat/Stack`'s source: a blue base under `layers`.
+fn stack_source(
+    textures: &[(TextureSlot, u128)],
+    layers: Vec<crate::imported::MaterialLayer>,
+    bake_size: Option<[u32; 2]>,
+) -> MaterialSource {
+    MaterialSource {
+        format: MATERIAL_FORMAT.into(),
+        schema_version: SCHEMA_VERSION,
+        guid: Guid::from_u128(STACK),
+        name: "Stack".into(),
+        base_color: [0.2, 0.4, 0.6, 1.0],
+        metallic: 0.0,
+        roughness: 1.0,
+        emissive: [0.0; 3],
+        shading: crate::imported::ShadingModel::Standard,
+        coat: 0.0,
+        coat_roughness: crate::imported::DEFAULT_COAT_ROUGHNESS,
+        alpha_mode: AlphaMode::Opaque,
+        alpha_cutoff: 0.5,
+        double_sided: false,
+        textures: textures.iter().map(|&(s, g)| (s, binding(g))).collect(),
+        layers,
+        bake_size,
+        bake_virtual: false,
     }
 }
 
@@ -1620,4 +1629,73 @@ fn instances_of_textured_stacks_bake() {
         "{:?}",
         report.cooked
     );
+}
+
+#[test]
+fn editor_previews_resolve_an_unsaved_stack_as_the_bake_does() {
+    use crate::imported::{LayerSource, UvTransform};
+    let project = Project::new();
+    let tiling = UvTransform {
+        scale: [2.0, 2.0],
+        offset: [0.0, 0.0],
+    };
+    let used = layer(
+        "Used",
+        LayerSource::Material {
+            material: AssetRef::new(Guid::from_u128(MATERIAL)),
+            transform: tiling,
+            hex: None,
+        },
+    );
+    // Never written: an editor document with unsaved changes.
+    let file = project.root().join("Content/Mat/Stack.fmat");
+    let previews = |layers| {
+        let value = serde_json::to_value(stack_source(&[], layers, None)).expect("json");
+        crate::material_previews(&project.root(), None, &file, &value, 8)
+    };
+    let from_material = previews(vec![used.clone()]).expect("previews");
+    assert_eq!(from_material.layers.len(), 1);
+    assert!(
+        from_material
+            .base
+            .texels
+            .iter()
+            .all(|&t| t == [0.2, 0.4, 0.6, 1.0])
+    );
+    // The same as the texture set the bake resolves it to (`Mat/Mat`'s textures, tiled).
+    let set = layer(
+        "Used",
+        LayerSource::TextureSet {
+            base_color: [1.0; 4],
+            metallic: 0.0,
+            roughness: 1.0,
+            emissive: [0.0; 3],
+            height_scale: 1.0,
+            hex: None,
+            textures: [
+                (TextureSlot::BaseColor, binding(COLOR)),
+                (TextureSlot::Normal, binding(NORMAL)),
+                (TextureSlot::Roughness, binding(ROUGH)),
+            ]
+            .into_iter()
+            .collect(),
+            transform: tiling,
+        },
+    );
+    assert_eq!(from_material, previews(vec![set]).expect("previews"));
+    // The colour texture shows through: not one colour.
+    let after = &from_material.layers[0].after.texels;
+    assert!(after.iter().any(|t| t != &after[0]));
+    // A duplicate GUID elsewhere, which stops a cook, does not stop the thumbnails.
+    project.write("Content/Maps/Copy.fmap", boot_map().as_bytes());
+    assert!(previews(vec![used.clone()]).is_ok());
+    // A reference to no asset is the bake's error.
+    let mut missing = used;
+    missing.source = LayerSource::Material {
+        material: AssetRef::new(Guid::from_u128(0xdead)),
+        transform: tiling,
+        hex: None,
+    };
+    let e = previews(vec![missing]).unwrap_err().to_string();
+    assert!(e.contains("is not in the project"), "{e}");
 }

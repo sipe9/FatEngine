@@ -14,9 +14,18 @@ import type {
   Reply,
   Request,
   ServerMessage,
+  StackPreviews,
   ViewportStats,
 } from "../../../schema/ipc";
 import { MirrorError, receive, type State } from "./mirror.ts";
+
+/** A `material_previews` answer: the thumbnails, or why there are none. */
+export interface MaterialPreviewsAnswer {
+  doc: number;
+  key: number;
+  previews: StackPreviews | null;
+  error: string | null;
+}
 
 /** The protocol this client speaks (the type fails to compile when the core's changes). */
 export const PROTOCOL: ProtocolVersion = 2;
@@ -53,6 +62,7 @@ export class Client {
   readonly #pickedListeners = new Set<(doc: number) => void>();
   readonly #statsListeners = new Set<(viewport: string, stats: ViewportStats) => void>();
   readonly #gizmoListeners = new Set<(viewport: string, gizmo: GizmoOptions) => void>();
+  readonly #previewListeners = new Set<(answer: MaterialPreviewsAnswer) => void>();
   readonly #closeListeners = new Set<(files: string[]) => void>();
 
   constructor(send: (text: string) => void) {
@@ -104,6 +114,19 @@ export class Client {
     return () => this.#statsListeners.delete(listener);
   }
 
+  /** Calls `listener` with each `material_previews` answer (thumbnails or why there are
+   *  none), for whichever document asked. */
+  onMaterialPreviews(listener: (answer: MaterialPreviewsAnswer) => void): () => void {
+    this.#previewListeners.add(listener);
+    return () => this.#previewListeners.delete(listener);
+  }
+
+  /** Asks for thumbnails of material document `doc`'s stack, `size` texels a side; they come
+   *  later to `onMaterialPreviews` with `key`. */
+  async materialPreviews(doc: number, key: number, size: number): Promise<void> {
+    expect(await this.request({ type: "material_previews", doc, key, size }), "done");
+  }
+
   /** Calls `listener` when a viewport's keys changed its gizmo (Q W E R, X). */
   onViewportGizmo(listener: (viewport: string, gizmo: GizmoOptions) => void): () => void {
     this.#gizmoListeners.add(listener);
@@ -129,6 +152,9 @@ export class Client {
       for (const listener of this.#pickedListeners) listener(message.doc);
     } else if (message.type === "viewport_stats") {
       for (const listener of this.#statsListeners) listener(message.viewport, message.stats);
+    } else if (message.type === "material_previews") {
+      const answer = { doc: message.doc, key: message.key, previews: message.previews ?? null, error: message.error ?? null };
+      for (const listener of this.#previewListeners) listener(answer);
     } else if (message.type === "viewport_gizmo") {
       for (const listener of this.#gizmoListeners) listener(message.viewport, message.gizmo);
     } else if (message.type === "confirm_close") {

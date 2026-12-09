@@ -30,9 +30,17 @@ use fe_editor_model::{DiskChange, DocId, EditError, EditorModel, Recoverable};
 use crate::content::{self, Content, Trash};
 use crate::protocol::{
     ClientMessage, DiskConflict, DocumentState, ErrorCode, FileEntry, GizmoOptions, IpcError,
-    PROTOCOL_VERSION, PageRect, RecoveryEntry, RendererState, Reply, Request, ServerMessage,
-    Snapshot, ViewportRect, ViewportStats,
+    MAX_PREVIEW_SIZE, PROTOCOL_VERSION, PageRect, RecoveryEntry, RendererState, Reply, Request,
+    ServerMessage, Snapshot, StackPreviews, ViewportRect, ViewportStats,
 };
+
+/// A `material_previews` ask, for the host to bake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviewAsk {
+    pub doc: DocId,
+    pub key: u32,
+    pub size: u32,
+}
 
 /// Where the UI shows its viewports (`viewports`): device pixels per CSS pixel, and each
 /// viewport in CSS pixels.
@@ -74,6 +82,8 @@ pub struct Session {
     renderer: RendererState,
     /// What the UI asked of the window, until the host takes it.
     window: Option<WindowRequest>,
+    /// Thumbnails asked for, until the host takes them (the latest per document).
+    previews: Vec<PreviewAsk>,
     /// Where `delete` sends files (`None`: deleted for good).
     trash: Option<Trash>,
 }
@@ -313,6 +323,29 @@ impl Session {
         self.viewports.take()
     }
 
+    /// The `material_previews` asks since the last call, the latest per document.
+    pub fn take_previews(&mut self) -> Vec<PreviewAsk> {
+        std::mem::take(&mut self.previews)
+    }
+
+    /// Tells a connected UI the thumbnails of `ask`, or why there are none.
+    pub fn material_previews(
+        &self,
+        ask: PreviewAsk,
+        result: Result<StackPreviews, String>,
+    ) -> Vec<ServerMessage> {
+        let (previews, error) = match result {
+            Ok(p) => (Some(p), None),
+            Err(e) => (None, Some(e)),
+        };
+        self.if_greeted(ServerMessage::MaterialPreviews {
+            doc: ask.doc,
+            key: ask.key,
+            previews,
+            error,
+        })
+    }
+
     /// What the UI asked of the window since the last call (`close_window`, `quit`,
     /// `set_fullscreen`).
     pub fn take_window(&mut self) -> Option<WindowRequest> {
@@ -410,6 +443,9 @@ impl Session {
                 });
                 Ok(Reply::Done)
             }
+            Request::MaterialPreviews { doc, key, size } => {
+                self.ask_previews(model, doc, key, size)
+            }
             Request::CloseWindow => {
                 self.window = Some(WindowRequest::Close);
                 Ok(Reply::Done)
@@ -489,6 +525,7 @@ fn run(model: &mut EditorModel, request: Request) -> Result<Reply, EditError> {
         | Request::DiscardRecovery
         | Request::KeepChanges { .. }
         | Request::Viewports { .. }
+        | Request::MaterialPreviews { .. }
         | Request::CloseWindow
         | Request::SetFullscreen { .. }
         | Request::Quit { .. }
@@ -663,6 +700,34 @@ fn display_name(file: &Path) -> String {
 
 fn same_file(a: &Path, b: &Path) -> bool {
     std::path::absolute(a).ok() == std::path::absolute(b).ok()
+}
+
+impl Session {
+    /// Queues a `material_previews` ask for the host, replacing an earlier one for `doc`.
+    fn ask_previews(
+        &mut self,
+        model: &EditorModel,
+        doc: DocId,
+        key: u32,
+        size: u32,
+    ) -> Result<Reply, IpcError> {
+        let file = model.file(doc).map_err(|e| ipc_error(&e))?;
+        if file.extension().is_none_or(|e| e != "fmat") {
+            return Err(bad_arguments(
+                "material_previews",
+                format!("{} is not a material", file.display()),
+            ));
+        }
+        if size == 0 || size > MAX_PREVIEW_SIZE {
+            return Err(bad_arguments(
+                "material_previews",
+                format!("thumbnails are 1 to {MAX_PREVIEW_SIZE} texels, not {size}"),
+            ));
+        }
+        self.previews.retain(|a| a.doc != doc);
+        self.previews.push(PreviewAsk { doc, key, size });
+        Ok(Reply::Done)
+    }
 }
 
 fn bad_arguments(command: &str, message: String) -> IpcError {

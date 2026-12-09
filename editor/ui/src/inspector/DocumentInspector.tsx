@@ -70,6 +70,8 @@ import type { Focus } from "../outliner/outline.ts";
 import { quaternionFromDegrees } from "../kit/rotation.ts";
 import { type FieldDef, lookup, rootOf, type Schema, type SchemaType, type StructDef } from "./schema.ts";
 import { schema } from "./schemaData.ts";
+import { layersOf } from "./stack.ts";
+import { StackPanel } from "./StackPanel.tsx";
 
 /** What the inspector shows of its document: a part an Outliner row chose (all of it by
  *  default), or the document's selection (one entry's fields; for several, the block that
@@ -162,6 +164,18 @@ export function DocumentInspector({ document, selection, attempt, scope = { kind
         </div>
         {(scope.kind === "all" || scope.kind === "selection") && <MultiEdit root={root} value={document.root} paths={order} />}
         <div className="inspector" aria-label={document.file} data-fe-id="inspector">
+          {scope.kind === "all" && document.root.format === "fe.material" && layersOf(document.root).length > 0 && (
+            <StackPanel
+              doc={doc}
+              root={document.root}
+              setLayers={(layers) => ctx.set("/layers", layers)}
+              showLayer={(i) => {
+                const at = `/layers/${i}`;
+                ctx.select(at, "single");
+                window.document.querySelector(`[data-fe-id="select:${at}"]`)?.scrollIntoView({ block: "nearest" });
+              }}
+            />
+          )}
           <Search value={search.trim().toLowerCase()}>
             {scope.kind === "all" ? (
               <StructFields def={root} value={document.root} path="" depth={0} />

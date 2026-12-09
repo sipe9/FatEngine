@@ -11,14 +11,16 @@ name = "fe-editor"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 fe_cook.workspace = true
 fe_editor_ipc.workspace = true
 fe_editor_model.workspace = true
+fe_material.workspace = true
+png.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-base64.workspace = true
 # The viewports: the game's own map setup and renderer (fe_game::view), on DirectComposition.
 fe_game = { workspace = true, features = ["editor"] }
 fe_math.workspace = true

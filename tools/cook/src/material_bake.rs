@@ -170,6 +170,19 @@ pub(crate) fn bake(
     Ok((cooked, derived))
 }
 
+/// The editor's thumbnails of `source`'s stack (see [`fm::Stack::previews`]), resolved and
+/// read as the bake does: what the panel shows is what the bake makes.
+pub(crate) fn previews(
+    ctx: &mut CookContext<'_>,
+    display: &Path,
+    source: &MaterialSource,
+    size: u32,
+) -> Result<fm::Previews, CookError> {
+    let resolved = resolve_materials(ctx, display, source)?;
+    let images = read_images(ctx, display, &resolved)?;
+    Ok(stack(&resolved, &images).previews(size))
+}
+
 /// `source` with each layer that takes another material's values (a library preset) turned
 /// into the texture set of that material's own values and textures, checked again as a whole.
 fn resolve_materials(
@@ -192,7 +205,7 @@ fn resolve_materials(
             return Err(CookError::invalid(
                 display,
                 format!(
-                    "layer '{}': material '{}' has layers of its own; a layer's source material                      must not",
+                    "layer '{}': material '{}' has layers of its own; a layer's source material must not",
                     layer.name, used.name
                 ),
             ));

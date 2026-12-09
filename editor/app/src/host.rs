@@ -102,6 +102,8 @@ pub(crate) struct Host {
     inbox: Rc<RefCell<Vec<String>>>,
     pub(crate) model: EditorModel,
     session: Session,
+    /// Material thumbnails baking in the background.
+    previews: crate::previews::Previews,
     pub(crate) webview2_version: String,
 }
 
@@ -177,6 +179,10 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
             session.set_engine_content(fe_cook::default_engine_content_dir());
             session
         },
+        crate::previews::Previews::new(
+            content.parent().unwrap_or(&project),
+            Some(&fe_cook::default_engine_content_dir()),
+        ),
         Viewports::new(
             &project,
             gpu,
@@ -260,6 +266,7 @@ pub fn run(args: Args) -> Result<i32, BoxError> {
         }
         host.serve();
         host.frame_viewports()?;
+        host.bake_previews();
         let now = Instant::now();
         if let Some(w) = watch.as_mut() {
             w.track(&host.model);
@@ -578,6 +585,7 @@ impl Host {
         data_dir: &Path,
         model: EditorModel,
         session: Session,
+        previews: crate::previews::Previews,
         viewports: Viewports,
     ) -> Result<Host, BoxError> {
         // Window: no redirection bitmap, so only DirectComposition content shows.
@@ -733,6 +741,7 @@ impl Host {
             inbox,
             model,
             session,
+            previews,
             webview2_version: String::new(),
         })
     }
@@ -745,6 +754,34 @@ impl Host {
             self.dcomp.Commit()?;
         }
         Ok(())
+    }
+
+    /// Starts the material thumbnails the UI asked for, from the documents as they stand, and
+    /// sends those that finished.
+    fn bake_previews(&mut self) {
+        for ask in self.session.take_previews() {
+            let job = self.model.file(ask.doc).and_then(|file| {
+                let value = serde_json::to_value(self.model.root(ask.doc)?)
+                    .map_err(|e| fe_editor_model::EditError::Failed(e.to_string()))?;
+                Ok(crate::previews::Job {
+                    ask,
+                    file: file.to_path_buf(),
+                    value,
+                })
+            });
+            match job {
+                Ok(job) => self.previews.ask(job),
+                // Closed since it asked.
+                Err(e) => {
+                    let out = self.session.material_previews(ask, Err(e.to_string()));
+                    self.post_all(&out);
+                }
+            }
+        }
+        for (ask, result) in self.previews.poll() {
+            let out = self.session.material_previews(ask, result);
+            self.post_all(&out);
+        }
     }
 
     /// Places the viewports where the UI last said, renders them, and tells the UI what the

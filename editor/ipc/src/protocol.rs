@@ -149,7 +149,19 @@ pub enum Request {
         /// page's.
         occluders: Vec<PageRect>,
     },
+    /// Thumbnails of material document `doc`'s layer stack, as it stands (`done`): the host
+    /// bakes them in the background and sends `material_previews` with the UI's `key`, so the
+    /// UI can drop answers to older asks. A newer ask for a document replaces one not started.
+    MaterialPreviews {
+        doc: DocId,
+        key: u32,
+        /// The side in texels (at most [`MAX_PREVIEW_SIZE`]).
+        size: u32,
+    },
 }
+
+/// The largest thumbnail `material_previews` makes.
+pub const MAX_PREVIEW_SIZE: u32 = 256;
 
 /// A rectangle of the page in CSS pixels from its top left.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
@@ -396,6 +408,16 @@ pub enum ServerMessage {
     Picked {
         doc: DocId,
     },
+    /// The thumbnails `material_previews` asked for (`key` as asked), or why there are none
+    /// (the stack's error, as a cook would report it).
+    MaterialPreviews {
+        doc: DocId,
+        key: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previews: Option<StackPreviews>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// A viewport's stats, for viewports that asked (`stats`).
     ViewportStats {
         viewport: String,
@@ -463,6 +485,27 @@ pub enum Reply {
     Names {
         names: Vec<String>,
     },
+}
+
+/// A material's layer stack as thumbnails: PNG data URLs (`data:image/png;base64,...`) of base
+/// colour in sRGB.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct StackPreviews {
+    /// The material's own values, under the layers.
+    pub base: String,
+    /// Bottom to top, as the document lists them.
+    pub layers: Vec<LayerPreviews>,
+}
+
+/// One layer's thumbnails.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct LayerPreviews {
+    /// The layer's source alone.
+    pub source: String,
+    /// Where it shows: its coverage, opacity included, as grey.
+    pub mask: String,
+    /// The stack up to and including this layer.
+    pub after: String,
 }
 
 /// A file `open` can open.

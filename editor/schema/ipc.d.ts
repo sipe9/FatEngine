@@ -230,6 +230,16 @@ export interface Item {
   path: string;
 }
 
+/** One layer's thumbnails. */
+export interface LayerPreviews {
+  /** The layer's source alone. */
+  source: string;
+  /** Where it shows: its coverage, opacity included, as grey. */
+  mask: string;
+  /** The stack up to and including this layer. */
+  after: string;
+}
+
 /**
  * One change to a document.
  *
@@ -330,6 +340,7 @@ export type Reply =
  * - `references`: The files that reference any of these files (or the files in these folders) by GUID (`names`), the named files themselves left out.
  * - `delete`: Deletes files (with their sidecars) and folders, to the recycle bin where the host has one (`done`). Open documents among them close; refused as `rename` is.
  * - `viewports`: Where the UI shows viewports (`done`): the whole list each time, so a viewport left out is gone. The host renders each one under the UI, in the hole the UI leaves for it.
+ * - `material_previews`: Thumbnails of material document `doc`'s layer stack, as it stands (`done`): the host bakes them in the background and sends `material_previews` with the UI's `key`, so the UI can drop answers to older asks. A newer ask for a document replaces one not started.
  */
 export type Request =
   | { type: "hello"; protocol: number }
@@ -357,7 +368,8 @@ export type Request =
   | { type: "duplicate"; name: string }
   | { type: "references"; names: string[] }
   | { type: "delete"; names: string[] }
-  | { type: "viewports"; dpr: number; viewports: ViewportRect[]; occluders: PageRect[] };
+  | { type: "viewports"; dpr: number; viewports: ViewportRect[]; occluders: PageRect[] }
+  | { type: "material_previews"; doc: number; key: number; size: number };
 
 /**
  * A message from the core.
@@ -371,6 +383,7 @@ export type Request =
  * - `notice`: Something to tell the user that no request asked for (a document reloaded because its file changed, autosave failing).
  * - `files_changed`: Files were added, removed or renamed under the content folder: list them again.
  * - `picked`: A click in a viewport changed the selection in document `doc` (the selection itself came in events before this): Details shows it.
+ * - `material_previews`: The thumbnails `material_previews` asked for (`key` as asked), or why there are none (the stack's error, as a cook would report it).
  * - `viewport_stats`: A viewport's stats, for viewports that asked (`stats`).
  * - `viewport_gizmo`: A viewport's keys changed its gizmo (Q W E R, X): the UI shows and keeps the choice.
  * - `confirm_close`: The window is closing with unsaved changes in these files: the UI asks whether to save them, then sends `quit`, or nothing to stay open.
@@ -385,6 +398,7 @@ export type ServerMessage =
   | { type: "notice"; text: string; error: boolean }
   | { type: "files_changed" }
   | { type: "picked"; doc: number }
+  | { type: "material_previews"; doc: number; key: number; previews?: StackPreviews | null; error?: string | null }
   | { type: "viewport_stats"; viewport: string; stats: ViewportStats }
   | { type: "viewport_gizmo"; viewport: string; gizmo: GizmoOptions }
   | { type: "confirm_close"; files: string[] };
@@ -407,6 +421,17 @@ export interface Snapshot {
   disk: DiskConflict[];
   /** The viewports' renderer. */
   renderer: RendererState;
+}
+
+/**
+ * A material's layer stack as thumbnails: PNG data URLs (`data:image/png;base64,...`) of base
+ * colour in sRGB.
+ */
+export interface StackPreviews {
+  /** The material's own values, under the layers. */
+  base: string;
+  /** Bottom to top, as the document lists them. */
+  layers: LayerPreviews[];
 }
 
 /**
