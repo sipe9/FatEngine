@@ -1,0 +1,122 @@
+{
+  "format": "fe.map",
+  "schema_version": 2,
+  "guid": "2acc565b-dc6d-4292-a510-5307098755f0",
+  "name": "MaterialLab",
+  "notes": "D-031 slice 3e: the LightingLab hall and courtyard with its material samples swapped by per-placement overrides. The metal row shows the engine library's calibrated metals (gold, copper, brass, aluminium, iron, chromium, west to east); the front row shows baked layer stacks (Content/Materials/Stacks): rusted iron, gold leaf on concrete, hex-tiled bricks, chipped paint on steel, snow settling between stones by a height blend, veined marble; the back wall is mossy bricks. SampleGame's camera dollies slowly along the rows under the afternoon sun.",
+  "settings": {
+    "clear_color": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scenes": [
+      {
+        "scene": "9420ff21-76c5-4949-bb6a-84a204b764d7",
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": 1.0,
+        "materials": [
+          {
+            "from": "ecfed357-082a-4508-931b-c24c4c75ac51",
+            "to": "09c54a06-6990-49e4-839b-6de87ca8b837"
+          },
+          {
+            "from": "b67e9d93-0807-448b-bb9a-a39002b05538",
+            "to": "a94e85c0-e9cd-495f-8deb-9bdc5cf3ee9c"
+          },
+          {
+            "from": "ccaf6644-03d2-437f-9e65-23f99fbfd407",
+            "to": "260719a0-01e7-4118-b231-12ba3836bcf9"
+          },
+          {
+            "from": "78c37090-35bb-4624-b3ea-736c1d19ff15",
+            "to": "a82003f1-064b-4af0-9349-6a770a781953"
+          },
+          {
+            "from": "2fcbb062-3f67-4579-886d-8415d0ce0695",
+            "to": "97da288c-7448-421a-ae8d-6f71f7eb434d"
+          },
+          {
+            "from": "e3eda4ae-ceb5-470a-9fd1-52afca45fe2c",
+            "to": "2c14fc49-b0a1-4f01-92c0-2072285dcda8"
+          },
+          {
+            "from": "6909885c-ea9b-43ba-bde9-94801b224c2f",
+            "to": "17effedc-7fd3-481e-92bd-aa2b1a283c29"
+          },
+          {
+            "from": "65d7682b-4af6-44ac-80d7-3b1bf2567545",
+            "to": "52a46699-7a98-403e-bb72-168c9c25c858"
+          },
+          {
+            "from": "85b4ddf0-2298-4171-bce3-4fb65fa5493a",
+            "to": "2390ce97-c64b-4e30-bf80-ef26d08c197e"
+          },
+          {
+            "from": "bc2e3c23-d463-4d97-b210-12c3cdae4ffd",
+            "to": "fdb2309c-b501-49e1-a826-c3f4726b2875"
+          },
+          {
+            "from": "91bb225d-0a0e-42d4-9709-e93ababe347f",
+            "to": "c320c164-b168-42fd-80f8-c4367158c667"
+          },
+          {
+            "from": "a70f2416-4868-4d70-9dae-c63b21400ef7",
+            "to": "0593c3f2-1a88-49b3-8d0e-68cd3d1f2fca"
+          },
+          {
+            "from": "244cc61f-be3b-405b-a596-e254c50d280d",
+            "to": "b918b525-ab29-4edf-a39d-085d3c2cfa4f"
+          }
+        ]
+      },
+      {
+        "scene": "a0922e25-1be6-4995-9ef8-7ca3c1424787",
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": 1.0
+      },
+      {
+        "scene": "c8c61f52-f7c0-48d9-9293-8e36eda5a04a",
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": 1.0
+      }
+    ],
+    "lighting": {
+      "ev100": 14.0,
+      "atmosphere": {},
+      "time_of_day": {
+        "latitude": 45.0,
+        "day": 172.0,
+        "hour": 16.5
+      },
+      "auto_exposure": {}
+    }
+  }
+}

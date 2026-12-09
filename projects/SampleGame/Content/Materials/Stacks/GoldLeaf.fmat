@@ -1,0 +1,65 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "52a46699-7a98-403e-bb72-168c9c25c858",
+  "name": "GoldLeaf",
+  "base_color": [
+    0.51,
+    0.51,
+    0.51,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.6,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {},
+  "layers": [
+    {
+      "name": "Leaf",
+      "source": {
+        "type": "material",
+        "material": "09c54a06-6990-49e4-839b-6de87ca8b837"
+      },
+      "mask": [
+        {
+          "type": "noise",
+          "kind": "cellular",
+          "period": [
+            12,
+            6
+          ],
+          "seed": 7,
+          "invert": true,
+          "range": [
+            0.6,
+            0.66
+          ]
+        },
+        {
+          "type": "noise",
+          "period": [
+            4,
+            2
+          ],
+          "octaves": 3,
+          "seed": 8,
+          "range": [
+            0.4,
+            0.6
+          ]
+        }
+      ]
+    }
+  ],
+  "bake_size": [
+    1024,
+    512
+  ]
+}

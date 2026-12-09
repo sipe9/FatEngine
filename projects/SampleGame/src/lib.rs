@@ -279,6 +279,77 @@ pub fn lab_shot(tick: u64) -> LabShot {
     }
 }
 
+/// The map whose camera is [`material_lab_camera`] (D-031 slice 3e): the material library and
+/// baked layer stacks on the `LightingLab` samples.
+pub const MATERIAL_LAB_MAP: &str = "MaterialLab";
+/// Ticks of one [`material_lab_camera`] pass along the rows (10 s at 120 Hz).
+pub const MATERIAL_LAB_TICKS: u64 = 1200;
+/// Ticks the [`material_lab_camera`] holds still at each end (2 s).
+pub const MATERIAL_LAB_HOLD: u64 = 240;
+
+/// The `MaterialLab` camera at `tick`: a slow dolly along the two sphere rows (z −2 and 1, x
+/// −6.25 to 6.25, `make_lab.py`), west to east and back, eased at the ends, from high enough
+/// in front to see the back row over the front one. It holds still at each end, the first
+/// hold at tick 0: the golden test captures there, as auto exposure reads its histogram back
+/// a timing-dependent number of frames late, which a moving view would turn into a
+/// run-to-run difference. A function of the tick only.
+pub fn material_lab_camera(tick: u64) -> Camera {
+    let leg = MATERIAL_LAB_HOLD + MATERIAL_LAB_TICKS;
+    let at = tick % (2 * leg);
+    let moving =
+        |into: u64| (into.saturating_sub(MATERIAL_LAB_HOLD)) as f32 / MATERIAL_LAB_TICKS as f32;
+    let t = if at < leg {
+        moving(at)
+    } else {
+        1.0 - moving(at - leg)
+    };
+    let eased = t * t * (3.0 - 2.0 * t);
+    let x = -5.0 + 10.0 * eased;
+    Camera {
+        position: Vec3::new(x, 2.6, 4.6),
+        target: Vec3::new(x, 0.7, -0.5),
+        up: Vec3::Y,
+        fov_y: 55f32.to_radians(),
+        near: 0.05,
+        far: 300.0,
+    }
+}
+
+/// The map whose camera is [`sponza_camera`]: the Khronos glTF sample Sponza
+/// (`SourceArt/Sponza`), a test scene for GI, shadows and alpha-masked foliage.
+pub const SPONZA_MAP: &str = "Sponza";
+/// Ticks the [`sponza_camera`] holds still at each end of the nave (2 s at 60 Hz).
+pub const SPONZA_HOLD: u64 = 120;
+/// Ticks of one [`sponza_camera`] walk down the nave (20 s).
+pub const SPONZA_WALK: u64 = 1200;
+/// Ticks the [`sponza_camera`] takes to turn round at the end of a walk (3 s).
+pub const SPONZA_TURN: u64 = 180;
+
+/// The `Sponza` camera at `tick`: at eye height on the nave's centre line (z 0; the floor is
+/// at y 0 and runs x −11.4 to 10.4 m), holding still facing east, walking east from x −9.5 to
+/// 8.5, eased at the ends, turning round, and back the same way. It holds still from tick 0,
+/// so a golden captured there sees a still view. A function of the tick only.
+pub fn sponza_camera(tick: u64) -> Camera {
+    let leg = SPONZA_HOLD + SPONZA_WALK + SPONZA_TURN;
+    let at = tick % (2 * leg);
+    let (back, into) = (at >= leg, at % leg);
+    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+    let walked =
+        ease((into.saturating_sub(SPONZA_HOLD).min(SPONZA_WALK)) as f32 / SPONZA_WALK as f32);
+    let turned = ease((into.saturating_sub(SPONZA_HOLD + SPONZA_WALK)) as f32 / SPONZA_TURN as f32);
+    let along = if back { 1.0 - walked } else { walked };
+    let position = Vec3::new(-9.5 + 18.0 * along, 1.7, 0.0);
+    let yaw = (f32::from(u8::from(back)) + turned) * std::f32::consts::PI;
+    Camera {
+        position,
+        target: position + Vec3::new(yaw.cos(), 0.18, yaw.sin()),
+        up: Vec3::Y,
+        fov_y: 70f32.to_radians(),
+        near: 0.05,
+        far: 200.0,
+    }
+}
+
 /// The map whose camera is [`cornell_camera`] (M7.9, a global illumination exit demo).
 pub const GI_CORNELL_MAP: &str = "GICornell";
 
@@ -628,6 +699,12 @@ impl Game for SampleGame {
             } else if self.map_name == GI_CORNELL_MAP {
                 ctx.scene.frame_label = Some("still");
                 cornell_camera()
+            } else if self.map_name == MATERIAL_LAB_MAP {
+                ctx.scene.frame_label = Some("dolly");
+                material_lab_camera(ctx.tick.0)
+            } else if self.map_name == SPONZA_MAP {
+                ctx.scene.frame_label = Some("walk");
+                sponza_camera(ctx.tick.0)
             } else if let Some(props) = &self.interior {
                 let shot = interior_shot(ctx.tick.0);
                 ctx.scene.frame_label = Some(shot.label);
@@ -1052,6 +1129,32 @@ mod tests {
     }
 
     #[test]
+    fn the_sponza_walk_stays_in_the_nave_without_jumps() {
+        let period = 2 * (SPONZA_HOLD + SPONZA_WALK + SPONZA_TURN);
+        let forward = |c: &Camera| (c.target - c.position).normalize();
+        // Still through the first hold, facing east.
+        assert_eq!(sponza_camera(0), sponza_camera(SPONZA_HOLD));
+        assert!(forward(&sponza_camera(0)).x > 0.9);
+        // Facing west after the first turn, at the east end.
+        let east = sponza_camera(SPONZA_HOLD + SPONZA_WALK + SPONZA_TURN);
+        assert!(forward(&east).x < -0.9);
+        assert!((east.position.x - 8.5).abs() < 1e-4);
+        for tick in 0..=period {
+            let (a, b) = (sponza_camera(tick), sponza_camera(tick + 1));
+            assert!((-11.4..=10.4).contains(&a.position.x), "tick {tick}");
+            assert!(
+                a.position.distance(b.position) < 0.05,
+                "tick {tick} moves too far"
+            );
+            assert!(
+                forward(&a).dot(forward(&b)) > 0.999,
+                "tick {tick} turns too fast"
+            );
+        }
+        assert_eq!(sponza_camera(period + 7), sponza_camera(7));
+    }
+
+    #[test]
     fn the_outdoor_day_runs_from_six_to_eight_with_its_labels() {
         let at = |tick| outdoor_shot(tick);
         assert_eq!((at(0).time.hour, at(0).label), (6.0, "morning"));
@@ -1067,5 +1170,28 @@ mod tests {
             let next = at(tick + 1).time.sun_direction();
             assert!(d.dot(next) > 0.9999, "tick {tick}");
         }
+    }
+    #[test]
+    fn the_material_lab_camera_dollies_along_the_rows_and_back() {
+        let at = |tick| material_lab_camera(tick).position.x;
+        let (hold, leg) = (MATERIAL_LAB_HOLD, MATERIAL_LAB_HOLD + MATERIAL_LAB_TICKS);
+        assert_eq!(at(0), -5.0, "starts west");
+        assert_eq!(at(hold), -5.0, "and holds there");
+        assert_eq!(at(leg), 5.0, "east after one pass");
+        assert_eq!(at(leg + hold), 5.0, "holds there");
+        assert_eq!(at(2 * leg), -5.0, "and back");
+        assert_eq!(
+            at(hold + MATERIAL_LAB_TICKS / 2),
+            at(leg + hold + MATERIAL_LAB_TICKS / 2)
+        );
+        let mut previous = at(0);
+        for tick in 1..=2 * leg {
+            let x = at(tick);
+            assert!((x - previous).abs() < 0.02, "smooth at {tick}");
+            assert!((-5.0..=5.0).contains(&x));
+            previous = x;
+        }
+        let c = material_lab_camera(0);
+        assert!(c.position.y > c.target.y, "looks down over the front row");
     }
 }

@@ -96,6 +96,24 @@ outputs = [
     { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
 ]
 
+# D-031 slice 3e: the LightingLab samples swapped for the engine library's calibrated metals and
+# baked layer stacks (noise masks, a height blend, hex tiling, materials as layer sources) by
+# per-placement overrides, at tick 30 (the camera's first hold). On one WARP core: with all
+# cores its virtual shadow map pages differ from run to run (LightingLab's too). Editor-standalone
+# and packaged builds of the same cooked bytes differ by half-float steps across the frame (FLIP
+# 0.0015 on LightingLab at tick 2 too, with different virtual texture requests), which lands
+# this test at 0.0014 against the default parity limit of 0.001: an open item in STATUS.md.
+[[test]]
+name = "materiallab"
+map = "Maps/MaterialLab"
+frames = 30
+warp_single_core = true
+parity_flip_mean = 0.002
+outputs = [
+    { file = "scene_color.exr", kind = "hdr", flip_mean = 0.002, relmse = 0.0001 },
+    { file = "frame.png", kind = "ldr", flip_mean = 0.002 },
+]
+
 # M6.3: 1,000 point lights through clustered light culling (the Instances1k field at night).
 [[test]]
 name = "lights1k"

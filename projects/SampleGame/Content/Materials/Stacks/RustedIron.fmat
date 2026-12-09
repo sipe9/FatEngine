@@ -1,0 +1,89 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "17effedc-7fd3-481e-92bd-aa2b1a283c29",
+  "name": "RustedIron",
+  "base_color": [
+    0.53,
+    0.513,
+    0.494,
+    1.0
+  ],
+  "metallic": 1.0,
+  "roughness": 0.45,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {},
+  "layers": [
+    {
+      "name": "Rust",
+      "source": {
+        "type": "fill",
+        "base_color": [
+          0.2,
+          0.075,
+          0.03,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.9
+      },
+      "mask": [
+        {
+          "type": "noise",
+          "period": [
+            6,
+            3
+          ],
+          "octaves": 4,
+          "seed": 3,
+          "range": [
+            0.48,
+            0.62
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Pits",
+      "source": {
+        "type": "fill",
+        "base_color": [
+          0.08,
+          0.035,
+          0.02,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 1.0
+      },
+      "mask": [
+        {
+          "type": "noise",
+          "kind": "cellular",
+          "period": [
+            24,
+            12
+          ],
+          "seed": 5,
+          "invert": true,
+          "range": [
+            0.75,
+            0.9
+          ]
+        }
+      ],
+      "opacity": 0.8
+    }
+  ],
+  "bake_size": [
+    1024,
+    512
+  ]
+}

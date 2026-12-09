@@ -1,0 +1,73 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "0593c3f2-1a88-49b3-8d0e-68cd3d1f2fca",
+  "name": "VeinedMarble",
+  "base_color": [
+    0.83,
+    0.791,
+    0.753,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.2,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {},
+  "layers": [
+    {
+      "name": "Veins",
+      "source": {
+        "type": "fill",
+        "base_color": [
+          0.12,
+          0.12,
+          0.13,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.3
+      },
+      "mask": [
+        {
+          "type": "noise",
+          "period": [
+            3,
+            2
+          ],
+          "octaves": 4,
+          "seed": 17,
+          "range": [
+            0.47,
+            0.5
+          ]
+        },
+        {
+          "type": "noise",
+          "period": [
+            3,
+            2
+          ],
+          "octaves": 4,
+          "seed": 17,
+          "invert": true,
+          "range": [
+            0.47,
+            0.5
+          ],
+          "combine": "min"
+        }
+      ]
+    }
+  ],
+  "bake_size": [
+    1024,
+    512
+  ]
+}

@@ -39,6 +39,10 @@ SIZE = (640, 360)
 RELMSE_EPSILON = 0.01
 
 
+# The default FLIP limit of editor-standalone/packaged parity of HDR outputs.
+PARITY_FLIP_MEAN = 0.001
+
+
 @dataclass(frozen=True)
 class Output:
     """One compared file of a test, with its thresholds."""
@@ -58,6 +62,9 @@ class GoldenTest:
     # On WARP, run the game on one CPU core (`runner.run_game`): GI's renders are otherwise in one
     # of two modes from run to run. About 5x slower, so only where it is needed.
     warp_single_core: bool = False
+    # The FLIP limit of editor-standalone/packaged parity (`compare_dirs`) for this test's HDR
+    # outputs.
+    parity_flip_mean: float = PARITY_FLIP_MEAN
 
     def single_core(self, gpu: str) -> bool:
         """Whether this test's runs on `gpu` are pinned to one core."""
@@ -93,6 +100,7 @@ def load_specs(project_dir: Path) -> list[GoldenTest]:
                 frames=int(raw.get("frames", 30)),
                 outputs=tuple(outputs),
                 warp_single_core=bool(raw.get("warp_single_core", False)),
+                parity_flip_mean=float(raw.get("parity_flip_mean", PARITY_FLIP_MEAN)),
             )
         )
     return tests

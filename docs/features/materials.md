@@ -370,13 +370,28 @@ Presentation only. Materials and instances are content; nothing replicates. Game
 - **Albedo validation** (`material.albedo`, a warning in `fe validate`): a base colour that no texture multiplies (the material's own, a fill's, an untextured set's) must be within measured ranges: a dielectric's linear luminance between 0.01 and 0.9 (charcoal is about 0.02, fresh snow 0.85), a metal's at least 0.3 (titanium's is about 0.4). Partly metallic values (mask transitions) are not checked; `Validation.toml` sets the ranges. SampleGame's materials and the library pass.
 - **Verified:** cook tests (`imported_tests.rs`): a layer using `Mat/Mat` bakes byte for byte as the texture set of its values and textures; editing the material rebakes the stack; an instance with a roughness override stands in for it (the baked roughness follows); a material with layers, the material itself and a texture are refused; an instance of a stack that reads a texture bakes (both fail with references resolved only directly). Validation tests: a white and a pitch-black dielectric, a dark metal and a white fill warn; charcoal, gold, a textured and a half-metallic colour do not; the range is configurable; every library preset is valid, untextured, fully metallic or not, and passes the rule.
 
+## Implemented (slice 3e, second part: MaterialLab, 2026-12-09)
+
+- **The map** (`Maps/MaterialLab`): the LightingLab hall without its 1,000 point lights, with its sample spheres swapped by per-placement overrides (slice 1c). The metal row shows six library presets (gold, copper, brass, aluminium, iron, chromium); the back row shows six stack materials from `Materials/Stacks`; the brick wall is a seventh stack. SampleGame dollies the camera along the rows and back (`material_lab_camera`: a 4-second hold at each end, 20 seconds in all).
+- **The stacks**, one per feature of slice 3:
+  - `RustedIron`: rust in gradient noise over the iron preset's values, with pits in cellular noise.
+  - `GoldLeaf`: the Gold preset as a material source over concrete, masked by cellular and gradient noise.
+  - `HexBricks`: the brick material as a source, hex tiled without rotation.
+  - `PaintedSteel`: chipped blue paint in value noise over stainless steel, with the normal passed through.
+  - `SnowAndStone`: snow over stones by a height blend, broken up by noise.
+  - `VeinedMarble`: veins as a band of gradient noise, two masks combined by `min`.
+  - `MossyBricks`: moss in gradient noise over the bricks, for the wall.
+
+  All are within the albedo ranges (`fe validate`: no warnings).
+- **Verified:** the `materiallab` golden at tick 30, on one WARP core (with all cores the virtual shadow map pages differ from run to run). Its editor-standalone/packaged parity limit is FLIP 0.002 (`parity_flip_mean`), not 0.001. The two builds cook byte-identical content (checked with `fe-cook cook --config editor`), but their frames differ by half-float steps across the whole image; LightingLab shows the same at tick 2 (FLIP 0.0015), together with different virtual texture requests. This is an open item in [STATUS.md](../STATUS.md). SampleGame has a unit test for the camera's holds and dolly.
+
 ## Work breakdown
 
 Each slice ends with its exit test and, where it touches shading speed, an `fe perf` A/B.
 
 1. **Instances as data.** (a) ✅ The material table (rows and parameter blocks), runtime instances with overrides, uploads of the changed span only; no visual change. (b) ✅ `.fmi` instance assets: cook, editor, hot reload. (c) ✅ Per-placement material overrides, so a map can use an instance without editing the mesh. `.fmat` v2 with the one-layer upgrade moves to slice 3, where layers first mean something.
 2. **Classification and bins.** (a) ✅ `vis-classify` and indirect shading per bin (background and `standard`), measured against the uber-shader; bins only when materials use more than one program. (b) ✅ `unlit`. (c) ✅ `standard-coat` (the coat lobe).
-3. **Cooked stacks.** (a) ✅ Derived cooked assets: one source cooks to several assets with stable GUIDs. (b) ✅ `fe_material`'s recipe model and a CPU evaluator; `.fmat` `layers` (fill and texture-set sources, masks, blends, normals blended by reoriented normal mapping) over the material's own values; the material processor bakes a stack into derived textures that the cooked material references. (c) ✅ The HLSL node library and the GPU compose program, matched against the CPU evaluator. (d) ✅ Noise masks, height blends, hex tiling and cooked virtual-texture output. (e) ✅ The calibrated library (material sources, albedo validation); stack materials in SampleGame and the stack in the editor's material panel to come.
+3. **Cooked stacks.** (a) ✅ Derived cooked assets: one source cooks to several assets with stable GUIDs. (b) ✅ `fe_material`'s recipe model and a CPU evaluator; `.fmat` `layers` (fill and texture-set sources, masks, blends, normals blended by reoriented normal mapping) over the material's own values; the material processor bakes a stack into derived textures that the cooked material references. (c) ✅ The HLSL node library and the GPU compose program, matched against the CPU evaluator. (d) ✅ Noise masks, height blends, hex tiling and cooked virtual-texture output. (e) ✅ The calibrated library (material sources, albedo validation) and the MaterialLab map of presets and stacks; the stack in the editor's material panel to come.
 4. **Composed tiles.** The `vt-compose` pass, compose scheduling in the streamer, uncompressed composed atlases, generation-based invalidation; live edits in the editor. The material editor panel and preview.
 5. **Mesh bakes and generator masks.** Bake sets from the virtual geometry source, unique UVs, (material, mesh) composition, smart materials.
 6. **The expression graph and live programs.** Typed nodes, domain inference, codegen of `evaluate_material`, live budgets, masked alpha functions.

@@ -1,0 +1,62 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "fdb2309c-b501-49e1-a826-c3f4726b2875",
+  "name": "PaintedSteel",
+  "base_color": [
+    0.669,
+    0.639,
+    0.598,
+    1.0
+  ],
+  "metallic": 1.0,
+  "roughness": 0.3,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {},
+  "layers": [
+    {
+      "name": "Paint",
+      "source": {
+        "type": "fill",
+        "base_color": [
+          0.04,
+          0.1,
+          0.3,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.45
+      },
+      "mask": [
+        {
+          "type": "noise",
+          "kind": "value",
+          "period": [
+            8,
+            4
+          ],
+          "octaves": 5,
+          "seed": 11,
+          "range": [
+            0.3,
+            0.33
+          ]
+        }
+      ],
+      "blend": {
+        "normal": "pass_through"
+      }
+    }
+  ],
+  "bake_size": [
+    1024,
+    512
+  ]
+}

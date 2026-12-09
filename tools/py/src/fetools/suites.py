@@ -1381,7 +1381,9 @@ def golden_suite(
                 )
                 problems += runner.clean_exit_problems(run, ticks=test.frames, expect_logs=True)
                 if not problems:
-                    problems += golden.compare_dirs(out, scratch / test.name, test, 0.001)
+                    problems += golden.compare_dirs(
+                        out, scratch / test.name, test, test.parity_flip_mean
+                    )
             report.add("golden: editor-standalone matches packaged (linear scene color)", problems)
         index = golden.write_report(ctx.root / "test-results" / "golden", results)
     print(f"golden report: {index}")

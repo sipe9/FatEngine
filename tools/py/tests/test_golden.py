@@ -128,6 +128,12 @@ def test_gi_goldens_run_on_one_core_on_warp_only() -> None:
     assert not tests["boot"].single_core("warp")
 
 
+def test_parity_limits_default_and_can_be_loosened_per_test() -> None:
+    tests = {t.name: t for t in golden.load_specs(ROOT / "projects" / "SampleGame")}
+    assert tests["boot"].parity_flip_mean == golden.PARITY_FLIP_MEAN
+    assert tests["materiallab"].parity_flip_mean > golden.PARITY_FLIP_MEAN
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="process affinity is pinned on Windows only")
 def test_single_core_capture_runs_the_child_on_one_core() -> None:
     script = (

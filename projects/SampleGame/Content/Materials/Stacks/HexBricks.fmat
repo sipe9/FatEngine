@@ -1,0 +1,54 @@
+{
+  "format": "fe.material",
+  "schema_version": 1,
+  "guid": "2390ce97-c64b-4e30-bf80-ef26d08c197e",
+  "name": "HexBricks",
+  "base_color": [
+    0.51,
+    0.51,
+    0.51,
+    1.0
+  ],
+  "metallic": 0.0,
+  "roughness": 0.85,
+  "emissive": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "alpha_mode": "opaque",
+  "alpha_cutoff": 0.5,
+  "double_sided": false,
+  "textures": {},
+  "layers": [
+    {
+      "name": "Bricks",
+      "source": {
+        "type": "material",
+        "material": "244cc61f-be3b-405b-a596-e254c50d280d",
+        "transform": {
+          "scale": [
+            3.0,
+            1.5
+          ],
+          "offset": [
+            0.0,
+            0.0
+          ]
+        },
+        "hex": {
+          "cells": [
+            6,
+            3
+          ],
+          "sharpness": 6,
+          "rotate": false
+        }
+      }
+    }
+  ],
+  "bake_size": [
+    1024,
+    512
+  ]
+}
