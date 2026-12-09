@@ -463,3 +463,88 @@ fn the_visibility_path_matches_the_forward_path() {
     }
     assert_clean(&device);
 }
+
+/// Shading bins (D-031) shade exactly what one dispatch over every pixel shades: forced on, the
+/// visibility path renders the depth scene and the mixed field bit for bit as without them, and
+/// only then classifies (every material here is on the standard program).
+#[test]
+fn shading_bins_shade_what_one_dispatch_shades() {
+    let device = Arc::new(device());
+    let mut depth = Scene::new();
+    depth.background = [0.0, 0.0, 1.0];
+    depth.camera = Camera {
+        position: Vec3::new(0.0, 0.0, 6.0),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    depth.set(1, &cube_at(0.0, [0.0, 1.0, 0.0]));
+    for (name, scene) in [("depth", depth), ("field", field_scene())] {
+        let render = |bins: bool| {
+            let mut p = scene_presenter(&device);
+            p.enable_visibility(&visibility_library())
+                .expect("visibility");
+            p.set_scene_path(ScenePath::Visibility).expect("path");
+            p.set_force_shading_bins(bins);
+            let mut scene = scene.clone();
+            let mut image = None;
+            for _ in 0..4 {
+                p.present_scene(&DrawList::default(), Some(&mut scene), SIZE)
+                    .expect("present");
+                image = p.capture().expect("capture");
+            }
+            let classified = p.gpu_timings().iter().any(|t| t.name == "vis-classify");
+            (image.expect("frame"), classified)
+        };
+        let (one, one_classified) = render(false);
+        let (binned, binned_classified) = render(true);
+        assert!(!one_classified, "{name}: one program, no classification");
+        assert!(binned_classified, "{name}: forced bins classify");
+        assert!(one.rgba == binned.rgba, "{name}: bins change the image");
+    }
+    assert_clean(&device);
+}
+
+/// Shading bins (D-031) past 65,535 tiles: 4096 x 1040 pixels are 66,560 tiles, nearly all
+/// background, so the background bin's dispatch is two-dimensional. Every tile must still be
+/// shaded: each pixel away from the cube is the background.
+#[test]
+fn shading_bins_cover_every_tile_past_one_dispatch_row() {
+    const BIG: (u32, u32) = (4096, 1040);
+    let device = Arc::new(device());
+    let mut p = presenter(&device, PresentTarget::Offscreen, BIG);
+    p.enable_scene(&scene_library()).expect("scene");
+    p.enable_visibility(&visibility_library())
+        .expect("visibility");
+    p.set_scene_path(ScenePath::Visibility).expect("path");
+    p.set_force_shading_bins(true);
+    let mut scene = Scene::new();
+    scene.background = [0.2, 0.4, 0.6];
+    scene.camera = Camera {
+        position: Vec3::new(0.0, 0.0, 6.0),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    scene.set(1, &cube_at(0.0, [0.0, 1.0, 0.0]));
+    p.present_scene(&DrawList::default(), Some(&mut scene), BIG)
+        .expect("present");
+    let image = p.capture().expect("capture").expect("frame");
+    let background = image.pixel(0, 0);
+    let (cx, cy) = (BIG.0 / 2, BIG.1 / 2);
+    assert_ne!(image.pixel(cx, cy), background, "the cube is drawn");
+    let mut wrong = 0usize;
+    for y in 0..BIG.1 {
+        for x in 0..BIG.0 {
+            // The cube covers well under 300 pixels either way of the centre.
+            let near = x.abs_diff(cx) < 300 && y.abs_diff(cy) < 300;
+            if !near && image.pixel(x, y) != background {
+                wrong += 1;
+            }
+        }
+    }
+    assert_eq!(
+        wrong, 0,
+        "pixels away from the cube that are not the background"
+    );
+    drop(p);
+    assert_clean(&device);
+}

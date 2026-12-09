@@ -462,6 +462,14 @@ impl GpuPresenter {
         }
     }
 
+    /// Tests: shade the visibility path in bins even with one material program (see
+    /// [`crate::scene_gpu::SceneRenderer::set_force_shading_bins`]).
+    pub fn set_force_shading_bins(&mut self, on: bool) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_force_shading_bins(on);
+        }
+    }
+
     /// The virtual geometry LOD threshold in pixels.
     pub fn set_lod_threshold(&mut self, pixels: f32) {
         if let Some(scene) = &mut self.scene {

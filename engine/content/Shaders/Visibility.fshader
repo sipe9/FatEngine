@@ -3,7 +3,7 @@
   "schema_version": 1,
   "guid": "55a7aebe-cf37-47bf-b241-587f76ce662e",
   "name": "Visibility",
-  "notes": "Visibility buffer path (M4.2-M4.6): cluster culling, BVH LOD selection over resident pages with page requests, two-pass HZB occlusion, mesh-shader and compute (software) raster with 64-bit atomics, compute material pass and debug views (fe_render::scene_gpu).",
+  "notes": "Visibility buffer path (M4.2-M4.6): cluster culling, BVH LOD selection over resident pages with page requests, two-pass HZB occlusion, mesh-shader and compute (software) raster with 64-bit atomics, compute material pass (in shading bins, classification and one indirect dispatch per bin, when materials use more than one program) and debug views (fe_render::scene_gpu).",
   "source": "Visibility.hlsl",
   "max_permutations": 1,
   "entries": [
@@ -65,6 +65,26 @@
     {
       "name": "vis_shade",
       "function": "vis_shade",
+      "stage": "compute"
+    },
+    {
+      "name": "vis_classify",
+      "function": "vis_classify",
+      "stage": "compute"
+    },
+    {
+      "name": "vis_bin_args",
+      "function": "vis_bin_args",
+      "stage": "compute"
+    },
+    {
+      "name": "vis_shade_background",
+      "function": "vis_shade_background",
+      "stage": "compute"
+    },
+    {
+      "name": "vis_shade_standard",
+      "function": "vis_shade_standard",
       "stage": "compute"
     },
     {

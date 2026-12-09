@@ -938,7 +938,14 @@ pub struct SceneFrame {
     /// The integrated volume's SRV and the linear clamp sampler `fog_apply` reads it with, the
     /// UAV of the ambient light's coarse grid (with probe GI); w unused.
     pub fog_lookup: [u32; 4],
+    /// Shading bins (D-031; visibility path): the UAV of the bins (per bin, its dispatch's group
+    /// counts and its tile count), the UAV of the tile lists (the bins' counts first, then
+    /// each bin's list), the entries of one bin's list, the bins.
+    pub bins: [u32; 4],
 }
+
+/// Shading bins (D-031, `vis_classify`): the background, then one per material program.
+pub const SHADING_BINS: u32 = 2;
 
 /// One cascade of the probe clipmap (M7.5, `Probes.hlsli`): its grid's first probe as a world
 /// cell (in this cascade's spacings), the spacing in metres, its first probe's index among all

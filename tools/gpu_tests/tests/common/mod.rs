@@ -247,6 +247,10 @@ pub fn visibility_library() -> ShaderLibrary {
             ("vis_ms", Stage::Mesh, ShaderStage::Mesh),
             ("vis_ps", Stage::Pixel, ShaderStage::Pixel),
             ("vis_shade", Stage::Compute, ShaderStage::Compute),
+            ("vis_classify", Stage::Compute, ShaderStage::Compute),
+            ("vis_bin_args", Stage::Compute, ShaderStage::Compute),
+            ("vis_shade_background", Stage::Compute, ShaderStage::Compute),
+            ("vis_shade_standard", Stage::Compute, ShaderStage::Compute),
             ("vis_gi_gather", Stage::Compute, ShaderStage::Compute),
             (
                 "vis_screen_probe_place",

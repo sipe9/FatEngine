@@ -410,7 +410,7 @@ struct DebugLineParams
     uint3 reserved; // offset 52
 };
 
-// 1584 bytes
+// 1600 bytes
 struct SceneFrame
 {
     float4x4 view_projection; // offset 0
@@ -504,6 +504,7 @@ struct SceneFrame
     float4 fog_params; // offset 1536
     float4 fog_jitter; // offset 1552
     uint4 fog_lookup; // offset 1568
+    uint4 bins; // offset 1584
 };
 
 // 64 bytes

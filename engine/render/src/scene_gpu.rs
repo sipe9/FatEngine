@@ -62,9 +62,9 @@ use crate::types::{
     MATERIAL_FLAG_MASKED, MATERIAL_PROGRAM_STANDARD, MATERIAL_TABLE_HEADER, MAX_HZB_LEVELS,
     MAX_SHADOW_VIEWS, MAX_VISIBLE_CLUSTERS, NO_TEXTURE, RT_LIGHT_GRID_CELLS, RT_LIGHT_GRID_CLAMPED,
     RT_REFERENCE_PIXEL_CENTER, ResolveParams, RtParams, SCREEN_PROBES_HISTORY, SCREEN_PROBES_ON,
-    SHADOW_VIEW_RESET, ScatterParams, SceneFrame, SceneVertex, SelectParams, ShadowParams,
-    StabilityParams, TaaParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG, VisCluster,
-    VisParams,
+    SHADING_BINS, SHADOW_VIEW_RESET, ScatterParams, SceneFrame, SceneVertex, SelectParams,
+    ShadowParams, StabilityParams, TaaParams, VSM_LEVELS, VSM_PAGE, VSM_PAGES, VT_TEXTURE_FLAG,
+    VisCluster, VisParams,
 };
 
 /// Shader library of the GPU scene.
@@ -578,7 +578,14 @@ struct VisPipelines {
     args: ComputePipeline,
     raster: GraphicsPipeline,
     software: ComputePipeline,
-    shade: ComputePipeline,
+    /// Shading without bins: every pixel in one dispatch (the standard program or the
+    /// background), while every material is on the standard program.
+    shade_all: ComputePipeline,
+    /// Shading bins (D-031): classification, the bins' dispatch arguments, and each bin's
+    /// kernel (background, standard).
+    classify: ComputePipeline,
+    bin_args: ComputePipeline,
+    shade: [ComputePipeline; SHADING_BINS as usize],
     /// The probes' light at each pixel before shading (M7.9).
     gi_gather: ComputePipeline,
     /// Screen probe placement (GI v2 step 2).
@@ -629,7 +636,13 @@ impl VisPipelines {
             args: compute("cluster_args")?,
             raster,
             software: compute("vis_sw")?,
-            shade: compute("vis_shade")?,
+            shade_all: compute("vis_shade")?,
+            classify: compute("vis_classify")?,
+            bin_args: compute("vis_bin_args")?,
+            shade: [
+                compute("vis_shade_background")?,
+                compute("vis_shade_standard")?,
+            ],
             gi_gather: compute("vis_gi_gather")?,
             screen_probe_place: compute("vis_screen_probe_place")?,
             gtao_depth: compute("vis_gtao_depth")?,
@@ -1146,6 +1159,45 @@ impl GiGatherTextures {
             specular,
             normal,
             layouts: [TextureLayout::Undefined; 3],
+        })
+    }
+}
+
+/// The shading bins' buffers (D-031, `vis_classify` in `Visibility.hlsl`), kept across frames
+/// and sized by the render size's 8 x 8 tiles: per bin, its dispatch's group counts and its tile
+/// count (`uint4`); and the tile lists, the bins' counts (`uint4` each) then each bin's list,
+/// room for every tile.
+#[derive(Debug)]
+struct ShadingBins {
+    tiles_per_bin: u32,
+    bins: Buffer,
+    bins_uav: Descriptor,
+    bins_state: BufferAccess,
+    tiles: Buffer,
+    tiles_uav: Descriptor,
+    tiles_state: BufferAccess,
+}
+
+impl ShadingBins {
+    fn new(device: &Device, tiles_per_bin: u32) -> Result<ShadingBins> {
+        let bins = device.create_buffer(
+            u64::from(SHADING_BINS) * 16,
+            MemoryKind::Gpu,
+            "fe.scene.shading_bins",
+        )?;
+        let tiles = device.create_buffer(
+            u64::from(SHADING_BINS) * (1 + u64::from(tiles_per_bin)) * 16,
+            MemoryKind::Gpu,
+            "fe.scene.shading_bin_tiles",
+        )?;
+        Ok(ShadingBins {
+            tiles_per_bin,
+            bins_uav: device.create_buffer_uav(&bins, U32)?,
+            bins,
+            bins_state: BufferAccess::None,
+            tiles_uav: device.create_buffer_uav(&tiles, F32X4)?,
+            tiles,
+            tiles_state: BufferAccess::None,
         })
     }
 }
@@ -1907,9 +1959,16 @@ struct MaterialTable {
     textures: usize,
     /// The scene's material version the table holds.
     version: u64,
+    /// The programs the rows use: bit `p` for program `p`, bit 31 for any beyond.
+    programs: u32,
 }
 
 impl MaterialTable {
+    /// Whether any row uses a program other than the standard one (so shading needs bins).
+    fn mixed_programs(&self) -> bool {
+        self.programs & !(1 << MATERIAL_PROGRAM_STANDARD) != 0
+    }
+
     /// Brings the table up to the scene's `materials` and `remaps` at `version`, rebuilding
     /// the materials whose stamp is newer than the table (all of them when the row reserve
     /// grows or textures arrived). `true` if anything changed.
@@ -1966,6 +2025,13 @@ impl MaterialTable {
                 self.blocks[i] = block;
             }
         }
+        // The programs the rows use (one bit each, the last for any beyond).
+        let programs = (0..materials.len()).fold(0u32, |mask, i| {
+            let at = MATERIAL_TABLE_HEADER + i * GpuMaterialInstance::SIZE;
+            let program = u32::from_le_bytes(self.bytes[at..at + 4].try_into().unwrap()) & 0xFFFF;
+            mask | 1 << program.min(31)
+        });
+        self.programs = programs;
         self.rows = rows;
         self.textures = textures.len();
         self.version = version;
@@ -2178,6 +2244,11 @@ pub struct SceneRenderer {
     render_scale: f32,
     taa: Option<Taa>,
     motion: Option<MotionBuffer>,
+    /// The shading bins' buffers (visibility path, while materials use more than one program
+    /// or bins are forced).
+    shading_bins: Option<ShadingBins>,
+    /// Tests: shade in bins even when every material is on the standard program.
+    force_shading_bins: bool,
     /// The display output (M6.8): HDR makes the resolve pass write scRGB.
     display: crate::exposure::DisplayOutput,
     /// Ray tracing (M7.1): on/off (the RT debug view turns it on too), the acceleration
@@ -2788,6 +2859,8 @@ impl SceneRenderer {
             render_scale: 1.0,
             taa: None,
             motion: None,
+            shading_bins: None,
+            force_shading_bins: false,
             display: crate::exposure::DisplayOutput::default(),
             ray_tracing: false,
             rt: crate::rt_scene::RtScene::new(device, frames_in_flight)?,
@@ -3352,6 +3425,12 @@ impl SceneRenderer {
         self.vtex.set_cache_per_format(bytes);
     }
 
+    /// Tests: shade the visibility path in bins (D-031) even when every material is on the
+    /// standard program, which otherwise shades every pixel in one dispatch.
+    pub fn set_force_shading_bins(&mut self, on: bool) {
+        self.force_shading_bins = on;
+    }
+
     /// Two-pass HZB occlusion culling in the visibility path (on by default).
     pub fn set_occlusion(&mut self, enabled: bool) {
         self.occlusion = enabled;
@@ -3765,6 +3844,23 @@ impl SceneRenderer {
         self.read_pick(scene, slot);
         self.read_stability(device, output, slot)?;
         let aspect = size.0 as f32 / size.1.max(1) as f32;
+        // Shading bins (D-031), when materials use more than one program: room for every tile
+        // in every bin. With one program, classification would cost more than it saves (it
+        // reads the whole visibility buffer), so every pixel is shaded in one dispatch.
+        if self.path == ScenePath::Visibility
+            && (self.force_shading_bins || self.material_table.mixed_programs())
+        {
+            let tiles = size.0.div_ceil(8) * size.1.div_ceil(8);
+            if self
+                .shading_bins
+                .as_ref()
+                .is_none_or(|b| b.tiles_per_bin != tiles)
+            {
+                self.shading_bins = Some(ShadingBins::new(device, tiles)?);
+            }
+        } else {
+            self.shading_bins = None;
+        }
         // TAA (M6.8): a sub-pixel jitter of the projection each frame.
         let taa_on = self.taa_enabled && !self.debug_view.ray_traced();
         if !taa_on {
@@ -4611,6 +4707,14 @@ impl SceneRenderer {
             fog_params,
             fog_jitter,
             fog_lookup,
+            bins: self.shading_bins.as_ref().map_or([0; 4], |b| {
+                [
+                    b.bins_uav.index(),
+                    b.tiles_uav.index(),
+                    b.tiles_per_bin,
+                    SHADING_BINS,
+                ]
+            }),
         };
         // The reference on the scene (M7.2): accumulates while the view, lights and settings
         // stay, nothing moves and no BLAS or TLAS is built.
@@ -5907,6 +6011,28 @@ impl SceneRenderer {
                         BufferAccess::CopyDest,
                     )
                 });
+            let bins = self.shading_bins.as_mut().map(|shading_bins| {
+                (
+                    graph.import_buffer(
+                        "shading bins",
+                        &shading_bins.bins,
+                        std::mem::replace(
+                            &mut shading_bins.bins_state,
+                            BufferAccess::IndirectArgument,
+                        ),
+                        BufferAccess::IndirectArgument,
+                    ),
+                    graph.import_buffer(
+                        "shading bin tiles",
+                        &shading_bins.tiles,
+                        std::mem::replace(
+                            &mut shading_bins.tiles_state,
+                            BufferAccess::UnorderedAccess,
+                        ),
+                        BufferAccess::UnorderedAccess,
+                    ),
+                )
+            });
             let outputs = add_visibility_passes(
                 graph,
                 vis,
@@ -5942,6 +6068,7 @@ impl SceneRenderer {
                     gtao,
                     reflections: reflections.map(|r| (r.surface, r.weight)),
                     fog,
+                    bins,
                 },
                 size,
                 frame,
@@ -6747,6 +6874,9 @@ struct VisInputs {
     reflections: Option<(ResourceId, ResourceId)>,
     /// Volumetric fog (M7.8): its froxels and the integrated volume shading reads.
     fog: Option<FogResources>,
+    /// The shading bins (D-031), when shading uses them: the bins (dispatch arguments and
+    /// counts) and the tile lists.
+    bins: Option<(ResourceId, ResourceId)>,
 }
 
 /// The gather pass's textures in a frame's graph ([`GiGatherTextures`]).
@@ -6994,9 +7124,13 @@ fn add_visibility_passes<'a>(
         ),
     };
     let tiles = (size.0.div_ceil(8), size.1.div_ceil(8));
-    graph
+    let mut clear = graph
         .add_pass("vis-clear")
-        .texture(l.vis, TextureUse::Storage)
+        .texture(l.vis, TextureUse::Storage);
+    if let Some(bins) = r.bins {
+        clear = clear.buffer(bins.0, BufferUse::Storage(U32));
+    }
+    clear
         .buffer(l.count, BufferUse::Storage(U32))
         .buffer(l.vcount, BufferUse::Storage(U32))
         .buffer(l.total, BufferUse::Storage(U32))
@@ -7315,8 +7449,56 @@ fn add_visibility_passes<'a>(
                 Ok(())
             });
     }
-    let mut shade = graph
-        .add_pass("vis-shade")
+    // Shading bins (D-031): each tile's pixels sorted into bins, the bins' dispatches, then one
+    // indirect dispatch per bin over its tiles.
+    if let Some(bins) = r.bins {
+        graph
+            .add_pass("vis-classify")
+            .texture(l.vis, TextureUse::Sampled)
+            .buffer(l.clusters, BufferUse::ShaderRead(CLUSTER))
+            .buffer(r.chunks, BufferUse::ShaderRead(CHUNK))
+            .buffer(r.instances, BufferUse::ShaderRead(INSTANCE))
+            .buffer(r.vclusters, BufferUse::ShaderRead(VCLUSTER))
+            .buffer(r.materials, BufferUse::ShaderRead(MATERIAL))
+            .buffer(bins.0, BufferUse::Storage(U32))
+            .buffer(bins.1, BufferUse::Storage(F32X4))
+            .execute(move |ctx| {
+                ctx.cmd.set_compute_pipeline(&vis.classify);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                set_vis_constants(
+                    ctx.cmd,
+                    &VisParams {
+                        vis: ctx.res.srv(l.vis),
+                        clusters: ctx.res.buffer_srv(l.clusters, CLUSTER),
+                        chunks: ctx.res.buffer_srv(r.chunks, CHUNK),
+                        instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+                        vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
+                        materials: ctx.res.buffer_srv(r.materials, MATERIAL),
+                        ..VisParams::default()
+                    },
+                )?;
+                ctx.cmd.dispatch(tiles.0, tiles.1, 1);
+                Ok(())
+            });
+        graph
+            .add_pass("vis-bin-args")
+            .buffer(bins.0, BufferUse::Storage(U32))
+            .buffer(bins.1, BufferUse::Storage(F32X4))
+            .execute(move |ctx| {
+                ctx.cmd.set_compute_pipeline(&vis.bin_args);
+                ctx.cmd.set_frame_constants(frame.frame_constants);
+                set_vis_constants(ctx.cmd, &VisParams::default())?;
+                ctx.cmd.dispatch(1, 1, 1);
+                Ok(())
+            });
+    }
+    let mut shade = graph.add_pass("vis-shade");
+    if let Some(bins) = r.bins {
+        shade = shade
+            .buffer(bins.0, BufferUse::Indirect)
+            .buffer(bins.1, BufferUse::Storage(F32X4));
+    }
+    let mut shade = shade
         .texture(l.vis, TextureUse::Sampled)
         .texture(r.scene_color, TextureUse::Storage)
         .buffer(r.light_records, BufferUse::ShaderRead(U32))
@@ -7361,30 +7543,43 @@ fn add_visibility_passes<'a>(
             .texture(weight, TextureUse::Storage);
     }
     shade.execute(move |ctx| {
-        ctx.cmd.set_compute_pipeline(&vis.shade);
-        ctx.cmd.set_frame_constants(frame.frame_constants);
-        set_vis_constants(
-            ctx.cmd,
-            &VisParams {
-                vis: ctx.res.srv(l.vis),
-                scene_color: ctx.res.uav(r.scene_color),
-                clusters: ctx.res.buffer_srv(l.clusters, CLUSTER),
-                chunks: ctx.res.buffer_srv(r.chunks, CHUNK),
-                instances: ctx.res.buffer_srv(r.instances, INSTANCE),
-                vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
-                indices: ctx.res.buffer_srv(r.indices, U32),
-                materials: ctx.res.buffer_srv(r.materials, MATERIAL),
-                vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
-                pages: ctx.res.buffer_srv(r.pages, RAW),
-                page_table: ctx.res.buffer_srv(r.page_table, U32),
-                vt_stamps: ctx.res.buffer_uav(r.vt_stamps, U32),
-                vt_requests: ctx.res.buffer_uav(r.vt_requests, U32),
-                shadow_atlas: shadow.map_or(NO_TEXTURE, |(a, _)| ctx.res.srv(a)),
-                shadow_pages: shadow.map_or(NO_TEXTURE, |(_, t)| ctx.res.buffer_srv(t, U32)),
-                ..VisParams::default()
-            },
-        )?;
-        ctx.cmd.dispatch(tiles.0, tiles.1, 1);
+        let params = VisParams {
+            vis: ctx.res.srv(l.vis),
+            scene_color: ctx.res.uav(r.scene_color),
+            clusters: ctx.res.buffer_srv(l.clusters, CLUSTER),
+            chunks: ctx.res.buffer_srv(r.chunks, CHUNK),
+            instances: ctx.res.buffer_srv(r.instances, INSTANCE),
+            vertices: ctx.res.buffer_srv(r.vertices, VERTEX),
+            indices: ctx.res.buffer_srv(r.indices, U32),
+            materials: ctx.res.buffer_srv(r.materials, MATERIAL),
+            vclusters: ctx.res.buffer_srv(r.vclusters, VCLUSTER),
+            pages: ctx.res.buffer_srv(r.pages, RAW),
+            page_table: ctx.res.buffer_srv(r.page_table, U32),
+            vt_stamps: ctx.res.buffer_uav(r.vt_stamps, U32),
+            vt_requests: ctx.res.buffer_uav(r.vt_requests, U32),
+            shadow_atlas: shadow.map_or(NO_TEXTURE, |(a, _)| ctx.res.srv(a)),
+            shadow_pages: shadow.map_or(NO_TEXTURE, |(_, t)| ctx.res.buffer_srv(t, U32)),
+            ..VisParams::default()
+        };
+        let Some(bins) = r.bins else {
+            ctx.cmd.set_compute_pipeline(&vis.shade_all);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            set_vis_constants(ctx.cmd, &params)?;
+            ctx.cmd.dispatch(tiles.0, tiles.1, 1);
+            return Ok(());
+        };
+        for (bin, pipeline) in vis.shade.iter().enumerate() {
+            ctx.cmd.set_compute_pipeline(pipeline);
+            ctx.cmd.set_frame_constants(frame.frame_constants);
+            set_vis_constants(ctx.cmd, &params)?;
+            ctx.cmd.draw_indirect(
+                &vis.dispatch,
+                1,
+                ctx.res.buffer(bins.0),
+                bin as u64 * 16,
+                None,
+            );
+        }
         Ok(())
     });
     graph

@@ -61,6 +61,12 @@ static const float SOFTWARE_LIMIT = 64.0;
 static const int SUBPIXEL = 256;
 
 static const uint NO_NODE = 0xFFFFFFFF;
+// Shading bins (see `vis_classify`).
+static const uint BIN_BACKGROUND = 0;
+static const uint BIN_STANDARD = 1;
+static const uint BIN_COUNT = 2;
+// A bin's dispatch is this many groups wide when its tiles exceed one row's 65,535.
+static const uint BIN_ROW = 1024;
 static const uint HZB_OCCLUSION = 1;
 static const uint HZB_PREVIOUS = 2;
 // BVH traversal queue per frontier (meshes with wider BVH levels walk every cluster).
@@ -120,6 +126,15 @@ void vis_clear(uint3 id : SV_DispatchThreadID)
         total[3] = 0;
         RWStructuredBuffer<uint> requests = ResourceDescriptorHeap[params.page_requests];
         requests[0] = 0;
+    }
+    if (id.y == 0 && id.x < BIN_COUNT)
+    {
+        // The shading bins' tile counts (`vis_classify`), when shading uses bins.
+        if (frame.bins.w != 0)
+        {
+            RWStructuredBuffer<uint> bins = ResourceDescriptorHeap[frame.bins.x];
+            bins[id.x * 4 + 3] = 0;
+        }
     }
     if (id.x >= (uint)frame.viewport.x || id.y >= (uint)frame.viewport.y)
     {
@@ -1074,34 +1089,163 @@ void write_velocity(uint2 pixel, float4 now, float4 before)
     velocity[pixel] = float4(screen_velocity(now, before), 0.0, 0.0);
 }
 
-// One thread per pixel: background, or the visible triangle's material shaded (or a debug view).
-[numthreads(8, 8, 1)]
-void vis_shade(uint3 id : SV_DispatchThreadID)
+// ---------------------------------------------------------------------------------------------
+// Shading bins (D-031, materials.md: shading bins). `vis_classify` sorts each 8 x 8 tile's pixels
+// into bins: the background, or the bin of the program of the material a pixel shows (debug
+// views shade in the standard bin). Each bin is one kernel, dispatched indirectly over the
+// tiles that have pixels in it; a thread shades its pixel if the tile's mask has it.
+//
+// frame.bins: x the UAV of the bins (per bin: its dispatch's group counts, then its tile count),
+// y the UAV of the tile lists (the bins' counts in the first BIN_COUNT elements, then each bin's
+// list of `frame.bins.z` entries: the tile packed as x | y << 16, then its pixel mask).
+
+// The material the visible triangle of `payload` shows (with its instance's remap).
+uint vis_material(uint payload)
 {
-    if (id.x >= (uint)frame.viewport.x || id.y >= (uint)frame.viewport.y)
+    StructuredBuffer<VisCluster> clusters = ResourceDescriptorHeap[params.clusters];
+    StructuredBuffer<GpuInstance> instances = ResourceDescriptorHeap[params.instances];
+    VisCluster v = clusters[payload >> 7];
+    uint material;
+    if ((v.chunk & VGEO_CLUSTER) != 0)
+    {
+        StructuredBuffer<GpuVCluster> vclusters = ResourceDescriptorHeap[params.vclusters];
+        material = vclusters[v.chunk & ~VGEO_CLUSTER].material;
+    }
+    else
+    {
+        StructuredBuffer<GpuChunk> chunks = ResourceDescriptorHeap[params.chunks];
+        material = chunks[v.chunk].material;
+    }
+    ByteAddressBuffer materials = ResourceDescriptorHeap[params.materials];
+    return instance_material(materials, instances[v.instance], material);
+}
+
+// The bin of a pixel holding `value`.
+uint pixel_bin(uint2 value)
+{
+    if (value.y == 0)
+    {
+        return BIN_BACKGROUND;
+    }
+    if (frame.debug.x != 0)
+    {
+        return BIN_STANDARD;
+    }
+    ByteAddressBuffer materials = ResourceDescriptorHeap[params.materials];
+    // Program p's bin follows the standard program's (0); the last bin takes any beyond.
+    uint program = material_row(materials, vis_material(value.x)).program & 0xFFFF;
+    return min(BIN_STANDARD + program, BIN_COUNT - 1);
+}
+
+groupshared uint g_bin_mask[BIN_COUNT * 2];
+
+// One group per 8 x 8 tile: each pixel's bin, then the tile appended to every bin it has pixels
+// in, with their mask.
+[numthreads(8, 8, 1)]
+void vis_classify(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex)
+{
+    if (index < BIN_COUNT * 2)
+    {
+        g_bin_mask[index] = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (id.x < (uint)frame.viewport.x && id.y < (uint)frame.viewport.y)
+    {
+        Texture2D<uint2> vis = ResourceDescriptorHeap[params.vis];
+        uint bin = pixel_bin(vis.Load(int3(id.xy, 0)));
+        InterlockedOr(g_bin_mask[bin * 2 + index / 32], 1u << (index & 31));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (index < BIN_COUNT)
+    {
+        uint2 mask = uint2(g_bin_mask[index * 2], g_bin_mask[index * 2 + 1]);
+        if (any(mask != 0))
+        {
+            RWStructuredBuffer<uint> bins = ResourceDescriptorHeap[frame.bins.x];
+            RWStructuredBuffer<uint4> tiles = ResourceDescriptorHeap[frame.bins.y];
+            uint at;
+            InterlockedAdd(bins[index * 4 + 3], 1, at);
+            tiles[BIN_COUNT + index * frame.bins.z + at] = uint4(group.x | (group.y << 16), mask, 0);
+        }
+    }
+}
+
+// One thread per bin: its dispatch from its tile count (two-dimensional past 65,535 tiles), and
+// the count at the head of the tile lists, where its kernel reads it.
+[numthreads(32, 1, 1)]
+void vis_bin_args(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= BIN_COUNT)
     {
         return;
     }
+    RWStructuredBuffer<uint> bins = ResourceDescriptorHeap[frame.bins.x];
+    RWStructuredBuffer<uint4> tiles = ResourceDescriptorHeap[frame.bins.y];
+    uint count = bins[id.x * 4 + 3];
+    bins[id.x * 4] = count <= 65535 ? count : BIN_ROW;
+    bins[id.x * 4 + 1] = count <= 65535 ? 1 : (count + BIN_ROW - 1) / BIN_ROW;
+    bins[id.x * 4 + 2] = 1;
+    tiles[id.x] = uint4(count, 0, 0, 0);
+}
+
+// The pixel thread `index` of group `group` of bin `bin`'s dispatch shades; false if that
+// pixel is not in the bin (or the group is past its tiles).
+bool bin_pixel(uint bin, uint3 group, uint index, out uint2 pixel)
+{
+    RWStructuredBuffer<uint4> tiles = ResourceDescriptorHeap[frame.bins.y];
+    uint at = group.y * BIN_ROW + group.x;
+    pixel = uint2(0, 0);
+    if (at >= tiles[bin].x)
+    {
+        return false;
+    }
+    uint4 e = tiles[BIN_COUNT + bin * frame.bins.z + at];
+    pixel = uint2(e.x & 0xFFFF, e.x >> 16) * 8 + uint2(index % 8, index / 8);
+    uint mask = index < 32 ? e.y : e.z;
+    return ((mask >> (index & 31)) & 1) != 0;
+}
+
+void clear_reflection_surface(uint2 pixel)
+{
+    if (reflect_on())
+    {
+        // No surface for the reflections unless shading hands one over.
+        RWTexture2D<float4> surfaces = ResourceDescriptorHeap[frame.reflect.x];
+        surfaces[pixel] = 0.0;
+    }
+}
+
+// The background bin: the sky behind everything.
+void shade_background(uint2 pixel)
+{
+    clear_reflection_surface(pixel);
+    RWTexture2D<float4> scene_color = ResourceDescriptorHeap[params.scene_color];
+    scene_color[pixel] = float4(sky_background(float2(pixel) + 0.5), 1.0);
+    if (frame.motion.y != 0)
+    {
+        // The background moves with the camera's rotation only (a direction, w = 0).
+        float4 dir = float4(pixel_ray(float2(pixel) + 0.5), 0.0);
+        write_velocity(pixel, dir, dir);
+    }
+}
+
+[numthreads(8, 8, 1)]
+void vis_shade_background(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
+{
+    uint2 pixel;
+    if (bin_pixel(BIN_BACKGROUND, group, index, pixel))
+    {
+        shade_background(pixel);
+    }
+}
+
+// A pixel with a visible triangle: its material shaded, or a debug view.
+void shade_surface(uint2 pixel)
+{
+    uint3 id = uint3(pixel, 0);
     RWTexture2D<float4> scene_color = ResourceDescriptorHeap[params.scene_color];
     Texture2D<uint2> vis = ResourceDescriptorHeap[params.vis];
     uint2 value = vis.Load(int3(id.xy, 0));
-    if (reflect_on())
-    {
-        // No surface for the reflections unless shading hands one over below.
-        RWTexture2D<float4> surfaces = ResourceDescriptorHeap[frame.reflect.x];
-        surfaces[id.xy] = 0.0;
-    }
-    if (value.y == 0)
-    {
-        scene_color[id.xy] = float4(sky_background(float2(id.xy) + 0.5), 1.0);
-        if (frame.motion.y != 0)
-        {
-            // The background moves with the camera's rotation only (a direction, w = 0).
-            float4 dir = float4(pixel_ray(float2(id.xy) + 0.5), 0.0);
-            write_velocity(id.xy, dir, dir);
-        }
-        return;
-    }
     // Virtual texture feedback for this pixel, if it is on this frame's pattern.
     vt_feedback_begin(id.xy, frame.vt.z, params.vt_stamps, params.vt_requests);
     uint payload = value.x;
@@ -1249,6 +1393,38 @@ void vis_shade(uint3 id : SV_DispatchThreadID)
         surfaces[id.xy] = float4(gi_oct_encode(shade_reflection_normal), shade_reflection_roughness, length(world - frame.camera.xyz));
         weights[id.xy] = float4(shade_reflection_weight, 0.0);
     }
+}
+
+// The standard bin: the visible triangle's material shaded (or a debug view).
+[numthreads(8, 8, 1)]
+void vis_shade_standard(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
+{
+    uint2 pixel;
+    if (!bin_pixel(BIN_STANDARD, group, index, pixel))
+    {
+        return;
+    }
+    clear_reflection_surface(pixel);
+    shade_surface(pixel);
+}
+
+// Without bins (every material on the standard program), one thread per pixel: the background
+// or the standard program.
+[numthreads(8, 8, 1)]
+void vis_shade(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)frame.viewport.x || id.y >= (uint)frame.viewport.y)
+    {
+        return;
+    }
+    Texture2D<uint2> vis = ResourceDescriptorHeap[params.vis];
+    if (vis.Load(int3(id.xy, 0)).y == 0)
+    {
+        shade_background(id.xy);
+        return;
+    }
+    clear_reflection_surface(id.xy);
+    shade_surface(id.xy);
 }
 
 // Half resolution, one thread per texel (M7.9): the probes' light at the visible surface for the
