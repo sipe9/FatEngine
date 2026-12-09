@@ -2,6 +2,7 @@
 //!
 //! - **Material** (`.fmat` → `.cmat`): parameters and texture references by GUID. Every bound
 //!   texture must exist and suit its slot (a normal map in the base color slot is an error).
+//!   A material with layers bakes its stack into derived textures (`material_bake`).
 //! - **Material instance** (`.fmi` → `.cmat`, D-031): its parent `.fmat` with the instance's
 //!   overrides, cooked as a plain material. Its own texture overrides are checked like a
 //!   material's; the parent's were checked by the parent's cook.
@@ -26,7 +27,7 @@ use crate::imported::{
 use crate::session::{CookContext, CookedAsset, Processor};
 
 /// Reads (tracked) and parses the intermediate file of asset `name` with `extension`.
-fn read_intermediate<T: serde::de::DeserializeOwned>(
+pub(crate) fn read_intermediate<T: serde::de::DeserializeOwned>(
     ctx: &mut CookContext<'_>,
     name: &str,
     extension: &str,
@@ -39,8 +40,46 @@ fn read_intermediate<T: serde::de::DeserializeOwned>(
 }
 
 /// Intermediate material (`.fmat`) → cooked material (`.cmat`).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct MaterialProcessor;
+#[derive(Debug, Default)]
+pub struct MaterialProcessor {
+    /// Encodes baked stacks; `None`: the process-wide DDC ([`fe_ddc::Ddc::shared`]).
+    ddc: Option<fe_ddc::Ddc>,
+}
+
+impl MaterialProcessor {
+    /// A processor using the shared DDC.
+    pub const fn new() -> MaterialProcessor {
+        MaterialProcessor { ddc: None }
+    }
+
+    /// A processor using its own DDC (tests, tools that must not touch the user's cache).
+    pub fn with_ddc(ddc: fe_ddc::Ddc) -> MaterialProcessor {
+        MaterialProcessor { ddc: Some(ddc) }
+    }
+
+    fn ddc(&self) -> &fe_ddc::Ddc {
+        self.ddc.as_ref().unwrap_or_else(|| fe_ddc::Ddc::shared())
+    }
+}
+
+/// The cooked form of a checked material: plain, or its stack baked into derived textures.
+fn cook_material(
+    ctx: &mut CookContext<'_>,
+    display: &std::path::Path,
+    source: &MaterialSource,
+    ddc: &fe_ddc::Ddc,
+) -> Result<CookedAsset, CookError> {
+    let (asset, derived) = if source.layers.is_empty() {
+        (material_asset(source), Vec::new())
+    } else {
+        crate::material_bake::bake(ctx, display, source, ddc)?
+    };
+    Ok(CookedAsset {
+        guid: asset.guid,
+        bytes: material::encode(&asset),
+        derived,
+    })
+}
 
 impl Processor for MaterialProcessor {
     fn id(&self) -> &'static str {
@@ -76,12 +115,7 @@ impl Processor for MaterialProcessor {
         for (&slot, binding) in &source.textures {
             check_texture(ctx, &display, slot, binding)?;
         }
-        let asset = material_asset(&source);
-        Ok(CookedAsset {
-            guid: asset.guid,
-            bytes: material::encode(&asset),
-            derived: Vec::new(),
-        })
+        cook_material(ctx, &display, &source, self.ddc())
     }
 }
 
@@ -126,8 +160,8 @@ fn check_texture(
     Ok(())
 }
 
-/// The cooked form of a (checked) material source.
-fn material_asset(source: &MaterialSource) -> MaterialAsset {
+/// The cooked form of a (checked) material source, without its layers.
+pub(crate) fn material_asset(source: &MaterialSource) -> MaterialAsset {
     let mut textures: Vec<MaterialTexture> = source
         .textures
         .iter()
@@ -163,9 +197,29 @@ fn material_asset(source: &MaterialSource) -> MaterialAsset {
 }
 
 /// Material instance (`.fmi`) → cooked material (`.cmat`): the parent material's values with
-/// the instance's overrides (D-031).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct MaterialInstanceProcessor;
+/// the instance's overrides (D-031). An instance of a material with layers bakes the stack
+/// with its overrides into textures of its own.
+#[derive(Debug, Default)]
+pub struct MaterialInstanceProcessor {
+    /// Encodes baked stacks; `None`: the process-wide DDC.
+    ddc: Option<fe_ddc::Ddc>,
+}
+
+impl MaterialInstanceProcessor {
+    /// A processor using the shared DDC.
+    pub const fn new() -> MaterialInstanceProcessor {
+        MaterialInstanceProcessor { ddc: None }
+    }
+
+    /// A processor using its own DDC.
+    pub fn with_ddc(ddc: fe_ddc::Ddc) -> MaterialInstanceProcessor {
+        MaterialInstanceProcessor { ddc: Some(ddc) }
+    }
+
+    fn ddc(&self) -> &fe_ddc::Ddc {
+        self.ddc.as_ref().unwrap_or_else(|| fe_ddc::Ddc::shared())
+    }
+}
 
 impl Processor for MaterialInstanceProcessor {
     fn id(&self) -> &'static str {
@@ -225,12 +279,7 @@ impl Processor for MaterialInstanceProcessor {
         flattened
             .validate()
             .map_err(|e| CookError::invalid(&display, e))?;
-        let asset = material_asset(&flattened);
-        Ok(CookedAsset {
-            guid: asset.guid,
-            bytes: material::encode(&asset),
-            derived: Vec::new(),
-        })
+        cook_material(ctx, &display, &flattened, self.ddc())
     }
 }
 

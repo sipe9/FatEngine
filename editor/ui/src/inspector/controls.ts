@@ -11,6 +11,13 @@ export interface EnumChoice {
   doc?: string;
 }
 
+/** A variant of an internally tagged enum: its tag value and its fields, as a struct. */
+export interface VariantChoice {
+  name: string;
+  doc?: string;
+  def: StructDef;
+}
+
 export type Control =
   | { control: "checkbox" }
   | { control: "number"; integer: boolean; min?: number; max?: number; unit?: string }
@@ -36,6 +43,8 @@ export type Control =
   | { control: "tuple"; len: number; of: SchemaType }
   | { control: "list"; of: SchemaType }
   | { control: "map"; key: SchemaType; value: SchemaType; keys?: EnumChoice[] }
+  /** An internally tagged enum: the variant picked by its `tag` field, then its fields. */
+  | { control: "variant"; tag: string; variants: VariantChoice[] }
   /** No better control: the generic JSON tree. */
   | { control: "json" };
 
@@ -53,6 +62,30 @@ export function unwrapOption(type: SchemaType, optional = false): { type: Schema
 function enumChoices(def: EnumDef): EnumChoice[] | undefined {
   if (!def.variants.every((v) => v.kind === "unit")) return undefined;
   return def.variants.map((v) => (v.doc ? { value: v.name, doc: v.doc } : { value: v.name }));
+}
+
+/** The variants of an internally tagged enum of unit and struct variants. */
+export function variantChoices(def: EnumDef): { tag: string; variants: VariantChoice[] } | undefined {
+  const tag = def.tagging.tag;
+  if (def.tagging.kind !== "internal" || tag === undefined) return undefined;
+  if (!def.variants.every((v) => v.kind === "unit" || v.kind === "struct")) return undefined;
+  return {
+    tag,
+    variants: def.variants.map((v) => ({
+      name: v.name,
+      ...(v.doc ? { doc: v.doc } : {}),
+      def: { kind: "struct", doc: v.doc, closed: def.closed, fields: v.fields ?? [] },
+    })),
+  };
+}
+
+/** A valid starting value of one variant: its tag and its required fields. */
+export function variantDefault(schema: Schema, tag: string, variant: VariantChoice, depth = 0, firstAsset?: FirstAsset): Json {
+  const out: { [key: string]: Json } = { [tag]: variant.name };
+  for (const f of variant.def.fields) {
+    if (!f.optional) out[f.name] = defaultFor(schema, f.type, f.hints, depth + 1, firstAsset);
+  }
+  return out;
 }
 
 function isNumeric(type: SchemaType): type is { kind: "int"; bits: number; signed: boolean } | { kind: "float"; bits: number } {
@@ -112,8 +145,11 @@ export function controlFor(schema: Schema, type: SchemaType, hints: Hints = {}):
     case "named": {
       const def = schema.types[type.name];
       if (def?.kind === "struct") return { control: "struct", name: type.name, def };
-      const options = def?.kind === "enum" ? enumChoices(def) : undefined;
-      return options === undefined ? { control: "json" } : { control: "enum", options };
+      if (def?.kind !== "enum") return { control: "json" };
+      const options = enumChoices(def);
+      if (options !== undefined) return { control: "enum", options };
+      const variants = variantChoices(def);
+      return variants === undefined ? { control: "json" } : { control: "variant", ...variants };
     }
   }
 }
@@ -192,7 +228,12 @@ export function defaultFor(schema: Schema, type: SchemaType, hints: Hints = {}, 
     case "named": {
       const def = schema.types[type.name];
       if (def === undefined || depth > 16) return null;
-      if (def.kind === "enum") return def.variants[0]?.name ?? null;
+      if (def.kind === "enum") {
+        const variants = variantChoices(def);
+        const first = variants?.variants[0];
+        if (variants !== undefined && first !== undefined) return variantDefault(schema, variants.tag, first, depth, firstAsset);
+        return def.variants[0]?.name ?? null;
+      }
       const out: { [key: string]: Json } = {};
       for (const f of def.fields) {
         if (!f.optional) out[f.name] = defaultFor(schema, f.type, f.hints, depth + 1, firstAsset);

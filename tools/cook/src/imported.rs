@@ -433,6 +433,253 @@ pub struct MaterialSource {
     pub alpha_cutoff: f32,
     pub double_sided: bool,
     pub textures: BTreeMap<TextureSlot, TextureBinding>,
+    /// Layers over the material's own values and textures (D-031), bottom to top. A material
+    /// with layers is baked when cooked: the stack becomes textures on UV set 0, which the
+    /// cooked material samples in place of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<MaterialLayer>,
+    /// Width and height of the baked textures (1 to 4096). Absent: the largest texture the
+    /// stack reads, times how often its layer tiles it, at most 4096; 4 if it reads none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bake_size: Option<[u32; 2]>,
+}
+
+/// Largest baked texture side.
+pub const MAX_BAKE_SIZE: u32 = 4096;
+
+/// A layer of a material's stack (D-031): where its values come from, where it shows and how
+/// it meets the layers below.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialLayer {
+    pub name: String,
+    pub source: LayerSource,
+    /// Where the layer shows, as mask inputs combined in order onto a mask that starts at 1.
+    /// Empty: everywhere.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mask: Vec<LayerMask>,
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    #[reflect(min = 0.0, max = 1.0)]
+    pub opacity: f32,
+    #[serde(default, skip_serializing_if = "LayerBlends::is_default")]
+    pub blend: LayerBlends,
+}
+
+/// Where a layer's values come from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LayerSource {
+    /// The same values everywhere.
+    Fill {
+        /// Linear RGBA; alpha can mask the layer (`source_alpha`).
+        #[reflect(min = 0.0, max = 1.0, widget = "color")]
+        base_color: [f32; 4],
+        #[reflect(min = 0.0, max = 1.0)]
+        metallic: f32,
+        #[reflect(min = 0.0, max = 1.0)]
+        roughness: f32,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        #[reflect(min = 0.0, max = 1.0)]
+        occlusion: f32,
+        /// Linear RGB.
+        #[serde(default, skip_serializing_if = "is_black")]
+        #[reflect(min = 0.0, widget = "color")]
+        emissive: [f32; 3],
+    },
+    /// Factors times textures, like a material's own values and textures, tiled by `uv_scale`.
+    TextureSet {
+        #[reflect(min = 0.0, max = 1.0, widget = "color")]
+        base_color: [f32; 4],
+        #[reflect(min = 0.0, max = 1.0)]
+        metallic: f32,
+        #[reflect(min = 0.0, max = 1.0)]
+        roughness: f32,
+        #[serde(default, skip_serializing_if = "is_black")]
+        #[reflect(min = 0.0, widget = "color")]
+        emissive: [f32; 3],
+        textures: BTreeMap<TextureSlot, TextureBinding>,
+        #[serde(default, skip_serializing_if = "UvTransform::is_identity")]
+        transform: UvTransform,
+    },
+}
+
+/// Tiling of a layer's textures: they are read at `uv × scale + offset`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+pub struct UvTransform {
+    pub scale: [f32; 2],
+    pub offset: [f32; 2],
+}
+
+impl Default for UvTransform {
+    fn default() -> UvTransform {
+        UvTransform {
+            scale: [1.0, 1.0],
+            offset: [0.0, 0.0],
+        }
+    }
+}
+
+impl UvTransform {
+    pub fn is_identity(&self) -> bool {
+        *self == UvTransform::default()
+    }
+}
+
+/// One input of a layer's mask and how it combines with the mask so far.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LayerMask {
+    /// A channel of a (linear) texture, optionally inverted, then remapped so that
+    /// `range[0]` and below give 0 and `range[1]` and above give 1 (equal: a hard threshold).
+    Texture {
+        texture: AssetRef<Texture>,
+        #[serde(default, skip_serializing_if = "MaskChannel::is_r")]
+        channel: MaskChannel,
+        #[serde(default, skip_serializing_if = "is_false")]
+        invert: bool,
+        #[serde(default = "unit_range", skip_serializing_if = "is_unit_range")]
+        #[reflect(min = 0.0, max = 1.0)]
+        range: [f32; 2],
+        #[serde(default, skip_serializing_if = "UvTransform::is_identity")]
+        transform: UvTransform,
+        #[serde(default, skip_serializing_if = "MaskCombine::is_multiply")]
+        combine: MaskCombine,
+    },
+    /// The alpha of the layer's own base colour.
+    SourceAlpha {
+        #[serde(default, skip_serializing_if = "MaskCombine::is_multiply")]
+        combine: MaskCombine,
+    },
+    /// The same value everywhere.
+    Constant {
+        #[reflect(min = 0.0, max = 1.0)]
+        value: f32,
+        #[serde(default, skip_serializing_if = "MaskCombine::is_multiply")]
+        combine: MaskCombine,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
+#[serde(rename_all = "snake_case")]
+pub enum MaskChannel {
+    #[default]
+    R,
+    G,
+    B,
+    A,
+}
+
+impl MaskChannel {
+    pub fn is_r(&self) -> bool {
+        *self == MaskChannel::R
+    }
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
+#[serde(rename_all = "snake_case")]
+pub enum MaskCombine {
+    #[default]
+    Multiply,
+    Add,
+    Subtract,
+    Max,
+    Min,
+}
+
+impl MaskCombine {
+    pub fn is_multiply(&self) -> bool {
+        *self == MaskCombine::Multiply
+    }
+}
+
+/// How a layer meets the layers below, per channel. Base colour blends RGB (alpha stays the
+/// material's own).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+pub struct LayerBlends {
+    #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
+    pub base_color: BlendMode,
+    #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
+    pub metallic: BlendMode,
+    #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
+    pub roughness: BlendMode,
+    #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
+    pub occlusion: BlendMode,
+    #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
+    pub emissive: BlendMode,
+    #[serde(default, skip_serializing_if = "NormalBlendMode::is_combine")]
+    pub normal: NormalBlendMode,
+}
+
+impl LayerBlends {
+    pub fn is_default(&self) -> bool {
+        *self == LayerBlends::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
+#[serde(rename_all = "snake_case")]
+pub enum BlendMode {
+    /// The layer's value.
+    #[default]
+    Normal,
+    Multiply,
+    Add,
+    Subtract,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    /// The layer leaves the channel alone.
+    PassThrough,
+}
+
+impl BlendMode {
+    pub fn is_normal(&self) -> bool {
+        *self == BlendMode::Normal
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
+#[serde(rename_all = "snake_case")]
+pub enum NormalBlendMode {
+    /// Reoriented normal mapping: the layer's detail follows the shape below.
+    #[default]
+    Combine,
+    /// The layer's normal replaces the one below.
+    Replace,
+    PassThrough,
+}
+
+impl NormalBlendMode {
+    pub fn is_combine(&self) -> bool {
+        *self == NormalBlendMode::Combine
+    }
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+fn is_one(value: &f32) -> bool {
+    *value == 1.0
+}
+
+fn is_black(value: &[f32; 3]) -> bool {
+    *value == [0.0; 3]
+}
+
+fn unit_range() -> [f32; 2] {
+    [0.0, 1.0]
+}
+
+fn is_unit_range(value: &[f32; 2]) -> bool {
+    *value == [0.0, 1.0]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Reflect)]
@@ -561,6 +808,107 @@ impl MaterialSource {
         if self.textures.values().any(|b| b.uv > 1) {
             return Err("texture coordinate sets are 0 and 1".into());
         }
+        if let Some([w, h]) = self.bake_size
+            && !((1..=MAX_BAKE_SIZE).contains(&w) && (1..=MAX_BAKE_SIZE).contains(&h))
+        {
+            return Err(format!(
+                "bake_size must be 1 to {MAX_BAKE_SIZE} on each side, is {w}x{h}"
+            ));
+        }
+        if !self.layers.is_empty() {
+            let baked_slot = |where_: &str, slot: TextureSlot, binding: &TextureBinding| {
+                if matches!(slot, TextureSlot::Specular | TextureSlot::Height) {
+                    return Err(format!(
+                        "{where_}: {} textures are not baked into layer stacks yet",
+                        slot.name()
+                    ));
+                }
+                if binding.uv != 0 {
+                    return Err(format!(
+                        "{where_}: a material with layers is baked on texture coordinate set 0, \
+                         its {} texture uses set {}",
+                        slot.name(),
+                        binding.uv
+                    ));
+                }
+                Ok(())
+            };
+            for (&slot, binding) in &self.textures {
+                baked_slot("the material", slot, binding)?;
+            }
+            for layer in &self.layers {
+                let at = |what: &str| format!("layer '{}': {what}", layer.name);
+                let unit = |name: &str, v: f32| unit(&at(name), v);
+                unit("opacity", layer.opacity)?;
+                let transform = |t: &UvTransform| {
+                    if t.scale.iter().chain(&t.offset).any(|v| !v.is_finite())
+                        || t.scale.contains(&0.0)
+                    {
+                        Err(at("the transform must be finite with a non-zero scale"))
+                    } else {
+                        Ok(())
+                    }
+                };
+                match &layer.source {
+                    LayerSource::Fill {
+                        base_color,
+                        metallic,
+                        roughness,
+                        occlusion,
+                        emissive,
+                    } => {
+                        for v in base_color {
+                            unit("base_color", *v)?;
+                        }
+                        unit("metallic", *metallic)?;
+                        unit("roughness", *roughness)?;
+                        unit("occlusion", *occlusion)?;
+                        if emissive.iter().any(|v| !v.is_finite() || *v < 0.0) {
+                            return Err(at("emissive must be finite and non-negative"));
+                        }
+                    }
+                    LayerSource::TextureSet {
+                        base_color,
+                        metallic,
+                        roughness,
+                        emissive,
+                        textures,
+                        transform: t,
+                    } => {
+                        for v in base_color {
+                            unit("base_color", *v)?;
+                        }
+                        unit("metallic", *metallic)?;
+                        unit("roughness", *roughness)?;
+                        if emissive.iter().any(|v| !v.is_finite() || *v < 0.0) {
+                            return Err(at("emissive must be finite and non-negative"));
+                        }
+                        for (&slot, binding) in textures {
+                            baked_slot(&at("the source"), slot, binding)?;
+                        }
+                        transform(t)?;
+                    }
+                }
+                for mask in &layer.mask {
+                    match mask {
+                        LayerMask::Texture {
+                            range,
+                            transform: t,
+                            ..
+                        } => {
+                            unit("mask range", range[0])?;
+                            unit("mask range", range[1])?;
+                            if range[0] > range[1] {
+                                return Err(at("a mask range must not run backwards"));
+                            }
+                            transform(t)?;
+                        }
+                        LayerMask::Constant { value, .. } => unit("mask value", *value)?,
+                        LayerMask::SourceAlpha { .. } => {}
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -650,6 +998,8 @@ impl MaterialInstanceSource {
             alpha_cutoff: 0.5,
             double_sided: false,
             textures: BTreeMap::new(),
+            layers: Vec::new(),
+            bake_size: None,
         })
         .validate()
     }
@@ -1013,6 +1363,8 @@ mod tests {
             alpha_cutoff: 0.5,
             double_sided: false,
             textures: BTreeMap::new(),
+            layers: Vec::new(),
+            bake_size: None,
         };
         assert!(material.validate().unwrap_err().contains("roughness"));
         let scene = SceneSource {

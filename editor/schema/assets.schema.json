@@ -195,6 +195,61 @@
       ],
       "kind": "struct"
     },
+    "BlendMode": {
+      "closed": false,
+      "doc": "",
+      "kind": "enum",
+      "tagging": {
+        "kind": "external"
+      },
+      "variants": [
+        {
+          "doc": "The layer's value.",
+          "kind": "unit",
+          "name": "normal"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "multiply"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "add"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "subtract"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "screen"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "overlay"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "darken"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "lighten"
+        },
+        {
+          "doc": "The layer leaves the channel alone.",
+          "kind": "unit",
+          "name": "pass_through"
+        }
+      ]
+    },
     "Bounds": {
       "closed": true,
       "doc": "Axis-aligned bounds of the positions, in metres.",
@@ -700,6 +755,422 @@
         }
       ],
       "kind": "struct"
+    },
+    "LayerBlends": {
+      "closed": true,
+      "doc": "How a layer meets the layers below, per channel. Base colour blends RGB (alpha stays the\nmaterial's own).",
+      "fields": [
+        {
+          "default": "normal",
+          "doc": "",
+          "name": "base_color",
+          "optional": true,
+          "type": {
+            "kind": "named",
+            "name": "BlendMode"
+          }
+        },
+        {
+          "default": "normal",
+          "doc": "",
+          "name": "metallic",
+          "optional": true,
+          "type": {
+            "kind": "named",
+            "name": "BlendMode"
+          }
+        },
+        {
+          "default": "normal",
+          "doc": "",
+          "name": "roughness",
+          "optional": true,
+          "type": {
+            "kind": "named",
+            "name": "BlendMode"
+          }
+        },
+        {
+          "default": "normal",
+          "doc": "",
+          "name": "occlusion",
+          "optional": true,
+          "type": {
+            "kind": "named",
+            "name": "BlendMode"
+          }
+        },
+        {
+          "default": "normal",
+          "doc": "",
+          "name": "emissive",
+          "optional": true,
+          "type": {
+            "kind": "named",
+            "name": "BlendMode"
+          }
+        },
+        {
+          "default": "combine",
+          "doc": "",
+          "name": "normal",
+          "optional": true,
+          "type": {
+            "kind": "named",
+            "name": "NormalBlendMode"
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "LayerMask": {
+      "closed": true,
+      "doc": "One input of a layer's mask and how it combines with the mask so far.",
+      "kind": "enum",
+      "tagging": {
+        "kind": "internal",
+        "tag": "type"
+      },
+      "variants": [
+        {
+          "doc": "A channel of a (linear) texture, optionally inverted, then remapped so that\n`range[0]` and below give 0 and `range[1]` and above give 1 (equal: a hard threshold).",
+          "fields": [
+            {
+              "doc": "",
+              "name": "texture",
+              "optional": false,
+              "type": {
+                "asset": "texture",
+                "kind": "asset_ref"
+              }
+            },
+            {
+              "default": "r",
+              "doc": "",
+              "name": "channel",
+              "optional": true,
+              "type": {
+                "kind": "named",
+                "name": "MaskChannel"
+              }
+            },
+            {
+              "default": false,
+              "doc": "",
+              "name": "invert",
+              "optional": true,
+              "type": {
+                "kind": "bool"
+              }
+            },
+            {
+              "default": [
+                0.0,
+                1.0
+              ],
+              "doc": "",
+              "hints": {
+                "max": 1.0,
+                "min": 0.0
+              },
+              "name": "range",
+              "optional": true,
+              "type": {
+                "kind": "array",
+                "len": 2,
+                "of": {
+                  "bits": 32,
+                  "kind": "float"
+                }
+              }
+            },
+            {
+              "default": {
+                "offset": [
+                  0.0,
+                  0.0
+                ],
+                "scale": [
+                  1.0,
+                  1.0
+                ]
+              },
+              "doc": "",
+              "name": "transform",
+              "optional": true,
+              "type": {
+                "kind": "named",
+                "name": "UvTransform"
+              }
+            },
+            {
+              "default": "multiply",
+              "doc": "",
+              "name": "combine",
+              "optional": true,
+              "type": {
+                "kind": "named",
+                "name": "MaskCombine"
+              }
+            }
+          ],
+          "kind": "struct",
+          "name": "texture"
+        },
+        {
+          "doc": "The alpha of the layer's own base colour.",
+          "fields": [
+            {
+              "default": "multiply",
+              "doc": "",
+              "name": "combine",
+              "optional": true,
+              "type": {
+                "kind": "named",
+                "name": "MaskCombine"
+              }
+            }
+          ],
+          "kind": "struct",
+          "name": "source_alpha"
+        },
+        {
+          "doc": "The same value everywhere.",
+          "fields": [
+            {
+              "doc": "",
+              "hints": {
+                "max": 1.0,
+                "min": 0.0
+              },
+              "name": "value",
+              "optional": false,
+              "type": {
+                "bits": 32,
+                "kind": "float"
+              }
+            },
+            {
+              "default": "multiply",
+              "doc": "",
+              "name": "combine",
+              "optional": true,
+              "type": {
+                "kind": "named",
+                "name": "MaskCombine"
+              }
+            }
+          ],
+          "kind": "struct",
+          "name": "constant"
+        }
+      ]
+    },
+    "LayerSource": {
+      "closed": true,
+      "doc": "Where a layer's values come from.",
+      "kind": "enum",
+      "tagging": {
+        "kind": "internal",
+        "tag": "type"
+      },
+      "variants": [
+        {
+          "doc": "The same values everywhere.",
+          "fields": [
+            {
+              "doc": "Linear RGBA; alpha can mask the layer (`source_alpha`).",
+              "hints": {
+                "max": 1.0,
+                "min": 0.0,
+                "widget": "color"
+              },
+              "name": "base_color",
+              "optional": false,
+              "type": {
+                "kind": "array",
+                "len": 4,
+                "of": {
+                  "bits": 32,
+                  "kind": "float"
+                }
+              }
+            },
+            {
+              "doc": "",
+              "hints": {
+                "max": 1.0,
+                "min": 0.0
+              },
+              "name": "metallic",
+              "optional": false,
+              "type": {
+                "bits": 32,
+                "kind": "float"
+              }
+            },
+            {
+              "doc": "",
+              "hints": {
+                "max": 1.0,
+                "min": 0.0
+              },
+              "name": "roughness",
+              "optional": false,
+              "type": {
+                "bits": 32,
+                "kind": "float"
+              }
+            },
+            {
+              "default": 1.0,
+              "doc": "",
+              "hints": {
+                "max": 1.0,
+                "min": 0.0
+              },
+              "name": "occlusion",
+              "optional": true,
+              "type": {
+                "bits": 32,
+                "kind": "float"
+              }
+            },
+            {
+              "default": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "doc": "Linear RGB.",
+              "hints": {
+                "min": 0.0,
+                "widget": "color"
+              },
+              "name": "emissive",
+              "optional": true,
+              "type": {
+                "kind": "array",
+                "len": 3,
+                "of": {
+                  "bits": 32,
+                  "kind": "float"
+                }
+              }
+            }
+          ],
+          "kind": "struct",
+          "name": "fill"
+        },
+        {
+          "doc": "Factors times textures, like a material's own values and textures, tiled by `uv_scale`.",
+          "fields": [
+            {
+              "doc": "",
+              "hints": {
+                "max": 1.0,
+                "min": 0.0,
+                "widget": "color"
+              },
+              "name": "base_color",
+              "optional": false,
+              "type": {
+                "kind": "array",
+                "len": 4,
+                "of": {
+                  "bits": 32,
+                  "kind": "float"
+                }
+              }
+            },
+            {
+              "doc": "",
+              "hints": {
+                "max": 1.0,
+                "min": 0.0
+              },
+              "name": "metallic",
+              "optional": false,
+              "type": {
+                "bits": 32,
+                "kind": "float"
+              }
+            },
+            {
+              "doc": "",
+              "hints": {
+                "max": 1.0,
+                "min": 0.0
+              },
+              "name": "roughness",
+              "optional": false,
+              "type": {
+                "bits": 32,
+                "kind": "float"
+              }
+            },
+            {
+              "default": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "doc": "",
+              "hints": {
+                "min": 0.0,
+                "widget": "color"
+              },
+              "name": "emissive",
+              "optional": true,
+              "type": {
+                "kind": "array",
+                "len": 3,
+                "of": {
+                  "bits": 32,
+                  "kind": "float"
+                }
+              }
+            },
+            {
+              "doc": "",
+              "name": "textures",
+              "optional": false,
+              "type": {
+                "key": {
+                  "kind": "named",
+                  "name": "TextureSlot"
+                },
+                "kind": "map",
+                "value": {
+                  "kind": "named",
+                  "name": "TextureBinding"
+                }
+              }
+            },
+            {
+              "default": {
+                "offset": [
+                  0.0,
+                  0.0
+                ],
+                "scale": [
+                  1.0,
+                  1.0
+                ]
+              },
+              "doc": "",
+              "name": "transform",
+              "optional": true,
+              "type": {
+                "kind": "named",
+                "name": "UvTransform"
+              }
+            }
+          ],
+          "kind": "struct",
+          "name": "texture_set"
+        }
+      ]
     },
     "LightFieldSource": {
       "closed": true,
@@ -1286,6 +1757,71 @@
       ],
       "kind": "struct"
     },
+    "MaskChannel": {
+      "closed": false,
+      "doc": "",
+      "kind": "enum",
+      "tagging": {
+        "kind": "external"
+      },
+      "variants": [
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "r"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "g"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "b"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "a"
+        }
+      ]
+    },
+    "MaskCombine": {
+      "closed": false,
+      "doc": "",
+      "kind": "enum",
+      "tagging": {
+        "kind": "external"
+      },
+      "variants": [
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "multiply"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "add"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "subtract"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "max"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "min"
+        }
+      ]
+    },
     "MaterialInstanceSource": {
       "closed": true,
       "doc": "A material instance (D-031, materials.md): a parent material (`.fmat`) with some of its\nvalues overridden. An instance of an instance names that instance's parent and copies its\noverrides, as runtime instances do. Fields left out keep the parent's value, so an edit of\nthe parent reaches every instance. It cooks to a plain material, and anything that takes a\nmaterial takes an instance.",
@@ -1457,6 +1993,67 @@
                 "name": "TextureBinding"
               }
             }
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "MaterialLayer": {
+      "closed": true,
+      "doc": "A layer of a material's stack (D-031): where its values come from, where it shows and how\nit meets the layers below.",
+      "fields": [
+        {
+          "doc": "",
+          "name": "name",
+          "optional": false,
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "doc": "",
+          "name": "source",
+          "optional": false,
+          "type": {
+            "kind": "named",
+            "name": "LayerSource"
+          }
+        },
+        {
+          "default": [],
+          "doc": "Where the layer shows, as mask inputs combined in order onto a mask that starts at 1.\nEmpty: everywhere.",
+          "name": "mask",
+          "optional": true,
+          "type": {
+            "kind": "list",
+            "of": {
+              "kind": "named",
+              "name": "LayerMask"
+            }
+          }
+        },
+        {
+          "default": 1.0,
+          "doc": "",
+          "hints": {
+            "max": 1.0,
+            "min": 0.0
+          },
+          "name": "opacity",
+          "optional": true,
+          "type": {
+            "bits": 32,
+            "kind": "float"
+          }
+        },
+        {
+          "default": {},
+          "doc": "",
+          "name": "blend",
+          "optional": true,
+          "type": {
+            "kind": "named",
+            "name": "LayerBlends"
           }
         }
       ],
@@ -1670,6 +2267,36 @@
               "name": "TextureBinding"
             }
           }
+        },
+        {
+          "default": [],
+          "doc": "Layers over the material's own values and textures (D-031), bottom to top. A material\nwith layers is baked when cooked: the stack becomes textures on UV set 0, which the\ncooked material samples in place of its own.",
+          "name": "layers",
+          "optional": true,
+          "type": {
+            "kind": "list",
+            "of": {
+              "kind": "named",
+              "name": "MaterialLayer"
+            }
+          }
+        },
+        {
+          "doc": "Width and height of the baked textures (1 to 4096). Absent: the largest texture the\nstack reads, times how often its layer tiles it, at most 4096; 4 if it reads none.",
+          "name": "bake_size",
+          "optional": true,
+          "type": {
+            "kind": "option",
+            "of": {
+              "kind": "array",
+              "len": 2,
+              "of": {
+                "bits": 32,
+                "kind": "int",
+                "signed": false
+              }
+            }
+          }
         }
       ],
       "kind": "struct"
@@ -1799,6 +2426,31 @@
         }
       ],
       "kind": "struct"
+    },
+    "NormalBlendMode": {
+      "closed": false,
+      "doc": "",
+      "kind": "enum",
+      "tagging": {
+        "kind": "external"
+      },
+      "variants": [
+        {
+          "doc": "Reoriented normal mapping: the layer's detail follows the shape below.",
+          "kind": "unit",
+          "name": "combine"
+        },
+        {
+          "doc": "The layer's normal replaces the one below.",
+          "kind": "unit",
+          "name": "replace"
+        },
+        {
+          "doc": "",
+          "kind": "unit",
+          "name": "pass_through"
+        }
+      ]
     },
     "NormalGreen": {
       "closed": false,
@@ -2615,6 +3267,39 @@
           "type": {
             "bits": 32,
             "kind": "float"
+          }
+        }
+      ],
+      "kind": "struct"
+    },
+    "UvTransform": {
+      "closed": true,
+      "doc": "Tiling of a layer's textures: they are read at `uv × scale + offset`.",
+      "fields": [
+        {
+          "doc": "",
+          "name": "scale",
+          "optional": false,
+          "type": {
+            "kind": "array",
+            "len": 2,
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "offset",
+          "optional": false,
+          "type": {
+            "kind": "array",
+            "len": 2,
+            "of": {
+              "bits": 32,
+              "kind": "float"
+            }
           }
         }
       ],

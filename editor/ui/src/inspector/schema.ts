@@ -49,15 +49,17 @@ export interface StructDef {
 export interface VariantDef {
   name: string;
   doc: string;
-  /** Every variant in the formats is a unit variant today. */
+  /** `unit`, or `struct` with `fields` (written beside the tag, internally tagged enums). */
   kind: string;
+  fields?: FieldDef[];
 }
 
 export interface EnumDef {
   kind: "enum";
   doc: string;
   closed: boolean;
-  tagging: { kind: string };
+  /** `external` (unit variants as strings) or `internal` with the `tag` field. */
+  tagging: { kind: string; tag?: string };
   variants: VariantDef[];
 }
 

@@ -237,6 +237,8 @@ pub(crate) fn write(
             alpha_cutoff: m.alpha_cutoff.clamp(0.0, 1.0),
             double_sided: m.double_sided,
             textures,
+            layers: Vec::new(),
+            bake_size: None,
         };
         source
             .validate()

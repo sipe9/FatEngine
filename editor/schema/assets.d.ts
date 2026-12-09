@@ -81,6 +81,28 @@ export interface AutoExposureSource {
   compensation?: number | null;
 }
 
+/**
+ * - `normal`: The layer's value.
+ * - `multiply`
+ * - `add`
+ * - `subtract`
+ * - `screen`
+ * - `overlay`
+ * - `darken`
+ * - `lighten`
+ * - `pass_through`: The layer leaves the channel alone.
+ */
+export type BlendMode =
+  | "normal"
+  | "multiply"
+  | "add"
+  | "subtract"
+  | "screen"
+  | "overlay"
+  | "darken"
+  | "lighten"
+  | "pass_through";
+
 /** Axis-aligned bounds of the positions, in metres. */
 export interface Bounds {
   /** @unit m */
@@ -264,6 +286,47 @@ export interface InstanceFieldSource {
    */
   spacing: number;
 }
+
+/**
+ * How a layer meets the layers below, per channel. Base colour blends RGB (alpha stays the
+ * material's own).
+ */
+export interface LayerBlends {
+  /** @default "normal" */
+  base_color?: BlendMode;
+  /** @default "normal" */
+  metallic?: BlendMode;
+  /** @default "normal" */
+  roughness?: BlendMode;
+  /** @default "normal" */
+  occlusion?: BlendMode;
+  /** @default "normal" */
+  emissive?: BlendMode;
+  /** @default "combine" */
+  normal?: NormalBlendMode;
+}
+
+/**
+ * One input of a layer's mask and how it combines with the mask so far.
+ *
+ * - `texture`: A channel of a (linear) texture, optionally inverted, then remapped so that `range[0]` and below give 0 and `range[1]` and above give 1 (equal: a hard threshold).
+ * - `source_alpha`: The alpha of the layer's own base colour.
+ * - `constant`: The same value everywhere.
+ */
+export type LayerMask =
+  | { type: "texture"; texture: string; channel?: MaskChannel; invert?: boolean; range?: [number, number]; transform?: UvTransform; combine?: MaskCombine }
+  | { type: "source_alpha"; combine?: MaskCombine }
+  | { type: "constant"; value: number; combine?: MaskCombine };
+
+/**
+ * Where a layer's values come from.
+ *
+ * - `fill`: The same values everywhere.
+ * - `texture_set`: Factors times textures, like a material's own values and textures, tiled by `uv_scale`.
+ */
+export type LayerSource =
+  | { type: "fill"; base_color: [number, number, number, number]; metallic: number; roughness: number; occlusion?: number; emissive?: [number, number, number] }
+  | { type: "texture_set"; base_color: [number, number, number, number]; metallic: number; roughness: number; emissive?: [number, number, number]; textures: Partial<Record<TextureSlot, TextureBinding>>; transform?: UvTransform };
 
 /** A procedural field of point lights. */
 export interface LightFieldSource {
@@ -496,6 +559,10 @@ export interface MapSource {
   editor?: MapEditorSource | null;
 }
 
+export type MaskChannel = "r" | "g" | "b" | "a";
+
+export type MaskCombine = "multiply" | "add" | "subtract" | "max" | "min";
+
 /**
  * A material instance (D-031, materials.md): a parent material (`.fmat`) with some of its
  * values overridden. An instance of an instance names that instance's parent and copies its
@@ -552,6 +619,30 @@ export interface MaterialInstanceSource {
    * @default {}
    */
   textures?: Partial<Record<TextureSlot, TextureBinding | null>>;
+}
+
+/**
+ * A layer of a material's stack (D-031): where its values come from, where it shows and how
+ * it meets the layers below.
+ */
+export interface MaterialLayer {
+  name: string;
+  source: LayerSource;
+  /**
+   * Where the layer shows, as mask inputs combined in order onto a mask that starts at 1.
+   * Empty: everywhere.
+   *
+   * @default []
+   */
+  mask?: LayerMask[];
+  /**
+   * @minimum 0
+   * @maximum 1
+   * @default 1.0
+   */
+  opacity?: number;
+  /** @default {} */
+  blend?: LayerBlends;
 }
 
 /** One of a placement's material overrides: its scene's material `from` renders as `to`. */
@@ -630,6 +721,19 @@ export interface MaterialSource {
   alpha_cutoff: number;
   double_sided: boolean;
   textures: Partial<Record<TextureSlot, TextureBinding>>;
+  /**
+   * Layers over the material's own values and textures (D-031), bottom to top. A material
+   * with layers is baked when cooked: the stack becomes textures on UV set 0, which the
+   * cooked material samples in place of its own.
+   *
+   * @default []
+   */
+  layers?: MaterialLayer[];
+  /**
+   * Width and height of the baked textures (1 to 4096). Absent: the largest texture the
+   * stack reads, times how often its layer tiles it, at most 4096; 4 if it reads none.
+   */
+  bake_size?: [number, number] | null;
 }
 
 /**
@@ -664,6 +768,13 @@ export interface MeshSource {
   /** Exactly one sidecar: the vertex and index data. */
   bulk: BulkRef[];
 }
+
+/**
+ * - `combine`: Reoriented normal mapping: the layer's detail follows the shape below.
+ * - `replace`: The layer's normal replaces the one below.
+ * - `pass_through`
+ */
+export type NormalBlendMode = "combine" | "replace" | "pass_through";
 
 export type NormalGreen = "up" | "down";
 
@@ -897,4 +1008,10 @@ export interface TimeOfDaySource {
    * @default 0.0
    */
   north?: number;
+}
+
+/** Tiling of a layer's textures: they are read at `uv × scale + offset`. */
+export interface UvTransform {
+  scale: [number, number];
+  offset: [number, number];
 }

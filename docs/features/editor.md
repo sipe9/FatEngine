@@ -192,6 +192,7 @@ Every panel builds from one shared kit (`editor/ui/src/kit`), so fonts, colours,
   | `string` | text field; a `guid` is read-only, in mono |
   | `asset_ref` | the asset's GUID as mono text (a picker later) |
   | enum of unit variants | dropdown |
+  | internally tagged enum of unit and struct variants (`{"type": "fill", ...}`) | a section titled by the variant: a dropdown for the tag (choosing another variant starts it from its required fields), then the variant's fields |
   | struct | a section of its fields; fields with a `category` hint go under a sub-section per category |
   | list | a section with add and remove per item; an item with a `name` is titled by it |
   | map with enum keys | a section with an "Add…" menu of the free keys, and remove per entry |

@@ -248,6 +248,8 @@ pub fn validate(registry: &Registry, config: &ValidationConfig) -> Report {
                         alpha_cutoff: 0.5,
                         double_sided: false,
                         textures: BTreeMap::new(),
+                        layers: Vec::new(),
+                        bake_size: None,
                     };
                     m = i.apply(&m);
                     materials.push((entry.name.clone(), m));

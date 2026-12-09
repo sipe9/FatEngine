@@ -480,6 +480,7 @@ dependencies = [
  "fe_core",
  "fe_ddc",
  "fe_io",
+ "fe_material",
  "fe_math",
  "fe_reflect",
  "fe_shader",
@@ -688,6 +689,10 @@ dependencies = [
  "fe_io",
  "serde_json",
 ]
+
+[[package]]
+name = "fe_material"
+version = "0.1.0"
 
 [[package]]
 name = "fe_math"

@@ -48,6 +48,7 @@ import {
   matchesSearch,
   sameJson,
   unwrapOption,
+  variantDefault,
 } from "./controls.ts";
 import { Edits } from "./edits.ts";
 import {
@@ -362,10 +363,10 @@ function outlinerOwned(f: FieldDef): boolean {
 
 /** A struct's fields, in sections by category; with `category`, only that category's fields,
  *  without its section. */
-function StructFields({ def, value, path, depth, category }: { def: StructDef; value: { [key: string]: JsonValue }; path: string; depth: number; category?: string }) {
+function StructFields({ def, value, path, depth, category, tag }: { def: StructDef; value: { [key: string]: JsonValue }; path: string; depth: number; category?: string; tag?: string }) {
   const ctx = useCtx();
   const needle = useContext(Search);
-  const known = new Set(def.fields.map((f) => f.name));
+  const known = new Set([...def.fields.map((f) => f.name), ...(tag === undefined ? [] : [tag])]);
   const extra = category !== undefined ? [] : Object.keys(value).filter((k) => !known.has(k) && k.toLowerCase().includes(needle));
   const grouped = groupFields(def).map((g) => ({ ...g, fields: g.fields.filter((f) => !outlinerOwned(f)) }));
   const groups = category === undefined ? grouped : grouped.filter((g) => g.category === category).map((g): { category?: string; fields: FieldDef[] } => ({ fields: g.fields }));
@@ -530,6 +531,10 @@ function ValueView(props: ValueProps) {
       return isObject(value)
         ? section(undefined, null, <StructFields def={control.def} value={value} path={path} depth={depth + 1} />)
         : <Mismatch {...props} />;
+    case "variant":
+      return isObject(value) && typeof value[control.tag] === "string"
+        ? section(value[control.tag] as string, null, <VariantFields control={control} value={value} path={path} depth={depth + 1} readOnly={props.readOnly} />)
+        : <Mismatch {...props} />;
     case "list":
       if (Array.isArray(value) && ctx.summarized.has(path)) {
         return (
@@ -587,6 +592,45 @@ function ValueView(props: ValueProps) {
         </PropertyRow>
       );
   }
+}
+
+/** An internally tagged enum's value: which variant it is (changing it starts the new
+ *  variant from its defaults), then that variant's fields. */
+function VariantFields({
+  control,
+  value,
+  path,
+  depth,
+  readOnly,
+}: {
+  control: Extract<Control, { control: "variant" }>;
+  value: { [key: string]: JsonValue };
+  path: string;
+  depth: number;
+  readOnly: boolean;
+}) {
+  const ctx = useCtx();
+  const firstAsset = useFirstAsset();
+  const name = value[control.tag] as string;
+  const variant = control.variants.find((v) => v.name === name);
+  const id = `${path}/${control.tag}`;
+  return (
+    <>
+      <PropertyRow label={labelOf(control.tag)} doc={variant?.doc} depth={depth} id={`row:${id}`}>
+        <EnumField
+          value={name}
+          options={control.variants.map((v) => (v.doc ? { value: v.name, doc: v.doc } : { value: v.name }))}
+          readOnly={readOnly}
+          id={`value:${id}`}
+          onEdit={(next, phase) => {
+            const chosen = control.variants.find((v) => v.name === next);
+            if (chosen !== undefined && next !== name) ctx.set(path, variantDefault(ctx.schema, control.tag, chosen, 0, firstAsset), phase);
+          }}
+        />
+      </PropertyRow>
+      {variant !== undefined && <StructFields def={variant.def} value={value} path={path} depth={depth} tag={control.tag} />}
+    </>
+  );
 }
 
 function count(n: number): string {

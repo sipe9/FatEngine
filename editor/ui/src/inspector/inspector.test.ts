@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { assetChoices, controlFor, defaultFor, fieldControl, fieldDefault, fieldWords, groupFields, labelOf, matchesSearch, sameJson, SLIDER_SPAN, unwrapOption } from "./controls.ts";
+import { assetChoices, controlFor, defaultFor, fieldControl, fieldDefault, fieldWords, groupFields, labelOf, matchesSearch, sameJson, SLIDER_SPAN, unwrapOption, variantDefault } from "./controls.ts";
 import { Edits } from "./edits.ts";
 import { rootOf, type Schema, type SchemaType, type StructDef } from "./schema.ts";
 
@@ -87,6 +87,23 @@ test("defaults are valid starting values", () => {
   assert.equal(defaultFor(schema, { kind: "named", name: "AlphaMode" }), "opaque");
   const light = defaultFor(schema, { kind: "named", name: "LightSource" });
   assert.deepEqual(Object.keys(light ?? {}).sort(), ["lumens", "position"]);
+});
+
+test("internally tagged enums pick a variant, then edit its fields", () => {
+  const source = field("MaterialLayer", "source");
+  const control = fieldControl(schema, source);
+  assert.ok(control.control === "variant");
+  assert.equal(control.tag, "type");
+  assert.deepEqual(control.variants.map((v) => v.name), ["fill", "texture_set"]);
+  const fill = control.variants[0] ?? assert.fail();
+  assert.ok(fill.def.fields.some((f) => f.name === "roughness"));
+  // A new layer starts as a fill with its required values; a variant starts from its own.
+  const layer = defaultFor(schema, { kind: "named", name: "MaterialLayer" }) as Record<string, unknown>;
+  assert.deepEqual(layer.source, { type: "fill", base_color: [1, 1, 1, 1], metallic: 0, roughness: 0 });
+  const set = control.variants[1] ?? assert.fail();
+  assert.deepEqual(Object.keys(variantDefault(schema, control.tag, set) as object).sort(), ["base_color", "metallic", "roughness", "textures", "type"]);
+  const mask = controlFor(schema, { kind: "named", name: "LayerMask" });
+  assert.ok(mask.control === "variant" && mask.variants.some((v) => v.name === "source_alpha" && v.def.fields.length === 1));
 });
 
 test("references in new values point at the first asset of their kind", () => {

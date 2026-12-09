@@ -76,6 +76,7 @@ FatEngine/
 │  ├─ cook/        fe_cook        cooker CLI + asset processors (Rust)
 │  ├─ import/      fe_import      importers (glTF, FBX via ufbx, images)
 │  ├─ ddc/         fe_ddc         derived data cache
+│  ├─ material/    fe_material    material recipes: layer stack model, CPU evaluator (D-031)
 │  ├─ py_bindings/ fe_py          PyO3 bindings to tool crates
 │  └─ py/          fetools        Python package: `fe` CLI, fe-mcp broker, CI, test reports
 ├─ editor/

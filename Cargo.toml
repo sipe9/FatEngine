@@ -31,6 +31,7 @@ members = [
     "tools/gpu_tests",
     "tools/import",
     "tools/io_bench",
+    "tools/material",
     "tools/physics_spike",
     "tools/ref",
     "tools/shader",
@@ -63,6 +64,7 @@ fe_physics = { path = "engine/physics" }
 fe_physics_jolt = { path = "engine/physics_jolt" }
 fe_cook = { path = "tools/cook" }
 fe_ddc = { path = "tools/ddc" }
+fe_material = { path = "tools/material" }
 fe_ref = { path = "tools/ref" }
 fe_vgeo_build = { path = "tools/vgeo_build" }
 fe_gpu_types = { path = "engine/gpu_types" }

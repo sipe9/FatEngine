@@ -179,6 +179,8 @@ impl Project {
                     )
                 })
                 .collect::<BTreeMap<_, _>>(),
+            layers: Vec::new(),
+            bake_size: None,
         };
         self.write(
             "Content/Mat/Mat.fmat",
@@ -293,11 +295,14 @@ impl Project {
         jobs: usize,
         textures: &TextureProcessor,
     ) -> Result<CookReport, CookError> {
+        let ddc = || fe_ddc::Ddc::open(self.dir.path().join("ddc"));
+        let materials = MaterialProcessor::with_ddc(ddc());
+        let instances = crate::MaterialInstanceProcessor::with_ddc(ddc());
         let processors: [&dyn Processor; 6] = [
             &MapProcessor,
             &MeshProcessor,
-            &MaterialProcessor,
-            &crate::MaterialInstanceProcessor,
+            &materials,
+            &instances,
             textures,
             &SceneProcessor,
         ];
@@ -799,4 +804,360 @@ fn material_instances_cook_to_their_parent_with_overrides() {
         .expect_err("dangling")
         .to_string();
     assert!(err.contains("not in the project"), "{err}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Layer stacks (D-031 slice 3b)
+
+const STACK: u128 = 0x7000;
+
+fn binding(guid: u128) -> TextureBinding {
+    TextureBinding {
+        texture: AssetRef::new(Guid::from_u128(guid)),
+        uv: 0,
+    }
+}
+
+fn fill(base_color: [f32; 4], metallic: f32, roughness: f32) -> crate::imported::LayerSource {
+    crate::imported::LayerSource::Fill {
+        base_color,
+        metallic,
+        roughness,
+        occlusion: 1.0,
+        emissive: [0.0; 3],
+    }
+}
+
+fn layer(name: &str, source: crate::imported::LayerSource) -> crate::imported::MaterialLayer {
+    crate::imported::MaterialLayer {
+        name: name.into(),
+        source,
+        mask: Vec::new(),
+        opacity: 1.0,
+        blend: crate::imported::LayerBlends::default(),
+    }
+}
+
+impl Project {
+    /// `Mat/Stack.fmat`: a grey-blue base (roughness 1, metallic 0) with `layers`.
+    fn stack(
+        &self,
+        textures: &[(TextureSlot, u128)],
+        layers: Vec<crate::imported::MaterialLayer>,
+        bake_size: Option<[u32; 2]>,
+    ) {
+        let source = MaterialSource {
+            format: MATERIAL_FORMAT.into(),
+            schema_version: SCHEMA_VERSION,
+            guid: Guid::from_u128(STACK),
+            name: "Stack".into(),
+            base_color: [0.2, 0.4, 0.6, 1.0],
+            metallic: 0.0,
+            roughness: 1.0,
+            emissive: [0.0; 3],
+            shading: crate::imported::ShadingModel::Standard,
+            coat: 0.0,
+            coat_roughness: crate::imported::DEFAULT_COAT_ROUGHNESS,
+            alpha_mode: AlphaMode::Opaque,
+            alpha_cutoff: 0.5,
+            double_sided: false,
+            textures: textures.iter().map(|&(s, g)| (s, binding(g))).collect(),
+            layers,
+            bake_size,
+        };
+        self.write(
+            "Content/Mat/Stack.fmat",
+            to_canonical_json(&source).as_bytes(),
+        );
+    }
+}
+
+/// The cooked texture `file`'s level 0 as RGBA8 (the bakes below are 6 texels across, which
+/// is not a multiple of 4, so they are stored uncompressed).
+fn texels(project: &Project, file: &str) -> (PixelFormat, Vec<[u8; 4]>) {
+    let t = fe_asset::texture::decode(&project.output("out", file)).expect("texture");
+    let texels = t.mips[0].as_chunks::<4>().0.to_vec();
+    (t.format, texels)
+}
+
+/// A layer stack cooks to a material that samples its baked textures with identity factors,
+/// the textures being derived assets of the material holding the stack's values.
+#[test]
+fn stack_materials_bake_their_layers_into_derived_textures() {
+    let project = Project::new();
+    let mut red = layer("Red", fill([1.0, 0.0, 0.0, 1.0], 1.0, 0.2));
+    red.opacity = 0.5;
+    project.stack(&[], vec![red], Some([6, 6]));
+    let report = project.cook("out");
+    let derived = |suffix: &str| {
+        report
+            .manifest
+            .assets
+            .iter()
+            .find(|e| e.name == format!("Mat/Stack~{suffix}"))
+            .cloned()
+    };
+    let parent = Guid::from_u128(STACK);
+    for suffix in ["base_color", "orm"] {
+        let entry = derived(suffix).unwrap_or_else(|| panic!("{suffix} baked"));
+        assert_eq!(entry.guid, derived_guid(parent, suffix));
+        assert_eq!(entry.kind, AssetKind::Texture);
+    }
+    assert!(derived("normal").is_none(), "no normal map in the stack");
+    assert!(derived("emissive").is_none(), "nothing emits");
+
+    let m = fe_asset::material::decode(&project.output("out", "Mat/Stack.cmat")).expect("cmat");
+    use fe_asset::material::TextureSlot as S;
+    let slots: Vec<_> = m.textures.iter().map(|t| (t.slot, t.texture)).collect();
+    assert_eq!(
+        slots,
+        [
+            (S::BaseColor, derived_guid(parent, "base_color")),
+            (S::MetallicRoughness, derived_guid(parent, "orm")),
+        ]
+    );
+    assert_eq!(
+        (m.base_color, m.metallic, m.roughness),
+        ([1.0; 4], 1.0, 1.0)
+    );
+    assert_eq!(m.emissive, [0.0; 3]);
+
+    // Half red over the base: linear (0.6, 0.2, 0.3), stored sRGB; roughness and metallic
+    // halfway between the base's and the layer's.
+    use crate::detmath::{linear_to_srgb8, unorm8};
+    let (format, base) = texels(&project, "Mat/Stack~base_color.ctex");
+    assert_eq!(format, PixelFormat::Rgba8Srgb);
+    assert_eq!(base.len(), 36);
+    let expected = [
+        linear_to_srgb8(0.6),
+        linear_to_srgb8(0.2),
+        linear_to_srgb8(0.3),
+        255,
+    ];
+    assert!(base.iter().all(|t| *t == expected), "{:?}", base[0]);
+    let (format, orm) = texels(&project, "Mat/Stack~orm.ctex");
+    assert_eq!(format, PixelFormat::Rgba8);
+    assert_eq!(orm[0], [255, unorm8(0.6), unorm8(0.5), 255]);
+
+    // Nothing changed: nothing recooks; the incremental output matches a clean cook.
+    assert!(project.cook("out").cooked.is_empty());
+    project.cook("clean");
+    assert_eq!(
+        tree(&project.dir.path().join("out")),
+        tree(&project.dir.path().join("clean"))
+    );
+}
+
+/// Textures in a stack (a tiled texture set, a mask) are inputs of the material: editing one
+/// recooks it. Normal maps, occlusion and emission add their baked textures.
+#[test]
+fn stack_bakes_read_their_textures_and_add_the_channels_they_use() {
+    use crate::imported::{LayerMask, LayerSource, MaskChannel, MaskCombine, UvTransform};
+    let project = Project::new();
+    let mut tiles = layer(
+        "Tiles",
+        LayerSource::TextureSet {
+            base_color: [1.0; 4],
+            metallic: 0.0,
+            roughness: 0.5,
+            emissive: [0.0; 3],
+            textures: [
+                (TextureSlot::BaseColor, binding(COLOR)),
+                (TextureSlot::Normal, binding(NORMAL)),
+            ]
+            .into_iter()
+            .collect(),
+            transform: UvTransform {
+                scale: [2.0, 2.0],
+                offset: [0.0, 0.0],
+            },
+        },
+    );
+    tiles.mask.push(LayerMask::Texture {
+        texture: AssetRef::new(Guid::from_u128(ROUGH)),
+        channel: MaskChannel::R,
+        invert: false,
+        range: [0.0, 1.0],
+        transform: UvTransform::default(),
+        combine: MaskCombine::Multiply,
+    });
+    // Emission and occlusion only: the other channels pass through.
+    let mut glow = layer(
+        "Glow",
+        LayerSource::Fill {
+            base_color: [1.0; 4],
+            metallic: 0.0,
+            roughness: 1.0,
+            occlusion: 0.5,
+            emissive: [2.0, 1.0, 0.0],
+        },
+    );
+    glow.blend.base_color = crate::imported::BlendMode::PassThrough;
+    glow.blend.metallic = crate::imported::BlendMode::PassThrough;
+    glow.blend.roughness = crate::imported::BlendMode::PassThrough;
+    glow.blend.normal = crate::imported::NormalBlendMode::PassThrough;
+    project.stack(&[], vec![tiles, glow], None);
+    let report = project.cook("out");
+    let names: Vec<&str> = report
+        .manifest
+        .assets
+        .iter()
+        .map(|e| e.name.as_str())
+        .filter(|n| n.starts_with("Mat/Stack~"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Mat/Stack~base_color",
+            "Mat/Stack~emissive",
+            "Mat/Stack~normal",
+            "Mat/Stack~orm"
+        ]
+    );
+    // Default size: the 16×16 normal map tiled twice.
+    let base = fe_asset::texture::decode(&project.output("out", "Mat/Stack~base_color.ctex"))
+        .expect("texture");
+    assert_eq!((base.width, base.height), (32, 32));
+    let normal =
+        fe_asset::texture::decode(&project.output("out", "Mat/Stack~normal.ctex")).expect("n");
+    assert_eq!(normal.format, PixelFormat::Bc5);
+    assert!(
+        normal.roughness.is_some(),
+        "normal maps get their roughness companion"
+    );
+    let m = fe_asset::material::decode(&project.output("out", "Mat/Stack.cmat")).expect("cmat");
+    assert_eq!(m.emissive, [2.0; 3], "the peak emission is the factor");
+    use fe_asset::material::TextureSlot as S;
+    let slots: Vec<_> = m.textures.iter().map(|t| t.slot).collect();
+    assert_eq!(
+        slots,
+        [
+            S::BaseColor,
+            S::Normal,
+            S::MetallicRoughness,
+            S::Occlusion,
+            S::Emissive
+        ]
+    );
+    assert_eq!(
+        m.textures[2].texture, m.textures[3].texture,
+        "occlusion reads the orm texture"
+    );
+
+    // A new image for the tiled texture recooks the stack.
+    let before = project.output("out", "Mat/Stack~base_color.ctex");
+    project.texture(
+        "Tex/Color",
+        COLOR,
+        TextureUsage::Color,
+        &png(16, 8, |x, _| [255, (x * 16) as u8, 0, 255]),
+    );
+    let report = project.cook("out");
+    assert!(
+        report.cooked.contains(&"Mat/Stack".to_owned()),
+        "{:?}",
+        report.cooked
+    );
+    assert!(
+        before != project.output("out", "Mat/Stack~base_color.ctex"),
+        "rebaked"
+    );
+    // And so does a new image for the mask.
+    let before = project.output("out", "Mat/Stack~base_color.ctex");
+    project.texture(
+        "Tex/Rough",
+        ROUGH,
+        TextureUsage::Linear,
+        &png(8, 8, |_, _| [255, 255, 255, 255]),
+    );
+    let report = project.cook("out");
+    assert!(
+        report.cooked.contains(&"Mat/Stack".to_owned()),
+        "{:?}",
+        report.cooked
+    );
+    assert!(
+        before != project.output("out", "Mat/Stack~base_color.ctex"),
+        "rebaked"
+    );
+}
+
+/// An instance of a stack material bakes the stack with its overrides into textures of its
+/// own.
+#[test]
+fn stack_material_instances_bake_their_own_textures() {
+    const WARM: u128 = 0x7100;
+    let project = Project::new();
+    let mut red = layer("Red", fill([1.0, 0.0, 0.0, 1.0], 1.0, 0.2));
+    red.opacity = 0.5;
+    project.stack(&[], vec![red], Some([6, 6]));
+    project.instance("Warm", WARM, STACK, |i| {
+        i.base_color = Some([1.0, 1.0, 0.0, 1.0]);
+    });
+    let report = project.cook("out");
+    let m = fe_asset::material::decode(&project.output("out", "Mat/Warm.cmat")).expect("cmat");
+    assert_eq!(
+        m.textures[0].texture,
+        derived_guid(Guid::from_u128(WARM), "base_color")
+    );
+    assert!(
+        report
+            .manifest
+            .assets
+            .iter()
+            .any(|e| e.name == "Mat/Warm~base_color")
+    );
+    // Half red over yellow: (1, 0.5, 0).
+    use crate::detmath::linear_to_srgb8;
+    let (_, base) = texels(&project, "Mat/Warm~base_color.ctex");
+    assert_eq!(base[0], [255, linear_to_srgb8(0.5), 0, 255]);
+}
+
+#[test]
+fn stacks_reject_what_they_cannot_bake() {
+    use crate::imported::{LayerMask, MaskChannel, MaskCombine, UvTransform};
+    let cook_err = |project: &Project| project.cook_with("out", 1, &project.ddc()).unwrap_err();
+    // A colour texture as a mask.
+    let project = Project::new();
+    let mut masked = layer("Masked", fill([1.0; 4], 0.0, 1.0));
+    masked.mask.push(LayerMask::Texture {
+        texture: AssetRef::new(Guid::from_u128(COLOR)),
+        channel: MaskChannel::G,
+        invert: false,
+        range: [0.0, 1.0],
+        transform: UvTransform::default(),
+        combine: MaskCombine::Multiply,
+    });
+    project.stack(&[], vec![masked], None);
+    let err = cook_err(&project);
+    assert!(err.to_string().contains("its use needs Linear"), "{err}");
+    // Texture coordinate set 1.
+    let project = Project::new();
+    project.stack(
+        &[(TextureSlot::BaseColor, COLOR)],
+        vec![layer("A", fill([1.0; 4], 0.0, 1.0))],
+        None,
+    );
+    let path = project.root().join("Content/Mat/Stack.fmat");
+    let text = fs::read_to_string(&path).expect("stack");
+    project.write(
+        "Content/Mat/Stack.fmat",
+        text.replace("\"uv\": 0", "\"uv\": 1").as_bytes(),
+    );
+    let err = cook_err(&project);
+    assert!(err.to_string().contains("coordinate set 0"), "{err}");
+    // A backwards mask range.
+    let project = Project::new();
+    let mut backwards = layer("B", fill([1.0; 4], 0.0, 1.0));
+    backwards.mask.push(LayerMask::Texture {
+        texture: AssetRef::new(Guid::from_u128(ROUGH)),
+        channel: MaskChannel::R,
+        invert: false,
+        range: [0.8, 0.2],
+        transform: UvTransform::default(),
+        combine: MaskCombine::Multiply,
+    });
+    project.stack(&[], vec![backwards], None);
+    let err = cook_err(&project);
+    assert!(err.to_string().contains("run backwards"), "{err}");
 }

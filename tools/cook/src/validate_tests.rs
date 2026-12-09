@@ -102,6 +102,8 @@ impl Project {
                     )
                 })
                 .collect::<BTreeMap<_, _>>(),
+            layers: Vec::new(),
+            bake_size: None,
         };
         self.write(
             &format!("{name}.fmat"),

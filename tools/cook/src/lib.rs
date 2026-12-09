@@ -20,6 +20,7 @@ pub mod font_source;
 pub mod hash;
 pub mod imported;
 pub mod map_source;
+pub mod material_bake;
 pub mod mesh_cook;
 mod output;
 pub mod pak;

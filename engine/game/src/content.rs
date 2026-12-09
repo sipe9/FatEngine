@@ -81,11 +81,79 @@ pub enum Content {
     OnTheFly {
         project_dir: PathBuf,
         project: fe_cook::ProjectFile,
-        /// Assets derived from sources cooked so far (e.g. textures a material stack bakes), by
-        /// GUID: they have no source of their own, so they are kept from their source's cook.
-        /// The source is always loaded first, since it is what references them.
-        derived: std::sync::Mutex<std::collections::HashMap<Guid, (AssetKind, Vec<u8>)>>,
+        /// Assets derived from the sources cooked so far (shared with the asset watch).
+        derived: Arc<DerivedCache>,
     },
+}
+
+/// Assets derived from sources cooked on the fly (editor builds), such as the textures a
+/// material's layer stack bakes. They have no file of their own to cook from, so each cook of
+/// a source keeps its derived assets here; the source is loaded first, since it is what
+/// references them. The asset watch drops a source's derived bytes when the source (or
+/// anything it reads) changes, and the next load of one cooks the source again.
+#[cfg(feature = "editor")]
+#[derive(Debug, Default)]
+pub struct DerivedCache {
+    inner: std::sync::Mutex<DerivedEntries>,
+}
+
+#[cfg(feature = "editor")]
+#[derive(Debug, Default)]
+struct DerivedEntries {
+    /// Derived GUID → its source's GUID (kept when the bytes are dropped).
+    source_of: std::collections::HashMap<Guid, Guid>,
+    bytes: std::collections::HashMap<Guid, (AssetKind, Vec<u8>)>,
+}
+
+#[cfg(feature = "editor")]
+impl DerivedCache {
+    fn entries(&self) -> std::sync::MutexGuard<'_, DerivedEntries> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn get(&self, guid: Guid) -> Option<(AssetKind, Vec<u8>)> {
+        self.entries().bytes.get(&guid).cloned()
+    }
+
+    fn source_of(&self, guid: Guid) -> Option<Guid> {
+        self.entries().source_of.get(&guid).copied()
+    }
+
+    /// Keeps what a cook of `source` derived, in place of what it derived before.
+    fn store(&self, source: Guid, derived: Vec<(Guid, AssetKind, Vec<u8>)>) {
+        let mut entries = self.entries();
+        let stale: Vec<Guid> = entries
+            .source_of
+            .iter()
+            .filter(|&(_, s)| *s == source)
+            .map(|(g, _)| *g)
+            .collect();
+        for guid in stale {
+            entries.bytes.remove(&guid);
+        }
+        for (guid, kind, bytes) in derived {
+            entries.source_of.insert(guid, source);
+            entries.bytes.insert(guid, (kind, bytes));
+        }
+    }
+
+    /// Drops the bytes derived from any of `sources`; their GUIDs, sorted.
+    fn invalidate(&self, sources: &[Guid]) -> Vec<Guid> {
+        let mut entries = self.entries();
+        let mut dropped: Vec<Guid> = entries
+            .source_of
+            .iter()
+            .filter(|&(_, s)| sources.contains(s))
+            .map(|(g, _)| *g)
+            .collect();
+        dropped.sort();
+        for guid in &dropped {
+            entries.bytes.remove(guid);
+        }
+        dropped
+    }
 }
 
 impl Content {
@@ -242,8 +310,10 @@ fn stamp(path: &Path) -> Option<FileStamp> {
 /// - Containers (`.fpak`) are immutable while mounted: not watched.
 #[derive(Debug)]
 pub(crate) enum AssetWatch {
+    /// The registry and the derived assets of on-the-fly cooks, dropped when their sources
+    /// change.
     #[cfg(feature = "editor")]
-    Registry(Box<fe_cook::registry::Registry>),
+    Registry(Box<fe_cook::registry::Registry>, Arc<DerivedCache>),
     Loose(Vec<(Guid, PathBuf, Option<FileStamp>)>),
 }
 
@@ -252,7 +322,7 @@ impl AssetWatch {
     pub(crate) fn changed(&mut self) -> Vec<Guid> {
         let mut changed = match self {
             #[cfg(feature = "editor")]
-            AssetWatch::Registry(registry) => {
+            AssetWatch::Registry(registry, derived) => {
                 // A save that does not parse drops the asset from the registry, so the fixed
                 // file comes back as added: both mean new content for a running game.
                 let delta = registry.refresh();
@@ -267,6 +337,25 @@ impl AssetWatch {
                     .map(|e| e.guid)
                     .collect();
                 changed.extend(instances);
+                // Derived assets change with their source, and with what it reads (a layer
+                // stack's textures; an instance's parent and what that reads).
+                let mut sources = changed.clone();
+                let readers: Vec<Guid> = changed
+                    .iter()
+                    .flat_map(|&guid| registry.referencers(guid))
+                    .map(|e| e.guid)
+                    .collect();
+                for reader in readers {
+                    sources.push(reader);
+                    sources.extend(
+                        registry
+                            .referencers(reader)
+                            .into_iter()
+                            .filter(|e| e.format == fe_cook::imported::MATERIAL_INSTANCE_FORMAT)
+                            .map(|e| e.guid),
+                    );
+                }
+                changed.extend(derived.invalidate(&sources));
                 changed
             }
             AssetWatch::Loose(files) => {
@@ -306,12 +395,17 @@ impl Content {
             )),
             Content::Packaged(PackagedContent::Paks(_)) => None,
             #[cfg(feature = "editor")]
-            Content::OnTheFly { project_dir, .. } => {
-                Some(AssetWatch::Registry(Box::new(fe_cook::project_registry(
+            Content::OnTheFly {
+                project_dir,
+                derived,
+                ..
+            } => Some(AssetWatch::Registry(
+                Box::new(fe_cook::project_registry(
                     project_dir,
                     Some(&fe_cook::default_engine_content_dir()),
-                ))))
-            }
+                )),
+                Arc::clone(derived),
+            )),
         }
     }
 }
@@ -342,32 +436,38 @@ impl AssetSource for Content {
                 derived,
                 ..
             } => {
-                let cached = derived
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(&guid)
-                    .cloned();
-                if let Some((kind, bytes)) = cached {
-                    return Ok(Cooked {
-                        kind,
-                        bytes,
-                        origin: format!("cook-on-the-fly {guid} (derived)"),
-                    });
+                let derived_cooked = |kind, bytes| Cooked {
+                    kind,
+                    bytes,
+                    origin: format!("cook-on-the-fly {guid} (derived)"),
+                };
+                if let Some((kind, bytes)) = derived.get(guid) {
+                    return Ok(derived_cooked(kind, bytes));
                 }
-                let fly =
-                    fe_cook::cook_asset_on_the_fly(project_dir, guid).map_err(|e| match e {
-                        fe_cook::CookError::UnresolvedReference(g) => {
-                            IoError::NotFound(g.to_string())
-                        }
-                        other => IoError::Source(format!("cook-on-the-fly failed: {other}")),
-                    })?;
-                derived
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .extend(fly.derived.into_iter().map(|(g, k, b)| (g, (k, b))));
+                let cook = |guid| {
+                    let fly =
+                        fe_cook::cook_asset_on_the_fly(project_dir, guid).map_err(|e| match e {
+                            fe_cook::CookError::UnresolvedReference(g) => {
+                                IoError::NotFound(g.to_string())
+                            }
+                            other => IoError::Source(format!("cook-on-the-fly failed: {other}")),
+                        })?;
+                    derived.store(guid, fly.derived);
+                    Ok::<_, IoError>((fly.kind, fly.bytes))
+                };
+                // A derived asset whose bytes were dropped (its source changed): cook the
+                // source again.
+                if let Some(source) = derived.source_of(guid) {
+                    cook(source)?;
+                    return derived
+                        .get(guid)
+                        .map(|(kind, bytes)| derived_cooked(kind, bytes))
+                        .ok_or_else(|| IoError::NotFound(guid.to_string()));
+                }
+                let (kind, bytes) = cook(guid)?;
                 Ok(Cooked {
-                    kind: fly.kind,
-                    bytes: fly.bytes,
+                    kind,
+                    bytes,
                     origin: format!("cook-on-the-fly {guid}"),
                 })
             }
@@ -450,9 +550,68 @@ mod tests {
             format!(r#"{{"format": "fe.material", "schema_version": 1, "guid": "{other}", "name": "Sand"}}"#),
         )
         .unwrap();
-        let mut watch = AssetWatch::Registry(Box::new(fe_cook::project_registry(dir.path(), None)));
+        let mut watch = AssetWatch::Registry(
+            Box::new(fe_cook::project_registry(dir.path(), None)),
+            Arc::default(),
+        );
         assert!(watch.changed().is_empty());
         std::fs::write(content.join("Rock.fmat"), material("0.25")).unwrap();
         assert_eq!(watch.changed(), [parent, instance]);
+    }
+
+    /// A material's layer stack bakes into derived textures, which have no file to cook
+    /// from: they come from the material's cook, and an edit of the material reports them and
+    /// makes the next load bake again.
+    #[cfg(feature = "editor")]
+    #[test]
+    fn derived_textures_follow_their_material() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Game");
+        let content = root.join("Content");
+        std::fs::create_dir_all(&content).unwrap();
+        std::fs::write(
+            root.join("Game.fproject"),
+            "[project]\nname = \"Game\"\nguid = \"00000000-0000-0000-0000-000000000001\"\n\
+             engine_version = \"0.1.0\"\nstartup_map = \"Maps/Boot\"\n",
+        )
+        .unwrap();
+        let material = Guid::from_u128(0x20);
+        let stack = |red: &str| {
+            format!(
+                r#"{{"format": "fe.material", "schema_version": 1, "guid": "{material}", "name": "Painted",
+                "base_color": [0.5, 0.5, 0.5, 1.0], "metallic": 0.0, "roughness": 1.0, "emissive": [0.0, 0.0, 0.0],
+                "alpha_mode": "opaque", "alpha_cutoff": 0.5, "double_sided": false, "textures": {{}},
+                "layers": [{{"name": "Paint", "source": {{"type": "fill", "base_color": [{red}, 0.0, 0.0, 1.0], "metallic": 0.0, "roughness": 0.5}}}}],
+                "bake_size": [4, 4]}}"#
+            )
+        };
+        std::fs::write(content.join("Painted.fmat"), stack("1.0")).unwrap();
+        let derived = Arc::new(DerivedCache::default());
+        let on_the_fly = Content::OnTheFly {
+            project_dir: root.clone(),
+            project: fe_cook::ProjectFile::load(&root).unwrap(),
+            derived: Arc::clone(&derived),
+        };
+        let mut watch = AssetWatch::Registry(
+            Box::new(fe_cook::project_registry(&root, None)),
+            Arc::clone(&derived),
+        );
+        let base_color = fe_cook::derived_guid(material, "base_color");
+        assert!(
+            matches!(on_the_fly.load(base_color), Err(IoError::NotFound(_))),
+            "unknown until its material is cooked"
+        );
+        assert_eq!(on_the_fly.load(material).unwrap().kind, AssetKind::Material);
+        let first = on_the_fly.load(base_color).unwrap();
+        assert_eq!(first.kind, AssetKind::Texture);
+        assert!(watch.changed().is_empty());
+
+        std::fs::write(content.join("Painted.fmat"), stack("0.25")).unwrap();
+        let changed = watch.changed();
+        assert!(changed.contains(&material), "{changed:?}");
+        assert!(changed.contains(&base_color), "{changed:?}");
+        // Textures reload before materials: the derived texture bakes again by itself.
+        let second = on_the_fly.load(base_color).unwrap();
+        assert!(second.bytes != first.bytes, "baked again");
     }
 }
